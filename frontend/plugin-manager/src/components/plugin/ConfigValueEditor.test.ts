@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import ConfigValueEditor from './ConfigValueEditor.vue'
 import type { ConfigEditorSchema } from '@/types/configSchema'
 
@@ -18,12 +18,20 @@ vi.mock('vue-i18n', () => ({
 
 const mounted: Array<{ unmount: () => void; host: HTMLElement }> = []
 
-afterEach(() => {
+afterEach(async () => {
   while (mounted.length) {
     const item = mounted.pop()
     item?.unmount()
     item?.host.remove()
   }
+  // A rejected field name raises an ElMessage toast. It is mounted on document.body
+  // outside the test app, so unmounting the app leaves it up with its 3s auto-close
+  // timer. When that timer fires after happy-dom is torn down, the leave transition
+  // calls a missing requestAnimationFrame and the run fails with an unhandled
+  // ReferenceError. Close the toasts while happy-dom is still up and wait until they
+  // are removed; removing one also clears its timer.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
 })
 
 /**

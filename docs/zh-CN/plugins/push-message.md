@@ -49,11 +49,11 @@ if not result["submitted"]:
 
 ### 两条轴的语义
 
-**`visibility`** — plugin 的 parts 直接渲染给用户的目标列表（**与 AI 无关**），可同时多选（如 `["chat", "hud"]`）：
+**`visibility`** — 向用户展示插件 parts 的位置（**与 AI 无关**），可同时多选（如 `["chat", "hud"]`）：
 
 | 值 | 含义 |
 |---|---|
-| `"chat"` | parts 在 chat 框里**原文**渲染（plugin 的话直接当 chat 气泡） |
+| `"chat"` | 在聊天窗口用带插件来源的气泡展示 parts |
 | `"hud"`  | parts 在 agent UI / HUD 通知面板显示 |
 | `[]`（默认） | 用户**不直接**看到 parts；如果 `ai_behavior="respond"`，用户看到的是 AI 的回复 |
 
@@ -98,6 +98,9 @@ inline `data: bytes` 由 SDK 自动 base64 编码后随 payload 传出。需要�
 - `audio` / `video` 当前没有对应的 realtime 注入通道（`stream_audio` 是 PCM 实时麦克风专用，video 完全没有 API），都会 warn-drop。这两种 type 现阶段只推荐配合 `ai_behavior="blind"` + `ui_action` 走纯前端展示；Hosted UI 面板也可以自行播放音视频。
 
 ### 大小限制
+
+单条推送给角色的文本最多使用 1,000 个模型 token。一次合并的回调提示共用 3,000 token 上限。HUD 预览独立使用 200 token 上限，插件聊天和卡片继续使用原始 parts。
+
 
 inline part 通过 message_plane 走 ZMQ，整条 payload 上限是 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288（512 **KiB** = 512*1024，不是十进制的 512 KB）。这是出厂默认值，部署方可以用环境变量 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 覆盖，下文所有数字都按默认值算。这个数字量的是**打包后**的信封，不是原图字节数——inline 图片以 base64 放在 `parts[].binary_base64` 里，是原始字节的 4/3（+33%）。所以一张 inline 图的原始字节上限是 512 KiB × 3/4 = **约 384 KiB**，再减掉几百字节的信封开销和同一条消息里的 text part。实测：一张 256 KiB 的图加一句短文字打包出来是 341.8 KiB，离上限还有约 170 KiB 余量；恰好卡满 524288 字节的原始图片大小约为 383.6 KiB。本地检查（见下）还会再预留 227 字节余量，所以同样形状的消息实际在本地被拦的位置要再低约 0.2 KiB——按大约 383 KiB 留量，不要压着最后一位小数。
 
@@ -301,11 +304,19 @@ return await self.finish(
 
 解析优先级为「运行时 `meta.agent` > entry 静态 `metadata` > 默认 `task_result`」。`expires_in_s` 只对 `event` 结果生效；过期回执不会再进入主 AI。宿主只允许成功的 `user_plugin task_result` 降级为 `event`，不能把 `proactive_message` 反向伪装成任务完成。`result_kind` 与 `visibility` / `ai_behavior` / `delivery` 正交，只决定外层 prompt 的措辞。
 
+## 角色回复与插件展示
+
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实、情境、感受或建议台词。角色可以原样采用合适的台词，也可以用自己的口吻演绎。希望用户直接看到的信息可以放在插件聊天、HUD 或卡片里。示例见[给角色写工具说明和推送内容](./character-dialogue.md)。
+
+当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
+
+无论 `ai_behavior` 如何设置，`push_message()` 在聊天和 HUD 弹出通知里展示的文本都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。从 `finish()` 结果生成的任务 HUD 简报和卡片高亮可能显示占位符原文。SDK 没有保留这些占位符字面量的转义方式。聊天消息可能解析 Markdown 并折叠空白，HUD 使用合并、归一化后的文本。需要保留空白时，可在 HTML 卡片中将转义后的文本放进 `<pre><code>…</code></pre>`。如果文本以换行符开头，用 `<code>` 包住文本可以保留它，因为 HTML 会忽略紧跟 `<pre>` 开始标签的第一个换行符。
+
 ## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
-插件通过 `finish()` 的 `data.summary` / `data.detail`、`push_message()` 的 `parts[*].text` 等渠道把字符串送进对话 LLM 上下文（或在 `direct_reply` 时直接进 TTS / 聊天气泡）。这些字符串里**不要硬编码** `"用户"` / `"user"` / `"master"` / `"主人"`：
+插件通过 `finish()` 的 `data.summary` / `data.detail`、`push_message()` 的 `parts[*].text` 等渠道把事实提供给对话模型。这些字符串里**不要硬编码** `"用户"` / `"user"` / `"master"` / `"主人"`：
 
-- **口吻别扭**：主 AI 看到「向用户汇报…」会原样照念，而不是用实际的 `master_name`。
+- **会话称呼**：占位符让宿主填入当前会话选定的称呼。
 - **多角色失真**：每个 `LLMSessionManager` 有自己的 `lanlan_name`；一个插件广播给多个角色时，硬编码会让所有角色用同一份措辞。
 
 | 占位符 | 替换成 |
@@ -318,7 +329,7 @@ return await self.finish(
 ```python
 # ✅ 推荐：让宿主按 session 展开
 await self.finish(data={
-    "summary": "立即基于最新画面向 {MASTER_NAME} 叙述刚才发生的事",
+    "summary": "{MASTER_NAME} 的录屏已结束，保存了 2 段视频。",
 })
 
 self.push_message(parts=[{
@@ -327,7 +338,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ 不推荐：硬编码，口吻泛化 + 多角色失真
-await self.finish(data={"summary": "立即向用户叙述..."})
+await self.finish(data={"summary": "用户的录屏已结束，保存了 2 段视频。"})
 ```
 
 实现细节：
@@ -342,7 +353,6 @@ await self.finish(data={"summary": "立即向用户叙述..."})
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` 进 LLM 上下文 | ✅ |
-| `task_result` + `direct_reply=True`（绕过 LLM 直接 TTS） | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` 直进聊天气泡 | ✅ |
 | `push_message(visibility=["hud"])` HUD toast 文本 | ✅ |
 | 静态描述字段（`plugin.toml` 的 `description`、入口的 `name` 等） | ❌ 不展开（给开发者 / UI 看，不进对话渠道） |

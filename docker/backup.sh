@@ -61,6 +61,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$KEEP" in ''|*[!0-9]*) echo "backup: --keep must be a non-negative integer" >&2; exit 2 ;; esac
+[ -n "$CONTAINER" ] || { echo "backup: --container must not be empty" >&2; exit 2; }
+safe_container=$(printf '%s' "$CONTAINER" | tr -c 'A-Za-z0-9._-' '_')
+case "$safe_container" in
+    ''|.|..) echo "backup: invalid container name '$CONTAINER'" >&2; exit 2 ;;
+esac
 
 # 相对路径按 docker/ 解析，与 Compose 对 ./$ 的解析一致
 case "$home_dir" in /*) ;; *) home_dir=$script_dir/$home_dir ;; esac
@@ -92,16 +97,46 @@ state=$home_dir/.local/share/N.E.K.O
 MUST_LIST="
 config
 memory
+chat_sync
 knowledge
+nekopower/ledger.db
+nekopower/ledger.db-wal
+nekopower/permissions.json
+nekopower/plugin_short_descriptions.json
+nekopower/model_capabilities.json
+nekopower/role_models.json
+nekopower/usage_limit.json
+nekopower/landing.json
+nekopower/storage.json
+nekopower/browser.json
+nekopower/colony_layout.json
+nekopower/task_agent_space
 plugins
+plugin_shared
+plugin_host_state.json
+plugins.lock.json
+Pictures
 live2d
 vrm
 mmd
+model_workshop
 pngtuber
+emote_templates
 avatar_tools
+chat_avatars
+user_stickers
 workshop
+theater
+jukebox
+watch_together
+companion/hobbies
+theme_studio
+self_settings_ledger.db
+self_settings_ledger.db-wal
 character_cards
 card_faces
+runtimes
+embedding_models
 state
 cloudsave
 .cloudsave_staging
@@ -112,19 +147,101 @@ cloudsave_backups
 instance_access.key
 "
 
+# 首次盘点、打包前复查及 tar 所用的工作目录必须指向同一份作品。
+hobbies_id=''
+check_hobbies_id() {
+    _current_id=$(stat -c '%d:%i' -- "$1") || _current_id=''
+    if [ -z "$_current_id" ] || [ "${_current_id##*:}" = 0 ] ||
+        { [ -n "$hobbies_id" ] && [ "$_current_id" != "$hobbies_id" ]; }; then
+        echo "backup: 无法确认 companion/hobbies 仍是盘点时的目录，中止备份并保留旧归档" >&2
+        exit 1
+    fi
+    hobbies_id=$_current_id
+}
+
+# 正式目录就绪时，事务仍可能持有原目标、撤下或暂存的作品。只核对
+# 三个固定位置，不遍历内容，也不把事务或手动另存的副本加入清单。
+hobby_backup_clear() {
+    _transactions=$state/.smtx
+    [ ! -L "$_transactions" ] || return 1
+    [ -e "$_transactions" ] || return 0
+    [ -d "$_transactions" ] && [ -r "$_transactions" ] && [ -x "$_transactions" ] || return 1
+    for _tx in "$_transactions"/????????????; do
+        case "${_tx##*/}" in *[!0123456789abcdef]*) continue ;; esac
+        for _area in "$_tx/backup" "$_tx/trash" "$_tx/stage"; do
+            for _parent in "$_tx" "$_area" "$_area/companion"; do
+                [ ! -L "$_parent" ] || return 1
+                [ -e "$_parent" ] || continue 2
+                [ -d "$_parent" ] && [ -x "$_parent" ] || return 1
+            done
+            _held=$_area/companion/hobbies
+            [ ! -L "$_held" ] && [ ! -e "$_held" ] || return 1
+        done
+    done
+    return 0
+}
+
+# 预览和冷备都要重新核对作品目录。未开始创作时目录可缺失；
+# 路径不明确时中止，避免用一份缺少作品的备份轮换掉旧副本。
+backup_item_present() {
+    if [ "$1" != "companion/hobbies" ]; then
+        [ -e "$state/$1" ]
+        return
+    fi
+    if ! hobby_backup_clear; then
+        echo "backup: 无法确认迁移事务中的 companion/hobbies 作品已处理完毕，中止备份并保留旧归档。" >&2
+        echo "backup: 请先在原实例用 N.E.K.O. 完成恢复。若仍停备或状态不明，请保留事务目录并联系维护者核对，勿自行删除。" >&2
+        exit 1
+    fi
+    _dir=$home_dir
+    _linked_state=0
+    for _part in .local share N.E.K.O companion hobbies; do
+        _dir=$_dir/$_part
+        if [ ! -L "$_dir" ] && [ ! -e "$_dir" ]; then
+            return 1
+        fi
+        # 旧安装的共享数据路径可能经过链接。只允许继续确认作品缺失，
+        # 不沿用这种路径打包作品，也不放宽 companion 自身的目录要求。
+        case "$_part" in
+            .local|share|N.E.K.O)
+                if [ -L "$_dir" ] && [ -d "$_dir" ] && [ -x "$_dir" ]; then
+                    _linked_state=1
+                    continue
+                fi
+                ;;
+        esac
+        if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -x "$_dir" ] ||
+            { [ "$_part" = hobbies ] && [ "$_linked_state" = 1 ]; }; then
+            echo "backup: 无法确认 companion/hobbies 是本实例的普通目录，中止备份" >&2
+            exit 1
+        fi
+    done
+    if [ ! -r "$_dir" ]; then
+        echo "backup: companion/hobbies 不可读，中止备份" >&2
+        exit 1
+    fi
+    check_hobbies_id "$_dir"
+}
+
 found=''
 missing=''
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    if [ -e "$state/$item" ]; then
+    if backup_item_present "$item"; then
         found="$found $item"
     else
         missing="$missing $item"
     fi
 done
+for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
+    [ -e "$_scoped_state" ] || continue
+    found="$found $(basename -- "$_scoped_state")"
+done
+unset _scoped_state
 
 echo "backup: 数据目录 $home_dir"
 echo "backup: 将打包:$found"
+echo "backup: 恢复时另存的作品副本（companion/hobbies.neko-kept-*）不在备份内，请核对位置并单独保存。"
 [ -n "$missing" ] && echo "backup: 不存在（跳过，全新安装属正常）:$missing"
 
 # ssl/ 与 instance_access.key 决定"终端要不要重新配对"，单独点名提示
@@ -140,7 +257,11 @@ EXCLUDES="
 --exclude=.DS_Store
 "
 if [ "$SLIM" = "1" ]; then
-    EXCLUDES="--exclude=*/.neko-plugin-installations/*/vendor $EXCLUDES"
+    EXCLUDES="
+--exclude=*/.neko-plugin-installations/plugins/.v
+--exclude=*/.neko-plugin-installations/plugins/*/vendor
+--exclude=*/.neko-plugin-installations/plugins/.g/*/*/vendor
+$EXCLUDES"
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -234,7 +355,7 @@ if command -v flock >/dev/null 2>&1; then
     unset _instance_key
 fi
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-archive="$out_dir/neko-backup-$stamp-$$.tar.gz"
+archive="$out_dir/neko-backup-${safe_container}-${stamp}-$$.tar.gz"
 
 # ── 冷备：先停容器，退出时恢复原来的运行状态 ────────────────────────────────
 # 冷备的前提是"确认容器已停"。无法确认时不能默默按冷备继续 —— 真实数据容器
@@ -248,6 +369,17 @@ elif ! container_state=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/
 fi
 
 container_was_running=0
+# 与 docker/watchdog/watchdog.sh 的 STATE_DIR=/opt/neko 保持同一固定路径，
+# 不接受环境变量覆盖，确保冷备写入的 disabled 与看门狗读取的是同一个文件。
+WATCHDOG_STATE_DIR=/opt/neko
+if [ "$CONTAINER" = "neko" ]; then
+    watchdog_scope=''
+else
+    watchdog_scope="-$(printf '%s' "$CONTAINER" | tr -c 'A-Za-z0-9._-' '_')"
+fi
+watchdog_lock="$WATCHDOG_STATE_DIR/watchdog${watchdog_scope}.lock"
+watchdog_disabled="$WATCHDOG_STATE_DIR/disabled"
+created_watchdog_disabled=0
 
 # 恢复钩子必须在 docker stop **之前**装好：stop 成功但随后的 inspect 失败时
 # 会走 exit，如果那时还没装 trap，容器就永远停在停止状态 ——
@@ -258,18 +390,62 @@ restart_container() {
         docker start "$CONTAINER" >/dev/null || echo "backup: ⚠️ 容器启动失败，请手动检查" >&2
     fi
 }
-trap restart_container EXIT
+cleanup_on_exit() {
+    exec 6>&- || true
+    restart_container
+    if [ "$created_watchdog_disabled" = "1" ]; then
+        if [ -d "$WATCHDOG_STATE_DIR" ] && [ ! -L "$WATCHDOG_STATE_DIR" ] && [ ! -L "$watchdog_lock" ] && [ ! -L "$watchdog_disabled" ]; then
+            (
+                if command -v flock >/dev/null 2>&1 && exec 6>"$watchdog_lock" 2>/dev/null; then
+                    flock 6 2>/dev/null || true
+                fi
+                rm -f "$watchdog_disabled"
+            )
+        fi
+    fi
+}
+trap cleanup_on_exit EXIT
 # INT/TERM 不能直接挂 restart_container：它只把容器拉起来、不退出脚本，
 # 后面的打包会继续 —— 而容器此时正在重新写 SQLite，冷备的一致性就没了。
 # 让信号先退出，再由 EXIT trap 负责恢复运行状态。
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+pause_watchdog_for_cold_backup() {
+    if [ ! -e "$WATCHDOG_STATE_DIR" ] && [ ! -L "$WATCHDOG_STATE_DIR" ]; then
+        return 0
+    fi
+    if [ -L "$WATCHDOG_STATE_DIR" ] || [ ! -d "$WATCHDOG_STATE_DIR" ]; then
+        echo "backup: ❌ 看门狗状态目录不安全（非普通目录）: $WATCHDOG_STATE_DIR" >&2
+        exit 1
+    fi
+    if [ ! -r "$WATCHDOG_STATE_DIR" ] || [ ! -w "$WATCHDOG_STATE_DIR" ] || [ ! -x "$WATCHDOG_STATE_DIR" ]; then
+        echo "backup: ❌ 无权访问看门狗状态目录 ${WATCHDOG_STATE_DIR}，冷备期间看门狗可能重启容器" >&2
+        echo "backup:    请使用 sudo 执行冷备，或改用 --no-stop" >&2
+        exit 1
+    fi
+    if [ -L "$watchdog_lock" ] || [ -L "$watchdog_disabled" ]; then
+        echo "backup: ❌ 看门狗状态文件不能是符号链接: $WATCHDOG_STATE_DIR" >&2
+        exit 1
+    fi
+    if ! exec 6>"$watchdog_lock"; then
+        echo "backup: ❌ 无法打开看门狗锁 $watchdog_lock" >&2
+        exit 1
+    fi
+    flock 6
+    if [ ! -e "$watchdog_disabled" ]; then
+        created_watchdog_disabled=1
+        : > "$watchdog_disabled"
+    fi
+    exec 6>&-
+}
+
 if [ "$STOP_CONTAINER" = "1" ]; then
     case "$container_state" in
         true)
+            pause_watchdog_for_cold_backup
             container_was_running=1
-            echo "backup: 停止容器 $CONTAINER（冷备，保证 SQLite 一致）"
+            echo "backup: 停止容器 ${CONTAINER}（冷备，保证 SQLite 一致）"
             docker stop "$CONTAINER" >/dev/null
             if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo unknown)" != "false" ]; then
                 echo "backup: ❌ 无法确认容器 $CONTAINER 已停止" >&2
@@ -277,6 +453,7 @@ if [ "$STOP_CONTAINER" = "1" ]; then
             fi
             ;;
         false)
+            pause_watchdog_for_cold_backup
             echo "backup: 容器 $CONTAINER 未在运行，按冷备继续"
             ;;
         no-docker-cli)
@@ -302,28 +479,74 @@ fi
 # ── 打包 ────────────────────────────────────────────────────────────────────
 # 只带清单里的子树，不整包 home：/home/neko 是挂载点，用户完全可能往里再挂别的
 # 东西（备份不该把那部分一起打走，也不该因为读不到而整包失败）。
-pack_list=''
+set --
+include_hobbies=0
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    [ -e "$state/$item" ] && pack_list="$pack_list .local/share/N.E.K.O/$item"
+    backup_item_present "$item" || continue
+    if [ "$item" = "companion/hobbies" ]; then
+        include_hobbies=1
+    else
+        set -- "$@" ".local/share/N.E.K.O/$item"
+    fi
 done
-[ -e "$home_dir/ssl" ] && pack_list="$pack_list ssl"
+# 首次盘点已确认的作品不能在打包前静默缺席，否则轮转会淘汰完整备份。
+if [ -n "$hobbies_id" ] && [ "$include_hobbies" = 0 ]; then
+    echo "backup: companion/hobbies 在盘点后消失，中止备份并保留旧归档" >&2
+    exit 1
+fi
+for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
+    [ -e "$_scoped_state" ] || continue
+    set -- "$@" ".local/share/N.E.K.O/$(basename -- "$_scoped_state")"
+done
+unset _scoped_state
+[ -e "$home_dir/ssl" ] && set -- "$@" "ssl"
 
-if [ -z "$pack_list" ]; then
+if [ "$#" -eq 0 ] && [ "$include_hobbies" = "0" ]; then
     echo "backup: ❌ 清单里一个数据项都不存在，没有任何可备份的内容" >&2
     echo "backup:    确认 --home 指向的是容器挂载的目录（默认 docker/neko-home）" >&2
     exit 1
+fi
+
+if [ "$STOP_CONTAINER" = "1" ]; then
+    if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo unknown)" != "false" ]; then
+        echo "backup: ❌ 打包前容器 $CONTAINER 处于运行状态，中止冷备" >&2
+        exit 1
+    fi
 fi
 
 echo "backup: 写入 $archive"
 #.tar 的非零退出码必须当失败处理：源文件读不到或打包中消失时，tar 仍可能留下
 # 一个"可解压、非空"的残缺归档，只靠后面的 tar -tzf 是发现不了的 ——
 # 那样脚本会报成功，还可能借着 --keep 把上一份完好备份删掉。
-# shellcheck disable=SC2086
-if ! tar -czf "$archive" $EXCLUDES -C "$home_dir" $pack_list; then
+create_archive() (
+    if [ "$#" -gt 0 ]; then
+        set -- -C "$home_dir" -- "$@"
+    fi
+    if [ "$include_hobbies" = "1" ]; then
+        # 从核对过的工作目录打包，避免 tar 再次解析作品的父路径。
+        # 只还原 . 和 ./ 子项的归档名及硬链接，不改符号链接的内容。
+        cd -P -- "$state/companion/hobbies" || exit 1
+        [ "$(pwd -P)" = "$resolved_home/.local/share/N.E.K.O/companion/hobbies" ] || exit 1
+        check_hobbies_id .
+        set -- '--transform=flags=rh;s,^\.\(/\|$\),.local/share/N.E.K.O/companion/hobbies\1,' . "$@"
+    fi
+    set -f
+    # shellcheck disable=SC2086
+    tar -czf "$archive" $EXCLUDES "$@"
+)
+if ! create_archive "$@"; then
     echo "backup: ❌ tar 执行失败，本次备份作废（不保留残缺归档）" >&2
     rm -f "$archive" "$archive.manifest.txt"
     exit 1
+fi
+
+if [ "$STOP_CONTAINER" = "1" ]; then
+    if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo unknown)" != "false" ]; then
+        echo "backup: ❌ 打包期间容器 $CONTAINER 被启动，归档可能不一致，已作废" >&2
+        rm -f "$archive" "$archive.manifest.txt"
+        exit 1
+    fi
 fi
 
 # ── 校验：重新读一遍归档，确认可解、条目数非零 ──────────────────────────────
@@ -358,13 +581,29 @@ echo "backup:   5) 实例访问密钥若一并恢复，终端不需要重新配�
 
 # ── 轮转（只在调用方明确要求时执行，且只删本脚本自己命名的文件）─────────────
 if [ "$KEEP" -gt 0 ]; then
-    stale=$(ls -1t "$out_dir"/neko-backup-*.tar.gz 2>/dev/null | tail -n +"$((KEEP + 1))" || true)
-    [ -n "$stale" ] || stale=''
-    if [ -n "$stale" ]; then
-        printf '%s\n' "$stale" | while IFS= read -r old; do
-            [ -n "$old" ] || continue
-            echo "backup: 轮转删除 $(basename "$old")（保留最近 $KEEP 份）"
-            rm -f "$old" "$old.sha256" "$old.manifest.txt"
+    (
+        cd "$out_dir" || exit 0
+        ls -1t -- neko-backup-"$safe_container"-*.tar.gz 2>/dev/null || true
+    ) | {
+        seen=0
+        while IFS= read -r base; do
+            [ -n "$base" ] || continue
+            [ -e "$out_dir/$base" ] || continue
+            suffix=${base#"neko-backup-${safe_container}-"}
+            case "$suffix" in
+                [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-[0-9]*.tar.gz)
+                    pid_part=${suffix#[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-}
+                    pid_part=${pid_part%.tar.gz}
+                    case "$pid_part" in
+                        ''|*[!0-9]*) continue ;;
+                    esac
+                    seen=$((seen + 1))
+                    if [ "$seen" -gt "$KEEP" ]; then
+                        echo "backup: 轮转删除 $base（保留最近 $KEEP 份）"
+                        rm -f "$out_dir/$base" "$out_dir/$base.sha256" "$out_dir/$base.manifest.txt"
+                    fi
+                    ;;
+            esac
         done
-    fi
+    }
 fi

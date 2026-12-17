@@ -48,8 +48,8 @@ def test_app_ui_changes_are_limited_to_return_ball_desktop_bridge_contract():
     bridge_start = source.index("function isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()")
     bridge_end = source.index("function canPostIdleReturnBallDesktopState()", bridge_start)
     bridge_block = source[bridge_start:bridge_end]
-    assert "buttons[i].__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
-    assert "if (isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in source
+    assert "btn.__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
+    assert "if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in source
     assert "electron-chat-window" in source
     assert "function getReturnBallDragScreenRect(" in source
     assert "'return-ball-dragging'" in source

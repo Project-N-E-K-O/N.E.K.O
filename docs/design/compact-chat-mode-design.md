@@ -1,6 +1,6 @@
 # 首页紧凑聊天框
 
-> **文档性质：current implementation record + external integration boundary。** 本页记录本仓库 React Chat 与网页宿主的 Compact 模式。N.E.K.O-PC 的原生窗口裁切、穿透和置顶行为必须在外部仓库单独验证。
+> **文档性质：current implementation record + external integration boundary。** 本页记录本仓库 React Chat 与网页宿主的 Compact 模式（2026-12-03 按最新 main 核对，近期变化见文末“2026-12-03 状态”）。N.E.K.O-PC 的原生窗口裁切、穿透和置顶行为必须在外部仓库单独验证。
 
 ## 单一 UI 实现
 
@@ -10,7 +10,10 @@
 
 - `minimize-and-idle-dock.js` 管理 surface、Compact 子状态和最小化；
 - `resize-drag-and-api.js` 管理拖拽、geometry 和对外 API；
-- `message-bundle-actions-and-prompts.js` 管理消息动作、位置与 Compact 交互请求。
+- `message-bundle-actions-and-prompts.js` 管理消息动作、位置与 Compact 交互请求；
+- `minimized-message-preview.js` 与 `minimized-message-view.js` 管理收起为毛线球后的新消息提示和只读预览气泡（样式在 `static/css/minimized-chat-message.css`）。
+
+同目录还有 `bootstrap-state-and-geometry.js`、`geometry-and-messages.js` 等分片，以经典全局脚本按 `templates/index.html` 与 `templates/chat.html` 中写死的同一顺序加载（不是按文件名排序，例如 `resize-drag-and-api.js` 最后加载）。
 
 ## 状态合同
 
@@ -48,3 +51,13 @@ uv run pytest tests/unit/test_react_chat_window_static.py tests/unit/test_react_
 - Full/Compact 同类能力保持结构对称；
 - 每个新增 geometry/action 都要有稳定命名和 teardown；
 - 原生窗口协议变更要同步外部仓库并分别测试，不能只改单侧。
+
+## 2026-12-03 状态
+
+过去 21 天合入、与 Compact/最小化相关的变化（以代码为准）：
+
+- **语音消息录制界面**（#3690）：完整窗和迷你窗的 composer 增加麦克风入口、录音条和试听，消息列表增加语音气泡。发送链路随后由 #4111 接通：`static/app/app-buttons.js` 通过 `setOnComposerAudioMessage` 注册发送函数，录音经 `/api/audio-message` 离线转写后按文字消息发送；麦克风按钮只在该接口报告当前角色可用、且实时语音未占用时显示。
+- **小球上的问话角标**（#4134）：有喵能力问话处于等待回话状态时，React 经 `onNekoPowerAskWaitingChange` 上报，宿主在外壳上标 `data-nekopower-ask-waiting` 并显示角标，不自动展开；同时派发 `react-chat-window:nekopower-ask-waiting-change` 事件供桌面壳使用。
+- **毛线球新消息提示与预览气泡**（#4297）：收起后有未读回复时外壳标 `data-minimized-message-unread` 并显示光效；悬停或触屏长按打开可滚动的只读预览气泡。Compact 展开态输入框随换行向上扩展，最多 5 行。
+
+桌面壳里的独立小球窗口由 N.E.K.O-PC 绘制，角标和预览的桌面侧配合在外部仓库，本仓库未验证其当前实现。

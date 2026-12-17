@@ -19,6 +19,7 @@ Split out of the former monolithic ``main_routers/system_router.py``.
 """
 
 from ._shared import _json_no_store_response, _set_no_store_headers, _validate_local_mutation_request, logger, router
+import asyncio
 import math
 import time
 from fastapi import Request
@@ -296,24 +297,6 @@ async def push_activity_signal(request: Request):
             status_code=503,
         )
 
-    try:
-        tracker.push_external_system_signal(
-            window_title=window_title,
-            process_name=process_name,
-            idle_seconds=idle_seconds,
-            cpu_avg_30s=cpu_avg_30s,
-            gpu_utilization=gpu_utilization,
-            now=now,
-        )
-    except Exception as e:
-        logger.exception(
-            "push_external_system_signal failed for %s", lanlan_name,
-        )
-        return _json_no_store_response(
-            {"success": False, "error": f"tracker rejected push: {e}"},
-            status_code=500,
-        )
-
     _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = now
     # Bound the dict: in practice lanlan_names are 1-3, but if an
     # attacker sprays unique names we trim oldest. Sorted ascending by
@@ -324,5 +307,29 @@ async def push_activity_signal(request: Request):
         )[:-_ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES]
         for key, _ in excess:
             _ACTIVITY_SIGNAL_THROTTLE.pop(key, None)
+
+    try:
+        await asyncio.to_thread(
+            tracker.push_external_system_signal,
+            window_title=window_title,
+            process_name=process_name,
+            idle_seconds=idle_seconds,
+            cpu_avg_30s=cpu_avg_30s,
+            gpu_utilization=gpu_utilization,
+            now=now,
+        )
+    except Exception as e:
+        if _ACTIVITY_SIGNAL_THROTTLE.get(lanlan_name) == now:
+            if last_push is None:
+                _ACTIVITY_SIGNAL_THROTTLE.pop(lanlan_name, None)
+            else:
+                _ACTIVITY_SIGNAL_THROTTLE[lanlan_name] = last_push
+        logger.exception(
+            "push_external_system_signal failed for %s", lanlan_name,
+        )
+        return _json_no_store_response(
+            {"success": False, "error": f"tracker rejected push: {e}"},
+            status_code=500,
+        )
 
     return _json_no_store_response({"success": True})

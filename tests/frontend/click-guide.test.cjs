@@ -663,9 +663,10 @@ test('chat guide opens an initially unmounted host before waiting for its mount'
     root.document.body.append(overlay);
     let mounted = false;
     const calls = [];
+    const openOpts = [];
     root.reactChatWindowHost = {
         getState: () => ({ mounted, chatSurfaceMode: 'full', compactChatState: 'history', composerHidden: true }),
-        openWindow: () => { calls.push('open'); root.setTimeout(() => { mounted = true; }, 0); },
+        openWindow: (opts) => { openOpts.push(opts); calls.push('open'); root.setTimeout(() => { mounted = true; }, 0); },
         closeWindow: () => calls.push('close'),
         setChatSurfaceMode: mode => calls.push('surface:' + mode),
         setCompactChatState: mode => calls.push('chat:' + mode),
@@ -681,6 +682,7 @@ test('chat guide opens an initially unmounted host before waiting for its mount'
     try {
         const restore = await api.prepareChat();
         assert.equal(mounted, true);
+        assert.deepEqual(JSON.parse(JSON.stringify(openOpts)), [{ source: 'tutorial' }]);
         assert.deepEqual(calls.slice(0, 3), ['open', 'surface:compact', 'chat:input']);
         await restore();
         assert.deepEqual(calls.slice(-3), ['surface:full', 'chat:history', 'close']);
@@ -771,8 +773,18 @@ test('the chat tour stays in one area and preserves a draft or attachment', () =
     assert.equal(steps[0].radiusMode, 'target');
     assert.equal(steps[0].advanceOnKey, 'Enter');
     assert.equal(steps[0].requireInput, true);
-    assert.equal(steps.find(step => step.id === 'tools').advanceOnHover, true);
-    assert.equal(steps.find(step => step.id === 'tools').advanceOnClick, undefined);
+    // 工具抽屉只能点开：这一步跟着点击走，不再靠悬停；Next 仍是「先跳过工具」
+    assert.equal(steps.find(step => step.id === 'tools').advanceOnHover, undefined);
+    assert.equal(steps.find(step => step.id === 'tools').advanceOnClick, true);
+    assert.equal(steps.find(step => step.id === 'tools').requireClick, undefined);
+    const drawer = doc.createElement('div');
+    drawer.className = 'compact-input-tool-drawer';
+    drawer.dataset.compactInputToolDrawerOpen = 'false';
+    doc.body.append(drawer);
+    assert.equal(steps.find(step => step.id === 'tools').ready(), false);
+    drawer.dataset.compactInputToolDrawerOpen = 'true';
+    assert.equal(steps.find(step => step.id === 'tools').ready(), true, 'the lesson advances only once the drawer is really open');
+    drawer.remove();
     let reopened = '';
     dom.window.reactChatWindowHost.setCompactChatState = value => { reopened = value; };
     steps.find(step => step.id === 'tools').enter();
@@ -782,7 +794,7 @@ test('the chat tour stays in one area and preserves a draft or attachment', () =
     toolsStep.onAdvance({ by: 'next' });
     assert.equal(avatarStep.when(), false);
     toolsStep.onAdvance({ by: 'target' });
-    assert.equal(avatarStep.when(), true, 'returning and hovering restores the tool lessons');
+    assert.equal(avatarStep.when(), true, 'returning and opening the drawer restores the tool lessons');
     assert.equal(steps.find(step => step.id === 'restore').when(), false);
     mode = 'minimized';
     assert.equal(steps.find(step => step.id === 'restore').when(), true);
@@ -790,8 +802,18 @@ test('the chat tour stays in one area and preserves a draft or attachment', () =
     attachment.className = 'compact-input-tool-toggle';
     attachment.type = 'submit';
     doc.body.append(attachment);
-    assert.equal(steps.find(step => step.id === 'avatar').when(), false);
+    // 有草稿时工具挪到发送钮左边的小加号里：工具课照常上，入口换成小加号，草稿不动
+    assert.equal(steps.find(step => step.id === 'avatar').when(), true);
     assert.equal(steps.find(step => step.id === 'tools').body(), 'clickGuide.toolsDraft.body');
+    const smallPlus = doc.createElement('button');
+    smallPlus.className = 'compact-input-tool-plus';
+    smallPlus.getBoundingClientRect = () => ({ left: 300, top: 400, right: 332, bottom: 432, width: 32, height: 32 });
+    doc.body.append(smallPlus);
+    // 条太窄时小加号不挪出来（没有 data-out，看不见也点不到）：不指它，走「暂时不可用」
+    assert.equal(steps.find(step => step.id === 'tools').target(), null);
+    smallPlus.setAttribute('data-out', '');
+    assert.equal(steps.find(step => step.id === 'tools').target(), smallPlus);
+    smallPlus.remove();
     assert.equal(attachment.type, 'submit');
     const draftSteps = api.chatSteps();
     assert.equal(draftSteps[0].requireInput, false, 'an existing draft is never sent by the guide');
@@ -1003,12 +1025,17 @@ test('each highlighted chat tool advances without executing its action', async (
     dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
     const ids = ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame'];
     const actions = Object.fromEntries(ids.map(id => [id, 0]));
+    const wheelIndexCalls = [];
+    const drawerOpens = [];
+    const openReasons = [];
     dom.window.reactChatWindowHost = {
-        setAvatarToolMenuOpen() {}, deactivateAvatarTool() {}, setCompactToolFanOpen() {},
-        setCompactToolWheelIndex() {}, getState: () => ({ composerAttachments: [] })
+        getChatSurfaceMode: () => 'compact', setCompactHistoryOpen() {},
+        setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
+        setCompactToolFanOpen(open, reason) { drawerOpens.push(open); openReasons.push(reason); },
+        setCompactToolWheelIndex(index) { wheelIndexCalls.push(index); }, getState: () => ({ composerAttachments: [] })
     };
     const fan = doc.createElement('div');
-    fan.className = 'compact-input-tool-fan';
+    fan.className = 'compact-input-tool-drawer';
     doc.body.append(fan);
     for (const id of ids) {
         const item = doc.createElement('div');
@@ -1038,6 +1065,13 @@ test('each highlighted chat tool advances without executing its action', async (
         }
         doc.querySelector('.compact-input-tool-item-screenshot button').click();
         assert.equal(actions.screenshot, 1, 'the original action works after the guide ends');
+        assert.ok(drawerOpens.length >= ids.length && drawerOpens.every(open => open === true),
+            'every tool lesson lets the buttons out');
+        // 摆哪几个由用户定：讲的那个可能没摆着，理由里写着讲的是谁，聊天窗才知道要临时补上哪个
+        for (const id of ids) {
+            assert.ok(openReasons.includes(`click-guide:${id}`), `the ${id} lesson names the button it is about`);
+        }
+        assert.deepEqual(wheelIndexCalls, [], 'the buttons all hang there; no lesson turns a wheel');
     } finally { await guide.stop(); dom.window.close(); }
 });
 
@@ -1379,7 +1413,7 @@ for (const consume of ['preventDefault', 'stopPropagation']) {
 
 for (const markup of ['<section role="dialog"><button>Close</button></section>',
     '<div class="composer-icon-popover"><button>Close</button></div>',
-    '<div data-compact-input-tool-fan-open="true"><button>Close</button></div>',
+    '<div class="compact-input-tool-drawer" data-compact-input-tool-drawer-open="true"><button>Close</button></div>',
     '<div class="neko-social-embed-backdrop"><button>Close</button></div>']) {
     test(`Escape closes its owner without skipping the tutorial: ${markup}`, async t => {
         const { dom, api, doc } = setup();
@@ -1485,26 +1519,26 @@ for (const nested of [false, true]) {
     });
 }
 
-test('real tool lesson keeps Tab in its wheel target and guide controls, but yields to other dialogs', async t => {
+test('real tool lesson keeps Tab in its drawer target and guide controls, but yields to other dialogs', async t => {
     const { dom, api, doc, target } = setup();
     t.after(() => dom.window.close());
     const root = dom.window;
     root.t = key => key;
     const fan = doc.createElement('div');
-    fan.className = 'compact-input-tool-fan';
+    fan.className = 'compact-input-tool-drawer';
     fan.innerHTML = '<button class="compact-input-tool-item-screenshot">Screenshot</button>';
     const tool = fan.querySelector('button');
     tool.getBoundingClientRect = target.getBoundingClientRect;
     doc.body.append(fan);
     root.reactChatWindowHost = {
         getChatSurfaceMode: () => 'compact', setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
-        setCompactToolFanOpen: open => { fan.dataset.compactInputToolFanOpen = String(open); },
+        setCompactToolFanOpen: open => { fan.dataset.compactInputToolDrawerOpen = String(open); },
         setCompactToolWheelIndex() {},
     };
     root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
     const runner = api.createRunner({ labels, steps: [api.chatSteps().find(step => step.id === 'screenshot')] });
     await runner.start();
-    assert.equal(fan.dataset.compactInputToolFanOpen, 'true');
+    assert.equal(fan.dataset.compactInputToolDrawerOpen, 'true');
     const skip = doc.querySelector('.click-guide-actions button');
     const last = doc.querySelector('.click-guide-next');
     const press = shiftKey => {
@@ -2062,7 +2096,7 @@ test('memory reactivation offers both flows and starts only an explicitly chosen
 test('memory browser reactivation saves the choice and resets only the selected progress', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetSelectedTutorial()', start);
+    const end = source.indexOf('    async function resetTutorial(selection)', start);
     for (const choice of ['click', 'seven-day', null]) {
         const ctx = startup({ choice: 'seven-day', pending: false });
         const root = ctx.dom.window;
@@ -2137,7 +2171,7 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
     root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetSelectedTutorial()', start);
+    const end = source.indexOf('    async function resetTutorial(selection)', start);
     root.translate = key => key;
     root.showTutorialResetNotice = async () => {};
     root.AvatarFloatingGuideReset = {
@@ -2157,12 +2191,12 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
 
 test('seven-day reset continues after either click API failure but retains its own errors', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    const start = source.indexOf('    async function performSelectedTutorialReset()');
+    const start = source.indexOf('    async function performTutorialReset(selection)');
     const end = source.indexOf('    async function resetClickGuide()', start);
     for (const failure of ['refresh', 'update', 'reset']) {
         const ctx = startup({ choice: 'click', pending: true });
         const root = ctx.dom.window;
-        root.resolveSelectedTutorialReset = () => ({ type: 'home-day', day: 3 });
+        const selection = { type: 'home-day', day: 3 };
         const expected = new Error(failure);
         if (failure !== 'reset') root.NekoClickGuideState[failure] = async () => { throw expected; };
         let resets = 0;
@@ -2170,9 +2204,9 @@ test('seven-day reset continues after either click API failure but retains its o
             resets++;
             if (failure === 'reset') throw expected;
         } };
-        root.eval(source.slice(start, end) + '\nwindow.performReset = performSelectedTutorialReset;');
-        if (failure === 'reset') await assert.rejects(root.performReset(), error => error === expected);
-        else await root.performReset();
+        root.eval(source.slice(start, end) + '\nwindow.performReset = performTutorialReset;');
+        if (failure === 'reset') await assert.rejects(root.performReset(selection), error => error === expected);
+        else await root.performReset(selection);
         assert.equal(resets, 1);
         if (failure === 'reset') {
             assert.equal(root.NekoClickGuideState.get().pending, true);
@@ -2227,7 +2261,7 @@ test('committed seven-day replay remains successful when auxiliary choice save f
     root.showTutorialResetNotice = async message => { notices.push(message); };
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetSelectedTutorial()')) + '\nwindow.resetClickGuide = resetClickGuide;');
+        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
     const result = root.resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;
@@ -2252,7 +2286,7 @@ test('seven-day reactivation commits even when click refresh fails', async () =>
     root.showTutorialResetNotice = async message => notices.push(message);
     const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
     root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetSelectedTutorial()')) + '\nwindow.resetClickGuide = resetClickGuide;');
+        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
     const result = root.resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;
@@ -2359,14 +2393,14 @@ test('chat state module makes no startup request: ' + chatPath, async () => {
 test('click mutations reuse CSRF token and retry a CSRF rejection exactly once', async () => {
     const { dom } = setup();
     const root = dom.window;
-    root.pageConfigReady = Promise.resolve({ autostart_csrf_token: 'initial' });
+    root.pageConfigReady = Promise.resolve(true);
     const saved = { choice: 'click', pending: true, revision: 1 };
     const tokens = [];
     let configReads = 0;
     root.fetch = async (url, options = {}) => {
         if (url === '/api/config/page_config') {
             configReads++;
-            return { ok: true, json: async () => ({ autostart_csrf_token: 'refreshed' }) };
+            return { ok: true, json: async () => ({ autostart_csrf_token: configReads === 1 ? 'initial' : 'refreshed' }) };
         }
         if (options.method !== 'POST') return { ok: true, json: async () => saved };
         tokens.push(options.headers['X-CSRF-Token']);
@@ -2379,7 +2413,7 @@ test('click mutations reuse CSRF token and retry a CSRF rejection exactly once',
     await root.NekoClickGuideState.update('reset');
     await root.NekoClickGuideState.update('reset');
     assert.deepEqual(tokens, ['initial', 'refreshed', 'refreshed']);
-    assert.equal(configReads, 1);
+    assert.equal(configReads, 2);
     dom.window.close();
 });
 

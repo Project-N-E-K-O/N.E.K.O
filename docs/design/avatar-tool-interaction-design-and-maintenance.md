@@ -30,6 +30,16 @@
 - Full／Compact 分别加载同一后端本地道具目录并构建自己的 registry snapshot。两边各自持有最多三个活动槽位；桌面 Full 使用独立 Electron partition，因此不是同一份持久化选择，也不新增槽位同步。
 - `touchZone` 只允许 `ear`、`head`、`face`、`body`。
 
+### 2026-12-03 状态：不拿道具的连点（`tap`）
+
+PR #3845 之后，Host/Python 互动契约里多了一个不属于道具注册表的 `tool_id=tap`。它不在 `AVATAR_TOOL_DEFINITION_IDS`／`catalog.ts` 中，没有 definition、descriptor 或 PC runtime，本文其余关于道具 registry、profile 和桌面链路的规则不适用于它。
+
+- 来源：`static/avatar/avatar-click-shake.js`，由 Live2D、VRM、MMD 三个 interaction 适配层共用；手里拿着道具（`react-chat-window:avatar-tool-state` 为 active）或处于教程时不升级、不发语音。
+- 连点规则：两次点击间隔不超过 800ms 算同一串。第 1 下轻晃、照常播点击动作／表情，不出声；第 2 下切 `happy` 并预约 `intensity=normal`；第 3 下切 `surprised` 并改约 `rapid`；第 4 下上下摇、切 `angry` 并立即发 `angry`，之后同一角色 30 秒内点击不晃、不出声、不切表情。预约的语音在停手 800ms 后才发，一串只发一句最高档。
+- 契约：`action_id=poke`，`intensity` 只允许 `normal`、`rapid`、`angry`，不带 `touchZone` 和特殊布尔字段；Host（`static/app/app-buttons.js`）和 Python（`config/prompts/avatar_interaction_contract.py`）两端同步登记。对应的事件文案和 memory 文本在 `config/prompts/prompts_avatar_interaction.py`。
+- 同一 PR 给 `sendAvatarInteractionPayload` 加了可选 `options.isStillValid`：等待 WebSocket 重连后再复核一次，不再有效就丢弃这条互动并释放文本延后闸门；不传时行为不变。
+- 测试：`tests/frontend/model_click_shake.test.cjs`、`static/avatar-interaction-contract.test.cjs`、`tests/unit/test_avatar_interaction_payload_contract.py`。
+
 ## 设计原则
 
 1. **注册表驱动**：道具视觉、声音、效果、交互 profile 和桌面能力从 `catalog.ts` 的 definition 投影；页面和 PC 不再维护独立的 tool-id 规则表。

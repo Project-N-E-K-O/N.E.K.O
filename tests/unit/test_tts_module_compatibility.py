@@ -35,7 +35,7 @@ def test_fresh_process_native_registry_bootstraps_builtin_providers() -> None:
         assert legacy is canonical
         assert legacy._PROVIDERS is canonical._PROVIDERS
         assert set(canonical.list_providers()) == {
-            "gemini", "step", "free", "free_intl", "grok"
+            "gemini", "step", "free", "free_intl", "grok", "openai"
         }
         """
     )

@@ -45,12 +45,11 @@ def test_response_discarded_visible_in_react_chat():
     assert "appendAssistantStatusMessage(translatedDiscardMsg);" in source
 
     helper_block = source.split("function appendAssistantStatusMessage(text)", 1)[1].split(
-        "function websocketTraceEnabled()",
+        "function upsertExternalAsrPreview(text)",
         1,
     )[0]
-    assert helper_block.index("window.reactChatWindowHost.appendMessage({") < helper_block.index(
-        "document.createElement('div')"
-    )
+    assert "window.reactChatWindowHost.appendMessage({" in helper_block
+    assert "document.createElement('div')" not in helper_block
     assert "status: 'failed'" in helper_block
     assert "window.currentGeminiMessage" not in helper_block
 

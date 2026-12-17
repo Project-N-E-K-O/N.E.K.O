@@ -1345,7 +1345,7 @@ class UniversalTutorialManager {
                     typeof localHost.getChatSurfaceMode === 'function'
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
-                localHost.openWindow();
+                localHost.openWindow({ source: 'tutorial' });
                 finish(true, {
                     wasCollapsed: wasCollapsed,
                     localHostPrepared: true,
@@ -1375,7 +1375,7 @@ class UniversalTutorialManager {
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
                 if (localHost && typeof localHost.openWindow === 'function') {
-                    localHost.openWindow();
+                    localHost.openWindow({ source: 'tutorial' });
                 }
                 finish(true, { wasCollapsed: wasCollapsed });
             }
@@ -1707,12 +1707,15 @@ class UniversalTutorialManager {
      * @returns {string} 转义后的HTML安全文本
      */
     safeEscapeHtml(text) {
-        if (typeof text !== 'string') {
-            return String(text);
+        if (text === null || text === undefined) {
+            return '';
         }
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     shouldShowDay1SystrayIntro(endMeta, avatarFloatingEndState) {
@@ -2530,7 +2533,32 @@ class UniversalTutorialManager {
                 element.style.removeProperty('transition');
             }
             element.style.removeProperty('visibility');
-            element.style.removeProperty('pointer-events');
+            if (id === 'live2d-floating-buttons') {
+                const wasGuideForcedHidden = !!(element.dataset && element.dataset.yuiGuideForcedHidden === 'true');
+                if (wasGuideForcedHidden) {
+                    delete element.dataset.yuiGuideForcedHidden;
+                }
+                if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                    window.NekoPointerGate.unblockElement(element, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+                } else if (wasGuideForcedHidden && typeof element.removeAttribute === 'function') {
+                    element.removeAttribute('data-neko-pe-blocked');
+                }
+                if (typeof element.style.getPropertyValue === 'function') {
+                    const inlinePointerEvents = String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+                    if (inlinePointerEvents === 'none') {
+                        element.style.removeProperty('pointer-events');
+                    } else if (
+                        inlinePointerEvents === 'auto'
+                        && typeof element.style.getPropertyPriority === 'function'
+                        && element.style.getPropertyPriority('pointer-events') === 'important'
+                        && typeof element.style.setProperty === 'function'
+                    ) {
+                        element.style.setProperty('pointer-events', 'auto', '');
+                    }
+                }
+            } else {
+                element.style.removeProperty('pointer-events');
+            }
         });
     }
 
@@ -2538,6 +2566,9 @@ class UniversalTutorialManager {
         if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
             return;
         }
+        const pendingContainer = document.getElementById('live2d-container');
+        const formPending = pendingContainer && typeof pendingContainer.getAttribute === 'function'
+            && pendingContainer.getAttribute('data-neko-model-form-pending') === 'true';
         const preservePreparingOpacity = options && options.preservePreparingOpacity === true;
         const preserveOpacity = options && options.preserveOpacity === true;
         if (document.body && document.body.classList) {
@@ -2558,8 +2589,8 @@ class UniversalTutorialManager {
             live2dContainer.style.display = 'block';
             live2dContainer.style.visibility = 'visible';
             live2dContainer.style.removeProperty('transition');
-            if (preserveOpacity) {
-                // 当前由 Live2D 探身演出逐帧接管透明度，保活逻辑只恢复可见性。
+            if (formPending || preserveOpacity) {
+                // 探身演出或省算力形态准备接管透明度，保活仍需清理教程隐藏状态。
             } else if (preservePreparingOpacity) {
                 live2dContainer.style.removeProperty('opacity');
             } else {
@@ -2575,13 +2606,13 @@ class UniversalTutorialManager {
             live2dCanvas.style.visibility = 'visible';
             live2dCanvas.style.removeProperty('transition');
             if (preserveOpacity) {
-                // 当前由 Live2D 探身演出逐帧接管透明度，保活逻辑只恢复可见性。
+                // 探身演出接管 canvas 透明度；形态准备只隐藏父容器，仍恢复画布。
             } else if (preservePreparingOpacity) {
                 live2dCanvas.style.removeProperty('opacity');
                 live2dCanvas.style.removeProperty('pointer-events');
             } else {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
         }
     }

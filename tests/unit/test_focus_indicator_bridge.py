@@ -20,6 +20,23 @@ from main_logic.core import LLMSessionManager
 from main_logic.session_state import CognitionMode, SessionEvent
 
 
+class _WebSocketState:
+    """Self-referential stand-in for starlette's ``WebSocketState.CONNECTED``."""
+
+
+_CONNECTED = _WebSocketState()
+_CONNECTED.CONNECTED = _CONNECTED
+
+
+class _RecordingWebsocket:
+    def __init__(self):
+        self.client_state = _CONNECTED
+        self.items = []
+
+    async def send_json(self, item):
+        self.items.append(item)
+
+
 class _RecordingQueue:
     def __init__(self):
         self.items = []
@@ -28,10 +45,10 @@ class _RecordingQueue:
         self.items.append(item)
 
 
-def _stub(mode=CognitionMode.REGULAR):
+def _stub(mode=CognitionMode.REGULAR, *, connected=True):
     stub = types.SimpleNamespace(
         sync_message_queue=_RecordingQueue(),
-        websocket=None,            # no live ws → ws branch is skipped, never raises
+        websocket=_RecordingWebsocket() if connected else None,
         websocket_lock=None,
         lanlan_name="测试娘",
         _focus_indicator_active=False,
@@ -69,7 +86,7 @@ def _bind(stub, name):
 
 
 def _pushed(stub):
-    return [m["data"] for m in stub.sync_message_queue.items if m.get("type") == "json"]
+    return list(stub.websocket.items)
 
 
 def _pushed_states(stub):
@@ -92,9 +109,10 @@ def test_payload_is_ignored_only_on_off_carried():
     stub = _stub()
     handler = _bind(stub, "_on_focus_transition")
     asyncio.run(handler(SessionEvent.FOCUS_ENTER, {"episode_id": "secret", "charge": 1.4}))
-    msg = stub.sync_message_queue.items[0]["data"]
+    msg = stub.websocket.items[0]
     assert set(msg.keys()) == {"type", "active"}
     assert msg["active"] is True
+    assert stub.sync_message_queue.items == []
 
 
 def test_push_is_idempotent_on_cached_state():
@@ -217,3 +235,12 @@ def test_thinking_force_re_pushes_for_new_window():
         {"type": "focus_thinking", "active": True},
         {"type": "focus_thinking", "active": True},
     ]
+    assert stub.sync_message_queue.items == []
+
+
+def test_focus_pushes_skip_sync_queue_and_tolerate_missing_websocket():
+    stub = _stub(connected=False)
+    asyncio.run(_bind(stub, "_push_focus_indicator")(True))
+    asyncio.run(_bind(stub, "_push_focus_charge")(0.5))
+    asyncio.run(_bind(stub, "_push_focus_thinking")(True))
+    assert stub.sync_message_queue.items == []

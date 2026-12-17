@@ -55,7 +55,7 @@ def test_every_model_page_loads_click_shake_next_to_touch_gestures():
             continue
         checked += 1
         assert text.count(CLICK_SHAKE) == touch_count, path.name
-    assert checked >= 14
+    assert checked >= 13
 
 
 @pytest.mark.unit

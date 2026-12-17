@@ -3,11 +3,12 @@
 The browser tools drive a browser the user already has installed. So no build
 may download or bundle a Chromium, the launcher must not look for one at start,
 and the runtime dependencies carry no browser-automation package. What every
-build must carry instead is the whole ``nekoclaw`` package, which holds the
+build must carry instead is the whole ``nekopower`` package, which holds the
 browser tools and the keyboard-and-mouse tool.
 """
 from __future__ import annotations
 
+import pkgutil
 import re
 import sys
 import tomllib
@@ -15,7 +16,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -85,11 +85,15 @@ def _module_names(package: str) -> list[str]:
 
 
 def _ensure_project_root_first() -> None:
-    """Keep PyInstaller's isolated scanner on this checkout's package tree."""
+    """Keep the package scanner on this checkout's package tree."""
     root = str(ROOT)
     while root in sys.path:
         sys.path.remove(root)
     sys.path.insert(0, root)
+
+
+def _raise_import_error(name: str) -> None:
+    raise ImportError(name)
 
 
 @pytest.mark.parametrize("workflow", BUILD_WORKFLOWS)
@@ -118,10 +122,10 @@ def test_nuitka_build_names_no_removed_package(workflow: str, step_name: str) ->
 def test_nuitka_build_compiles_the_package_of_the_builtin_tools(workflow: str, step_name: str) -> None:
     script = _nuitka_script(workflow, step_name)
     always = _nuitka_flags(script, unconditional_only=True)
-    # nekoclaw.runtime resolves its public names through importlib, and the
+    # nekopower.runtime resolves its public names through importlib, and the
     # built-in tools are only reached from there, so following imports from the
     # entry script is not enough: the package has to be named.
-    assert "--include-package=nekoclaw" in always
+    assert "--include-package=nekopower" in always
     assert "--include-package=websockets" in always
 
     excluded = {
@@ -135,13 +139,15 @@ def test_nuitka_build_compiles_the_package_of_the_builtin_tools(workflow: str, s
 @pytest.mark.parametrize(("workflow", "step_name"), NUITKA_STEPS)
 def test_nuitka_build_keeps_the_test_only_playwright_out_of_the_bundle(workflow: str, step_name: str) -> None:
     # The build environment installs the dev group, so Playwright is importable
-    # there, and plugin/tests/e2e (inside the compiled `plugin` package) imports it.
+    # there; nothing inside the compiled bundle may pull it in through a test module.
     always = _nuitka_flags(_nuitka_script(workflow, step_name), unconditional_only=True)
     assert "--nofollow-import-to=playwright" in always
 
 
 def test_launcher_does_not_look_for_a_browser_at_start() -> None:
-    source = (ROOT / "launcher_core" / "runtime.py").read_text(encoding="utf-8")
+    launcher_dir = ROOT / "launcher_core"
+    files = [launcher_dir / "runtime.py", *sorted(launcher_dir.glob("_runtime_*.py"))]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in files)
     assert "playwright" not in source.lower()
 
 
@@ -160,22 +166,22 @@ def test_runtime_dependencies_carry_no_browser_automation_package() -> None:
 
 
 def test_html_converter_of_the_web_tools_is_declared_not_inherited() -> None:
-    # nekoclaw/runtime/tools/web.py falls back to plain text without it and the
+    # nekopower/runtime/tools/web.py falls back to plain text without it and the
     # MCP adapter plugin imports it at module load; no other dependency brings it.
     runtime = {_requirement_name(item) for item in _pyproject()["project"]["dependencies"]}
     assert "markdownify" in runtime
 
 
-def test_pyinstaller_spec_names_no_removed_package_and_collects_nekoclaw() -> None:
-    spec = (ROOT / "specs" / "launcher.spec").read_text(encoding="utf-8")
-    assert "collect_submodules('nekoclaw', on_error='raise')" in spec
-    for removed in ("'brain'", "'brain.computer_use'", "'browser_use'", "'playwright'", "browser_use_prompts"):
-        assert removed not in spec
-
-
-def test_pyinstaller_finds_every_nekoclaw_module() -> None:
+def test_pkgutil_finds_every_nekopower_module() -> None:
     _ensure_project_root_first()
-    collected = sorted(collect_submodules("nekoclaw", on_error="raise"))
-    assert collected == _module_names("nekoclaw")
-    assert "nekoclaw.builtin.browser.cdp" in collected
-    assert "nekoclaw.builtin.desktop" in collected
+    collected = {"nekopower"} | {
+        module.name
+        for module in pkgutil.walk_packages(
+            [str(ROOT / "nekopower")],
+            prefix="nekopower.",
+            onerror=_raise_import_error,
+        )
+    }
+    assert sorted(collected) == _module_names("nekopower")
+    assert "nekopower.builtin.browser.cdp" in collected
+    assert "nekopower.builtin.desktop" in collected

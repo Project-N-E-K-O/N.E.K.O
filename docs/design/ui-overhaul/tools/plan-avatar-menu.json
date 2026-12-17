@@ -1,0 +1,15 @@
+[
+  { "name": "day", "url": "/test", "injectCompact": true, "theme": "light", "wait": 9000, "steps": [
+    { "eval": "document.getElementById('live2d-floating-buttons').style.display = 'flex'" }, { "wait": 300 },
+    { "hover": "#live2d-btn-goodbye", "force": true }, { "wait": 400 }, { "shot": "1-orbs" },
+    { "eval": "document.getElementById('live2d-btn-settings').click()" }, { "wait": 900 }, { "shot": "2-quick" },
+    { "eval": "document.getElementById('live2d-menu-all-settings').click()" }, { "wait": 700 }, { "shot": "3-settings-chat" }
+  ] },
+  { "name": "night", "url": "/test", "injectCompact": true, "theme": "dark", "wait": 9000, "steps": [
+    { "eval": "document.getElementById('live2d-floating-buttons').style.display = 'flex'" }, { "wait": 300 },
+    { "eval": "document.getElementById('live2d-btn-settings').click()" }, { "wait": 900 }, { "shot": "2-quick" },
+    { "eval": "document.getElementById('live2d-menu-all-settings').click()" }, { "wait": 700 }, { "shot": "3-settings-chat" },
+    { "eval": "document.querySelectorAll('.nk-set__navbtn')[2].click()" }, { "wait": 900 }, { "shot": "4-settings-privacy" },
+    { "eval": "(() => { const over = (el) => el.scrollWidth > el.clientWidth + 1; return Array.from(document.querySelectorAll('.nk-set__navbtn, .nk-seg > button')).filter(over).length; })()", "print": "overflow" }
+  ] }
+]

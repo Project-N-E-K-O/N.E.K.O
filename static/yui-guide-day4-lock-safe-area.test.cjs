@@ -31,10 +31,10 @@ test('day4 model lock spotlight uses a scene-scoped lock icon safe area', () => 
     assert.match(orchestratorSource, /setDay4LockSpotlightSafeAreaActive\(false, 'round-complete'\)/);
     assert.match(sharedButtonsSource, /window\.getNekoYuiGuideLockIconMaxTop = getNekoYuiGuideLockIconMaxTop;/);
 
+    const sharedAnchorSource = readStatic('avatar/avatar-3d-ui-anchor.js');
     [
         'live2d/live2d-ui-buttons.js',
-        'vrm/vrm-ui-buttons.js',
-        'mmd/mmd-ui-buttons.js',
+        'avatar/avatar-3d-ui-anchor.js',
         'pngtuber-core.js'
     ].forEach((fileName) => {
         assert.match(
@@ -44,8 +44,8 @@ test('day4 model lock spotlight uses a scene-scoped lock icon safe area', () => 
         );
     });
 
-    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /_updateFloatingButtonsPositionNow/);
-    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /_updateFloatingButtonsPositionNow/);
-    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
-    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
+    assert.match(readStatic('vrm/vrm-ui-buttons.js'), /NekoAvatar3DUIAnchor\.createController\(/);
+    assert.match(readStatic('mmd/mmd-ui-buttons.js'), /NekoAvatar3DUIAnchor\.createController\(/);
+    assert.match(sharedAnchorSource, /manager\._updateFloatingButtonsPositionNow = flushNow;/);
+    assert.match(sharedAnchorSource, /const minLockY = Math\.min\(20, maxLockY\);[\s\S]*const boundedLockY = Math\.max\(minLockY, Math\.min\(lockTargetY, maxLockY\)\);/);
 });

@@ -1,5 +1,9 @@
 # Phase 4C-B：可验证的 CAM++ Speaker Shadow 后端
 
+> **文档状态：已实现设计记录**（#2450 合入）。下文的边界只描述本阶段范围；
+> 后续代码（例如 `main_logic/voice_identity_service/` 复用 CAM++ 后端）可能已覆盖
+> 其中细节，以当前代码和测试为准。资产来源的后续变更见第 5 节末尾。
+
 ## 1. 目标
 
 本阶段只为现有、默认关闭的 Speaker Shadow 运行时提供一个可验证的
@@ -92,6 +96,15 @@ revision、size 与 SHA-256 校验。发行产物还必须在该目录包含 not
 权重不进入 Git、wheel 或 sdist。正式桌面和 Docker 构建在原生 runner 上按
 manifest 准备资产，构建产物内再离线复验，并要求权重、manifest、notice 各一
 份且不存在旧资产目录。
+
+2026-12-03 补记（#3820）：manifest 的 `source` 原先指向 sherpa-onnx 的 GitHub
+Release，上游重新上传同名文件后大小和 SHA-256 都变了，CI 运行准备脚本时报
+`asset_size_mismatch`。现改为 Hugging Face 按提交钉死的地址
+（`csukuangfj/speaker-embedding-models` 的 `resolve/<40 位提交>/...`），大小、
+SHA-256 和模型身份不变；`scripts/prepare_speaker_model.py` 对 huggingface.co 来源
+依次尝试 huggingface.co 与 hf-mirror.com（可用 `HF_ENDPOINTS` / `HF_ENDPOINT`
+覆盖），只有网络错误才换镜像；内容校验不符不会换镜像（大小不符只在同一地址重试，
+最多三次，仍不符即失败；SHA-256 不符立即失败）。
 
 ## 6. 隐私与可观测性
 

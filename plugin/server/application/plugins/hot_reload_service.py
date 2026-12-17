@@ -4,7 +4,9 @@ Use standard-library polling of Path.stat mtime_ns/size signatures without third
 watchdog dependencies or platform filesystem notifications. Each scan:
 
 1. Target the directories of registered plugins: config directories under
-   PLUGIN_CONFIG_ROOTS and the source directories of workbench projects.
+   PLUGIN_CONFIG_ROOTS and the source directories of workbench projects,
+   except projects in development (a familiar reloads those itself, asking
+   as its permissions say).
 2. Collect *.py/plugin.toml signatures per directory and compare with the previous round.
 3. Mark changed plugins pending and reload after changes remain quiet for
    PLUGIN_HOT_RELOAD_DEBOUNCE seconds.
@@ -23,7 +25,8 @@ Safety differences from manual reload are confined to triggering:
 - Preflight before reload reuses manifest/entry/dependency validation and .py compilation.
   Broken syntax skips this attempt, preserving old instances until the next change.
 - When user operations contend, wait at most one debounce window for locks;
-  PluginOperationBusy defers another window rather than jumping the queue.
+  PluginOperationBusy defers another window rather than jumping the queue, as does
+  a project lease held by a build or dependency task (PLUGIN_OPERATION_BUSY).
 - Watching assumes plugins do not write *.py/plugin.toml into their own config directories
   during execution. The 2026-09 plugin/plugins audit found runtime writes only to
   JSON/media/model files, with all plugin.toml writes confined to tests, outside watched
@@ -50,8 +53,12 @@ from plugin.utils.source_paths import (
     PYTHON_SOURCE_EXCLUDED_DIR_NAMES as _EXCLUDED_DIR_NAMES,
     is_vendor_sync_path,
 )
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.project_sources import (
+    development_project_ids,
+    meta_in_development,
     preflight_source,
+    project_source_dir,
 )
 from plugin.server.application.plugins.lifecycle_service import (
     PluginLifecycleService,
@@ -68,6 +75,7 @@ from plugin.server.application.plugins.operation_lock import (
     bounded_operation_wait,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.domain.plugin_project_errors import ProjectErrorCode
 from plugin.server.messaging.lifecycle_events import emit_lifecycle_event
 from plugin.settings import (
     PLUGIN_CONFIG_ROOTS,
@@ -171,6 +179,22 @@ def _preflight_compile_sync(root: Path) -> str | None:
     return None
 
 
+def _project_lease_busy_sync(plugin_id: str) -> bool:
+    """Whether a workbench task holds this plugin's project lease. Any other
+    failure is left to reload_plugin, which runs the same check and reports it."""
+    from plugin.server.application.plugin_project_commands import require_plugin_project_available
+
+    try:
+        require_plugin_project_available(plugin_id)
+    except ServerDomainError as exc:
+        return exc.code == ProjectErrorCode.PLUGIN_OPERATION_BUSY
+    except Exception:
+        # An unreadable lease file (OSError) and the like: reload_plugin checks
+        # again and reports it, instead of the tick dropping this change.
+        return False
+    return False
+
+
 class PluginHotReloadService:
     """Watch plugin source directories and reload running plugins on change.
 
@@ -185,8 +209,9 @@ class PluginHotReloadService:
         self._restart_requested = False
         # Current reload target, whose startup timeout determines restart-drain budget.
         self._inflight_target: _WatchTarget | None = None
-        # plugin_id -> last observed signature; None means directory invisible this round.
-        self._signatures: dict[str, dict[str, tuple[int, int]]] = {}
+        # (plugin_id, active_dir) -> last observed signature; switching generations
+        # automatically creates a fresh baseline for the new root without stale polling.
+        self._signatures: dict[tuple[str, Path], dict[str, tuple[int, int]]] = {}
         # plugin_id -> monotonic debounce deadline.
         self._pending: dict[str, float] = {}
 
@@ -381,21 +406,28 @@ class PluginHotReloadService:
         targets = [target for target, _signature in scanned]
 
         now = time_module.monotonic()
+        visible_keys: set[tuple[str, Path]] = set()
         visible_ids: set[str] = set()
         for target, signature in scanned:
+            watch_key = (target.plugin_id, target.root)
+            visible_keys.add(watch_key)
             visible_ids.add(target.plugin_id)
-            previous = self._signatures.get(target.plugin_id)
-            self._signatures[target.plugin_id] = signature
+            previous = self._signatures.get(watch_key)
+            self._signatures[watch_key] = signature
             if previous is None:
-                # First baseline or newly visible directory: record without triggering reload.
+                # First baseline, newly visible directory, or switched generation:
+                # record without triggering reload and drop any stale pending entry.
+                self._pending.pop(target.plugin_id, None)
                 continue
             if signature != previous:
                 self._pending[target.plugin_id] = now + PLUGIN_HOT_RELOAD_DEBOUNCE
 
-        # Removed/unbound target: clear its state.
-        for plugin_id in list(self._signatures.keys() - visible_ids):
-            self._signatures.pop(plugin_id, None)
-            self._pending.pop(plugin_id, None)
+        # Removed/unbound or superseded generation target: clear its state.
+        for watch_key in list(self._signatures.keys() - visible_keys):
+            self._signatures.pop(watch_key, None)
+            stale_pid = watch_key[0]
+            if stale_pid not in visible_ids:
+                self._pending.pop(stale_pid, None)
 
         due = [
             plugin_id
@@ -438,18 +470,41 @@ class PluginHotReloadService:
         except Exception as exc:
             logger.debug("failed to read plugin registry for hot-reload: err={}", exc)
             registered_plugins = []
+        # The store is read only when a workbench project is registered.
+        development_ids = (
+            development_project_ids()
+            if any(project_source_dir(meta) is not None for _pid, meta in registered_plugins)
+            else {}
+        )
+        catalog = PluginCodeCatalog()
         for plugin_id, meta in registered_plugins:
+            if meta_in_development(meta, development_ids):
+                # Not watched at all: no baseline is kept, so turning the
+                # state off starts watching from the source as it is then.
+                continue
             config_path = _resolve_registered_config_path_sync(meta)
-            candidate = (
-                config_path.parent
-                if config_path is not None and config_path.is_file()
-                else None
-            )
+            is_project = project_source_dir(meta) is not None
+            candidate: Path | None = None
+            if not is_project:
+                active_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+                if active_dir is not None and (active_dir / "plugin.toml").is_file():
+                    if config_path is None or catalog.is_managed_code_path(config_path.parent):
+                        candidate = active_dir.resolve(strict=False)
+            if candidate is None and config_path is not None and config_path.is_file():
+                candidate = config_path.parent.resolve(strict=False)
             if candidate is None:
                 for base in PLUGIN_CONFIG_ROOTS:
-                    fallback = Path(base) / plugin_id
-                    if (fallback / "plugin.toml").is_file():
-                        candidate = fallback
+                    base_path = Path(base).resolve(strict=False)
+                    base_catalog = PluginCodeCatalog(
+                        user_exec_root=base_path,
+                        builtin_root=base_path,
+                    )
+                    resolved_dir = base_catalog.resolve_active_dir(
+                        plugin_id,
+                        include_projects=False,
+                    )
+                    if resolved_dir is not None and (resolved_dir / "plugin.toml").is_file():
+                        candidate = resolved_dir.resolve(strict=False)
                         break
             if candidate is not None:
                 targets[plugin_id] = _WatchTarget(plugin_id, candidate)
@@ -478,6 +533,12 @@ class PluginHotReloadService:
             )
             return
 
+        if await asyncio.to_thread(_project_lease_busy_sync, plugin_id):
+            # A build or dependency task holds the project: reload_plugin would
+            # refuse it, so skip the preflight, log and event until it ends.
+            self._defer_busy(plugin_id)
+            return
+
         # Broken edits must not kill a healthy process.
         error = await asyncio.to_thread(_preflight_compile_sync, target.root)
         if error is not None:
@@ -502,25 +563,27 @@ class PluginHotReloadService:
             # the except below unreachable. Use one debounce window, matching deferral.
             with bounded_operation_wait(PLUGIN_HOT_RELOAD_DEBOUNCE):
                 result = await self._lifecycle_service.reload_plugin(
-                    plugin_id, only_if_running=True
+                    plugin_id, only_if_running=True, skip_in_development=True
                 )
             if result.get("skipped"):
                 self._pending.pop(plugin_id, None)
                 self._emit_event(
-                    "plugin_hot_reload_skipped", plugin_id, reason="not_running"
+                    "plugin_hot_reload_skipped",
+                    plugin_id,
+                    reason=str(result.get("reason") or "not_running"),
                 )
                 return
             logger.info("hot-reload completed: plugin_id={}", plugin_id)
         except PluginOperationBusy:
             # User operation holds the lock: defer one debounce window without errors.
-            self._pending[plugin_id] = (
-                time_module.monotonic()
-                + max(PLUGIN_HOT_RELOAD_DEBOUNCE, _BUSY_RETRY_SECONDS)
-            )
-            logger.debug(
-                "hot-reload deferred (operation busy): plugin_id={}", plugin_id
-            )
+            self._defer_busy(plugin_id)
         except ServerDomainError as exc:
+            if exc.code == ProjectErrorCode.PLUGIN_OPERATION_BUSY:
+                # A project task (build, dependency sync) holds the project's
+                # lease. The watcher's signature has already moved on, so
+                # dropping this attempt would lose the reload: defer it too.
+                self._defer_busy(plugin_id)
+                return
             # reload_plugin preflight/startup failures abandon this attempt until
             # another file change; synchronized signatures prevent automatic retriggering.
             logger.warning(
@@ -548,6 +611,13 @@ class PluginHotReloadService:
             self._pending.pop(plugin_id, None)
         finally:
             self._inflight_target = None
+
+    def _defer_busy(self, plugin_id: str) -> None:
+        self._pending[plugin_id] = (
+            time_module.monotonic()
+            + max(PLUGIN_HOT_RELOAD_DEBOUNCE, _BUSY_RETRY_SECONDS)
+        )
+        logger.debug("hot-reload deferred (operation busy): plugin_id={}", plugin_id)
 
     @staticmethod
     def _emit_event(event_type: str, plugin_id: str, reason: str | None = None) -> None:

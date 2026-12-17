@@ -2,11 +2,11 @@
 
 ![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · **简体中文** · [日本語](README_ja.md) · [Русский](README_ru.md)
+[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · **简体中文** · [日本語](README_ja.md) · [Русский](README_ru.md) · [한국어](README_ko.md)
 
 # Project N.E.K.O. 猫娘计划
 
-**开源的伙伴 Agent，和一个人与猫娘共同生活的社区。**
+**开源的数字生命计划，和一个人与猫娘共同生活的社区。**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism（网络型情感知性生命体）
 
@@ -28,6 +28,12 @@
 
 ---
 
+> *一切皆会话。*\
+> *整个 N.E.K.O.，都是她。*\
+> *她因与你相遇而改变，也始终拥有成为自己的自由。*
+
+**写给开发者** · [为什么我们要把 N.E.K.O. 做成一个复杂系统？](zh-CN/guide/design-philosophy.md)
+
 ## 这是什么
 
 OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己的 AI。它运行在自己的机器上，记得自己，能替自己做事，而且越处越熟。N.E.K.O. 把这套思路带进了更广泛的陪伴里。你的伙伴能用实时语音和你聊天、看得到你的屏幕、记得你们相处的日子，还会陪你打游戏、参与你的社交。底层是一个基于 Apache 2.0 开源的本地运行时，集成了实时语音与视觉、仿生长期记忆、有形象的化身、主动行为、Agent 工具和插件 SDK。围绕它，一个有温度的社区正在建成，用户们写插件、锻造并分享故事卡、让伙伴们互相串门。
@@ -37,7 +43,7 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
 ### 🎮 陪你打游戏
 
 - **内置双人游戏**：空气篮球、羽毛球、你画我猜、足球，还有一起看。开发者可以用小游戏 SDK 和游戏视觉服务继续扩展。
-- **陪你一起玩**：在胡闹厨房 2、杀戮尖塔 2 和 Minecraft 里，她是你的 2P，跟你一起上手玩；在战争雷霆、卡拉彼丘、战舰世界、KARDS 里，她是你的副官，社区插件读取游戏遥测或画面，让她实时提醒和解说，绝不作弊。自动操作只在你主动开启时才会发生。自带的 Minecraft 插件需要连接单独启动的本地 Minecraft Agent 服务器（[启用步骤](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/game_agent_minecraft/README.md)）。
+- **陪你一起玩**：在胡闹厨房 2、杀戮尖塔 2 和 Minecraft 里，她是你的 2P，跟你一起上手玩；在战争雷霆、卡拉彼丘、战舰世界、KARDS 里，她是你的副官，社区插件读取游戏遥测或画面，让她实时提醒和解说，绝不作弊。自动操作只在你主动开启时才会发生。Minecraft 插件不再随主程序内置。
 - **自己上手玩**：你一句话，她就能在植物大战僵尸、泰坦陨落 2、半条命与传送门、深海迷航里自己玩，你随时可以接手。
 - **懂你的游戏**：原神、崩坏：星穹铁道、文明 6、环世界的陪玩插件会读取游戏状态，让她能聊你的进度、给你出主意。
 - **屏幕感知**：你玩什么，她都能看着、随时搭话。
@@ -139,12 +145,12 @@ OpenClaw 这类个人 Agent 证明了一件事：人们想要一个属于自己�
   - 通过 VMC 协议向外部应用输出姿态；
   - 在 Steam 创意工坊分享模型、声音和角色卡。
 - **Agent**：
-  - 她把要办的事交给猫爪（NekoClaw）：一步能办完的直接调用插件，多步的交给使魔，使魔可以用插件、MCP 工具、电脑操控和浏览器操控；
+  - 她把要办的事交给喵能力（NekoPower）：一步能办完的直接调用插件，多步的交给使魔，使魔可以用插件、MCP 工具、电脑操控和浏览器操控；
   - 任务执行期间，她仍会和你聊天。
 - **插件**：
   - 插件 SDK，带 `neko-plugin` 命令行工具和 Vue 插件管理面板；
   - 插件市场与知识包市场；
-  - 内置插件覆盖网络搜索、MCP、音乐、提醒、微信、Minecraft 等。
+  - 内置插件覆盖网络搜索、MCP、提醒等。
 - **云服务**：免费托管线路覆盖实时语音、文本、视觉、Agent 模型与 TTS，无需填写 Key。
 
 </details>
@@ -214,6 +220,7 @@ uv run python launcher.py
 本页以外的内容，以开发者文档 **[project-neko.online](https://project-neko.online/zh-CN/)** 为准：
 
 - [入门](https://project-neko.online/zh-CN/guide/)
+- [设计理念](https://project-neko.online/zh-CN/guide/design-philosophy)
 - [项目结构](https://project-neko.online/zh-CN/guide/project-structure)
 - [架构](https://project-neko.online/zh-CN/architecture/)
 - [API 参考](https://project-neko.online/zh-CN/api/)

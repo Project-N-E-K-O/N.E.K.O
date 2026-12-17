@@ -126,7 +126,9 @@ def test_already_complete_top_level_summary_keeps_existing_local_repair_permissi
     assert review.body_issues == (issue,) and review.scene_update_removal_safe
     assert workflow._safe_degrade_conflicting_scene_update(
         {"performance": "明天见。", "scene_narration": issue["quote"]}, review,
-        workflow.project_player_action_result("（推门离开）明天见。"),
+        workflow.project_player_action_result(
+            "（推门离开）明天见。", departure_state="left_scene", departure_quote="推门离开",
+        ),
     ) == {"performance": "明天见。", "transition_offered": False}
 
 

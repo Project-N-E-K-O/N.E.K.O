@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING, List, Any
+from typing import TYPE_CHECKING
 from utils.logger_config import get_module_logger
 import os
 
@@ -29,43 +29,6 @@ import sys
 from utils.file_utils import atomic_write_json
 
 logger = get_module_logger("utils.web_scraper")
-
-def _extract_llm_text_content(content: Any) -> str:
-    """
-    Best-effort extraction of usable text from LLM content of various shapes.
-    Returns an empty string for empty packets or no valid text.
-    """
-    if content is None:
-        return ""
-
-    if isinstance(content, str):
-        return content.strip()
-
-    if isinstance(content, list):
-        parts: List[str] = []
-        for item in content:
-            text = ""
-            if isinstance(item, str):
-                text = item
-            elif isinstance(item, dict):
-                text = item.get("text") or item.get("content") or ""
-            else:
-                text = getattr(item, "text", "") or getattr(item, "content", "") or ""
-
-            if isinstance(text, str):
-                text = text.strip()
-                if text:
-                    parts.append(text)
-
-        return "\n".join(parts).strip()
-
-    if isinstance(content, dict):
-        text = content.get("text") or content.get("content") or ""
-        if isinstance(text, str):
-            text = text.strip()
-        return text if text else ""
-
-    return str(content).strip()
 
 def _fix_bilibili_api_env():
     """
@@ -226,7 +189,6 @@ except ImportError:
 
 __all__ = (
     "USER_AGENTS",
-    "_extract_llm_text_content",
     "_fix_bilibili_api_env",
     "get_random_user_agent",
     "is_china_region",

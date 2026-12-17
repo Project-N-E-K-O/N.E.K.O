@@ -42,10 +42,9 @@ Two corollaries, each of which was a separate bug before it was written
 down here:
 
 * There is NO broadcast to fall back on. ``sync_message_queue`` is not a
-  per-window fan-out: it runs ``character_runtime`` -> ``cross_server``
-  -> ``app/monitor.py`` ``/sync/{name}`` and feeds MONITOR VIEWER clients on
-  ``MONITOR_SERVER_PORT`` (desktop pet, subtitle windows). No app window
-  ever connects there -- the app always builds a same-origin ``/ws/<name>``.
+  per-window fan-out: it feeds ``cross_server`` (memory ingest and turn checks),
+  not app WebSocket connections -- the app always connects to same-origin
+  ``/ws/<name>``.
 * The two planes are INDEPENDENT best-effort sends. Never let one failure
   short-circuit the other: give each its own ``try``, and never leave the
   lease-holder send inside a guard on the display socket's liveness.
@@ -59,6 +58,7 @@ the fail-closed route exits.
 
 import asyncio
 import hashlib
+import inspect
 import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
@@ -67,18 +67,83 @@ from config.prompts.prompts_sys import (
     _loc,
     SESSION_INIT_PROMPT,
     SESSION_INIT_PROMPT_AGENT,
+    SESSION_INIT_NO_NEKOPOWER,
     AGENT_TASKS_HEADER,
     AGENT_TASKS_NOTICE,
     normalize_sys_prompt_locale,
 )
 from utils.language_utils import normalize_language_code, is_supported_language_code
+from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
-from ._shared import logger
+from ._shared import OpeningPromptParts, logger
 
 
 class NotifyMixin:
     """Notification and prompt-assembly methods (see module docstring)."""
+
+    @staticmethod
+    async def _arender_directives_block(manager, key: str, lang: str) -> str:
+        """Render active directives off the event loop.
+
+        Uses ``manager.arender_prompt_block`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.render_prompt_block, ...)`` for
+        lightweight or mock stand-ins that only implement ``render_prompt_block``.
+        """
+        async_render = getattr(manager, "arender_prompt_block", None)
+        if inspect.iscoroutinefunction(async_render):
+            return await async_render(key, lang)
+        return await asyncio.to_thread(manager.render_prompt_block, key, lang)
+
+    @staticmethod
+    async def _atake_pending_directives(manager, key: str) -> bool:
+        """Consume the pending state off the event loop (it reads the directive file).
+
+        Uses ``manager.atake_pending_injection`` when it is a coroutine
+        function, and falls back to the sync ``take_pending_injection`` for
+        lightweight or mock stand-ins.
+        """
+        async_take = getattr(manager, "atake_pending_injection", None)
+        if inspect.iscoroutinefunction(async_take):
+            return bool(await async_take(key))
+        return bool(manager.take_pending_injection(key))
+
+    @staticmethod
+    async def _aget_active_directive_terms(manager, key: str) -> list[str]:
+        """Fetch active directive terms off the event loop.
+
+        Uses ``manager.aget_active_terms`` when it is a coroutine function, and
+        falls back to ``asyncio.to_thread(manager.get_active_terms, ...)`` for
+        lightweight or mock stand-ins that only implement ``get_active_terms``.
+        """
+        async_get = getattr(manager, "aget_active_terms", None)
+        if inspect.iscoroutinefunction(async_get):
+            return await async_get(key)
+        return await asyncio.to_thread(manager.get_active_terms, key)
+
+    @staticmethod
+    async def _arender_directives_snapshot(
+        manager, key: str, lang: str,
+    ) -> tuple[list[str], str]:
+        """Return ``(active_terms, rendered_block)`` from one snapshot off the event loop.
+
+        Prefers ``arender_prompt_block_with_terms`` or
+        ``render_prompt_block_with_terms`` (detected via ``inspect.getattr_static``
+        so unconfigured ``MagicMock`` stubs are not tripped), falling back to
+        ``_aget_active_directive_terms`` + ``_arender_directives_block`` for
+        lightweight test doubles that only define the two separate methods.
+        """
+        if inspect.getattr_static(manager, "arender_prompt_block_with_terms", None) is not None:
+            async_snapshot = getattr(manager, "arender_prompt_block_with_terms", None)
+            if inspect.iscoroutinefunction(async_snapshot):
+                return await async_snapshot(key, lang)
+        if inspect.getattr_static(manager, "render_prompt_block_with_terms", None) is not None:
+            sync_snapshot = getattr(manager, "render_prompt_block_with_terms", None)
+            if callable(sync_snapshot):
+                return await asyncio.to_thread(sync_snapshot, key, lang)
+        terms = await NotifyMixin._aget_active_directive_terms(manager, key)
+        block = await NotifyMixin._arender_directives_block(manager, key, lang)
+        return terms, block
 
     def _has_connected_websocket(self) -> bool:
         websocket = self.websocket
@@ -224,25 +289,72 @@ class NotifyMixin:
         return cleaned
 
     async def _build_initial_prompt(self) -> str:
-        """Build the system prompt and inject active task summary when agent is enabled."""
+        """The session prompt as it is without any memory text: ``head`` then ``volatile``."""
+        parts = await self._build_initial_prompt_parts()
+        return parts.head + parts.volatile
+
+    @staticmethod
+    def _compose_session_prompt(parts: OpeningPromptParts, memory_text: str, tail: str = "") -> StaticPrefixText:
+        """Put the session prompt together, saying where its cacheable head ends.
+
+        Order: ``parts.head`` (opening, character card, habitual phrases), the
+        memory text up to its inner-thoughts header (the long-term memory part
+        of ``/new_dialog``), ``parts.volatile`` (running tasks, the user's
+        bans, recent topics), the memory text from that header on, ``tail``.
+        The head ends where ``parts.volatile`` begins: what comes after it may
+        differ at every rebuild, and a provider caching the head of a request
+        reads none of what follows the first byte that differs.
+
+        Without that header in ``memory_text`` (no memory text, or none
+        before the header), the head is ``parts.head`` alone and the memory
+        text follows ``parts.volatile`` as a whole.
+        """
+        from config.prompts.prompts_memory import find_static_prefix_end
+
+        split = find_static_prefix_end(memory_text) or 0
+        head = parts.head + memory_text[:split]
+        return StaticPrefixText(
+            head + parts.volatile + memory_text[split:] + tail,
+            static_prefix_len=len(head),
+        )
+
+    async def _build_initial_prompt_parts(self) -> OpeningPromptParts:
+        """Build what the session prompt has besides memory, apart by how often it changes.
+
+        ``head``: the opening (which says whether the task agent is there),
+        the character card and the habitual-phrase list, alike from one
+        session to the next. ``volatile``: the tasks under way, the user's
+        topic bans and the recently discussed topics, any of which may differ
+        at the next rebuild. ``_compose_session_prompt`` places the long-term
+        memory between them.
+        """
         # prompts_sys keys: zh / zh-TW / en ... A short code would fold zh-TW into zh.
         _lang = normalize_sys_prompt_locale(self.user_language)
         if self._is_agent_enabled():
             # The opening names no capabilities and no plugins, on purpose: a
             # list here breaks character, and what can be done is answered by
             # the task tools' receipts.
-            prompt = (
+            head = (
                 _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
                 + self.lanlan_prompt
             )
         else:
-            prompt = (
+            # With the NekoPower master switch off there is no task tool and no
+            # turn check: say so in the opening, or she promises what nothing will
+            # do. Only the master switch is looked at (owner, 2026-11-26): the task
+            # agent starts with it alone.
+            head = (
                 _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
+                + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
                 + self.lanlan_prompt
             )
+        # Running tasks, bans and recent topics: the tasks come back empty
+        # when the agent server does not answer in time, bans are listed by
+        # when they were last seen, topics cover only the last few minutes.
+        volatile = ""
         if self._is_agent_enabled():
             active_tasks_prompt = await self._fetch_active_agent_tasks_prompt()
-            prompt += active_tasks_prompt
+            volatile += active_tasks_prompt
 
         # Record/query key: empty lanlan_name uses default, matching sinks
         # that write directives to default buckets for empty/default lanlan;
@@ -258,12 +370,14 @@ class NotifyMixin:
         # Users' past-three-day 别再提 X / stop saying X instructions are already visible
         # this turn, but next session restart loses originals through compress_history;
         # assemble active terms into system prompts to remind models.
-        # Extraction/persistence use memory.user_directives' user_utterance sink;
-        # read-only here. Empty render_prompt_block returns "", adding no prompt length.
+        # Extraction/persistence happen in the memory server's post-turn task
+        # (memory.directive_extraction); read-only here. Empty render_prompt_block
+        # returns "", adding no prompt length.
         try:
             from memory.user_directives import get_user_directives_manager
 
-            prompt += get_user_directives_manager().render_prompt_block(
+            volatile += await NotifyMixin._arender_directives_block(
+                get_user_directives_manager(),
                 _directives_key,
                 _directives_lang,
             )
@@ -287,7 +401,7 @@ class NotifyMixin:
             await anti_repeat_corpus.apreload(_directives_key)
             topics = anti_repeat_corpus.top_recent_topics(_directives_key)
             topic_block = render_recent_topics_block(topics, _directives_lang)
-            prompt += topic_block
+            volatile += topic_block
             if topic_block:
                 from memory.anti_repeat_effects import (
                     record_anti_repeat_soft_hint,
@@ -301,7 +415,9 @@ class NotifyMixin:
             )
 
         # ── Habitual-phrase avoid-list injection ──
-        # Topics above are WHAT she keeps talking about; this is HOW she keeps
+        # Part of the head (the stored list changes about once a day), while
+        # the topics above go into the volatile part. Topics are WHAT she
+        # keeps talking about; this is HOW she keeps
         # saying it: phrases reused across several sessions, mined without any
         # model call by the memory server's idle job (memory.habitual_phrases).
         # Read-only here — the stored file is the whole input, nothing is mined
@@ -319,7 +435,7 @@ class NotifyMixin:
                     _directives_key, _directives_lang,
                 )
                 phrase_block = render_habitual_phrases_block(phrases, _directives_lang)
-                prompt += phrase_block
+                head += phrase_block
                 if phrase_block:
                     from memory.anti_repeat_effects import (
                         record_anti_repeat_phrase_hint,
@@ -332,7 +448,7 @@ class NotifyMixin:
                 _exc,
             )
 
-        return prompt
+        return OpeningPromptParts(head=head, volatile=volatile)
 
     async def _inject_pending_user_directives(self) -> None:
         """Carry freshly recorded ban-topic directives into the NEXT session.
@@ -351,12 +467,34 @@ class NotifyMixin:
         deliberately NOT injected into the live session — see the ``lifetime``
         comment below.
 
-        Called from both user-utterance entry points (text and voice), right
-        after the plugin-bus publish that drives the recording sink.
+        Called from both user-utterance entry points (text and voice) and from
+        the hot-swap sequence right before it reads the next-session cache. The
+        directives themselves are written by the memory server after a turn
+        ends (``memory.directive_extraction``) or by the memory browser, so
+        "pending" is read from the shared file: anything written or refreshed
+        since this process last looked (``take_pending_injection``). A ban said
+        at turn N is picked up at the first user-turn entry after its
+        background confirmation finished: usually turn N+1, turn N+2 when the
+        user answers faster than the confirmation. The hot-swap sequence
+        checks once more right before it reads the next-session cache
+        (``_perform_final_swap_sequence``), so a confirmation that finished in
+        between still reaches the swapped session.
         """
+        # One pickup at a time per session manager: the user-turn entry and the
+        # hot-swap sequence both call this. Without it, one call could take the
+        # pending state and still be rendering when the other finds nothing
+        # pending and lets the swap read the next-session cache without it.
+        lock = getattr(self, "_user_directives_inject_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._user_directives_inject_lock = lock
+        async with lock:
+            await self._inject_pending_user_directives_locked()
+
+    async def _inject_pending_user_directives_locked(self) -> None:
+        """Body of ``_inject_pending_user_directives``; caller holds the inject lock."""
         # Layering: memory L3 cannot import main_logic L4,
-        # so sinks persist/set pending markers, while L4 injects here.
-        # Same reason as sink registration in app/runtime_bindings.py, complementary halves.
+        # so the store only reports what is new, while L4 injects here.
         try:
             from memory.user_directives import get_user_directives_manager
             manager = get_user_directives_manager()
@@ -367,7 +505,7 @@ class NotifyMixin:
         # to default buckets.
         key = self.lanlan_name or "default"
         try:
-            if not manager.take_pending_injection(key):
+            if not await NotifyMixin._atake_pending_directives(manager, key):
                 return
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] pending flag read failed: %s", exc)
@@ -379,8 +517,9 @@ class NotifyMixin:
             # _build_initial_prompt injection. Incremental-only injection makes session bans depend on
             # which were just uttered, differing from
             # rebuilt-session ban sets.
-            active_terms = manager.get_active_terms(key)
-            block = manager.render_prompt_block(key, _lang)
+            active_terms, block = await NotifyMixin._arender_directives_snapshot(
+                manager, key, _lang,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] mid-session render failed: %s", exc)
             return
@@ -462,22 +601,17 @@ class NotifyMixin:
             )
 
     def _is_agent_enabled(self):
-        """Whether NekoClaw is on for this session: the master switch and at least one capability.
+        """Whether NekoPower is on for this session: the master switch alone.
 
         This decides the opening sentence, the two task tools and the list of
         tasks under way together, so a session never has one without the
-        others. The agent model's configuration is not asked for here:
-        plugins need none, and keyboard-and-mouse and browser control cannot
-        be switched on without it in the first place.
+        others. The task brain, host support and task agents run on the master
+        switch alone, even while plugins, the browser and the keyboard and
+        mouse are all switched off; a task agent that needs one of them asks
+        the user to turn it on. The agent model's configuration is not asked
+        for here.
         """
-        return bool(
-            self.agent_flags.get("agent_enabled", False)
-            and (
-                self.agent_flags.get("computer_use_enabled", False)
-                or self.agent_flags.get("browser_use_enabled", False)
-                or self.agent_flags.get("user_plugin_enabled", False)
-            )
-        )
+        return bool((getattr(self, "agent_flags", None) or {}).get("agent_enabled", False))
 
     async def _fetch_active_agent_tasks_prompt(self) -> str:
         """Ask the agent server what is under way and return a prompt snippet.
@@ -495,7 +629,7 @@ class NotifyMixin:
 
             client = get_internal_http_client()
             resp = await client.get(
-                f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekoclaw/brief",
+                f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/brief",
                 params={"lanlan_name": self.lanlan_name, "language": self.user_language or ""},
                 timeout=1.5,
             )
@@ -618,23 +752,27 @@ class NotifyMixin:
         self._register_builtin_tools()
         self._fire_task(self._sync_tools_to_active_session())
 
-    def _voice_owner_socket(self):
+    def _voice_owner_socket(self, *, pinned_socket=None):
         """Return the socket holding the voice lease, when it is not the current one.
 
         ``self.websocket`` is reassigned to every newly accepted socket, so the
         window that is actually recording can be superseded by a newer chat
-        window while keeping the microphone. Mic control-plane messages have to
-        reach that window or its teardown never runs. Returns None whenever the
-        lease holder IS the current socket, so single-window behaviour is
-        bit-identical.
+        window while keeping the microphone. By default skip the current
+        display. For a recorder pinned before an earlier display send,
+        deduplication already used the original display.
 
-        Note ``sync_message_queue`` is NOT an alternative: it feeds the monitor
-        process (desktop pet / subtitle viewers) over a separate port, and no
-        app window ever connects there.
+        Note ``sync_message_queue`` is NOT an alternative: it feeds
+        ``cross_server`` (memory ingest and turn checks), not app WebSocket
+        connections.
         """
 
         socket = getattr(self, "_voice_input_websocket", None)
-        if socket is None or socket is self.websocket:
+        if socket is None:
+            return None
+        if pinned_socket is not None:
+            if socket is not pinned_socket:
+                return None
+        elif socket is self.websocket:
             return None
         if not getattr(self, "_voice_lease_connection_id", ""):
             return None
@@ -643,7 +781,7 @@ class NotifyMixin:
             return None
         return socket
 
-    async def _send_to_voice_owner(self, payload: dict):
+    async def _send_to_voice_owner(self, payload: dict, *, pinned_socket=None):
         """Best-effort push to the voice-lease holder; never raises.
 
         Returns the socket it actually reached, or None. Callers that need to
@@ -653,7 +791,9 @@ class NotifyMixin:
         one that just got the payload absent from the "already sent" set.
         """
 
-        socket = self._voice_owner_socket()
+        socket = self._voice_owner_socket() if pinned_socket is None else self._voice_owner_socket(
+            pinned_socket=pinned_socket,
+        )
         if socket is None:
             return None
         try:
@@ -669,11 +809,9 @@ class NotifyMixin:
         """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
 
         The return value answers one question only: did the FRONTEND socket
-        take this status. The monitor-process mirror below is a separate,
-        best-effort plane and must never be able to un-deliver it -- callers
-        keep a per-plane retry ledger, so reporting a delivered status as
-        failed leaves their episode uncommitted and re-sends it on every
-        later microphone frame.
+        take this status. Callers keep a per-plane retry ledger, so once the
+        socket write commits we return True and never turn a later error into
+        False.
         """
         delivered = False
         _, _, check_start = self._start_notification_context()
@@ -690,19 +828,6 @@ class NotifyMixin:
                     return False
                 await self.websocket.send_text(data)
                 delivered = True
-
-                # Synchronize to the synchronization server.
-                try:
-                    check_start()
-                except asyncio.CancelledError:
-                    # Ownership changed after the display write committed.
-                    # Stop mirroring, but preserve the caller's delivery receipt.
-                    return delivered
-                if callable(check_tts) and not check_tts():
-                    return delivered
-                self.sync_message_queue.put(
-                    {"type": "json", "data": {"type": "status", "message": message}}
-                )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             return delivered
@@ -1120,6 +1245,11 @@ class NotifyMixin:
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
         payload = {"type": "session_ended_by_server", "input_mode": self.input_mode}
         try:
+            # Pin the distinct recorder before the display send can yield. A
+            # new lease or session must never inherit this microphone stop.
+            recorder = self._voice_owner_socket()
+            connection_id = getattr(self, "_voice_lease_connection_id", None)
+            generation = getattr(self, "_session_generation", None)
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")
@@ -1142,8 +1272,13 @@ class NotifyMixin:
             # not swallow the lease holder's copy. Game owner exempt -- the
             # galgame gate owns the mic through the built-in game consumer and
             # tears down via GAME_ROUTE_ENDED.
-            if getattr(self, "_voice_lease_owner", "none") != "game":
-                await self._send_to_voice_owner(payload)
+            if (
+                recorder is not None
+                and connection_id == getattr(self, "_voice_lease_connection_id", None)
+                and generation == getattr(self, "_session_generation", None)
+                and getattr(self, "_voice_lease_owner", "none") != "game"
+            ):
+                await self._send_to_voice_owner(payload, pinned_socket=recorder)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             pass

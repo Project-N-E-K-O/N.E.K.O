@@ -206,6 +206,8 @@ BUNDLED_ROOTS: tuple[str, ...] = (
     # costs a rename; missing one costs the whole mac release.
     "frontend/plugin-manager/src",
     "frontend/react-neko-chat/src",
+    "frontend/app-shell/src",
+    "frontend/shared-contracts",
     "plugin/plugins",
     # --include-package=steamworks pulls every native lib in this directory in
     # as package data; the workflow's cleanup only removes the fixed
@@ -572,15 +574,15 @@ def _pngtuber_archive_dests(repo_root: Path) -> list[tuple[str, str]]:
         if not isinstance(model, dict):
             continue
         folder = model.get("folder")
-        archive = model.get("archive")
-        if not isinstance(folder, str) or not isinstance(archive, str):
+        parts = model.get("archives")
+        if parts is None:
+            parts = [{"archive": model.get("archive")}]
+        if not isinstance(folder, str) or not isinstance(parts, list):
             continue
-        dests.append(
-            (
-                (packs_dir / archive).as_posix(),
-                f"{ZIP_MANIFEST_DEST_ROOT}/{folder}",
-            )
-        )
+        for part in parts:
+            archive = part.get("archive") if isinstance(part, dict) else None
+            if isinstance(archive, str):
+                dests.append(((packs_dir / archive).as_posix(), f"{ZIP_MANIFEST_DEST_ROOT}/{folder}"))
     return sorted(dests)
 
 

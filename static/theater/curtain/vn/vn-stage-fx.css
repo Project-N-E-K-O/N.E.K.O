@@ -1,0 +1,24 @@
+/* vn-stage-fx.css — stage filter and particle layers (vn-stage-fx.js)
+ * Stacking during a show: curtain backdrop (#neko-gal-curtain, 5) < background tint and back
+ * particles (6) < character (#live2d-container, 10) < filter overlay and front particles (11)
+ * < "next" marker (#neko-gal-next, 12) < floating choices (30). The click-to-advance area
+ * (#neko-gal-advance) is also 11 but transparent; these layers never receive clicks.
+ */
+#vnfx-bgtint, #vnfx-overlay, #vnfx-particles {
+  position: fixed; inset: 0; pointer-events: none;
+}
+#vnfx-overlay { z-index: 11; opacity: 0; background-size: cover; }
+/* Background tint: above the curtain's backdrop, below the character */
+#vnfx-bgtint { z-index: 6; opacity: 0; background-size: cover; }
+#vnfx-overlay.vnfx-scanlines::after {
+  content: ''; position: absolute; inset: 0;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px);
+  animation: vnfx-roll 6s linear infinite;
+}
+@keyframes vnfx-roll { from { background-position: 0 0; } to { background-position: 0 120px; } }
+
+#vnfx-particles { z-index: 11; width: 100%; height: 100%; opacity: 0; transition: opacity .5s ease; }
+/* A full-screen illustration replaces the backdrop: the backdrop-only tint does not apply to it */
+body.neko-gal-cg-full #vnfx-bgtint { opacity: 0 !important; }
+/* Back-layer weather (z 6) would draw over the illustration (inside the curtain, z 5) */
+body.neko-gal-cg-full #vnfx-particles.vnfx-back { opacity: 0 !important; }

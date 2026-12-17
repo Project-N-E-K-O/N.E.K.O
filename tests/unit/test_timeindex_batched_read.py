@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import errno
 import gc
 import importlib.util
 import json
+import sqlite3
 import sys
 import threading
 import tracemalloc
 import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 
 
 _START = "0001-01-01 00:00:00.000000"
@@ -449,6 +453,42 @@ def test_latest_assistant_texts_preserve_non_template_bracketed_tail(
         engine.dispose()
 
     assert result.messages == [content]
+
+
+def test_legacy_action_note_matcher_covers_all_templates_and_avoids_backtracking(
+    timeindex_module,
+):
+    import time
+
+    strip = timeindex_module._strip_legacy_proactive_action_note
+    delimiters = timeindex_module._LEGACY_PROACTIVE_ACTION_NOTE_DELIMITERS
+    assert delimiters
+
+    for prefix, sep1, sep2, suffix in delimiters:
+        note = f"{prefix}Alice{sep1}Song{sep2}Artist{suffix}"
+        assert strip(f"Visible\n{note}") == "Visible"
+        # Nested separators inside the middle slot still match.
+        nested = f"{prefix}Alice{sep1}A{sep1}B{sep2}C{sep2}Artist{suffix}"
+        assert strip(f"Visible\n{nested}") == "Visible"
+        # Empty slots or embedded carriage returns must not match.
+        for invalid in (
+            f"{prefix}{sep1}Song{sep2}Artist{suffix}",
+            f"{prefix}Alice{sep1}{sep2}Artist{suffix}",
+            f"{prefix}Alice{sep1}Song{sep2}{suffix}",
+            f"{prefix}Alice\r{sep1}Song{sep2}Artist{suffix}",
+        ):
+            text = f"Visible\n{invalid}"
+            assert strip(text) == text
+
+    # Pathological long tails (both missing and carrying a closing bracket) stay linear.
+    adversarial_cases = [
+        "Visible\n[Played for " + ': "a" by ' * 2500 + "tail",
+        "Visible\n[Played for " + 'x: "' * 5000 + "]",
+    ]
+    start = time.monotonic()
+    for case in adversarial_cases:
+        assert strip(case) == case
+    assert time.monotonic() - start < 5.0
 
 
 def test_latest_assistant_texts_missing_source_does_not_create_engine(
@@ -923,85 +963,100 @@ async def test_async_later_page_exception_propagates_after_closing_connection(
     assert tracker["exits"] == 2
 
 
-def test_wide_corpus_reader_consumes_batches_and_still_cleans_up(
-    timeindex_module,
-    tmp_path,
-    monkeypatch,
-):
-    logger_module = types.ModuleType("tests.testbench.logger")
-    logger_module.python_logger = _NullLogger
-    monkeypatch.setitem(sys.modules, "tests.testbench.logger", logger_module)
+@pytest.fixture
+def restored_index(timeindex_module, tmp_path, monkeypatch):
+    path = tmp_path / "restored.db"
+    engine = create_engine(f"sqlite:///{path}")
+    manager = timeindex_module.TimeIndexedMemory(recent_history_manager=None)
+    manager._resolve_expected_db_path = lambda *_a, **_kw: str(path)
+    # The restored tables already exist, so skip the history constructor stub.
+    manager._ensure_tables_exist_with = lambda *_args: None
+    monkeypatch.setattr(timeindex_module, "create_engine", lambda _url: engine)
+    try:
+        with engine.begin() as conn:
+            for table in (_TABLE, timeindex_module.TIME_COMPRESSED_TABLE_NAME):
+                conn.execute(text(f"CREATE TABLE {table} (session_id TEXT, message TEXT)"))
+        yield manager, engine
+    finally:
+        engine.dispose()
 
-    calls: dict = {"cleanup": 0}
 
-    class _FakeTimeIndexedMemory:
-        def __init__(self, _recent_history_manager):
-            pass
+def test_index_repair_accepts_concurrent_timestamp_migration(timeindex_module, restored_index):
+    manager, engine = restored_index
+    migrated = []
 
-        def iter_original_by_timeframe_batches(
-            self,
-            character,
-            start_time,
-            end_time,
-            *,
-            batch_size,
-            limit_rows,
-        ):
-            calls["args"] = (
-                character,
-                start_time,
-                end_time,
-                batch_size,
-                limit_rows,
-            )
-            yield [
-                ("2026-01-01", "s0", '{"type":"human","data":{"content":"hello"}}'),
-                ("2026-01-02", "s1", '{"type":"ai","data":{"content":""}}'),
-            ]
-            if calls.get("fail_after_first"):
-                raise RuntimeError("later page failed")
-            yield [
-                ("2026-01-03", "s2", '{"type":"ai","data":{"content":"world"}}'),
-            ]
+    @event.listens_for(engine, "before_cursor_execute")
+    def migrate_after_probe(_conn, _cursor, statement, *_args):
+        if statement.startswith("ALTER TABLE"):
+            # A second process committed the same migration after table_info.
+            with closing(sqlite3.connect(engine.url.database)) as other:
+                other.execute(statement)
+                other.commit()
+            migrated.append(statement)
 
-        def cleanup(self):
-            calls["cleanup"] += 1
+    assert manager.has_conversation("turn", "cat") is False
+    assert len(migrated) == 2
+    with engine.connect() as conn:
+        for table in (_TABLE, timeindex_module.TIME_COMPRESSED_TABLE_NAME):
+            indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({table})"))}
+            assert f"idx_{table}_timestamp" in indexes
 
-    fake_timeindex = types.ModuleType("memory.timeindex")
-    fake_timeindex.TimeIndexedMemory = _FakeTimeIndexedMemory
-    monkeypatch.setitem(sys.modules, "memory.timeindex", fake_timeindex)
 
-    module_name = "_conversation_corpus_batched_read_under_test"
-    module_path = (
-        Path(__file__).parents[1] / "testbench" / "pipeline" / "conversation_corpus.py"
-    )
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def test_index_repair_rejects_duplicate_unwritable_timestamp(timeindex_module, restored_index):
+    manager, engine = restored_index
+    with engine.begin() as conn:
+        # Generated columns are absent from table_info and cannot accept the turn time.
+        conn.execute(text(f"ALTER TABLE {_TABLE} ADD COLUMN timestamp AS (session_id)"))
 
-    character_dir = tmp_path / "cat"
-    character_dir.mkdir()
-    (character_dir / "time_indexed.db").touch()
-    monkeypatch.setattr(module, "_character_memory_dir", lambda _name: character_dir)
+    with pytest.raises(OperationalError, match="duplicate column name") as failure:
+        manager.has_conversation("turn", "cat")
+    assert timeindex_module.is_structural_index_error(failure.value)
 
-    turns, warnings, present = module.load_time_indexed_turns("cat", limit_rows=3)
 
-    assert present is True
-    assert warnings == []
-    assert [turn["content"] for turn in turns] == ["hello", "world"]
-    assert turns[1]["id"] == module._db_turn_id("s2", 2)
-    assert calls["args"][0] == "cat"
-    assert calls["args"][3:] == (module._TIME_INDEX_BATCH_SIZE, 3)
-    assert calls["cleanup"] == 1
+@pytest.mark.parametrize("operation", ["probe", "store"])
+def test_index_repair_preserves_schema_collision(timeindex_module, restored_index, operation):
+    manager, engine = restored_index
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE TABLE idx_{_TABLE}_timestamp (id INTEGER)"))
 
-    calls["fail_after_first"] = True
-    turns, warnings, present = module.load_time_indexed_turns("cat", limit_rows=3)
-    assert present is True
-    assert turns == []
-    assert len(warnings) == 1
-    assert "later page failed" in warnings[0]
-    assert calls["cleanup"] == 2
+    with pytest.raises(OperationalError) as failure:
+        if operation == "store":
+            manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
+        else:
+            manager.has_conversation("turn", "cat")
+    assert failure.value.orig.sqlite_errorcode == sqlite3.SQLITE_ERROR
+    assert timeindex_module.is_structural_index_error(failure.value)
+    # A failure in one table must not skip migration of the other.
+    compressed = timeindex_module.TIME_COMPRESSED_TABLE_NAME
+    with engine.connect() as conn:
+        indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({compressed})"))}
+    assert f"idx_{compressed}_timestamp" in indexes
+    assert manager._ensure_engine_exists("cat") is False
+    assert manager.store_conversation("turn", [{"type": "human"}], "cat") is False
+
+
+@pytest.mark.parametrize("outage", ["permission", "full", "maintenance"])
+def test_index_repair_defers_migration_outages(timeindex_module, restored_index, outage):
+    manager, engine = restored_index
+    failure = {
+        "permission": PermissionError(errno.EACCES, "permission denied"),
+        "full": OSError(errno.ENOSPC, "disk full"),
+        "maintenance": timeindex_module.MaintenanceModeError("maintenance"),
+    }[outage]
+    attempted = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def block_indexes(_conn, _cursor, statement, *_args):
+        if statement.startswith("CREATE INDEX"):
+            attempted.append(statement)
+            raise failure
+
+    with pytest.raises(timeindex_module.TimeIndexUnavailableError) as unavailable:
+        manager.has_conversation("turn", "cat")
+    assert len(attempted) == 2
+    assert not timeindex_module.is_structural_index_error(unavailable.value)
+    with pytest.raises(timeindex_module.TimeIndexUnavailableError):
+        manager.store_conversation_strict("turn", [{"type": "human"}], "cat")
 
 
 def test_schema_migration_adds_timestamp_indexes(timeindex_module, tmp_path):
@@ -1254,7 +1309,7 @@ def test_engine_initialization_is_serialized_per_character(timeindex_module):
     call_count = 0
     errors: list[BaseException] = []
 
-    def fake_ensure(_name, db_path=None, readonly=False):
+    def fake_ensure(_name, db_path=None, readonly=False, *, strict=False):
         nonlocal call_count
         with call_lock:
             call_count += 1
@@ -1316,7 +1371,7 @@ def test_engine_disposal_shares_the_initialization_lock(timeindex_module):
     release = threading.Event()
     disposed = threading.Event()
 
-    def hold_initialization(_name, db_path=None, readonly=False):
+    def hold_initialization(_name, db_path=None, readonly=False, *, strict=False):
         entered.set()
         release.wait(2)
         return True

@@ -714,9 +714,11 @@ def test_a_release_cancels_a_check_waiting_on_the_model(monkeypatch):
     from app.memory_server import review
 
     events: list[str] = []
+    asked = asyncio.Event()
 
     async def areview(name, load_conversation, *, now):
         events.append("asked")
+        asked.set()
         await asyncio.Event().wait()  # The model has not answered yet.
         events.append("wrote")
         return {"retired": 1}
@@ -725,10 +727,17 @@ def test_a_release_cancels_a_check_waiting_on_the_model(monkeypatch):
 
     async def scenario():
         check = asyncio.create_task(loops._review_pinned_facts(_NAME))
-        for _ in range(1000):
-            if events:
-                break
-            await asyncio.sleep(0)
+        # Wait by the clock, not by turns of the loop: before it asks the model
+        # the check claims its slot through a worker thread, and a busy machine
+        # can take longer over that hop than any number of bare loop turns. A
+        # check that returns without asking ends the wait at once.
+        reached = asyncio.ensure_future(asked.wait())
+        await asyncio.wait({reached, check}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        reached.cancel()
+        if check.done() and not asked.is_set():
+            # A check that failed before it got to the model: show that failure,
+            # not just the fact that the model was never asked.
+            check.result()
         assert events == ["asked"], "the check never reached the model"
         cancelled = await review.cancel_character_derived_tasks(_NAME)
         # Bounded: a check the release cannot reach would wait forever.
@@ -850,7 +859,9 @@ def test_followup_topics_carry_the_due_promise_and_surfacing_is_split(tmp_path, 
     }))
     asyncio.run(routes.api_record_surfaced(request, _NAME))
 
-    reflections.arecord_surfaced.assert_awaited_once_with(_NAME, ["ref_1"])
+    reflections.arecord_surfaced.assert_awaited_once_with(
+        _NAME, ["ref_1"], spoken_text=None,
+    )
     assert asyncio.run(routes.api_followup_topics(_NAME))["commitment"] is None
 
     # Offered on its own: the reflections' surfaced log is not touched.
@@ -968,7 +979,11 @@ def test_delivering_a_promise_cools_it_down_without_using_up_reminiscence(
 
     assert reminiscence == ([_NAME] if reflection_ids else [])
     [call] = client.post.await_args_list
-    assert call.kwargs["json"] == {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    expected = {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    if reflection_ids:
+        # Only the reflections the delivered line brings up wait for feedback.
+        expected["spoken_text"] = "记得带伞哦"
+    assert call.kwargs["json"] == expected
 
 
 def test_open_promises_render_in_their_own_section(tmp_path):

@@ -954,7 +954,7 @@ def test_prompt_files_at_reads_nul_separated_paths(monkeypatch):
 
     Without it git quotes non-ASCII paths and octal-escapes their bytes
     (`"config/prompts/\\344\\270\\255.py"`), which would not resolve as a path.
-    This repo already carries such paths under tests/testbench.
+    This repo already carries such a path under tests/.
     """
     captured: list[tuple[str, ...]] = []
 

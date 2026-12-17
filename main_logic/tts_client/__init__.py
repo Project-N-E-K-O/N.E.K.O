@@ -29,10 +29,19 @@ dispatcher actually resolves.
 import re
 import websockets
 
-from utils.config_manager import get_config_manager
+from utils.config_manager import _as_bool, get_config_manager
+from utils.core_config_secrets import normalize_usable_tts_api_key
+from utils.dashscope_region import dashscope_region_from_base
+from utils.gptsovits_config import is_gsv_disabled_voice_id, is_valid_http_url, resolve_worker_gsv_api_url
 from utils.tts.native_voice_registry import get_native_tts_worker
 from utils.tts.providers.deepseek import DEEPSEEK_PRESET_CATALOG, DEEPSEEK_TTS_URL
 from utils.tts.providers.mimo import MIMO_PRESET_CATALOG
+from utils.qwen_token_plan_tts import (
+    QWEN_TOKEN_PLAN_TTS_DEFAULT_BASE_URL,
+    QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL,
+    QWEN_TOKEN_PLAN_TTS_DEFAULT_VOICE,
+    QWEN_TOKEN_PLAN_TTS_PRESET_CATALOG,
+)
 from utils.tts import provider_registry as _tts_providers
 from utils.logger_config import get_module_logger
 
@@ -41,6 +50,7 @@ from ._infra import (
     TTS_SHUTDOWN_SENTINEL,
     TTS_AUDIO_DONE_SENTINEL,
     TTS_SOFT_FLUSH_SENTINEL,
+    TTS_PRECONNECT_SENTINEL,
     AudioDoneEmitter,
     _resample_audio,
     _parse_env_float,
@@ -53,12 +63,15 @@ from ._infra import (
     _non_bistream_tts_main_loop,
     _run_sentence_tts_worker,
 )
+from ._preconnect import worker_supports_preconnect
 from ._telemetry import _record_tts_telemetry
 from ._registry_meta import TTSProviderMeta, TTS_PROVIDER_REGISTRY
 
 # ── per-provider workers + their selection/resolution adapters ──────────────
 from .workers.step import (
     step_realtime_tts_worker,
+    _STEP_REALTIME_TTS_MODEL,
+    _STEP_REALTIME_TTS_URL,
 )
 from .workers.free import (
     free_realtime_tts_worker,
@@ -79,6 +92,7 @@ from .workers.qwen import (
 )
 from .workers.cosyvoice import (
     cosyvoice_vc_tts_worker,
+    select_cosyvoice_worker,
     _cosyvoice_clone_is_selected,
     _cosyvoice_clone_resolve,
 )
@@ -89,10 +103,12 @@ from .workers.openai import (
     _custom_openai_tts_is_selected,
     _custom_openai_tts_resolve,
 )
+from .workers.openai_realtime import openai_realtime_tts_worker
 from .workers.vllm_omni import (
     vllm_omni_tts_worker,
     VLLM_OMNI_DEFAULT_BASE_URL,
     VLLM_OMNI_DEFAULT_MODEL,
+    is_vllm_omni_tts_enabled,
     _vllm_omni_normalize_ws_endpoint,
     _vllm_omni_is_selected,
     _vllm_omni_resolve,
@@ -111,6 +127,11 @@ from .workers.doubao import (
     doubao_tts_worker,
     _doubao_is_selected,
     _doubao_resolve,
+)
+from .workers.qwen_token_plan import (
+    qwen_token_plan_tts_worker,
+    _qwen_token_plan_is_selected,
+    _qwen_token_plan_resolve,
 )
 from .workers.gptsovits import (
     gptsovits_tts_worker,
@@ -155,21 +176,22 @@ __all__ = [
     "get_tts_worker", "_get_voice_meta", "_grok_voice_id_is_xai_custom",
     "_XAI_CUSTOM_VOICE_PATTERN", "logger",
     # shared infrastructure
-    "TTS_SHUTDOWN_SENTINEL", "TTS_AUDIO_DONE_SENTINEL", "TTS_SOFT_FLUSH_SENTINEL", "AudioDoneEmitter",
+    "TTS_SHUTDOWN_SENTINEL", "TTS_AUDIO_DONE_SENTINEL", "TTS_SOFT_FLUSH_SENTINEL", "TTS_PRECONNECT_SENTINEL", "AudioDoneEmitter",
     "_resample_audio", "_parse_env_float", "_enqueue_error",
     "_ws_is_open", "SentenceBuffer", "_AudioQueueProxy", "_non_bistream_tts_main_loop",
-    "_run_sentence_tts_worker", "_record_tts_telemetry",
+    "_run_sentence_tts_worker", "_record_tts_telemetry", "worker_supports_preconnect",
     "TTSProviderMeta", "TTS_PROVIDER_REGISTRY",
     # workers
     "step_realtime_tts_worker", "free_realtime_tts_worker",
     "grok_streaming_tts_worker", "qwen_realtime_tts_worker",
     "cosyvoice_vc_tts_worker", "cogtts_tts_worker", "gemini_tts_worker",
-    "openai_tts_worker", "vllm_omni_tts_worker", "mimo_tts_worker", "deepseek_tts_worker",
-    "doubao_tts_worker",
+    "openai_tts_worker", "openai_realtime_tts_worker", "vllm_omni_tts_worker", "mimo_tts_worker", "deepseek_tts_worker",
+    "doubao_tts_worker", "qwen_token_plan_tts_worker",
     "gptsovits_tts_worker", "minimax_tts_worker", "elevenlabs_tts_worker",
     "local_cosyvoice_worker", "dummy_tts_worker",
     # provider constants
     "VLLM_OMNI_DEFAULT_BASE_URL", "VLLM_OMNI_DEFAULT_MODEL",
+    "_STEP_REALTIME_TTS_MODEL", "_STEP_REALTIME_TTS_URL",
     "_QWEN_REALTIME_TTS_MODEL", "_DASHSCOPE_DEFAULT_REALTIME_WS_URL",
     "_XAI_TTS_DELTA_CAP", "_ELEVENLABS_WS_CHUNK_SCHEDULE", "_GSV_ALLOWED_PUNCT",
     # custom-voice fetch (used by characters_router)
@@ -184,6 +206,7 @@ __all__ = [
     "_parse_elevenlabs_pcm_sample_rate", "_is_elevenlabs_pcm_output_format",
     "_get_elevenlabs_options", "_elevenlabs_ws_base_url", "_gsv_should_drop_chunk",
     # provider registry adapters
+    "is_vllm_omni_tts_enabled",
     "_vllm_omni_is_selected", "_vllm_omni_resolve",
     "_vllm_omni_clone_is_selected", "_vllm_omni_clone_resolve",
     "_vllm_omni_normalize_ws_endpoint",
@@ -192,11 +215,16 @@ __all__ = [
     "tts_provider_falls_back_on_failure", "tts_provider_uses_configured_preset_voice",
     "selected_configured_tts_preset_provider_key", "selected_realtime_output_tts_provider_key",
     "realtime_output_tts_provider_ready",
+    "resolve_tts_api_key", "tts_worker_supports_completion",
+    "tts_provider_endpoint_runtime_identity", "tts_provider_default_voice_identity",
+    "has_configured_local_custom_tts", "resolve_fallback_custom_tts_voice_id",
+    "chosen_settings_tts_voice_id",
     "_minimax_clone_is_selected", "_minimax_clone_resolve",
     "_elevenlabs_clone_is_selected", "_elevenlabs_clone_resolve",
     "_cosyvoice_clone_is_selected", "_cosyvoice_clone_resolve",
     "_mimo_is_selected", "_mimo_resolve",
     "_doubao_is_selected", "_doubao_resolve",
+    "_qwen_token_plan_is_selected", "_qwen_token_plan_resolve",
     "_glm_clone_is_selected", "_glm_clone_resolve",
 ]
 
@@ -346,8 +374,8 @@ def get_tts_worker(
     # GPT-SoVITS (explicit local enablement) precedes vLLM-Omni; both precede cloned voices /
     # assistApi fallback / native TTS (preserving former inline order). Add such providers by
     # registering an entry at this file's end, without inline special cases here. Each adapter prevents credential leakage
-    # (vllm_omni returns empty string, not None, without a key, avoiding fallback to another provider's key),
-    # paired with core.resolve_tts_api_key's provider_key == 'vllm_omni' special case.
+    # (e.g., vllm_omni/custom return empty string, not None, without a key), paired with
+    # tts_client.resolve_tts_api_key honoring any non-None override and allows_default_key_fallback.
     # DispatchContext unifies two selection mechanisms (design §3.1): configuration (vllm/gptsovits)
     # and voice metadata (clones, integrated incrementally). Intentionally do not precompute voice_meta:
     # configuration-selected providers (vllm/gptsovits) do not need it and must short-circuit before any voice_meta lookup
@@ -381,7 +409,7 @@ def get_tts_worker(
 
     # Clone providers (MiniMax / ElevenLabs / Alibaba CosyVoice) are integrated into
     # tts_provider_registry (priority 30/40/50, selected by voice_meta.provider),
-    # returned centrally by resolve_selected above (including missing cosyvoice_intl key → dummy fallback).
+    # returned centrally by resolve_selected above (including missing-key fail-closed dummy fallback).
     # Reuse ctx's lazily computed voice_meta below for grok / cosyvoice fallback:
     # voice_meta=None means remote clone without local metadata / xAI custom voice, requiring fallback.
     voice_meta = _dispatch_ctx.voice_meta
@@ -431,7 +459,59 @@ def get_tts_worker(
             grok_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '')
             return grok_streaming_tts_worker, grok_api_key, 'grok'
         else:
-            return cosyvoice_vc_tts_worker, None, 'cosyvoice'
+            # Resolve the DashScope key explicitly because cosyvoice sets
+            # allows_default_key_fallback=False; remote/legacy voice_ids without local
+            # voice_meta still receive the matching-region Qwen key (domestic or intl)
+            # when configured, and fail closed to dummy_tts_worker when unset or when
+            # the config manager cannot resolve a DashScope runtime.
+            runtime_getter = getattr(dispatch_manager, 'get_cosyvoice_clone_runtime', None)
+            if not callable(runtime_getter):
+                logger.warning(
+                    "CosyVoice 自定义音色 %s 选中，但配置管理器无法解析阿里百炼运行时，"
+                    "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+                    voice_id,
+                )
+                return dummy_tts_worker, None, None
+            tts_custom_url = ''
+            try:
+                tts_custom_cfg = dispatch_manager.get_model_api_config('tts_custom') or {}
+                if isinstance(tts_custom_cfg, dict):
+                    tts_custom_url = str(tts_custom_cfg.get('base_url') or '').strip()
+            except Exception:
+                tts_custom_url = ''
+            tts_custom_region = dashscope_region_from_base(tts_custom_url)
+            provider_order = (
+                ('cosyvoice_intl', 'cosyvoice')
+                if tts_custom_region == 'intl'
+                else ('cosyvoice', 'cosyvoice_intl')
+            )
+            for cosy_provider in provider_order:
+                runtime = runtime_getter(cosy_provider) or {}
+                if not hasattr(runtime, 'get'):
+                    continue
+                runtime_key = normalize_usable_tts_api_key(runtime.get('api_key'))
+                if not runtime_key:
+                    continue
+                runtime_url = str(runtime.get('base_url') or '').strip()
+                selected_region = 'intl' if cosy_provider == 'cosyvoice_intl' else 'domestic'
+                # Bind the verified TLS runtime_url (and regional voice_provider)
+                # whenever the selected runtime is intl, differs from tts_custom's
+                # region, or tts_custom holds a plaintext http:// / ws:// DashScope
+                # URL so key region, default clone model, and TLS stay aligned.
+                worker = select_cosyvoice_worker(
+                    selected_region,
+                    runtime_url,
+                    tts_custom_url,
+                    worker_fn=cosyvoice_vc_tts_worker,
+                    voice_provider=cosy_provider,
+                )
+                return worker, runtime_key, 'cosyvoice'
+            logger.warning(
+                "CosyVoice 自定义音色 %s 选中，但阿里百炼国内/国际 API Key 均缺失，"
+                "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+                voice_id,
+            )
+            return dummy_tts_worker, None, None
 
     # Without custom voice, use default TTS matching core_api.
     if core_api_type in ('qwen', 'qwen_intl'):
@@ -457,7 +537,8 @@ def get_tts_worker(
     elif core_api_type == 'gemini':
         return gemini_tts_worker, None, 'gemini'
     elif core_api_type == 'openai':
-        return openai_tts_worker, None, 'openai'
+        openai_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '') or None
+        return openai_realtime_tts_worker, openai_api_key, 'openai'
     elif core_api_type == 'grok':
         # Default-section fallthrough (also reached with has_custom=True + free preset voice)
         # must explicitly override with CORE_API_KEY too: with has_custom=True, _start_tts_thread
@@ -513,7 +594,9 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='vllm_omni_tts',
     probe_ws_path='/audio/speech/stream',
     configured_preset_voice=True,
+    realtime_output_override=True,
     fallback_on_failure=True,
+    allows_default_key_fallback=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -528,12 +611,119 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='openai_tts',
     configured_preset_voice=True,
     fallback_on_failure=True,
+    allows_default_key_fallback=False,
     realtime_output_override=True,
     uses_configured_default_voice=True,
     # The generic "custom" option is already inserted into every model dropdown.
     # Keep this registry entry available as metadata without adding a duplicate.
     tts_config_visible=False,
 ))
+
+
+def resolve_tts_api_key(
+    provider_key: str | None,
+    api_key_override: str | None,
+    tts_config: dict | None,
+) -> str:
+    """Resolve the effective worker API key without leaking another provider's key.
+
+    A non-None ``api_key_override`` (including ``""``) is authoritative so
+    keyless or credential-owning providers never inherit another slot's key.
+    Providers marked ``allows_default_key_fallback=False`` also return ``""``
+    when given ``None``.
+    """
+    if api_key_override is not None:
+        return api_key_override
+    if not _tts_providers.allows_default_key_fallback(provider_key):
+        return ""
+    return (tts_config or {}).get("api_key", "")
+
+
+def tts_worker_supports_completion(
+    tts_worker,
+    provider_key: str | None,
+    tts_config: dict | None,
+) -> bool:
+    """Whether the resolved TTS worker emits audio completion signals."""
+    if tts_worker is dummy_tts_worker:
+        return False
+    if provider_key != "local_cosyvoice":
+        return True
+    local_base_url = str((tts_config or {}).get("base_url") or "").strip().lower()
+    return local_base_url.startswith(("ws://", "wss://"))
+
+
+def tts_provider_endpoint_runtime_identity(
+    provider_key: str | None,
+    core_config,
+    *,
+    cm=None,
+) -> tuple[str, str, str] | tuple[()]:
+    """Return the editable-endpoint runtime fingerprint for ``provider_key``."""
+    return _tts_providers.endpoint_runtime_identity(provider_key, core_config, cm=cm)
+
+
+def tts_provider_default_voice_identity(
+    provider_key: str | None,
+    core_config,
+    *,
+    voice_id: str = "",
+):
+    """Return the configured-default-voice fingerprint for ``provider_key``."""
+    return _tts_providers.default_voice_identity(
+        provider_key,
+        core_config,
+        voice_id=voice_id,
+    )
+
+
+def has_configured_local_custom_tts(core_config) -> bool:
+    """Whether a local custom TTS backend is enabled without a disabled placeholder."""
+    cfg = core_config or {}
+    voice_id = str(cfg.get("TTS_VOICE_ID") or "")
+    return _as_bool(cfg.get("GPTSOVITS_ENABLED"), False) and not is_gsv_disabled_voice_id(voice_id)
+
+
+def resolve_fallback_custom_tts_voice_id(core_config) -> str:
+    """Return the settings-level custom TTS fallback voice_id when active and valid."""
+    cfg = core_config or {}
+    tts_voice_id = str(cfg.get("TTS_VOICE_ID") or "")
+    if (
+        tts_voice_id
+        and not is_gsv_disabled_voice_id(tts_voice_id)
+        and (
+            _as_bool(cfg.get("ENABLE_CUSTOM_API"), False)
+            or _as_bool(cfg.get("GPTSOVITS_ENABLED"), False)
+        )
+    ):
+        return tts_voice_id
+    return ""
+
+
+def chosen_settings_tts_voice_id(core_config, cm) -> str:
+    """Return the settings page's voice when the user picked a TTS service that can speak it.
+
+    "" when speech merely follows the core/assist API, when no voice is entered, or when the
+    service cannot speak yet (no API key, invalid address).
+    """
+    voice_id = resolve_fallback_custom_tts_voice_id(core_config).strip()
+    if not voice_id:
+        return ""
+    provider = _tts_providers.selected_provider(
+        _tts_providers.DispatchContext(core_config=core_config, cm=cm, voice_id=voice_id)
+    )
+    if provider is None:
+        return ""
+    if provider.key == "gptsovits":
+        # Only ever selected by enabling it; older configs do so without a dropdown value. It
+        # resolves to a worker whatever the address, and the worker rejects a bad one when started.
+        usable = is_valid_http_url(resolve_worker_gsv_api_url(cm))
+    else:
+        usable = (
+            _tts_provider_is_explicit_choice(provider.key, core_config)
+            and realtime_output_tts_provider_ready(core_config, cm, voice_id, provider.key)
+        )
+    return voice_id if usable else ""
 
 
 def tts_provider_falls_back_on_failure(provider_key):
@@ -641,9 +831,13 @@ def realtime_output_tts_provider_ready(core_config, cm, voice_id, provider_key):
 # Cloned-voice providers (hosted SaaS, selected by voice_meta.provider). Priority 30/40/50
 # preserves original get_tts_worker clone order: after vllm(20), before mimo/native. capabilities
 # also declares supported clone/design sources; both route to the same worker by voice_meta after saving.
-# tts_dropdown_only=False: these providers use voice_meta rather than dropdown selection; minimax itself is also
-# an LLM provider and must never be hidden from conversation/summary LLM dropdowns. Their ui_metadata entries
-# let the frontend source-first voice picker read capabilities without participating in dropdown filtering.
+# tts_config_visible=False (matching doubao_tts and glm_tts): these hosted clone/design providers are
+# selected at runtime by voice_meta.provider rather than ttsModelProvider, so they must not appear as
+# pseudo-options in the TTS model configuration dropdown (#ttsModelProvider). Their ui_metadata entries
+# remain present so the voice registration / source-first voice picker can read capabilities and aliases.
+# tts_dropdown_only=False: minimax is also an LLM provider and must never be hidden from conversation/
+# summary LLM dropdowns; keeping False on elevenlabs/cosyvoice preserves existing metadata semantics
+# (neither is in assist_api_providers).
 _tts_providers.register(_tts_providers.TTSProvider(
     key='minimax',
     kind='hosted',
@@ -656,7 +850,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(),
     is_selected=_minimax_clone_is_selected,
     resolve=_minimax_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -672,7 +869,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(prompt_min=20, prompt_max=1000),
     is_selected=_elevenlabs_clone_is_selected,
     resolve=_elevenlabs_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -690,7 +890,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     ),
     is_selected=_cosyvoice_clone_is_selected,
     resolve=_cosyvoice_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 # MiMo: priority 60 (after clones, before native, preserving original get_tts_worker order).
@@ -747,6 +950,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_doubao_is_selected,
     resolve=_doubao_resolve,
+    allows_default_key_fallback=False,
     realtime_output_override=True,
     uses_configured_default_voice=True,
     default_url='https://openspeech.bytedance.com',
@@ -757,6 +961,36 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='doubao_tts',
     tts_dropdown_only=True,
     tts_config_visible=False,
+))
+
+# Alibaba Bailian Token Plan TTS (qwen-audio-3.0-tts-plus): selected only by the TTS dropdown
+# (ttsModelProvider=='qwen_token_plan'). Priority 58: after clones, and ahead of MiMo's assistApi=mimo
+# default (60) so the explicit dropdown choice wins, like deepseek (59); a character whose voice is
+# another provider's custom voice (doubao / glm clones) keeps that provider, like MiMo. Same slot layout as
+# doubao_tts (ttsModelUrl / ttsModelId / ttsVoiceId, key from the dedicated Key Book entry
+# assistApiKeyQwenTokenPlan or the TTS slot), but visible in the TTS dropdown because it has preset
+# voices rather than clones. Token Plan keys only go to the whitelisted HTTPS hosts
+# (utils.qwen_token_plan_tts.is_qwen_token_plan_url); voices other than this model's fall back to
+# its default voice inside the worker.
+_tts_providers.register(_tts_providers.TTSProvider(
+    key='qwen_token_plan',
+    kind='hosted',
+    priority=58,
+    capabilities=frozenset({'preset'}),
+    is_selected=_qwen_token_plan_is_selected,
+    resolve=_qwen_token_plan_resolve,
+    preset_catalog=QWEN_TOKEN_PLAN_TTS_PRESET_CATALOG,
+    realtime_output_override=True,
+    uses_configured_default_voice=True,
+    default_url=QWEN_TOKEN_PLAN_TTS_DEFAULT_BASE_URL,
+    default_model=QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL,
+    default_voice=QWEN_TOKEN_PLAN_TTS_DEFAULT_VOICE,
+    # The settings page shows the Key Book key read-only in the TTS slot.
+    api_key_field='assistApiKeyQwenTokenPlan',
+    editable_endpoint=True,
+    probe_kind='http_tts',
+    probe_sub_type='qwen_token_plan',
+    tts_dropdown_only=True,
 ))
 
 # GLM cloned voices (selected by voice_meta.provider=='glm_tts', priority 66 immediately after doubao).
@@ -773,6 +1007,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_glm_clone_is_selected,
     resolve=_glm_clone_resolve,
+    allows_default_key_fallback=False,
     default_url='https://open.bigmodel.cn/api/paas/v4',
     default_model='glm-tts-clone',
     default_voice='',

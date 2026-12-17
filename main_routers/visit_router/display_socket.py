@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import secrets
 from typing import Any, Optional
@@ -203,6 +204,29 @@ def is_bound(websocket: Any) -> bool:
     return websocket is not None and getattr(websocket, VISIT_SOCKET_BOUND_ATTR, False) is True
 
 
+_bound_only_write: contextvars.ContextVar[bool] = contextvars.ContextVar("visit_bound_only_write", default=False)
+
+
+@contextlib.contextmanager
+def bound_only_write():
+    """Mark a visit display write: it is meant for bound connections only.
+
+    Lets whatever observes the socket's sends (the multi-terminal copy in
+    ``main_routers/terminal_control.py``) hold back frames of any type, such as
+    debrief ``chat_blocks``, from connections that did not pass ``visit_bind``.
+    """
+    token = _bound_only_write.set(True)
+    try:
+        yield
+    finally:
+        _bound_only_write.reset(token)
+
+
+def writing_bound_only() -> bool:
+    """Whether the current task is inside :func:`bound_only_write`."""
+    return _bound_only_write.get()
+
+
 def _delivered(websocket: Any) -> set:
     delivered = getattr(websocket, VISIT_SOCKET_DELIVERED_ATTR, None)
     if not isinstance(delivered, set):
@@ -248,7 +272,8 @@ def record_sent(websocket: Any, payload: dict) -> None:
 
 async def _send(websocket: Any, payload: dict) -> bool:
     try:
-        await asyncio.wait_for(websocket.send_text(json.dumps(payload, ensure_ascii=False)), _SEND_TIMEOUT_S)
+        with bound_only_write():
+            await asyncio.wait_for(websocket.send_text(json.dumps(payload, ensure_ascii=False)), _SEND_TIMEOUT_S)
         record_sent(websocket, payload)
         return True
     except Exception as exc:  # noqa: BLE001 - page is absent or stuck: replay on the next bind

@@ -22,28 +22,64 @@ Split out of the former monolithic ``main_routers/characters_router.py``.
 from ._shared import logger, router
 from .voice_providers import _config_value_is_enabled
 
+import asyncio
 import re
 import os
 import math
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import (
     get_config_manager,
     get_init_one_catgirl,
 )
-from utils.asyncio_retirement import await_retirement
+from utils.asyncio_retirement import await_completion_with_cancel, await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager import (
     get_reserved,
     set_reserved,
 )
-from utils.frontend_utils import find_models, find_model_directory
+from utils.frontend_utils import (
+    resolve_workshop_live2d_binding,
+    find_workshop_directory_for_entry,
+    find_workshop_item_by_id,
+    find_workshop_item_model_file,
+    model_url_dir,
+)
+from utils.live2d_model_refs import workshop_ref_is_file, workshop_relative_ref
+from services.model_workshop.catalog import find_models, find_model_directory
 from utils.url_utils import encode_url_path
 from utils.cloudsave_runtime import MaintenanceModeError
+from services.model_workshop.paths import WorkshopError
+from services.model_workshop.runtime import require_url
+from services.model_workshop.tasks import _drain_sync
 from config import (
     DEFAULT_LIVE2D_MODEL_NAME,
 )
+
+
+async def _finish_catgirl_runtime_refresh(
+    name: str,
+    *,
+    apply_runtime: bool,
+    cancelled: bool,
+) -> bool:
+    """Refresh one character's runtime state after a saved config change before propagating cancellation."""
+    refreshed = False
+    try:
+        if apply_runtime:
+            init_one_catgirl = get_init_one_catgirl()
+            if init_one_catgirl:
+                await await_retirement(init_one_catgirl(name, is_new=False))
+                refreshed = True
+    except Exception as exc:
+        if cancelled:
+            logger.warning("取消后刷新角色 %s 运行时配置失败: %s", name, exc, exc_info=exc)
+            raise asyncio.CancelledError from exc
+        raise
+    if cancelled:
+        raise asyncio.CancelledError
+    return refreshed
 
 
 def _derive_live2d_model_name(model_ref: str) -> str:
@@ -123,7 +159,7 @@ def _derive_model_asset_binding(model_path: str, *, item_id: str = "") -> tuple[
     return "", ""
 
 
-def _normalize_live2d_idle_animation(value):
+def _normalize_live2d_idle_animation(value, *, workshop_id=None, model_entry=None):
     """Validate a Live2D idle motion without touching the model binding."""
     if value is None:
         return None, None
@@ -152,6 +188,20 @@ def _normalize_live2d_idle_animation(value):
     if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', idle_animation):
         return None, 'Live2D待机动作路径不能包含URL方案'
     if any(part == '..' for part in idle_animation.split('/')):
+        # Nested Workshop models may share motions within their installed item.
+        # Keep the URL spelling used by the picker when saving an existing shared file.
+        ref = value.strip()
+        if workshop_id and isinstance(model_entry, str) and ref.lower().endswith('.motion3.json'):
+            relative = workshop_relative_ref(ref)
+            if relative.startswith('../'):
+                prefix = f'/workshop/{workshop_id}/'
+                if model_entry.startswith(prefix):
+                    model_entry = unquote(model_entry[len(prefix):])
+                item_dir = find_workshop_directory_for_entry(str(workshop_id), model_entry)
+                if item_dir:
+                    config_dir = os.path.dirname(os.path.join(item_dir, model_entry))
+                    if workshop_ref_is_file(ref, config_dir, item_dir):
+                        return relative, None
         return None, 'Live2D待机动作路径不能包含路径遍历（..）'
     if idle_animation.startswith('/'):
         return None, 'Live2D待机动作路径必须是相对路径，不能是绝对路径'
@@ -206,6 +256,27 @@ def _get_persisted_avatar_model_type(catgirl: dict) -> str:
     if vrm_path or mmd_path:
         return 'live3d'
     return 'live2d'
+
+
+def _fallback_workshop_item_id(url_dir: str, model_file_path: str) -> str:
+    """Item id to report for a /workshop model found by name, or '' (blocking; run in a thread).
+
+    The frontend loads the model files with /api/live2d/model_files_by_id/<item_id>, so
+    the id must make that lookup pick this very file. The candidate is the item folder
+    (first segment of url_dir); it is reported only if the by-id choice
+    (find_workshop_item_by_id + find_workshop_item_model_file, as model_files_by_id uses)
+    is model_file_path. Otherwise (stale saved id, or another model of the same item
+    would win) no id is reported and the frontend looks the model up by name.
+    """
+    candidate_id = url_dir.split('/', 1)[0]
+    try:
+        item_dir, _ = find_workshop_item_by_id(candidate_id)
+        chosen = find_workshop_item_model_file(item_dir) if item_dir else None
+        if chosen and os.path.realpath(chosen) == os.path.realpath(model_file_path):
+            return candidate_id
+    except Exception as e:
+        logger.debug(f"按物品ID核对回退模型失败: {e}")
+    return ''
 
 
 def _find_live2d_model_catalog_entry(
@@ -281,9 +352,28 @@ def _find_live2d_model_catalog_entry(
     return None
 
 
+def _has_invalid_3d_model_path(path: str) -> bool:
+    if path.startswith("/workshop/"):
+        # Dots inside a Steam filename are ordinary characters; only a parent component traverses.
+        return ".." in unquote(path).replace("\\", "/").split("/")
+    return ".." in path
+
+
 def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -> tuple[str, str, str]:
     normalized_model = str(model_identifier or "").strip().replace("\\", "/")
     normalized_item_id = str(item_id or "").strip()
+    workshop_url = re.fullmatch(r"/workshop/([0-9]+)/(.+\.model3\.json)", normalized_model)
+    if workshop_url:
+        # The manager sends the file it actually previewed. A catalog row for the
+        # same item may name another model, so never substitute it on an exact save.
+        selected_id, encoded_entry = workshop_url.groups()
+        entry = unquote(encoded_entry)
+        if ((normalized_item_id and selected_id != normalized_item_id)
+                or not find_workshop_directory_for_entry(selected_id, entry)):
+            raise WorkshopError("model_market_steam_changed")
+        require_url(get_config_manager(), normalized_model, for_binding=True)
+        return entry, selected_id, "steam_workshop"
+
     live2d_name = _derive_live2d_model_name(normalized_model)
 
     resolved_model_path = _normalize_live2d_catalog_path(normalized_model)
@@ -292,9 +382,14 @@ def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -
 
     resolved_source = "steam_workshop" if normalized_item_id else (_derive_live2d_asset_source(normalized_model) or "local_imported")
     resolved_source_id = normalized_item_id
+    binding_model_path = normalized_model or resolved_model_path
+    input_url_encoded = normalized_model.startswith("/") or bool(urlparse(normalized_model).scheme)
+    binding_url_encoded = input_url_encoded
 
     # Keep external links bound to their original locations; do not rebind them to local or Workshop directories.
     if resolved_source == "manual_external":
+        # Absolute loopback URLs still refer to protected local resources.
+        require_url(get_config_manager(), normalized_model, for_binding=True)
         return normalized_model or resolved_model_path, resolved_source_id, resolved_source
 
     try:
@@ -308,12 +403,27 @@ def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -
         )
         if matching_model is not None:
             matched_path = str(matching_model.get("path") or "").strip().replace("\\", "/")
+            binding_model_path = matched_path or binding_model_path
+            if matched_path:
+                binding_url_encoded = False  # Discovery supplies filesystem spellings.
             resolved_model_path = _normalize_live2d_catalog_path(matched_path) or resolved_model_path
             resolved_source = _derive_live2d_asset_source(matched_path) or resolved_source
             resolved_source_id = normalized_item_id or str(matching_model.get("item_id") or "").strip()
+    except WorkshopError:
+        raise
     except Exception as exc:
         logger.debug("解析 Live2D 模型绑定时查找模型目录失败: %s", exc)
 
+    # Keep unavailable results outside the catalog compatibility fallback.
+    require_url(get_config_manager(), normalized_model, url_encoded=input_url_encoded)
+    # Apply ownership checks to the resolved target: a bare name may have
+    # resolved to an unrelated builtin/Steam model in the existing catalog.
+    # The persisted spelling drops URL prefixes; retain the source-qualified
+    # identity for this check, including legacy Steam name + item_id bindings.
+    if resolved_source == "steam_workshop" and resolved_source_id:
+        binding_model_path = f"/workshop/{resolved_source_id}/{resolved_model_path}"
+        binding_url_encoded = False
+    require_url(get_config_manager(), binding_model_path, for_binding=True, url_encoded=binding_url_encoded)
     return resolved_model_path, resolved_source_id, resolved_source
 
 
@@ -326,9 +436,16 @@ async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
         item_id: optional item ID to directly specify the model
     """
     try:
-        _config_manager = get_config_manager()
-        characters = await _config_manager.aload_characters()
+        characters = await get_config_manager().aload_characters()
+    except Exception as e:
+        logger.error(f"获取角色Live2D模型失败: {e}")
+        return JSONResponse(content={'success': False, 'error': str(e)})
+    return await resolve_live2d_model_snapshot(catgirl_name, item_id, characters)
 
+
+async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, characters: dict):
+    """Resolve assets without taking a second snapshot of character identity."""
+    try:
         # If no character name is specified, use the current neko.
         if not catgirl_name:
             catgirl_name = characters.get('当前猫娘', '')
@@ -340,19 +457,31 @@ async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
         saved_asset_source = ""
         saved_item_id = ""
 
-        # First try to find the model by item_id.
-        if item_id:
-            try:
-                logger.debug(f"尝试通过item_id {item_id} 查找模型")
-                # Get all models.
-                all_models = find_models()
-                # Find the model matching item_id.
-                matching_model = next((m for m in all_models if m.get('item_id') == item_id), None)
+        # Use the same item entry as the by-ID file/config routes, even when the catalog
+        # stops at a root-level model and omits the declared nested entry.
+        profile = characters.get('猫娘', {}).get(catgirl_name, {})
+        lookup_id = item_id
+        if not lookup_id and get_reserved(profile, 'avatar', 'asset_source') == 'steam_workshop':
+            lookup_id = str(get_reserved(profile, 'avatar', 'asset_source_id', default='') or '')
 
-                if matching_model:
-                    logger.debug(f"通过item_id找到模型: {matching_model['name']}")
-                    # Copy the model information.
-                    model_info = matching_model.copy()
+        if lookup_id:
+            try:
+                stored = None if item_id else _normalize_live2d_catalog_path(
+                    get_reserved(profile, 'avatar', 'live2d', 'model_path', default='')
+                )
+                path, by_id = await asyncio.to_thread(resolve_workshop_live2d_binding, lookup_id, stored)
+                if path and path.startswith(f"/workshop/{lookup_id}/"):
+                    all_models = find_models()
+                    matching = next((m for m in all_models if m.get('path') == path), None)
+                    model_info = dict(matching or {'name': _derive_live2d_model_name(_normalize_live2d_catalog_path(path)),
+                                                   'source': 'steam_workshop'})
+                    model_info['path'] = quote(path, safe='/')
+                    model_info['item_id'] = lookup_id if by_id else ''
+                    saved_item_id = lookup_id
+                elif item_id:
+                    matching = next((m for m in find_models() if m.get('item_id') == item_id), None)
+                    model_info = matching.copy() if matching else None
+                if model_info:
                     live2d_model_name = model_info['name']
             except Exception as e:
                 logger.warning(f"通过item_id查找模型失败: {e}")
@@ -483,7 +612,7 @@ async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
                         if model_files:
                             model_file = model_files[0]
 
-                            # Build model_path using the saved item_id; get saved_item_id from the earlier logic.
+                            # Get saved_item_id from the earlier logic.
                             saved_item_id = (
                                 get_reserved(
                                     catgirl_data,
@@ -494,22 +623,26 @@ async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
                                 ) if 'catgirl_data' in locals() else ''
                             )
 
-                            # If an item_id was saved, use it to build the path.
-                            if saved_item_id:
-                                if url_prefix == '/workshop':
-                                    model_subdir = os.path.basename(model_dir.rstrip('/\\'))
-                                    model_path = encode_url_path(f'{url_prefix}/{saved_item_id}/{model_subdir}/{model_file}')
-                                else:
-                                    model_path = encode_url_path(f'{url_prefix}/{saved_item_id}/{model_file}')
-                                logger.debug(f"使用保存的item_id构建模型路径: {model_path}")
-                            else:
-                                # Original path construction logic.
-                                model_path = encode_url_path(f'{url_prefix}/{live2d_model_name}/{model_file}')
-                                logger.debug(f"使用模型名称构建路径: {model_path}")
+                            # model_dir was found by name, so build the URL from where it really
+                            # sits under its mount (same as find_model_config_file), not from the
+                            # saved item_id, which need not be the folder that was found.
+                            url_dir = await asyncio.to_thread(
+                                model_url_dir, model_dir, url_prefix, live2d_model_name
+                            )
+                            model_path = encode_url_path(f'{url_prefix}/{url_dir}/{model_file}')
+                            logger.debug(f"按模型目录构建路径: {model_path}")
+
+                            # The frontend loads the model files by item_id, so only report
+                            # an id whose by-id lookup picks this very file (see helper).
+                            found_item_id = ''
+                            if saved_item_id and url_prefix == '/workshop':
+                                found_item_id = await asyncio.to_thread(
+                                    _fallback_workshop_item_id, url_dir, os.path.join(model_dir, model_file)
+                                )
 
                             model_info = {
                                 'name': live2d_model_name,
-                                'item_id': saved_item_id,
+                                'item_id': found_item_id,
                                 'path': model_path
                             }
             except Exception as e:
@@ -549,7 +682,10 @@ async def get_current_live2d_model(catgirl_name: str = "", item_id: str = ""):
                         model_files = [f for f in os.listdir(model_dir) if f.endswith('.model3.json')]
                         if model_files:
                             model_file = model_files[0]
-                            model_path = f'{url_prefix}/{DEFAULT_LIVE2D_MODEL_NAME}/{model_file}'
+                            url_dir = await asyncio.to_thread(
+                                model_url_dir, model_dir, url_prefix, DEFAULT_LIVE2D_MODEL_NAME
+                            )
+                            model_path = f'{url_prefix}/{url_dir}/{model_file}'
                             model_info = {
                                 'name': DEFAULT_LIVE2D_MODEL_NAME,
                                 'path': model_path,
@@ -608,15 +744,6 @@ async def update_catgirl_l2d(name: str, request: Request):
             and set(data).issubset(idle_only_keys)
         )
         if is_idle_only_update:
-            live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                data.get('live2d_idle_animation')
-            )
-            if validation_error:
-                return JSONResponse(
-                    content={'success': False, 'error': validation_error},
-                    status_code=400,
-                )
-
             _config_manager = get_config_manager()
             async with character_config_mutation_lock:
                 characters = await _config_manager.aload_characters()
@@ -629,6 +756,15 @@ async def update_catgirl_l2d(name: str, request: Request):
 
                 catgirl = catgirls[name]
                 current_model_type = _get_persisted_avatar_model_type(catgirl)
+                workshop_id = None
+                if current_model_type == 'live2d' and get_reserved(catgirl, 'avatar', 'asset_source') == 'steam_workshop':
+                    workshop_id = get_reserved(catgirl, 'avatar', 'asset_source_id')
+                live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                    data['live2d_idle_animation'], workshop_id=workshop_id,
+                    model_entry=get_reserved(catgirl, 'avatar', 'live2d', 'model_path', legacy_keys=('live2d',)),
+                ))
+                if validation_error:
+                    return JSONResponse(content={'success': False, 'error': validation_error}, status_code=400)
                 if current_model_type != 'live2d':
                     return JSONResponse(content={
                         'success': True,
@@ -644,16 +780,18 @@ async def update_catgirl_l2d(name: str, request: Request):
                     'idle_animation',
                     live2d_idle_animation,
                 )
-                await await_retirement(_config_manager.asave_characters(characters))
+                _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
 
-            if apply_runtime:
-                init_one_catgirl = get_init_one_catgirl()
-                await init_one_catgirl(name, is_new=False)
+            applied_runtime = await _finish_catgirl_runtime_refresh(
+                name,
+                apply_runtime=apply_runtime,
+                cancelled=cancelled,
+            )
 
             return JSONResponse(content={
                 'success': True,
                 'idle_animation_updated': True,
-                'applied_runtime': apply_runtime,
+                'applied_runtime': applied_runtime,
             })
 
         live2d_model = data.get('live2d')
@@ -805,7 +943,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 vrm_model_str = str(vrm_model).strip()
                 if '://' in vrm_model_str or vrm_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含URL方案'}, status_code=400)
-                if '..' in vrm_model_str:
+                if _has_invalid_3d_model_path(vrm_model_str):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_prefixes = ['/user_vrm/', '/static/vrm/', '/workshop/']
                 if not any(vrm_model_str.startswith(prefix) for prefix in allowed_prefixes):
@@ -816,7 +954,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 mmd_model_str = str(mmd_model).strip()
                 if '://' in mmd_model_str or mmd_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含URL方案'}, status_code=400)
-                if '..' in mmd_model_str:
+                if _has_invalid_3d_model_path(mmd_model_str):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_mmd_prefixes = ['/user_mmd/', '/static/mmd/', '/workshop/']
                 if not any(mmd_model_str.startswith(prefix) for prefix in allowed_mmd_prefixes):
@@ -836,8 +974,20 @@ async def update_catgirl_l2d(name: str, request: Request):
 
         # Load the current character configuration.
         _config_manager = get_config_manager()
+        if model_type_str == 'live3d':
+            await _drain_sync(lambda: require_url(_config_manager, vrm_model or mmd_model, for_binding=True))
         async with character_config_mutation_lock:
             characters = await _config_manager.aload_characters()
+
+            # Only the in-process market caller supplies this guard. Revalidate
+            # its captured target inside the same lock as the real avatar save;
+            # ordinary HTTP model/parameter edits retain their existing path.
+            market_state = getattr(request, 'state', None)
+            market_guard = getattr(market_state, 'model_workshop_guard', None)
+            if market_guard is not None and await market_guard(_config_manager, characters):
+                # Only the internal workshop guard can confirm this exact asset
+                # is already active. Ordinary HTTP saves keep their original behavior.
+                return JSONResponse(content={'success': True})
 
             # Ensure the neko configuration exists.
             if '猫娘' not in characters:
@@ -856,6 +1006,9 @@ async def update_catgirl_l2d(name: str, request: Request):
                 active_model_binding_path = ""
 
                 if vrm_model:
+                    if market_guard is not None and getattr(market_state, "verified_steam_entry", None):
+                        # The renderer encodes the persisted filename; URL validation above uses the encoded request.
+                        vrm_model = f"/workshop/{item_id}/{market_state.verified_steam_entry}"
                     # Live3D + VRM: update the currently active VRM configuration while preserving the MMD configuration for switching back.
                     set_reserved(characters['猫娘'][name], 'avatar', 'live3d_sub_type', 'vrm')
                     set_reserved(characters['猫娘'][name], 'avatar', 'vrm', 'model_path', vrm_model)
@@ -974,10 +1127,16 @@ async def update_catgirl_l2d(name: str, request: Request):
                 logger.debug(f"已保存角色 {name} 的PNGTuber配置")
             else:
                 # Update Live2D model settings and save item_id as well, if provided.
-                live2d_model_path, resolved_item_id, resolved_asset_source = _resolve_live2d_model_binding(
-                    live2d_model,
-                    item_id=str(item_id or ""),
-                )
+                verified_entry = getattr(market_state, "verified_steam_entry", None)
+                if market_guard is not None and verified_entry:
+                    # The guarded Steam selection already checked this exact file inside this item.
+                    # Persist its filesystem spelling; decoding or guessing again breaks names containing % or spaces.
+                    await _drain_sync(lambda: require_url(_config_manager, live2d_model, for_binding=True))
+                    live2d_model_path, resolved_item_id, resolved_asset_source = verified_entry, str(item_id), "steam_workshop"
+                else:
+                    live2d_model_path, resolved_item_id, resolved_asset_source = await _drain_sync(
+                        lambda: _resolve_live2d_model_binding(live2d_model, item_id=str(item_id or ""))
+                    )
                 set_reserved(
                     characters['猫娘'][name],
                     'avatar',
@@ -988,9 +1147,10 @@ async def update_catgirl_l2d(name: str, request: Request):
                 set_reserved(characters['猫娘'][name], 'avatar', 'model_type', 'live2d')
 
                 if 'live2d_idle_animation' in data:
-                    live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                        data.get('live2d_idle_animation')
-                    )
+                    live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                        data['live2d_idle_animation'], model_entry=live2d_model_path,
+                        workshop_id=resolved_item_id if resolved_asset_source == 'steam_workshop' else None,
+                    ))
                     if validation_error:
                         return JSONResponse(
                             content={'success': False, 'error': validation_error},
@@ -1016,7 +1176,12 @@ async def update_catgirl_l2d(name: str, request: Request):
                     logger.debug(f"已保存角色 {name} 的模型 {live2d_model}，asset_source={resolved_asset_source or 'local_imported'}")
 
             # Save the configuration.
-            await await_retirement(_config_manager.asave_characters(characters))
+            _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+            # The connected import distinguishes persistence from a later
+            # runtime-refresh failure; external HTTP callers have no callback.
+            market_saved = getattr(market_state, 'model_workshop_saved', None)
+            if market_saved is not None:
+                market_saved()
         # Telemetry: which avatar type the user actively picks (live2d / vrm / mmd / pngtuber).
         # Complements the startup snapshot, which misses a switch until the next launch.
         try:
@@ -1029,9 +1194,11 @@ async def update_catgirl_l2d(name: str, request: Request):
         except Exception:
             pass  # Telemetry must never affect saving the model.
         # Fast path: refresh only the edited character's session_manager (avatar configuration), without iterating over the other N-1 entries.
-        init_one_catgirl = get_init_one_catgirl()
-        if apply_runtime:
-            await init_one_catgirl(name, is_new=False)
+        applied_runtime = await _finish_catgirl_runtime_refresh(
+            name,
+            apply_runtime=apply_runtime,
+            cancelled=cancelled,
+        )
 
 
         if model_type_str == 'live3d':
@@ -1046,11 +1213,13 @@ async def update_catgirl_l2d(name: str, request: Request):
         return JSONResponse(content={
             'success': True,
             'message': message,
-            'applied_runtime': apply_runtime,
+            'applied_runtime': applied_runtime,
         })
 
     except MaintenanceModeError:
         raise
+    except WorkshopError as exc:
+        return JSONResponse({"success": False, "error_code": str(exc)}, status_code=409)
     except Exception as e:
         logger.exception("更新角色模型设置失败")
         return JSONResponse(content={
@@ -1098,28 +1267,31 @@ async def update_catgirl_touch_set(name: str, request: Request):
             )
 
         _config_manager = get_config_manager()
-        characters = await _config_manager.aload_characters()
+        async with character_config_mutation_lock:
+            characters = await _config_manager.aload_characters()
 
-        if '猫娘' not in characters or name not in characters['猫娘']:
-            return JSONResponse(
-                content={'success': False, 'error': '角色不存在'},
-                status_code=404
-            )
+            if '猫娘' not in characters or name not in characters['猫娘']:
+                return JSONResponse(
+                    content={'success': False, 'error': '角色不存在'},
+                    status_code=404
+                )
 
-        existing_touch_set = get_reserved(characters['猫娘'][name], 'touch_set', default={})
+            existing_touch_set = get_reserved(characters['猫娘'][name], 'touch_set', default={})
 
-        if not existing_touch_set:
-            existing_touch_set = {}
+            if not existing_touch_set:
+                existing_touch_set = {}
 
-        existing_touch_set[model_name] = touch_set_data
+            existing_touch_set[model_name] = touch_set_data
 
-        set_reserved(characters['猫娘'][name], 'touch_set', existing_touch_set)
-        await _config_manager.asave_characters(characters)
+            set_reserved(characters['猫娘'][name], 'touch_set', existing_touch_set)
+            _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
 
         # Fast path: refresh only the edited character's session_manager (touch_set), without iterating over the other N-1 entries.
-        init_one_catgirl = get_init_one_catgirl()
-        if init_one_catgirl:
-            await init_one_catgirl(name, is_new=False)
+        await _finish_catgirl_runtime_refresh(
+            name,
+            apply_runtime=True,
+            cancelled=cancelled,
+        )
 
         logger.debug(f"已更新角色 {name} 模型 {model_name} 的触摸配置")
 
@@ -1129,6 +1301,8 @@ async def update_catgirl_touch_set(name: str, request: Request):
             'touch_set': existing_touch_set
         })
 
+    except MaintenanceModeError:
+        raise
     except Exception as e:
         logger.exception("更新触摸配置失败")
         return JSONResponse(content={
@@ -1156,105 +1330,105 @@ async def update_catgirl_lighting(name: str, request: Request):
             apply_runtime = query_params.get('apply_runtime', '').lower() in ('true', '1', 'yes')
 
         _config_manager = get_config_manager()
-        characters = await _config_manager.aload_characters()
+        async with character_config_mutation_lock:
+            characters = await _config_manager.aload_characters()
 
-        if '猫娘' not in characters or name not in characters['猫娘']:
-            return JSONResponse(content={
-                'success': False,
-                'error': '角色不存在'
-            }, status_code=404)
-
-        model_type = get_reserved(
-            characters['猫娘'][name],
-            'avatar',
-            'model_type',
-            default='live2d',
-            legacy_keys=('model_type',),
-        )
-        # Normalize with .lower() so case differences / empty values do not cause a false mismatch.
-        model_type_normalized = str(model_type).lower() if model_type else 'live2d'
-        if model_type_normalized not in ('vrm', 'live3d'):
-            logger.warning(f"角色 {name} 不是VRM/Live3D模型，但仍保存打光配置")
-
-        from config import get_default_vrm_lighting
-        existing_lighting = get_reserved(
-            characters['猫娘'][name],
-            'avatar',
-            'vrm',
-            'lighting',
-            default=None,
-            legacy_keys=('lighting',),
-        )
-        if isinstance(existing_lighting, dict):
-            base_lighting = existing_lighting
-        else:
-            base_lighting = get_default_vrm_lighting()
-
-        if not isinstance(lighting, dict):
-            return JSONResponse(content={
-                'success': False,
-                'error': 'lighting 必须是对象'
-            }, status_code=400)
-
-        lighting = {**base_lighting, **lighting}
-
-        from config import VRM_LIGHTING_RANGES
-        lighting_ranges = VRM_LIGHTING_RANGES
-
-        for key, (min_val, max_val) in lighting_ranges.items():
-            if key not in lighting:
+            if '猫娘' not in characters or name not in characters['猫娘']:
                 return JSONResponse(content={
                     'success': False,
-                    'error': f'缺少打光参数: {key}'
-                }, status_code=400)
+                    'error': '角色不存在'
+                }, status_code=404)
 
-            val = lighting[key]
-            if not isinstance(val, (int, float)) or not (min_val <= val <= max_val):
+            model_type = get_reserved(
+                characters['猫娘'][name],
+                'avatar',
+                'model_type',
+                default='live2d',
+                legacy_keys=('model_type',),
+            )
+            # Normalize with .lower() so case differences / empty values do not cause a false mismatch.
+            model_type_normalized = str(model_type).lower() if model_type else 'live2d'
+            if model_type_normalized not in ('vrm', 'live3d'):
+                logger.warning(f"角色 {name} 不是VRM/Live3D模型，但仍保存打光配置")
+
+            from config import get_default_vrm_lighting
+            existing_lighting = get_reserved(
+                characters['猫娘'][name],
+                'avatar',
+                'vrm',
+                'lighting',
+                default=None,
+                legacy_keys=('lighting',),
+            )
+            if isinstance(existing_lighting, dict):
+                base_lighting = existing_lighting
+            else:
+                base_lighting = get_default_vrm_lighting()
+
+            if not isinstance(lighting, dict):
                 return JSONResponse(content={
                     'success': False,
-                    'error': f'打光参数 {key} 超出范围 ({min_val}-{max_val})'
+                    'error': 'lighting 必须是对象'
                 }, status_code=400)
 
+            lighting = {**base_lighting, **lighting}
 
-        set_reserved(
-            characters['猫娘'][name],
-            'avatar',
-            'vrm',
-            'lighting',
-            {key: float(lighting[key]) for key in lighting_ranges.keys()},
-        )
+            from config import VRM_LIGHTING_RANGES
+            lighting_ranges = VRM_LIGHTING_RANGES
 
+            for key, (min_val, max_val) in lighting_ranges.items():
+                if key not in lighting:
+                    return JSONResponse(content={
+                        'success': False,
+                        'error': f'缺少打光参数: {key}'
+                    }, status_code=400)
 
+                val = lighting[key]
+                if not isinstance(val, (int, float)) or not (min_val <= val <= max_val):
+                    return JSONResponse(content={
+                        'success': False,
+                        'error': f'打光参数 {key} 超出范围 ({min_val}-{max_val})'
+                    }, status_code=400)
 
-        logger.info(
-            "已保存角色 %s 的打光配置: %s",
+            set_reserved(
+                characters['猫娘'][name],
+                'avatar',
+                'vrm',
+                'lighting',
+                {key: float(lighting[key]) for key in lighting_ranges.keys()},
+            )
+
+            logger.info(
+                "已保存角色 %s 的打光配置: %s",
+                name,
+                get_reserved(characters['猫娘'][name], 'avatar', 'vrm', 'lighting', default=None),
+            )
+
+            _, cancelled = await await_completion_with_cancel(_config_manager.asave_characters(characters))
+
+        # Fast path: refresh only the edited character's session_manager (lighting), without iterating over the other N-1 entries.
+        applied_runtime = await _finish_catgirl_runtime_refresh(
             name,
-            get_reserved(characters['猫娘'][name], 'avatar', 'vrm', 'lighting', default=None),
+            apply_runtime=apply_runtime,
+            cancelled=cancelled,
         )
-
-        await _config_manager.asave_characters(characters)
-
-        if apply_runtime:
-            # Fast path: refresh only the edited character's session_manager (lighting), without iterating over the other N-1 entries.
-            init_one_catgirl = get_init_one_catgirl()
-            if init_one_catgirl:
-                await init_one_catgirl(name, is_new=False)
-                logger.info(f"已应用到运行时（角色 {name} 的打光配置）")
-        else:
-            logger.debug("跳过运行时刷新（apply_runtime=False），配置已保存到磁盘，需要刷新页面或调用重载才能生效")
-
-        if apply_runtime:
+        if applied_runtime:
+            logger.info(f"已应用到运行时（角色 {name} 的打光配置）")
             message = f'已保存角色 {name} 的打光配置并已应用到运行时'
         else:
+            if not apply_runtime:
+                logger.debug("跳过运行时刷新（apply_runtime=False），配置已保存到磁盘，需要刷新页面或调用重载才能生效")
             message = f'已保存角色 {name} 的打光配置到磁盘（需要刷新页面或调用重载才能生效）'
 
         return JSONResponse(content={
             'success': True,
             'message': message,
-            'applied_runtime': apply_runtime,
-            'needs_reload': not apply_runtime
+            'applied_runtime': applied_runtime,
+            'needs_reload': not applied_runtime
         })
 
+    except MaintenanceModeError:
+        raise
     except Exception as e:
         logger.error(f"保存打光配置失败: {e}")
         return JSONResponse(content={
@@ -1277,73 +1451,74 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
         data = await request.json()
 
         _config_manager = get_config_manager()
-        characters = await _config_manager.aload_characters()
+        async with character_config_mutation_lock:
+            characters = await _config_manager.aload_characters()
 
-        if '猫娘' not in characters or name not in characters['猫娘']:
-            return JSONResponse(content={
-                'success': False,
-                'error': '角色不存在'
-            }, status_code=404)
+            if '猫娘' not in characters or name not in characters['猫娘']:
+                return JSONResponse(content={
+                    'success': False,
+                    'error': '角色不存在'
+                }, status_code=404)
 
-        from config import (
-            get_default_mmd_settings,
-            MMD_LIGHTING_RANGES,
-            MMD_RENDERING_RANGES,
-            MMD_PHYSICS_RANGES,
-            MMD_CURSOR_FOLLOW_RANGES,
-        )
+            from config import (
+                get_default_mmd_settings,
+                MMD_LIGHTING_RANGES,
+                MMD_RENDERING_RANGES,
+                MMD_PHYSICS_RANGES,
+                MMD_CURSOR_FOLLOW_RANGES,
+            )
 
-        defaults = get_default_mmd_settings()
+            defaults = get_default_mmd_settings()
 
-        # --- Lighting ---
-        if 'lighting' in data and isinstance(data['lighting'], dict):
-            lighting = {**defaults['lighting'], **data['lighting']}
-            for key, (min_val, max_val) in MMD_LIGHTING_RANGES.items():
-                if key in lighting:
-                    val = lighting[key]
-                    if isinstance(val, (int, float)):
-                        lighting[key] = max(min_val, min(max_val, float(val)))
-            set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'lighting', lighting)
+            # --- Lighting ---
+            if 'lighting' in data and isinstance(data['lighting'], dict):
+                lighting = {**defaults['lighting'], **data['lighting']}
+                for key, (min_val, max_val) in MMD_LIGHTING_RANGES.items():
+                    if key in lighting:
+                        val = lighting[key]
+                        if isinstance(val, (int, float)):
+                            lighting[key] = max(min_val, min(max_val, float(val)))
+                set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'lighting', lighting)
 
-        # --- Rendering ---
-        if 'rendering' in data and isinstance(data['rendering'], dict):
-            rendering = {**defaults['rendering'], **data['rendering']}
-            for key, (min_val, max_val) in MMD_RENDERING_RANGES.items():
-                if key in rendering:
-                    val = rendering[key]
-                    if isinstance(val, (int, float)):
-                        rendering[key] = max(min_val, min(max_val, float(val)))
-            if 'outline' in rendering:
-                rendering['outline'] = _to_bool(rendering['outline'])
-            set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'rendering', rendering)
+            # --- Rendering ---
+            if 'rendering' in data and isinstance(data['rendering'], dict):
+                rendering = {**defaults['rendering'], **data['rendering']}
+                for key, (min_val, max_val) in MMD_RENDERING_RANGES.items():
+                    if key in rendering:
+                        val = rendering[key]
+                        if isinstance(val, (int, float)):
+                            rendering[key] = max(min_val, min(max_val, float(val)))
+                if 'outline' in rendering:
+                    rendering['outline'] = _to_bool(rendering['outline'])
+                set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'rendering', rendering)
 
-        # --- Physics ---
-        if 'physics' in data and isinstance(data['physics'], dict):
-            physics = {**defaults['physics'], **data['physics']}
-            if 'enabled' in physics:
-                physics['enabled'] = _to_bool(physics['enabled'])
-            for key, (min_val, max_val) in MMD_PHYSICS_RANGES.items():
-                if key in physics:
-                    val = physics[key]
-                    if isinstance(val, (int, float)):
-                        physics[key] = max(min_val, min(max_val, float(val)))
-            set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'physics', physics)
+            # --- Physics ---
+            if 'physics' in data and isinstance(data['physics'], dict):
+                physics = {**defaults['physics'], **data['physics']}
+                if 'enabled' in physics:
+                    physics['enabled'] = _to_bool(physics['enabled'])
+                for key, (min_val, max_val) in MMD_PHYSICS_RANGES.items():
+                    if key in physics:
+                        val = physics[key]
+                        if isinstance(val, (int, float)):
+                            physics[key] = max(min_val, min(max_val, float(val)))
+                set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'physics', physics)
 
-        # --- Mouse tracking ---
-        # The frontend sends camelCase (cursorFollow); also support snake_case (cursor_follow).
-        cursor_follow_data = data.get('cursorFollow') or data.get('cursor_follow')
-        if cursor_follow_data and isinstance(cursor_follow_data, dict):
-            cursor_follow = {**defaults['cursor_follow'], **cursor_follow_data}
-            for key, (min_val, max_val) in MMD_CURSOR_FOLLOW_RANGES.items():
-                if key in cursor_follow:
-                    val = cursor_follow[key]
-                    if isinstance(val, (int, float)):
-                        cursor_follow[key] = max(min_val, min(max_val, float(val)))
-            if 'enabled' in cursor_follow:
-                cursor_follow['enabled'] = _to_bool(cursor_follow['enabled'])
-            set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'cursor_follow', cursor_follow)
+            # --- Mouse tracking ---
+            # The frontend sends camelCase (cursorFollow); also support snake_case (cursor_follow).
+            cursor_follow_data = data.get('cursorFollow') or data.get('cursor_follow')
+            if cursor_follow_data and isinstance(cursor_follow_data, dict):
+                cursor_follow = {**defaults['cursor_follow'], **cursor_follow_data}
+                for key, (min_val, max_val) in MMD_CURSOR_FOLLOW_RANGES.items():
+                    if key in cursor_follow:
+                        val = cursor_follow[key]
+                        if isinstance(val, (int, float)):
+                            cursor_follow[key] = max(min_val, min(max_val, float(val)))
+                if 'enabled' in cursor_follow:
+                    cursor_follow['enabled'] = _to_bool(cursor_follow['enabled'])
+                set_reserved(characters['猫娘'][name], 'avatar', 'mmd', 'cursor_follow', cursor_follow)
 
-        await _config_manager.asave_characters(characters)
+            await await_retirement(_config_manager.asave_characters(characters))
 
         logger.info("已保存角色 %s 的MMD模型设置", name)
         return JSONResponse(content={
@@ -1351,6 +1526,8 @@ async def update_catgirl_mmd_settings(name: str, request: Request):
             'message': f'已保存角色 {name} 的MMD模型设置'
         })
 
+    except MaintenanceModeError:
+        raise
     except Exception as e:
         logger.error(f"保存MMD设置失败: {e}")
         return JSONResponse(content={

@@ -1,4 +1,4 @@
-"""send_status reports the FRONTEND plane only; the monitor mirror is separate."""
+"""send_status delivers on the FRONTEND socket plane only and never writes sync_message_queue."""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -36,17 +36,14 @@ class _StatusHarness(NotifyMixin):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_send_status_reports_delivered_when_the_monitor_mirror_fails() -> None:
+async def test_send_status_delivers_to_frontend_socket_without_touching_sync_queue() -> None:
     harness = _StatusHarness()
-    harness.sync_message_queue.put.side_effect = ValueError("monitor queue closed")
 
     delivered = await harness.send_status('{"code": "X"}')
 
-    # The frontend really did receive it, so the caller's per-plane ledger must
-    # be allowed to commit; otherwise every later mic frame re-sends this same
-    # status to a client that already has it.
     assert harness.websocket.sent
     assert delivered is True
+    harness.sync_message_queue.put.assert_not_called()
 
 
 @pytest.mark.unit

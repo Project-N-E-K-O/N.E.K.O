@@ -1,6 +1,6 @@
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 
 UNIVERSAL_TUTORIAL_MANAGER_PATH = (
@@ -1027,16 +1027,16 @@ def test_avatar_floating_guide_restores_goodbye_business_state_after_model_reloa
 
 
 def test_external_chat_prepares_native_capsule_and_restores_previous_ball_state():
-    source = (APP_INTERPAGE_PARTS_PATH / "guide-message-relay.js").read_text(encoding="utf-8")
-    native_relay_source = (APP_INTERPAGE_PARTS_PATH / "cross-window-broadcast-and-bridge.js").read_text(
-        encoding="utf-8"
+    source = read_path_or_parts(APP_INTERPAGE_PARTS_PATH / "guide-message-relay.js")
+    native_relay_source = read_path_or_parts(
+        APP_INTERPAGE_PARTS_PATH / "cross-window-broadcast-and-bridge.js"
     )
     prepare_surface_block = source.split(
-        "I.prepareYuiGuideCompactChatSurface = function prepareYuiGuideCompactChatSurface",
+        "function prepareYuiGuideCompactChatSurface(",
         1,
-    )[1].split("I.restoreYuiGuideCompactChatSurface = function restoreYuiGuideCompactChatSurface", 1)[0]
+    )[1].split("function restoreYuiGuideCompactChatSurface(", 1)[0]
     host_wait_block = prepare_surface_block.split("if (!hasNativePreparation && !hasReadyHost)", 1)[1].split(
-        "var hostMode",
+        "const hostMode",
         1,
     )[0]
     host_expand_failure_block = prepare_surface_block.split(
@@ -1047,25 +1047,25 @@ def test_external_chat_prepares_native_capsule_and_restores_previous_ball_state(
     # Both cross-window transports must reach one implementation, and duplicate relays must start the native expansion animation only once.
     assert "case 'yui_guide_prepare_compact_chat':" in source
     assert "case 'yui_guide_prepare_compact_chat':" in native_relay_source
-    assert "I.yuiGuideCompactChatPrepareRequestId === requestId" in source
-    assert "I.yuiGuideCompactChatPrepareRequestId !== requestId" in source
-    assert "I.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed" in source
+    assert "rt.yuiGuideCompactChatPrepareRequestId === requestId" in source
+    assert "rt.yuiGuideCompactChatPrepareRequestId !== requestId" in source
+    assert "rt.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed" in source
     # /chat relay precedes React host loading; without native prepare, wait for host methods instead of incorrectly reporting ready.
     assert "YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80" in source
     assert "typeof host.openWindow === 'function'" in source
     assert "typeof host.getChatSurfaceMode === 'function'" in source
-    assert "I.prepareYuiGuideCompactChatSurface(message, retryAttempt + 1)" in source
-    assert "I.yuiGuidePcOverlayLifecycleClosed" in source
+    assert "prepareYuiGuideCompactChatSurface(message, retryAttempt + 1)" in source
+    assert "rt.yuiGuidePcOverlayLifecycleClosed" in source
     assert "ready: false" in host_wait_block
     assert "ready: false" in host_expand_failure_block
     assert "nativeBridge.prepareExpandedForTutorial()" in source
-    assert "I.postYuiGuideMessageToPet('yui_guide_compact_chat_ready'" in source
+    assert "rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready'" in source
     # Synchronous failures from either native bridge must acknowledge failure; null must not count as successful preparation.
     assert source.count("nativePreparation = { ready: false };") == 2
     # Collapse only when explicit acknowledgment or the same request's local prepare snapshot confirms furball form; retain an original capsule form.
     assert "if (!shouldRestoreCollapsed) return false" in source
     assert "message.restoreFromPrepareSnapshot === true" in source
-    assert "I.yuiGuideCompactChatPrepareWasCollapsed === true" in source
+    assert "rt.yuiGuideCompactChatPrepareWasCollapsed === true" in source
     assert "nativeBridge.restoreCollapsedAfterTutorial()" in source
 
 

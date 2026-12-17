@@ -15,7 +15,6 @@
 
 """Runtime ports, environment overrides, instance identity, and local origins."""
 
-import ipaddress
 import json
 import os
 import sys
@@ -46,7 +45,15 @@ def _read_port_overrides() -> dict:
         port_file = os.path.join(base, "port_config.json")
         if os.path.exists(port_file):
             with open(port_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Ignoring port_config.json (%s): expected JSON object, got %s",
+                    port_file,
+                    type(data).__name__,
+                )
+                return {}
+            return data
     except Exception as e:
         logger.debug("Failed to read port_config.json: %s", e, exc_info=True)
     return {}
@@ -71,8 +78,18 @@ def _read_port_env(port_name: str, default: int) -> int:
         except Exception:
             continue
     # Fallback: read port_config.json written by Electron frontend.
-    override = _PORT_FILE_OVERRIDES.get(port_name)
+    override = (
+        _PORT_FILE_OVERRIDES.get(port_name)
+        if isinstance(_PORT_FILE_OVERRIDES, dict)
+        else None
+    )
     if override is not None:
+        if isinstance(override, bool):
+            logger.warning(
+                "Invalid port_config.json override for %s=%r: boolean is not a valid port",
+                port_name, override,
+            )
+            return default
         try:
             value = int(override)
             if 1 <= value <= 65535:
@@ -158,41 +175,13 @@ def _build_local_allowed_origins(port: int, *, extra_origins: tuple[str, ...] = 
     return tuple(dict.fromkeys(origins))
 
 
-def _read_monitor_host() -> str:
-    """Monitor bind address; uvicorn needs bare IPv6 literals, so drop brackets."""
-    return _read_str_env("MONITOR_HOST", "0.0.0.0").strip("[]")
-
-
-def _monitor_dial_host(bind_host: str) -> str:
-    """Map Monitor's bind address to a URL host the local main server can dial.
-
-    Wildcards (any spelling, e.g. ``::0``) map to the loopback of the same
-    family: asyncio sets IPV6_V6ONLY on AF_INET6 listeners, so a ``::`` bind
-    accepts no IPv4.
-    """
-    try:
-        address = ipaddress.ip_address(bind_host)
-    except ValueError:
-        return bind_host
-    if address.is_unspecified:
-        return "[::1]" if address.version == 6 else "127.0.0.1"
-    return f"[{address}]" if address.version == 6 else str(address)
-
-
 # Server port configuration.
 MAIN_SERVER_PORT = _read_port_env("MAIN_SERVER_PORT", 48911)
 MEMORY_SERVER_PORT = _read_port_env("MEMORY_SERVER_PORT", 48912)
-MONITOR_SERVER_PORT = _read_port_env("MONITOR_SERVER_PORT", 48913)
-# Optional Monitor bind/auth settings.  Keep the historical LAN-facing bind as
-# the default and leave authentication opt-in for backwards compatibility.
-MONITOR_HOST = _read_monitor_host()
-MONITOR_TOKEN = _read_str_env("MONITOR_TOKEN", "")
-MONITOR_VIEWER_TOKEN = _read_str_env("MONITOR_VIEWER_TOKEN", "")
 COMMENTER_SERVER_PORT = _read_port_env("COMMENTER_SERVER_PORT", 48914)
 TOOL_SERVER_PORT = _read_port_env("TOOL_SERVER_PORT", 48915)
 USER_PLUGIN_SERVER_PORT = _read_port_env("USER_PLUGIN_SERVER_PORT", 48916)
 
-MONITOR_SYNC_URL = f"ws://{_monitor_dial_host(MONITOR_HOST)}:{MONITOR_SERVER_PORT}"
 USER_PLUGIN_BASE = f"http://127.0.0.1:{USER_PLUGIN_SERVER_PORT}"
 
 

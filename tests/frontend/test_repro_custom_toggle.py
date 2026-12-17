@@ -14,13 +14,29 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
+def _open_screen(page, view):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
 def _establish_free_config(page: Page):
     """POST a clean free-service configuration directly as the baseline."""
     result = page.evaluate(
         """async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
             const r = await fetch('/api/config/core_api', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
                 body: JSON.stringify({
                     coreApiKey: 'free-access', coreApi: 'free',
                     assistApi: 'free', enableCustomApi: false,
@@ -33,12 +49,14 @@ def _establish_free_config(page: Page):
 
 
 def _open_free_settings(page: Page, server: str):
-    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     page.goto(f"{server}/api_key")
     expect(page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     _establish_free_config(page)
     page.reload()
     expect(page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The custom-API switch these tests flip is on the advanced screen.
+    _open_screen(page, "advanced")
     page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
     expect(page.locator("#coreApiSelect")).to_have_value("free", timeout=5000)
 
@@ -110,8 +128,13 @@ def test_backend_ignores_empty_core_api_on_save(mock_page: Page, running_server:
 
     result = mock_page.evaluate(
         """async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
             const saveResp = await fetch('/api/config/core_api', {
-                method:'POST', headers:{'Content-Type':'application/json'},
+                method:'POST',
+                headers:{
+                    'Content-Type':'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
                 body: JSON.stringify({coreApiKey:'', coreApi:'   ', assistApi:'   ', enableCustomApi:true})
             });
             const saveJson = await saveResp.json();
@@ -136,8 +159,13 @@ def test_backend_preserves_free_provider_before_key_validation(
 
     result = mock_page.evaluate(
         """async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
             const saveResp = await fetch('/api/config/core_api', {
-                method:'POST', headers:{'Content-Type':'application/json'},
+                method:'POST',
+                headers:{
+                    'Content-Type':'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
                 body: JSON.stringify({coreApiKey:'', coreApi:'   ', assistApi:'   ', enableCustomApi:false})
             });
             const saveJson = await saveResp.json();
@@ -161,8 +189,13 @@ def test_backend_requires_key_when_switching_free_core_to_qwen(
 
     result = mock_page.evaluate(
         """async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
             const saveResp = await fetch('/api/config/core_api', {
-                method:'POST', headers:{'Content-Type':'application/json'},
+                method:'POST',
+                headers:{
+                    'Content-Type':'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
                 body: JSON.stringify({coreApiKey:'', coreApi:'qwen', enableCustomApi:false})
             });
             const saveJson = await saveResp.json();

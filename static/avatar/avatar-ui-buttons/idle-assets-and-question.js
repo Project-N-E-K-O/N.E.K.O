@@ -81,32 +81,75 @@ function _isNekoIdleCat1NativeWaylandSelfBallRuntime() {
     return _isNekoIdleCat1NativeWaylandRuntime() && runtime.isNiriWayland !== true;
 }
 
-function _getNekoIdleReturnAssetUrl(tier) {
+// Resolve after the owner has picked its normal slot. Never re-roll a
+// random asset, start a runner, or turn a missing override into a rejection.
+function _resolveNekoCatMoodAsset(normal, tier, pose) {
+    const registry = window.NekoCatResourceRegistry;
+    const appearance = window.nekoCatMind?.getAppearanceState?.();
+    if (!normal || !appearance || !registry?.resolveStateAppearanceUrl) return normal;
+    const variant = registry.resolveStateAppearanceUrl(appearance.name, tier, pose, () => normal,
+        { random: false, sadVariant: appearance.sadVariant });
+    if (!variant || variant === normal) return normal;
+    const a = registry.getAppearanceVisibleInsets(normal);
+    const b = registry.getAppearanceVisibleInsets(variant);
+    if (!a || !b) return normal;
+    // Registered idle variants share the idle support hull.
+    if (pose === 'idle' && registry.getStatePoseBaseUrl?.(variant)) return variant;
+    if (['left', 'right', 'top', 'bottom'].some(key => a[key] !== b[key])) return normal;
+    if (pose !== 'idle' && (!registry.getAppearanceDurationMs(normal) ||
+        registry.getAppearanceDurationMs(normal) !== registry.getAppearanceDurationMs(variant))) return normal;
+    return variant;
+}
+
+function _getNekoIdleReturnAssetUrl(tier, button) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
     const slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'idle.cat2' :
         (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'idle.cat3' : 'idle.cat1');
-    const src = _getNekoCatAppearanceUrl(slot, { random: false });
-    return src ? `${src}${versionSuffix}` : '';
+    const normal = _getNekoCatAppearanceUrl(slot, { random: false });
+    const src = _resolveNekoCatMoodAsset(normal, normalizedTier, 'idle');
+    const url = src ? `${src}${versionSuffix}` : '';
+    if (button?.__nekoFailedIdleMoodSrc && normalizedTier === _NEKO_IDLE_TIER_CAT1) {
+        if (url === button.__nekoFailedIdleMoodSrc) return normal + versionSuffix;
+        button.__nekoFailedIdleMoodSrc = '';
+    }
+    return url;
 }
 
-function _getNekoIdleReturnClickAssetUrl(tier) {
+const _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS = Object.freeze([
+    'click.cat1', 'action.cat1.wag_1', 'action.cat1.wag_2'
+]);
+
+function _getNekoIdleReturnClickAssetUrl(tier, options = {}, selection = null) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
 
-    const slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
-        (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
-    const src = _getNekoCatAppearanceUrl(slot, { random: false });
-    return src ? `${src}${versionSuffix}` : '';
+    const getDefault = () => {
+        let slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
+            (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
+        if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && options.userInitiated === true) {
+            const slots = _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS;
+            slot = slots[Math.floor(Math.random() * slots.length)];
+        }
+        const url = _getNekoCatAppearanceUrl(slot, { random: false });
+        return url ? url + versionSuffix : '';
+    };
+    // Draw from the happy pool only if no variant exists or its image fails to load.
+    const mood = window.nekoCatMind?.getAppearanceState?.();
+    const variant = mood && window.NekoCatResourceRegistry?.resolveStateAppearanceUrl?.(
+        mood.name, normalizedTier, 'hover', () => '', { random: false });
+    if (!variant) return getDefault();
+    if (selection) selection.fallback = getDefault;
+    return variant + versionSuffix;
 }
 
 function _getNekoIdleCat1WalkingAssetUrl() {
-    const src = _getNekoCatAppearanceUrl('movement.cat1.walking', { random: false });
+    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl('movement.cat1.walking', { random: false }), 'cat1', 'walking');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
 function _getNekoIdleCat1StretchAssetUrl() {
-    const src = _getNekoCatAppearanceUrl('movement.cat1.stretch', { random: false });
+    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl('movement.cat1.stretch', { random: false }), 'cat1', 'stretch');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
@@ -141,7 +184,8 @@ function _getNekoIdleReturnDragAssetUrl(tier) {
 function _pickNekoIdleReturnDragAssetUrl(tier) {
     const urls = _NEKO_IDLE_RETURN_DRAG_ASSET_URLS_BY_TIER[_normalizeNekoIdleReturnTier(tier)] || null;
     if (!urls || !urls.length) return '';
-    const src = urls[Math.floor(Math.random() * urls.length)] || urls[0] || '';
+    const src = _resolveNekoCatMoodAsset(urls[Math.floor(Math.random() * urls.length)] || urls[0] || '',
+        _normalizeNekoIdleReturnTier(tier), 'drag');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
@@ -223,8 +267,17 @@ function _isNekoIdleThoughtBubbleEventHit(button, event) {
 }
 
 function _stopNekoIdleSoundAudio(state) {
+    if (state && typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
     if (state && state.fadeFrame) {
-        cancelAnimationFrame(state.fadeFrame);
+        if (typeof state.fadeFrame === 'function') {
+            try { state.fadeFrame(); } catch (_) {}
+        } else {
+            cancelAnimationFrame(state.fadeFrame);
+        }
         state.fadeFrame = 0;
     }
     if (state) {
@@ -239,12 +292,21 @@ function _stopNekoIdleSoundAudio(state) {
     } catch (_) {}
 }
 
-function _fadeOutNekoIdleSoundAudio(state, durationMs) {
+function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}) {
+    if (state && typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
     const audio = state && state.audio;
     if (!state || !audio) return;
 
     if (state.fadeFrame) {
-        cancelAnimationFrame(state.fadeFrame);
+        if (typeof state.fadeFrame === 'function') {
+            try { state.fadeFrame(); } catch (_) {}
+        } else {
+            cancelAnimationFrame(state.fadeFrame);
+        }
         state.fadeFrame = 0;
     }
     const token = (state.fadeToken || 0) + 1;
@@ -256,9 +318,17 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs) {
     const fadeMs = Math.max(0, Number(durationMs) || 0);
 
     if (fadeMs <= 0 || startVolume <= 0) {
-        _stopNekoIdleSoundAudio(state);
+        if (stopAtEnd) _stopNekoIdleSoundAudio(state);
         return;
     }
+
+    const scheduleFrame = (cb) => {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(cb);
+        }
+        return requestAnimationFrame(cb);
+    };
 
     const step = (timestamp) => {
         if (state.fadeToken !== token || state.audio !== audio) return;
@@ -268,18 +338,40 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs) {
             audio.volume = Math.max(0, startVolume * (1 - progress));
         } catch (_) {}
         if (progress >= 1 || audio.paused || audio.ended) {
-            _stopNekoIdleSoundAudio(state);
+            state.fadeFrame = 0;
+            if (stopAtEnd) _stopNekoIdleSoundAudio(state);
             return;
         }
-        state.fadeFrame = requestAnimationFrame(step);
+        state.fadeFrame = scheduleFrame(step);
     };
 
-    state.fadeFrame = requestAnimationFrame(step);
+    state.fadeFrame = scheduleFrame(step);
+    return () => {
+        if (state.fadeToken !== token) return;
+        if (state.fadeFrame) {
+            if (typeof state.fadeFrame === 'function') {
+                try { state.fadeFrame(); } catch (_) {}
+            } else {
+                cancelAnimationFrame(state.fadeFrame);
+            }
+        }
+        state.fadeFrame = 0;
+        state.fadeToken += 1;
+        if (state.audio === audio) audio.volume = startVolume;
+    };
 }
 
-function _playNekoIdleSound(state, src, volume) {
+// 系统音效音量（设置 › 语音）：0–1 的倍数，静音时是 0，这时和关了猫猫音效一样不播。
+// 没有播放模块的页面（模型管理等预览页）没有这个入口，按原音量播
+function _readNekoIdleSfxGain() {
+    const sfxGain = typeof window.getSfxGain === 'function' ? Number(window.getSfxGain()) : 1;
+    return Number.isFinite(sfxGain) ? Math.max(0, Math.min(1, sfxGain)) : 1;
+}
+
+function _prepareNekoIdleSound(state, src, volume) {
     if (!state || !src) return null;
-    if (!isNekoIdleCatAudioEnabled()) {
+    const sfxGain = _readNekoIdleSfxGain();
+    if (!isNekoIdleCatAudioEnabled() || sfxGain <= 0) {
         _stopNekoIdleSoundAudio(state);
         return null;
     }
@@ -288,13 +380,37 @@ function _playNekoIdleSound(state, src, volume) {
     try {
         const audio = new window.Audio(_buildNekoIdleSoundUrl(src));
         audio.preload = 'auto';
-        audio.volume = Math.max(0, Math.min(1, Number(volume) || 0.2));
+        audio.__nekoIdleBaseVolume = Math.max(0, Math.min(1, Number(volume) || 0.2));
+        audio.volume = audio.__nekoIdleBaseVolume * sfxGain;
         state.audio = audio;
         audio.addEventListener('ended', () => {
             if (state.audio === audio) {
                 state.audio = null;
             }
         }, { once: true });
+        return audio;
+    } catch (_) {
+        state.audio = null;
+        return null;
+    }
+}
+
+function _startNekoIdleSound(state, audio, options = {}) {
+    if (!audio || state.audio !== audio) return null;
+    if (typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
+    // 准备和真正开播之间可能隔了一会儿（动作先摆姿势再出声），这期间音效音量可能改过：按现在的算
+    const sfxGain = _readNekoIdleSfxGain();
+    if (sfxGain <= 0) {
+        _stopNekoIdleSoundAudio(state);
+        return null;
+    }
+    if (typeof audio.__nekoIdleBaseVolume === 'number') audio.volume = audio.__nekoIdleBaseVolume * sfxGain;
+    const allowAutoplayRetry = !!(options && options.retryOnNotAllowed === true);
+    try {
         const playResult = audio.play();
         if (playResult && typeof playResult.then === 'function') {
             const playStarted = playResult.then(() => audio);
@@ -304,7 +420,38 @@ function _playNekoIdleSound(state, src, volume) {
             audio.__nekoIdlePlayStarted = null;
         }
         if (playResult && typeof playResult.catch === 'function') {
-            playResult.catch(() => {
+            playResult.catch((err) => {
+                if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                    console.warn(
+                        '[NekoIdleSound] audio.play() rejected:',
+                        err && err.name ? err.name : err,
+                        err && err.message ? err.message : ''
+                    );
+                }
+                if (allowAutoplayRetry &&
+                    err && err.name === 'NotAllowedError' &&
+                    state.audio === audio &&
+                    !audio.__nekoIdleAutoplayRetried &&
+                    typeof window !== 'undefined' &&
+                    typeof window.addEventListener === 'function') {
+                    audio.__nekoIdleAutoplayRetried = true;
+                    const onGesture = () => {
+                        if (state.audioRetryCleanup === cleanup) {
+                            state.audioRetryCleanup = null;
+                        }
+                        cleanup();
+                        if (state.audio !== audio || !isNekoIdleCatAudioEnabled()) return;
+                        _startNekoIdleSound(state, audio);
+                    };
+                    const cleanup = () => {
+                        if (typeof window.removeEventListener === 'function') {
+                            window.removeEventListener('pointerdown', onGesture, true);
+                        }
+                    };
+                    state.audioRetryCleanup = cleanup;
+                    window.addEventListener('pointerdown', onGesture, { once: true, capture: true });
+                    return;
+                }
                 if (state.audio === audio) {
                     state.audio = null;
                 }
@@ -318,6 +465,10 @@ function _playNekoIdleSound(state, src, volume) {
         state.audio = null;
         return null;
     }
+}
+
+function _playNekoIdleSound(state, src, volume) {
+    return _startNekoIdleSound(state, _prepareNekoIdleSound(state, src, volume));
 }
 
 
@@ -387,13 +538,16 @@ function _dispatchNekoCatMindActionResult(actionId, result, detail = {}) {
     if (!actionId || !result || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return false;
     const endedAt = Number.isFinite(Number(detail.timestamp)) ? Number(detail.timestamp) : Date.now();
     const startedAt = Number(detail.startedAt);
+    const durationMs = Number.isFinite(detail.durationMs) && detail.durationMs >= 0
+        ? detail.durationMs
+        : Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, endedAt - startedAt) : 0;
     const payload = {
         actionId, result, source: detail.source || 'avatar-ui-buttons',
         tier: _normalizeNekoIdleReturnTier(detail.tier), timestamp: endedAt,
         reason: detail.reason || result,
         detail: _sanitizeNekoCatIdleObservationDetail(Object.assign({}, detail.detail || {}, {
             runId: detail.runId || '', requestId: detail.requestId || '',
-            durationMs: Number.isFinite(startedAt) && startedAt > 0 ? Math.max(0, endedAt - startedAt) : 0
+            durationMs
         }))
     };
     try {
@@ -404,13 +558,14 @@ function _dispatchNekoCatMindActionResult(actionId, result, detail = {}) {
 
 function _reportNekoCatMindStateActionResult(state, result, detail = {}) {
     if (!state || !state.catMindActionId || state.catMindResultReported) return false;
+    const runId = state.catMindRunId;
     state.catMindResultReported = true;
     const reported = _dispatchNekoCatMindActionResult(state.catMindActionId, result, Object.assign({}, detail, {
         source: detail.source || state.catMindSource, tier: detail.tier || state.catMindTier,
         runId: detail.runId || state.catMindRunId, requestId: detail.requestId || state.catMindRequestId,
         startedAt: detail.startedAt || state.catMindStartedAt
     }));
-    _clearNekoCatMindStateAction(state);
+    if (state.catMindRunId === runId) _clearNekoCatMindStateAction(state);
     return reported;
 }
 
@@ -430,7 +585,7 @@ function _notifyNekoCatMindRunnerAccepted(options, run) {
     try { if (options && typeof options.onAccepted === 'function' && run && run.runId) options.onAccepted(run); } catch (_) {}
 }
 function _notifyNekoCatMindRunnerStarted(options, run) {
-    try { if (options && typeof options.onStarted === 'function' && run && run.runId) options.onStarted(run); } catch (_) {}
+    try { if (options && typeof options.onStarted === 'function' && run && run.runId) return options.onStarted(run); } catch (_) {}
 }
 function _getNekoCatMindCancelResult(reason, finishedReason) {
     if (finishedReason && reason === finishedReason) return _NEKO_CAT_MIND_ACTION_RESULTS.DONE;
@@ -480,6 +635,19 @@ function _getNekoCatMindActionTier(actionId) {
     return _NEKO_IDLE_TIER_CAT1;
 }
 
+function _getNekoCatMindActionPresentationCapability(actionId) {
+    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING ||
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_NAP_FEEDBACK ||
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_SLEEP_FEEDBACK) return 'idle-feedback';
+    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_EAT_SNACK) return 'eat';
+    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE) return 'small-move';
+    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) return 'play';
+    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) return 'visual-actions';
+    return undefined;
+}
+
 function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {}) {
     const result = decision && typeof decision === 'object' ? decision : _makeNekoCatMindProviderDecision(false, 'provider_rejected');
     const tier = _getNekoCatMindActionTier(actionId);
@@ -487,18 +655,32 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
     const container = _getNekoIdleReturnContainerFromButton(button);
     const journey = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
     const profile = journey && journey.profile ? journey.profile : _NEKO_IDLE_RETURN_SUBACTION_CAT1_CHAT_FOLLOW;
+    const playgroundMove = actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE &&
+        _isNekoIdleCat1PlaygroundDropActive(button);
+    const playgroundYarnAction = _isNekoIdleCat1PlaygroundDropActive(button) &&
+        (playgroundMove || actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN);
     let chatTarget = null;
-    if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE || actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) {
+    if (playgroundYarnAction) {
+        const target = _getNekoIdleCat1PlaygroundYarnTarget(button);
+        if (target && target.distance <= profile.target.exitDistancePx) {
+            const yarn = target.yarnBody;
+            chatTarget = { mode: 'playground', rect: { left: yarn.x, top: yarn.y,
+                width: yarn.width, height: yarn.height } };
+        }
+    } else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE || actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) {
         try { chatTarget = _getNekoIdleCat1PairMoveChatTarget(); } catch (_) { chatTarget = null; }
     }
-    const catRect = container && container.getBoundingClientRect ? container.getBoundingClientRect() : null;
+    const body = playgroundMove && button.__nekoIdleCat1PlaygroundDropState.bodies.get('cat');
+    const catRect = playgroundMove
+        ? (body ? { left: body.x, top: body.y, width: body.width, height: body.height } : null)
+        : (container && container.getBoundingClientRect ? container.getBoundingClientRect() : null);
     const chatRect = chatTarget && chatTarget.rect;
     const pairMove = profile.pairMove || {};
     const minUsableDistancePx = Math.max(1, Number(pairMove.minUsableDistancePx) || _NEKO_IDLE_CAT1_PAIR_MOVE_MIN_USABLE_DISTANCE_PX);
     const maxDistancePx = Math.max(1, Number(pairMove.maxDistancePx) || _NEKO_IDLE_CAT1_PAIR_MOVE_MAX_DISTANCE_PX);
     let smallMoveSoloAvailable = false;
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE && !chatTarget) {
-        try { smallMoveSoloAvailable = _canNekoIdleCat1MoveSoloWithExpandedChat(); } catch (_) { smallMoveSoloAvailable = false; }
+        try { smallMoveSoloAvailable = playgroundMove ? !!body : _canNekoIdleCat1MoveSoloWithExpandedChat(); } catch (_) { smallMoveSoloAvailable = false; }
     }
     const catGeometryKnown = !!(catRect && catRect.width > 0 && catRect.height > 0);
     const chatGeometryKnown = !!(chatRect && chatRect.width > 0 && chatRect.height > 0);
@@ -506,7 +688,7 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
     const art = button && button.querySelector ? button.querySelector('.neko-idle-return-art') : null;
     let playYarnCapability = false;
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) {
-        try { playYarnCapability = _canNekoCatMindControlPlayYarn(); } catch (_) { playYarnCapability = false; }
+        try { playYarnCapability = _canNekoCatMindControlPlayYarn(button); } catch (_) { playYarnCapability = false; }
     }
     const facts = {
         tier: _getActiveNekoIdleReturnTier(), buttonFound: !!button, returnBallVisible: _isNekoCatMindButtonContainerVisible(button),
@@ -516,7 +698,7 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
         returnPending: _isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending(),
         transitionActive: _isNekoCatMindTransitionActive(button), compactSurfaceDragging: _isNekoIdleCompactSurfaceDragging(),
         cat1PositionPresentationBusy: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoCatMindCat1PositionBusy(button),
-        independentActionActive: _isAnyNekoIdleCat1IndependentActionActive() || _isNekoCatMindAudioActionActive(),
+        independentActionActive: _isAnyNekoIdleCat1IndependentActionActive(_getNekoCatMindActionPresentationCapability(actionId)) || _isNekoCatMindAudioActionActive(),
         audioEnabled: isNekoIdleCatAudioEnabled(), ambientAudioActive: !!_nekoIdleCat1AmbientSoundState.active,
         playYarnCapability,
         sleepTierMatches: actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_NAP_FEEDBACK || actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_SLEEP_FEEDBACK
@@ -526,12 +708,9 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
         smallMove: actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE ? {
             mode: chatTarget ? (chatTarget.mode || '') : (smallMoveSoloAvailable ? 'solo' : ''),
             chatTargetAvailable: !!chatTarget, soloAvailable: smallMoveSoloAvailable, geometryKnown,
-            vectorSpaceAvailable: geometryKnown && _hasNekoIdleCat1MoveVectorSpace(
-                catRect,
-                chatTarget ? chatRect : null,
-                maxDistancePx,
-                minUsableDistancePx
-            ),
+            vectorSpaceAvailable: geometryKnown && (playgroundMove
+                ? _hasNekoIdleCat1PlaygroundMoveSpace(button, maxDistancePx, minUsableDistancePx)
+                : _hasNekoIdleCat1MoveVectorSpace(catRect, chatTarget ? chatRect : null, maxDistancePx, minUsableDistancePx)),
             minUsableDistancePx, maxDistancePx
         } : null,
         journey: journey ? { exists: true, paused: !!journey.paused, substate: journey.substate || '',
@@ -550,8 +729,7 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) {
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) {
         checks.push({ id: 'return_art_ready', passed: facts.hasArt });
     }
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) {
@@ -562,8 +740,10 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
     }
     if (facts.smallMove) {
         const moveJourney = facts.journey || {};
-        checks.push({ id: 'journey_settled_idle', passed: moveJourney.exists && !moveJourney.paused && !moveJourney.pairMoveActive && !moveJourney.pendingWalk && moveJourney.substate === moveJourney.idleSubstate && moveJourney.actionSettled },
-            { id: 'not_compact_top_edge', passed: moveJourney.targetKind !== _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE },
+        checks.push({ id: 'journey_settled_idle', passed: playgroundMove
+                ? _isNekoIdleCat1PlaygroundCatPresentationStable(button) && !moveJourney.pairMoveActive
+                : moveJourney.exists && !moveJourney.paused && !moveJourney.pairMoveActive && !moveJourney.pendingWalk && moveJourney.substate === moveJourney.idleSubstate && moveJourney.actionSettled },
+            { id: 'not_compact_top_edge', passed: playgroundMove || moveJourney.targetKind !== _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE },
             { id: 'move_surface_available', passed: facts.smallMove.chatTargetAvailable || facts.smallMove.soloAvailable },
             { id: 'near_chat_or_solo', passed: facts.smallMove.soloAvailable || facts.nearChat === true },
             { id: 'small_move_geometry_known', passed: facts.smallMove.geometryKnown }, { id: 'move_vector_space', passed: facts.smallMove.vectorSpaceAvailable });
@@ -589,14 +769,15 @@ function _findNekoCatMindVisibleButtonForTier(tier) {
     });
     return found;
 }
-function _isNekoIdleReturnPending(button) {
+function _isNekoIdleReturnPending(button, releasedButton = null) {
     const container = button && _getNekoIdleReturnContainerFromButton(button);
-    return !!(container && (container.getAttribute('data-neko-return-click-suppressed') === 'true' ||
+    return !!(container && ((button !== releasedButton && container.getAttribute('data-neko-return-click-suppressed') === 'true') ||
         container.getAttribute('data-neko-model-cat-transitioning') === 'cat-to-model'));
 }
-function _isAnyNekoIdleReturnPending() {
+function _isAnyNekoIdleReturnPending(releasedButton = null) {
     let pending = false;
-    _forEachNekoIdleReturnButton((button) => { pending = pending || _isNekoIdleReturnPending(button); });
+    // Ignore only this release's synthetic click guard, never a return transition.
+    _forEachNekoIdleReturnButton((button) => { pending ||= _isNekoIdleReturnPending(button, releasedButton); });
     return pending;
 }
 function _isNekoCatMindReturnPending(button) {
@@ -616,6 +797,7 @@ function _isAnyNekoIdleReturnDragActionBlocking() {
     return blocking;
 }
 function _isNekoIdlePresentationTransitionActive(button) {
+    if (window.NekoCatArtInput?.isLifting?.(button)) return true;
     const container = button && _getNekoIdleReturnContainerFromButton(button);
     const shell = typeof document !== 'undefined' && typeof document.getElementById === 'function'
         ? document.getElementById('react-chat-window-shell') : null;
@@ -631,12 +813,21 @@ function _isNekoCatMindChatTransitionActive() {
     return _isNekoCatMindTransitionActive(null);
 }
 function _isNekoCatMindCat1NearChat(button) {
+    if (_isNekoIdleCat1PlaygroundDropActive(button)) {
+        const target = _getNekoIdleCat1PlaygroundYarnTarget(button);
+        return !!(target && target.distance <= _NEKO_IDLE_CAT1_WALK_EXIT_DISTANCE_PX);
+    }
     const journey = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
     if (!journey) return false;
     const profile = journey.profile || _NEKO_IDLE_RETURN_SUBACTION_CAT1_CHAT_FOLLOW;
     return _isNekoIdleCat1SettledOnMinimizedSide(journey, profile);
 }
-function _canNekoCatMindControlPlayYarn() {
+function _canNekoCatMindControlPlayYarn(button) {
+    const currentButton = button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1);
+    if (_isNekoIdleCat1PlaygroundDropActive(currentButton)) {
+        const target = _getNekoIdleCat1PlaygroundYarnTarget(currentButton);
+        return !!(target && target.distance <= _NEKO_IDLE_CAT1_WALK_EXIT_DISTANCE_PX);
+    }
     return !!(_getNekoIdleReactChatMinimizedShell() || (_getNekoIdleDesktopChatMinimizedRect() && typeof window.dispatchEvent === 'function'));
 }
 function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
@@ -647,7 +838,7 @@ function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
         returnBallVisible: _isNekoCatMindButtonContainerVisible(button), returnPending: _isAnyNekoCatMindReturnPending(),
         transitionActive: _isNekoCatMindTransitionActive(button), compactSurfaceDragging: _isNekoIdleCompactSurfaceDragging(),
         cat1PositionPresentationBusy: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoCatMindCat1PositionBusy(button),
-        independentActionActive: _isAnyNekoIdleCat1IndependentActionActive() || _isNekoCatMindAudioActionActive(),
+        independentActionActive: _isAnyNekoIdleCat1IndependentActionActive(_getNekoCatMindActionPresentationCapability(actionId)) || _isNekoCatMindAudioActionActive(),
         edgePeekActive: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1EdgePeekActive(button),
         audioEnabled: isNekoIdleCatAudioEnabled(),
         nearChat: _isNekoCatMindCat1NearChat(button) };
@@ -666,12 +857,13 @@ function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) &&
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) &&
         !button.querySelector('.neko-idle-return-art')) reason = 'missing_art';
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN && !facts.nearChat) reason = 'near_chat_unavailable';
-    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN && !_canNekoCatMindControlPlayYarn()) reason = 'play_yarn_unavailable';
-    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE && (!button.__nekoIdleCat1Journey || !_canScheduleNekoIdleCat1PairMove(button, button.__nekoIdleCat1Journey))) reason = 'small_move_unavailable';
+    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN && !_canNekoCatMindControlPlayYarn(button)) reason = 'play_yarn_unavailable';
+    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE &&
+        ((!_isNekoIdleCat1PlaygroundDropActive(button) && !button.__nekoIdleCat1Journey) ||
+            !_canScheduleNekoIdleCat1PairMove(button, button.__nekoIdleCat1Journey))) reason = 'small_move_unavailable';
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING && (!facts.audioEnabled || !_nekoIdleCat1AmbientSoundState.active)) reason = facts.audioEnabled ? 'ambient_inactive' : 'audio_disabled';
     else if ((actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_NAP_FEEDBACK || actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_SLEEP_FEEDBACK) &&
         (!facts.audioEnabled || _nekoIdleSleepSoundState.tier !== tier)) reason = facts.audioEnabled ? 'sleep_feedback_inactive' : 'audio_disabled';
@@ -685,7 +877,8 @@ function _dryRunNekoCatMindCat1ButtonProvider(actionId, button) {
     if (_isNekoIdleCompactSurfaceDragging()) return _makeNekoCatMindProviderDecision(false, 'compact_surface_dragging');
     if (_isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return _makeNekoCatMindProviderDecision(false, 'return_pending');
     if (_isNekoCatMindTransitionActive(button)) return _makeNekoCatMindProviderDecision(false, 'transition_active');
-    if (_isNekoIdleCat1IndependentActionActive(button) || _isAnyNekoIdleCat1IndependentActionActive() || _isNekoCatMindAudioActionActive()) return _makeNekoCatMindProviderDecision(false, 'active_independent_action');
+    const capability = _getNekoCatMindActionPresentationCapability(actionId);
+    if (_isNekoIdleCat1IndependentActionActive(button, capability) || _isAnyNekoIdleCat1IndependentActionActive(capability) || _isNekoCatMindAudioActionActive()) return _makeNekoCatMindProviderDecision(false, 'active_independent_action');
     return _evaluateNekoCatMindActionProvider(actionId, { button });
 }
 function _dryRunNekoCatMindSocialPingProvider(context = {}) {
@@ -700,7 +893,7 @@ function _dryRunNekoCatMindPlayYarnProvider(context = {}) {
     const decision = _dryRunNekoCatMindCat1ButtonProvider(_NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN, button);
     if (!decision.allowed) return decision;
     if (!_isNekoCatMindCat1NearChat(button)) return _makeNekoCatMindProviderDecision(false, 'near_chat_unavailable');
-    if (!_canNekoCatMindControlPlayYarn()) return _makeNekoCatMindProviderDecision(false, 'play_yarn_unavailable');
+    if (!_canNekoCatMindControlPlayYarn(button)) return _makeNekoCatMindProviderDecision(false, 'play_yarn_unavailable');
     return _evaluateNekoCatMindActionProvider(_NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN, context);
 }
 function _dryRunNekoCatMindSmallMoveProvider(context = {}) {
@@ -729,7 +922,6 @@ function _dryRunNekoCatMindActionProvider(actionId, context = {}) {
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM) decision = _dryRunNekoCatMindCat1ButtonProvider(normalizedActionId, context.button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1));
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
         normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) decision = _evaluateNekoCatMindActionProvider(normalizedActionId, context);
-    else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) decision = _dryRunNekoCatMindCat1ButtonProvider(normalizedActionId, context.button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1));
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) decision = _dryRunNekoCatMindSocialPingProvider(context);
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) decision = _dryRunNekoCatMindPlayYarnProvider(context);
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE) decision = _dryRunNekoCatMindSmallMoveProvider(context);
@@ -761,24 +953,60 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
         tier
     };
     let resultReported = false;
-    const accepted = _playNekoIdleCat1VisualAction(button, actionKey, {
-        onTerminal(result, detail = {}) {
-            if (resultReported) return;
-            resultReported = true;
-            _dispatchNekoCatMindActionResult(run.actionId, result, {
-                source: run.source,
-                tier: run.tier,
-                runId: run.runId,
-                requestId: run.requestId,
-                startedAt: run.startedAt,
-                reason: detail.reason || result,
-                detail: { actionKey }
-            });
+    const playgroundRun = _isNekoIdleCat1PlaygroundDropActive(button);
+    let acceptedReported = !playgroundRun;
+    let playbackStarted = false;
+    let startedReported = false;
+    let pendingTerminal = null;
+    const reportTerminal = (result, detail = {}) => {
+        if (resultReported) return;
+        if (!acceptedReported) {
+            if (!pendingTerminal) pendingTerminal = { result, detail };
+            return;
         }
+        resultReported = true;
+        _dispatchNekoCatMindActionResult(run.actionId, result, {
+            source: run.source,
+            tier: run.tier,
+            runId: run.runId,
+            requestId: run.requestId,
+            startedAt: run.startedAt,
+            durationMs: playgroundRun && !playbackStarted ? 0 : undefined,
+            reason: detail.reason || result,
+            detail: { actionKey }
+        });
+    };
+    const reportPlaybackStarted = () => {
+        if (!acceptedReported || !playbackStarted || startedReported || resultReported) return;
+        if (_isNekoIdleCat1PlaygroundEntryOrDropActive(button, 'visual-actions', {
+            allowPending: true, allowOwnedActionTransition: true
+        })) {
+            _cancelNekoIdleCat1VisualAction(button, { reason: 'playground-unstable' });
+            return;
+        }
+        startedReported = true;
+        if (_notifyNekoCatMindRunnerStarted(options, run) === false && !resultReported) {
+            _cancelNekoIdleCat1VisualAction(button, { reason: 'playground-visual-start-rejected', animate: false });
+        }
+    };
+    const accepted = _playNekoIdleCat1VisualAction(button, actionKey, {
+        onPlaybackStarted: playgroundRun ? () => {
+            if (playbackStarted) return;
+            playbackStarted = true;
+            run.startedAt = Date.now();
+            reportPlaybackStarted();
+        } : undefined,
+        onTerminal: reportTerminal
     });
     if (!accepted) return false;
     _notifyNekoCatMindRunnerAccepted(options, run);
-    _notifyNekoCatMindRunnerStarted(options, run);
+    if (playgroundRun) {
+        acceptedReported = true;
+        if (pendingTerminal) reportTerminal(pendingTerminal.result, pendingTerminal.detail);
+        else reportPlaybackStarted();
+    } else {
+        _notifyNekoCatMindRunnerStarted(options, run);
+    }
     return true;
 }
 
@@ -798,16 +1026,6 @@ function _playNekoCatMindIdleRandomVisualAction(button, options = {}) {
     );
 }
 
-function _playNekoCatMindInactiveSadAction(button, options = {}) {
-    return _playNekoCatMindVisualAction(
-        button,
-        _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD,
-        'sad',
-        'cat1-inactive-sad-runner',
-        options
-    );
-}
-
 function _runNekoCatMindActionRequest(request) {
     if (!request || request.source !== 'cat_mind' || !request.requestId || !request.actionId || !request.tier) return;
     const actionId = request.actionId;
@@ -818,14 +1036,13 @@ function _runNekoCatMindActionRequest(request) {
     let bound = false;
     const options = { source: 'cat_mind', requestId: request.requestId,
         onAccepted(run) { bound = _acknowledgeNekoCatMindActionRequest(request, 'accepted', { reason: 'runner_accepted', runId: run && run.runId }) || bound; },
-        onStarted(run) { _acknowledgeNekoCatMindActionRequest(request, 'started', { reason: 'runner_started', runId: run && run.runId }); } };
+        onStarted(run) { return _acknowledgeNekoCatMindActionRequest(request, 'started', { reason: 'runner_started', runId: run && run.runId }); } };
     const button = _findNekoCatMindVisibleButtonForTier(expectedTier);
     let accepted = false;
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_EAT_SNACK) accepted = _playNekoIdleCat1EatAction(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) accepted = _playNekoCatMindIdleRandomVisualAction(button, { ...options, tier: expectedTier });
-    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) accepted = _playNekoCatMindInactiveSadAction(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE) accepted = _startNekoIdleCat1PairMove(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) accepted = _playNekoIdleCat1PlayAction(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) accepted = _playNekoIdleCat1AmbientSound(_nekoIdleCat1AmbientSoundState.token, options);
@@ -849,13 +1066,15 @@ function _getNekoCatMindYarnRuntimeGateSnapshot() {
         return { yarnDragActive: false, yarnSettling: false };
     }
 }
-function _isNekoIdleCat1PositionStateMoving(state) {
+function _isNekoIdleCat1PositionStateMoving(state, allowUnsettledIdle = false) {
     if (state.paused || state.frame || state.pendingWalkTimer || state.pendingWalkReady ||
         state.pairMovePlan || state.pairMoveFrame) return true;
     if (!state.profile) return true;
-    return state.substate !== state.profile.idleSubstate || state.actionSettled !== true;
+    return state.substate !== state.profile.idleSubstate || (!allowUnsettledIdle && state.actionSettled !== true);
 }
 function _isNekoIdleCat1PositionPresentationBusy(button) {
+    if (_isNekoIdleCat1PlaygroundDropActive(button)) return _isNekoIdleCat1PlaygroundMoveActive(button) ||
+        !_isNekoIdleCat1PlaygroundCatPresentationStable(button);
     const state = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
     if (!state) return false;
     if (state.targetKind === _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE) return true;
@@ -865,16 +1084,90 @@ function _isNekoIdleCat1PositionPresentationBusy(button) {
 // top-edge perch is a resting spot that the social-ping reaction is built for;
 // desktop-window interactions still treat that perch as occupied (see above).
 function _isNekoCatMindCat1PositionBusy(button) {
+    if (_isNekoIdleCat1PlaygroundDropActive(button)) return _isNekoIdleCat1PlaygroundMoveActive(button) ||
+        !_isNekoIdleCat1PlaygroundCatPresentationStable(button);
     const state = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
     if (!state) return false;
     return _isNekoIdleCat1PositionStateMoving(state);
 }
+// Recovery is separate from action eligibility: hover, audio and bubbles
+// may own a presentation gate while the cat is still resting.
+let _nekoCatMindRestChanged = null;
+let _nekoCatMindRestSuspended = false;
+
+function _isNekoCatMindResting(tier) {
+    if (_nekoCatMindRestSuspended || document.hidden) return false;
+    const button = _findNekoCatMindVisibleButtonForTier(tier);
+    if (!button || button.isConnected === false) return false;
+    const container = _getNekoIdleReturnContainerFromButton(button);
+    if (!container || container.isConnected === false || container.getAttribute('data-neko-return-visible') === 'false' ||
+        !_getNekoIdleVisibleElementRect(container) || _isNekoIdleReturnPending(button) ||
+        _isNekoIdleReturnDragActionBlocking(button) || _isNekoIdlePresentationTransitionActive(button) ||
+        _isNekoIdleCat1EatActionActive(button) || _isNekoIdleCat1PlayActionActive(button) ||
+        _isNekoIdleCat1StretchActionActive(button) || _isNekoIdleCat1VisualActionActive(button)) return false;
+    const gravity = window.NekoDesktopWindowGravity;
+    if (gravity?.isMoving?.(button) || (gravity?.isActive?.(button) && gravity.getState().pointerHeld)) return false;
+    const journey = button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey;
+    if (journey && (journey.pairMovePlan || journey.walkActivity || journey.playgroundJourney ||
+        journey.compactTopEdgeDropAnimationTimer || (journey.profile && journey.substate === journey.profile.walkingSubstate))) return false;
+    if (_isNekoIdleCat1PlaygroundDropActive(button)) {
+        return _isNekoIdleCat1PlaygroundCatPresentationStable(button, { allowOwnedHoverTransition: true });
+    }
+    if (window.NekoDesktopWindowTopEdgePerch?.isActive?.(button)) {
+        return window.NekoDesktopWindowTopEdgePerch.getState().phase === 'perched';
+    }
+    return !_isNekoIdleDesktopWindowInteractionActionActive(button) && !_isNekoIdleCat1EdgePeekActive(button);
+}
+
+function _watchNekoCatMindRest(changed) {
+    _nekoCatMindRestChanged = changed;
+    _nekoCatMindRestSuspended = false;
+    const suspend = () => { _nekoCatMindRestSuspended = true; changed(); };
+    const resume = () => { _nekoCatMindRestSuspended = false; changed(); };
+    const listeners = [
+        [document, 'visibilitychange', changed], [document, 'freeze', suspend], [document, 'resume', resume],
+        [window, 'pagehide', suspend], [window, 'pageshow', resume],
+        [window, 'neko:desktop-window-gravity-motion', changed],
+        [window, 'neko:idle-cat1-playground-state', changed],
+        [window, 'neko:return-ball-manual-move', changed]
+    ];
+    listeners.forEach(([target, name, listener]) => target.addEventListener?.(name, listener));
+    // A container may be hidden by inline styles. Ignore per-frame position
+    // writes without consulting layout or opening an extra decision tick.
+    const visibleStyles = new WeakMap();
+    const styleChanged = element => {
+        const { display, visibility, opacity } = element.style;
+        const visible = display !== 'none' && visibility !== 'hidden' && (!opacity || Number(opacity) > 0.01);
+        if (visibleStyles.get(element) === visible) return false;
+        visibleStyles.set(element, visible);
+        return true;
+    };
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(records => {
+        if (records.some(record => record.attributeName !== 'style' || styleChanged(record.target))) changed();
+    }) : null;
+    if (observer) _forEachNekoIdleReturnButton((button) => {
+        const container = _getNekoIdleReturnContainerFromButton(button);
+        observer.observe(button, { attributeFilter: ['class', 'data-neko-idle-tier'] });
+        if (!container) return;
+        styleChanged(container);
+        observer.observe(container, { attributeFilter: [
+            'class', 'style', 'hidden', 'data-dragging', 'data-neko-return-visible',
+            'data-neko-return-click-suppressed', 'data-neko-model-cat-transitioning'
+        ] });
+    });
+    return () => {
+        observer?.disconnect();
+        listeners.forEach(([target, name, listener]) => target.removeEventListener?.(name, listener));
+        _nekoCatMindRestChanged = null;
+    };
+}
+
 function _getNekoCatMindRuntimeGateSnapshot() {
     const tier = _getActiveNekoIdleReturnTier(); const button = _findNekoCatMindVisibleButtonForTier(tier);
     const yarnGate = _getNekoCatMindYarnRuntimeGateSnapshot();
     return Object.freeze({ returnPending: _isAnyNekoCatMindReturnPending(), dragPending: _isAnyNekoIdleReturnDragActionBlocking(), dragging: _isAnyNekoIdleReturnDragActionActive(),
         edgePeekActive: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1EdgePeekActive(button),
-        transitionActive: _isNekoCatMindTransitionActive(button), activeIndependentAction: _isAnyNekoIdleCat1IndependentActionActive() || _isNekoCatMindAudioActionActive(),
+        transitionActive: _isNekoCatMindTransitionActive(button), activeIndependentAction: _isAnyNekoIdleCat1IndependentActionActive('idle-feedback') || _isNekoCatMindAudioActionActive(),
         cat1PositionPresentationBusy: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoCatMindCat1PositionBusy(button),
         returnBallVisible: !!button, validCatRuntime: tier !== _NEKO_IDLE_TIER_NONE, chatSurfaceDragging: _isNekoIdleCompactSurfaceDragging(),
         yarnDragActive: yarnGate.yarnDragActive, yarnSettling: yarnGate.yarnSettling, tier });
@@ -900,8 +1193,9 @@ function _dispatchNekoCatIdleObservationSource(type, detail = {}) {
         return true;
     } catch (_) { return false; }
 }
-function _clearNekoIdleThoughtBubbleForTier(tier) {
+function _clearNekoIdleThoughtBubbleForTier(tier, poppingAudio = null) {
     _forEachNekoIdleReturnButton((button) => {
+        if (poppingAudio && button.__nekoIdleThoughtBubblePop?.audio === poppingAudio) return;
         if (_normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) === _normalizeNekoIdleReturnTier(tier)) {
             _clearNekoIdleThoughtBubble(button);
         }
@@ -909,6 +1203,7 @@ function _clearNekoIdleThoughtBubbleForTier(tier) {
 }
 if (typeof window !== 'undefined') {
     window.NekoCatMindActionProviders = Object.freeze({ ACTION_IDS: _NEKO_CAT_MIND_ACTION_IDS, RESULTS: _NEKO_CAT_MIND_ACTION_RESULTS,
+        isResting: _isNekoCatMindResting, watchRest: _watchNekoCatMindRest,
         dryRun: _dryRunNekoCatMindActionProvider, getRuntimeGateSnapshot: _getNekoCatMindRuntimeGateSnapshot });
     window.addEventListener(_getNekoCatMindActionRequestEventName(), function (event) {
         _runNekoCatMindActionRequest(event && event.detail);
@@ -1094,7 +1389,6 @@ function _restoreNekoIdleCat1PlaygroundStartPositions(button) {
         _setNekoIdleCat1PlaygroundBodyPosition(body, start.x, start.y, { force: true });
         restored = true;
     });
-    if (restored) _setNekoIdleCat1PlaygroundCatGroundedArt(button);
     return restored;
 }
 
@@ -1110,7 +1404,13 @@ function _handleNekoIdleCat1PlaygroundQuestionBlockCloneClick(button, element, e
         _stopNekoIdleCat1PlaygroundPhysics(button);
         _clearNekoIdleCat1PlaygroundPointerListeners(button);
         _restoreNekoIdleCat1PlaygroundStartPositions(button);
-        _releaseNekoIdleCat1PlaygroundDropLifecycle(button, 'question-block-click');
+        _releaseNekoIdleCat1PlaygroundDropLifecycle(button, 'question-block-click', {
+            preserveThoughtBubbleInput: true
+        });
+        _syncNekoIdleReturnCurrentArt(button);
+        const tier = button.getAttribute('data-neko-idle-tier');
+        _syncNekoIdleSleepSoundForTier(tier);
+        _syncNekoIdleCat1AmbientSoundForTier(tier);
     }
     return true;
 }
@@ -1321,10 +1621,12 @@ function _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src) {
 }
 
 function _isNekoIdleCat1QuestionMarkKeyboardDefaultAsset(src) {
-    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src);
+    const base = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(src);
+    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(base || src);
     if (!normalizedPath) return false;
-    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1)) ||
-        normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoIdleReturnClickAssetUrl(_NEKO_IDLE_TIER_CAT1));
+    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl('idle.cat1', { random: false })) ||
+        _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS.some((slot) => normalizedPath ===
+            _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl(slot, { random: false })));
 }
 
 function _syncNekoIdleCat1QuestionMarkKeyboardAvailabilityForButton(button) {

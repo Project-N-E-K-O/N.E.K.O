@@ -1102,7 +1102,7 @@ class TalkMixin:
             logger.warning("visit %s: isolated session still closing; continuing", self.visit_id[:6])
 
 
-async def _stream_bounded(session: Any, prompt: str, timeout: float) -> None:
+async def _stream_bounded(session: Any, prompt: str, timeout: float, *, cache_ephemeral: bool = True) -> None:
     """``stream_text`` under a deadline that never waits without bound for a stubborn cancellation.
 
     ``asyncio.wait_for`` waits for the cancelled coroutine to actually stop: a
@@ -1111,8 +1111,12 @@ async def _stream_bounded(session: Any, prompt: str, timeout: float) -> None:
     stream gets ``_LLM_SETTLE_S`` to stop and is then left behind (its sink is
     already detached on the deadline path). Raises ``TimeoutError`` past the
     deadline, else whatever the stream raised.
+
+    Visit prompts (line notices, debrief, ritual) are dropped from the isolated
+    history once the turn finishes, so ``cache_ephemeral=True`` is forwarded by
+    default to keep rolling cache writes off disposable user messages.
     """
-    gen = asyncio.ensure_future(session.client.stream_text(prompt))
+    gen = asyncio.ensure_future(session.client.stream_text(prompt, cache_ephemeral=cache_ephemeral))
     gen.add_done_callback(lambda t: t.cancelled() or t.exception())  # Retrieve exceptions when abandoned generation finishes.
     try:
         done, _pending = await asyncio.wait([gen], timeout=timeout)

@@ -14,6 +14,7 @@ VOICE_CLONE_API_PROVIDERS_RESPONSE = {
         "elevenlabs": {"config_field": "assistApiKeyElevenlabs", "restricted": True},
         "mimo": {"config_field": "assistApiKeyMimo", "restricted": False},
         "doubao_tts": {"config_field": "assistApiKeyDoubaoTts", "restricted": False},
+        "glm": {"config_field": "assistApiKeyGlm", "restricted": False},
     },
     "tts_providers": [
         {
@@ -46,6 +47,7 @@ VOICE_CLONE_API_PROVIDERS_RESPONSE = {
             "capabilities": ["clone", "design", "preset"],
             "voice_design": {},
         },
+        {"key": "glm_tts", "aliases": [], "capabilities": ["clone"]},
         {"key": "vllm_omni", "aliases": [], "capabilities": ["clone", "preset"]},
     ],
 }
@@ -104,8 +106,8 @@ def test_vllm_clone_configuration_warning_names_active_tts_provider(mock_page: P
             })"""
         )
 
-        assert "跟随辅助API" in warning
-        assert "自定义 API 已关闭" in warning
+        assert "跟随通用模型供应商" in warning
+        assert "「按功能单独指定模型」已关闭" in warning
         assert configured_warning == ""
         assert legacy_enabled_warning == ""
         assert "TTS 已全局关闭" in globally_disabled_warning
@@ -171,12 +173,14 @@ def test_saved_design_voice_preview_uses_runtime_endpoint(mock_page: Page, runni
         )
         mock_page.add_init_script(
             """window.__playedVoicePreviews = [];
-            window.Audio = class {
-                constructor(src) { this.src = src; }
-                play() {
-                    window.__playedVoicePreviews.push(this.src);
+            window.Audio = function (src) {
+                // Keep the browser's event and cleanup APIs without loading the mocked audio bytes.
+                const audio = document.createElement('audio');
+                audio.play = () => {
+                    window.__playedVoicePreviews.push(src);
                     return Promise.resolve();
-                }
+                };
+                return audio;
             };"""
         )
         mock_page.route(
@@ -873,60 +877,48 @@ def test_voice_design_cosyvoice_enforces_metadata_prompt_max_before_submit(mock_
 
 
 @pytest.mark.frontend
-def test_voice_clone_provider_dropdown_defaults_to_mainland_when_region_indeterminate(mock_page: Page, running_server: str):
-    """When the region is not explicitly identified as overseas, the cloning page shows only providers available domestically."""
-    route_voice_clone_region_dependencies(
-        mock_page,
-        {
-            "success": False,
-            "steam_language": None,
-            "i18n_language": None,
-            "ip_country": None,
-            "is_mainland_china": False,
-        },
-    )
+@pytest.mark.parametrize(
+    "steam_language_payload, steam_language_status",
+    [
+        pytest.param(
+            {
+                "success": False,
+                "steam_language": None,
+                "i18n_language": None,
+                "ip_country": None,
+                "is_mainland_china": False,
+            },
+            200,
+            id="region_indeterminate",
+        ),
+        pytest.param({"success": False, "error": "region unavailable"}, 503, id="region_request_fails"),
+    ],
+)
+def test_voice_clone_provider_dropdown_defaults_to_mainland(
+    mock_page: Page, running_server: str, steam_language_payload: dict, steam_language_status: int
+):
+    """Show only domestic providers when the region is unknown or the request fails."""
+    route_voice_clone_region_dependencies(mock_page, steam_language_payload, steam_language_status)
+    expected_providers = ["cosyvoice", "minimax", "mimo", "doubao_tts", "glm_tts", "vllm_omni"]
 
     mock_page.goto(f"{running_server}/voice_clone")
-    mock_page.wait_for_load_state("domcontentloaded")
     mock_page.wait_for_function(
-        """() => {
+        """(expectedProviders) => {
             const select = document.querySelector('#voiceProvider');
             if (!select) return false;
             const visibleValues = Array.from(select.options)
-                .filter(option => !option.hidden && option.style.display !== 'none')
+                .filter(option => !option.disabled && !option.hidden && option.style.display !== 'none')
                 .map(option => option.value);
-            return visibleValues.join(',') === 'cosyvoice,minimax,mimo,doubao_tts,vllm_omni';
-        }"""
+            return visibleValues.join(',') === expectedProviders.join(',');
+        }""",
+        arg=expected_providers,
     )
 
     mock_page.locator("#voiceProvider-dropdown-trigger").click()
     values = mock_page.locator("#voiceProvider-menu .api-provider-dropdown-option").evaluate_all(
         "(nodes) => nodes.map(node => node.dataset.value)"
     )
-    assert values == ["cosyvoice", "minimax", "mimo", "doubao_tts", "vllm_omni"]
-
-
-@pytest.mark.frontend
-def test_voice_clone_provider_dropdown_defaults_to_mainland_when_region_request_fails(mock_page: Page, running_server: str):
-    """If the region request fails, the cloning page hides restricted providers by default."""
-    route_voice_clone_region_dependencies(
-        mock_page,
-        {"success": False, "error": "region unavailable"},
-        steam_language_status=503,
-    )
-
-    mock_page.goto(f"{running_server}/voice_clone")
-    mock_page.wait_for_load_state("domcontentloaded")
-    mock_page.wait_for_function(
-        """() => {
-            const select = document.querySelector('#voiceProvider');
-            if (!select) return false;
-            const visibleValues = Array.from(select.options)
-                .filter(option => !option.hidden && option.style.display !== 'none')
-                .map(option => option.value);
-            return visibleValues.join(',') === 'cosyvoice,minimax,mimo,doubao_tts,vllm_omni';
-        }"""
-    )
+    assert values == expected_providers
 
 
 @pytest.mark.frontend
@@ -1111,3 +1103,117 @@ def test_voice_clone_localizes_free_api_native_voice_labels(mock_page: Page, run
     assert "免费 API" not in text
     assert "青春少女" not in text
     assert "温柔男声" not in text
+
+
+@pytest.mark.frontend
+def test_voice_clone_api_settings_entries_deeplink_keybook_provider(
+    mock_page: Page, running_server: str
+):
+    """All four Go to API Settings entry points on /voice_clone pass the mapped Key Book provider."""
+    try:
+        route_voice_clone_region_dependencies(
+            mock_page,
+            {
+                "success": True,
+                "steam_language": "english",
+                "i18n_language": "en",
+                "ip_country": "US",
+                "is_mainland_china": False,
+            },
+        )
+        mock_page.route(
+            "**/api/config/core_api",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "success": True,
+                    "enableCustomApi": False,
+                    "ttsModelUrl": "",
+                }),
+            ),
+        )
+        mock_page.route(
+            "**/api/characters/remote_voices/context*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "success": True,
+                    "provider": "elevenlabs",
+                    "configured": False,
+                    "capabilities": {"list": False, "import": False, "overwrite": False},
+                    "context_token": "tok_test",
+                }),
+            ),
+        )
+        mock_page.goto(f"{running_server}/voice_clone")
+        mock_page.wait_for_load_state("domcontentloaded")
+        mock_page.wait_for_function("() => document.querySelector('#voiceProvider option[value=\"elevenlabs\"]') && !document.querySelector('#voiceProvider option[value=\"elevenlabs\"]').disabled")
+        mock_page.wait_for_selector("#noApiModal", state="visible", timeout=5000)
+
+        mock_page.evaluate("""() => {
+            window.__openedApiSettings = [];
+            window.__postedApiSettingsMessages = [];
+            window.openOrFocusWindow = function (url, name, features) {
+                window.__openedApiSettings.push({ url, name, features });
+                return {
+                    focus() {},
+                    postMessage(payload, origin) {
+                        window.__postedApiSettingsMessages.push({ payload, origin });
+                    },
+                };
+            };
+            const sel = document.getElementById('voiceProvider');
+            sel.value = 'elevenlabs';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+
+        # 1. #noApiModal primary button (dismisses the modal overlay first)
+        mock_page.click(".no-api-modal-btn")
+        expect(mock_page.locator("#noApiModal")).to_be_hidden(timeout=5000)
+        # 2. Header "Go to API Settings" button
+        mock_page.click(".goto-api-settings-btn")
+        # 3. #provider-notice banner click
+        mock_page.evaluate("() => { const n = document.getElementById('provider-notice'); n.style.display = 'block'; n.click(); }")
+        # 4. RemoteVoiceManager missing-key "Go to API Settings" button
+        mock_page.evaluate("() => { window.RemoteVoiceManager.openImport(); }")
+        mock_page.wait_for_selector(".remote-voice-dialog", timeout=5000)
+        mock_page.evaluate("""() => {
+            const buttons = Array.from(document.querySelectorAll('.remote-voice-dialog button.remote-voice-link'));
+            buttons[buttons.length - 1].click();
+            window.RemoteVoiceManager.close();
+        }""")
+
+        # 5. vllm_omni should not attach a bogus keybook provider
+        mock_page.evaluate("""() => {
+            const sel = document.getElementById('voiceProvider');
+            sel.value = 'vllm_omni';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }""")
+        mock_page.click(".goto-api-settings-btn")
+
+        opened = mock_page.evaluate("() => window.__openedApiSettings")
+        assert len(opened) == 5
+        for idx in range(4):
+            assert opened[idx]["url"] == "/api_key?focus=key_book&provider=elevenlabs"
+        assert opened[4]["url"] == "/api_key?focus=key_book"
+
+        mock_page.wait_for_function(
+            """() => {
+                const payloads = window.__postedApiSettingsMessages.map(m => m.payload);
+                return payloads.some(p => p.type === 'focus_api_key_book' && p.providerKey === 'elevenlabs')
+                    && payloads.some(p => p.type === 'focus_api_key_book' && !('providerKey' in p));
+            }""",
+            timeout=3000,
+        )
+        posted = mock_page.evaluate("() => window.__postedApiSettingsMessages.map(m => m.payload)")
+        eleven_payloads = [p for p in posted if p.get("type") == "focus_api_key_book" and p.get("providerKey") == "elevenlabs"]
+        vllm_payloads = [p for p in posted if p.get("type") == "focus_api_key_book" and "providerKey" not in p]
+        assert eleven_payloads and all(isinstance(p.get("requestId"), str) and p["requestId"] for p in eleven_payloads)
+        assert vllm_payloads and all(isinstance(p.get("requestId"), str) and p["requestId"] for p in vllm_payloads)
+    finally:
+        mock_page.unroute("**/api/config/steam_language")
+        mock_page.unroute("**/api/config/api_providers")
+        mock_page.unroute("**/api/config/core_api")
+        mock_page.unroute("**/api/characters/remote_voices/context*")

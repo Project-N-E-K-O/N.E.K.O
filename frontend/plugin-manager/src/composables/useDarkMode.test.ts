@@ -1,11 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
-import { initDarkMode, useDarkMode } from './useDarkMode'
+import {
+  getPendingPaletteStylesPromise,
+  initDarkMode,
+  setBlackgoldStyleLoaderForTesting,
+  useDarkMode,
+  waitForPendingPaletteBoot,
+} from './useDarkMode'
 
 const DARK_MODE_KEY = 'neko-dark-mode'
-const DARK_PALETTE_KEY = 'neko-plugin-manager-dark-palette'
-const LIGHT_PALETTE_KEY = 'neko-plugin-manager-light-palette'
+const LIGHT_PALETTE_KEY = 'neko-palette-light'
+const DARK_PALETTE_KEY = 'neko-palette-dark'
 const html = document.documentElement
 const unmounts: Array<() => void> = []
 
@@ -26,80 +32,297 @@ beforeEach(() => {
   localStorage.clear()
   html.className = ''
   html.removeAttribute('data-theme')
-  html.removeAttribute('data-dark-palette')
-  html.removeAttribute('data-light-palette')
+  html.removeAttribute('data-nk-palette')
 })
 
 afterEach(() => {
   while (unmounts.length) unmounts.pop()?.()
   delete (window as { nekoDarkMode?: unknown }).nekoDarkMode
+  setBlackgoldStyleLoaderForTesting(null)
+  vi.restoreAllMocks()
 })
 
-describe('dark palette', () => {
-  it('restores the stored graphite palette, and keeps it set in light mode', () => {
+describe('晴窗与星辉 theme & palette framework', () => {
+  it('defaults to qingchuang in light mode and xinghui in dark mode', () => {
     localStorage.setItem(DARK_MODE_KEY, 'false')
-    localStorage.setItem(DARK_PALETTE_KEY, 'graphite')
     initDarkMode()
     expect(html.classList.contains('dark')).toBe(false)
-    expect(html.getAttribute('data-dark-palette')).toBe('graphite')
-    expect(mountDarkMode().darkPalette.value).toBe('graphite')
-  })
+    expect(html.hasAttribute('data-theme')).toBe(false)
+    expect(html.getAttribute('data-nk-palette')).toBe('qingchuang')
+    expect(mountDarkMode().palette.value).toBe('qingchuang')
 
-  it('falls back to the NEKO palette for missing or unknown values', () => {
-    localStorage.setItem(DARK_PALETTE_KEY, 'solarized')
-    initDarkMode()
-    expect(html.hasAttribute('data-dark-palette')).toBe(false)
-    expect(mountDarkMode().darkPalette.value).toBe('neko')
-  })
-
-  it('persists the choice and switches palettes without toggling dark mode', () => {
     localStorage.setItem(DARK_MODE_KEY, 'true')
     initDarkMode()
-    const { isDark, darkPalette, setDarkPalette } = mountDarkMode()
-    setDarkPalette('graphite')
-    expect(isDark.value).toBe(true)
-    expect(darkPalette.value).toBe('graphite')
-    expect(html.getAttribute('data-dark-palette')).toBe('graphite')
-    expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('graphite')
-    setDarkPalette('neko')
-    expect(html.hasAttribute('data-dark-palette')).toBe(false)
-    expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('neko')
+    expect(html.classList.contains('dark')).toBe(true)
+    expect(html.getAttribute('data-theme')).toBe('dark')
+    expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+    expect(mountDarkMode().palette.value).toBe('xinghui')
   })
 
-  it('follows a palette change made in another plugin-manager window', () => {
+  it('falls back to default palette for removed legacy or unknown values and removes legacy storage keys', () => {
+    localStorage.setItem('neko-plugin-manager-light-palette', 'paper')
+    localStorage.setItem('neko-plugin-manager-dark-palette', 'graphite')
+    localStorage.setItem(DARK_MODE_KEY, 'false')
+    localStorage.setItem(LIGHT_PALETTE_KEY, 'paper')
     initDarkMode()
-    const { darkPalette } = mountDarkMode()
-    window.dispatchEvent(
-      new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'graphite' })
-    )
-    expect(darkPalette.value).toBe('graphite')
-    expect(html.getAttribute('data-dark-palette')).toBe('graphite')
+    expect(html.getAttribute('data-nk-palette')).toBe('qingchuang')
+    expect(localStorage.getItem('neko-plugin-manager-light-palette')).toBeNull()
+    expect(localStorage.getItem('neko-plugin-manager-dark-palette')).toBeNull()
+
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'graphite')
+    initDarkMode()
+    expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
   })
 
-  it('shares only light/dark with the host bridge, never the palette', () => {
-    const bridge = { set: vi.fn() }
-    ;(window as { nekoDarkMode?: unknown }).nekoDarkMode = bridge
-    const themeEvents: unknown[] = []
-    const onTheme = (event: Event) => themeEvents.push((event as CustomEvent).detail)
-    window.addEventListener('neko-theme-changed', onTheme)
+  it('adopts registered main-app dark palette (blackgold) from storage and switches cleanly', () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    initDarkMode()
+    const { isDark, palette, toggleDarkMode } = mountDarkMode()
+    expect(isDark.value).toBe(true)
+    expect(palette.value).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+
+    // Toggling to light lands on qingchuang; toggling back remembers blackgold.
+    toggleDarkMode()
+    expect(isDark.value).toBe(false)
+    expect(palette.value).toBe('qingchuang')
+    expect(html.getAttribute('data-nk-palette')).toBe('qingchuang')
+
+    toggleDarkMode()
+    expect(isDark.value).toBe(true)
+    expect(palette.value).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+  })
+
+  it('follows storage and custom events from the main window', () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    initDarkMode()
+    const { isDark, palette } = mountDarkMode()
+    expect(palette.value).toBe('xinghui')
+
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'blackgold' }),
+    )
+    expect(palette.value).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+
+    window.dispatchEvent(
+      new CustomEvent('neko-theme-changed', {
+        detail: { darkMode: false, origin: 'theme-manager' },
+      }),
+    )
+    expect(isDark.value).toBe(false)
+    expect(palette.value).toBe('qingchuang')
+    expect(html.getAttribute('data-nk-palette')).toBe('qingchuang')
+
+    window.dispatchEvent(
+      new CustomEvent('neko-theme-changed', {
+        detail: { darkMode: true, origin: 'theme-manager' },
+      }),
+    )
+    expect(isDark.value).toBe(true)
+    expect(palette.value).toBe('blackgold')
+  })
+
+  it('setPalette persists to neko-palette-* keys and dispatches neko-palette-changed', () => {
     localStorage.setItem(DARK_MODE_KEY, 'false')
     initDarkMode()
-    const { setDarkMode, setDarkPalette } = mountDarkMode()
-    setDarkPalette('graphite')
-    expect(bridge.set).not.toHaveBeenCalled()
-    setDarkMode(true)
-    window.removeEventListener('neko-theme-changed', onTheme)
-    expect(bridge.set).toHaveBeenCalledExactlyOnceWith(true)
-    expect(themeEvents).toEqual([{ darkMode: true }])
+    const events: unknown[] = []
+    const onPalette = (e: Event) => events.push((e as CustomEvent).detail)
+    window.addEventListener('neko-palette-changed', onPalette)
+
+    const { isDark, palette, setPalette } = mountDarkMode()
+    expect(setPalette('blackgold')).toBe(true)
+    expect(isDark.value).toBe(true)
+    expect(palette.value).toBe('blackgold')
+    expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+    expect(events.at(-1)).toMatchObject({ palette: 'blackgold', base: 'dark' })
+
+    window.removeEventListener('neko-palette-changed', onPalette)
+  })
+
+  it('retains unpersisted session palette override when localStorage.setItem throws', () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    initDarkMode()
+    const { palette, setPalette } = mountDarkMode()
+    expect(palette.value).toBe('blackgold')
+
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError')
+    })
+    try {
+      expect(setPalette('xinghui')).toBe(true)
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+      expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+
+      // A later storage event from another tab clears the session override and restores storage authority.
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'blackgold' }),
+      )
+      expect(palette.value).toBe('blackgold')
+      expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('reverts active blackgold DOM/ref state on stylesheet load failure without wiping localStorage', async () => {
+    let rejectLoad!: (err: Error) => void
+    setBlackgoldStyleLoaderForTesting(
+      () => new Promise<void>((_, reject) => (rejectLoad = reject)),
+    )
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    initDarkMode()
+    const { palette } = mountDarkMode()
+
+    const pending = getPendingPaletteStylesPromise()
+    expect(pending).not.toBeNull()
+    expect(palette.value).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+
+    rejectLoad(new Error('network failure'))
+    await pending
+
+    expect(getPendingPaletteStylesPromise()).toBeNull()
+    expect(palette.value).toBe('xinghui')
+    expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+    // Saved preference remains intact in localStorage so a later retry can reload blackgold.
+    expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+  })
+
+  it('exposes getPendingPaletteStylesPromise only while blackgold stylesheet is loading', async () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    initDarkMode()
+    expect(getPendingPaletteStylesPromise()).toBeNull()
+
+    let resolveLoad!: () => void
+    setBlackgoldStyleLoaderForTesting(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    )
+    const { setPalette } = mountDarkMode()
+    setPalette('blackgold')
+
+    const pending = getPendingPaletteStylesPromise()
+    expect(pending).not.toBeNull()
+    resolveLoad()
+    await pending
+    expect(getPendingPaletteStylesPromise()).toBeNull()
+  })
+
+  it('falls back to xinghui on boot-shell timeout and restores blackgold if load later succeeds unchanged', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      const { palette } = mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      waitForPendingPaletteBoot(onReady, 1200)
+      expect(onReady).not.toHaveBeenCalled()
+
+      // Timeout fires: boot shell releases immediately and UI falls back to xinghui while keeping localStorage.
+      vi.advanceTimersByTime(1200)
+      expect(onReady).toHaveBeenCalledTimes(1)
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+      expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+
+      // Late resolution upgrades back to blackgold when user has not explicitly switched away.
+      resolveLoad()
+      await pending
+      expect(palette.value).toBe('blackgold')
+      expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+      expect(onReady).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases boot-shell early when another window switches palette away from blackgold', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      const { palette } = mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      waitForPendingPaletteBoot(onReady, 1200)
+      expect(onReady).not.toHaveBeenCalled()
+
+      // Cross-tab storage switches away from blackgold -> releases boot shell immediately without waiting for timeout.
+      localStorage.setItem(DARK_PALETTE_KEY, 'xinghui')
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'xinghui' }),
+      )
+      await Promise.resolve()
+      expect(onReady).toHaveBeenCalledTimes(1)
+      expect(palette.value).toBe('xinghui')
+
+      // Deferred blackgold resolution must NOT override the explicit switch to xinghui.
+      resolveLoad()
+      await pending
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels boot-shell timer and skips callback when disposed before settlement', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      const cancel = waitForPendingPaletteBoot(onReady, 1200)
+      cancel()
+      cancel()
+
+      vi.advanceTimersByTime(1200)
+      resolveLoad()
+      await pending
+      expect(onReady).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
-describe('choosing a palette of the mode already shown', () => {
+describe('host bridge synchronization', () => {
   it('saves the mode even while the page follows the system', () => {
     initDarkMode()
     expect(localStorage.getItem(DARK_MODE_KEY)).toBeNull()
-    const { isDark, setDarkMode, setLightPalette } = mountDarkMode()
-    setLightPalette('paper')
+    const { isDark, setDarkMode } = mountDarkMode()
     setDarkMode(false)
     expect(isDark.value).toBe(false)
     expect(localStorage.getItem(DARK_MODE_KEY)).toBe('false')
@@ -162,50 +385,5 @@ describe('choosing a palette of the mode already shown', () => {
     setDarkMode(true)
     setDarkMode(true)
     expect(bridge.set).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('light palette', () => {
-  it('restores the stored paper palette next to an independent dark palette', () => {
-    localStorage.setItem(DARK_MODE_KEY, 'true')
-    localStorage.setItem(LIGHT_PALETTE_KEY, 'paper')
-    localStorage.setItem(DARK_PALETTE_KEY, 'graphite')
-    initDarkMode()
-    expect(html.getAttribute('data-light-palette')).toBe('paper')
-    expect(html.getAttribute('data-dark-palette')).toBe('graphite')
-    const { lightPalette, darkPalette } = mountDarkMode()
-    expect(lightPalette.value).toBe('paper')
-    expect(darkPalette.value).toBe('graphite')
-  })
-
-  it('rejects palettes that belong to the other mode', () => {
-    localStorage.setItem(LIGHT_PALETTE_KEY, 'graphite')
-    localStorage.setItem(DARK_PALETTE_KEY, 'paper')
-    initDarkMode()
-    expect(html.hasAttribute('data-light-palette')).toBe(false)
-    expect(html.hasAttribute('data-dark-palette')).toBe(false)
-  })
-
-  it('persists the choice without touching dark mode or the host bridge', () => {
-    const bridge = { set: vi.fn() }
-    ;(window as { nekoDarkMode?: unknown }).nekoDarkMode = bridge
-    localStorage.setItem(DARK_MODE_KEY, 'false')
-    initDarkMode()
-    const { isDark, lightPalette, setLightPalette } = mountDarkMode()
-    setLightPalette('paper')
-    expect(isDark.value).toBe(false)
-    expect(lightPalette.value).toBe('paper')
-    expect(localStorage.getItem(LIGHT_PALETTE_KEY)).toBe('paper')
-    expect(bridge.set).not.toHaveBeenCalled()
-    setLightPalette('neko')
-    expect(html.hasAttribute('data-light-palette')).toBe(false)
-  })
-
-  it('follows a light palette change made in another plugin-manager window', () => {
-    initDarkMode()
-    const { lightPalette } = mountDarkMode()
-    window.dispatchEvent(new StorageEvent('storage', { key: LIGHT_PALETTE_KEY, newValue: 'paper' }))
-    expect(lightPalette.value).toBe('paper')
-    expect(html.getAttribute('data-light-palette')).toBe('paper')
   })
 })

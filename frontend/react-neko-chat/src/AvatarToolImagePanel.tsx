@@ -305,7 +305,7 @@ export default function AvatarToolImagePanel({
                 <span>{i18n('chat.avatarToolCreateInitialImage', 'Initial image')}</span>
               </label>
               <button
-                className="avatar-tool-image-detail-remove"
+                className="avatar-tool-image-detail-remove nk-btn nk-btn--danger nk-btn--sm"
                 type="button"
                 disabled={busy}
                 onClick={() => onRemoveImage(selectedImage.id)}

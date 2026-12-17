@@ -22,6 +22,7 @@ import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
 import config
+import pytest
 from config.prompts.prompts_focus import (
     detect_topic_switch,
     scan_vulnerability_keywords,
@@ -439,6 +440,19 @@ def test_topic_switch_anchored_at_start():
     assert detect_topic_switch("我觉得对了这个想法不错") is False
 
 
+def test_korean_topic_switch_ignores_adverb_and_prefixes():
+    # "참" is a common Korean degree adverb / word prefix, not a topic-switch marker.
+    for non_pivot in ("참 힘들어", "참을 수가 없어", "참 슬프다", "참치 먹고 싶다", "참치, 맛있어"):
+        assert detect_topic_switch(non_pivot) is False, non_pivot
+    for real_pivot in (
+        "그건 그렇고 오늘 뭐 했어?",
+        "아 맞다, 이거 깜빡했네",
+        "그나저나 밥 먹었어?",
+        "참, 내일 약속은 몇 시야?",
+    ):
+        assert detect_topic_switch(real_pivot) is True, real_pivot
+
+
 # ── 5. stream_text thinking-on threading (Path A wiring) ────────────
 async def _drain(agen):
     return [c async for c in agen]
@@ -453,23 +467,23 @@ def test_focus_stream_overrides_decision():
     from main_logic.omni_offline_client import OmniOfflineClient as _C
     # thinking.type provider (GLM/Kimi/Doubao) → flipped to enabled (not dropped to None)
     assert _C._focus_stream_overrides(True, "glm-5.2") == {
-        "extra_body": {"thinking": {"type": "enabled"}}
+        "extra_body": {"thinking": {"type": "enabled"}}, "thinking_on": True,
     }
     # Anthropic claude: enabling requires {type:adaptive} through OpenAI compatibility; this PR leaves it unchanged →
     # retain disabled as a safe fallback without 400; adaptive integration is follow-up work
     assert _C._focus_stream_overrides(True, "claude-opus-4-7") == {
-        "extra_body": {"thinking": {"type": "disabled"}}
+        "extra_body": {"thinking": {"type": "disabled"}}, "thinking_on": True,
     }
     # The free provider retains the thinking.type dialect; Focus switches disabled to enabled.
     assert _C._focus_stream_overrides(True, "free-model") == {
-        "extra_body": {"thinking": {"type": "enabled"}}
+        "extra_body": {"thinking": {"type": "enabled"}}, "thinking_on": True,
     }
     # OpenAI-shape bool knob flips False→True
     assert _C._focus_stream_overrides(True, "qwen-flash") == {
-        "extra_body": {"enable_thinking": True}
+        "extra_body": {"enable_thinking": True}, "thinking_on": True,
     }
     # unknown model → no resolved extra_body → None
-    assert _C._focus_stream_overrides(True, "test-model") == {"extra_body": None}
+    assert _C._focus_stream_overrides(True, "test-model") == {"extra_body": None, "thinking_on": True}
     # step-2-mini ships a web_search tool → it MUST survive (not nuked to None)
     so = _C._focus_stream_overrides(True, "step-2-mini")
     assert so["extra_body"] is not None and "tools" in so["extra_body"]
@@ -481,6 +495,7 @@ def test_focus_stream_overrides_decision():
     # thinking-on WITH a base ceiling → bump layered on top, extra_body untouched
     assert _C._focus_stream_overrides(True, "qwen-flash", base_max_tokens=500) == {
         "extra_body": {"enable_thinking": True},
+        "thinking_on": True,
         "max_completion_tokens": 500 + FOCUS_THINKING_EXTRA_TOKENS,
     }
     # base None (unlimited budget) → field omitted, request stays uncapped
@@ -492,7 +507,7 @@ def test_focus_stream_overrides_decision():
     # Headroom only when Focus actually flips thinking ON: Claude is kept
     # disabled (focus form == regular) → base provided but NO bump…
     assert _C._focus_stream_overrides(True, "claude-opus-4-7", base_max_tokens=500) == {
-        "extra_body": {"thinking": {"type": "disabled"}}
+        "extra_body": {"thinking": {"type": "disabled"}}, "thinking_on": True,
     }
     # …and an unknown model (focus form == regular == None) likewise no bump
     assert "max_completion_tokens" not in _C._focus_stream_overrides(
@@ -536,6 +551,11 @@ def test_focus_extra_body_provider_dialects():
     # Opus 5.5 / Fable 5.1 accept only adaptive; explicit thinking produces 400, so neither register nor send it
     assert get_extra_body("claude-opus-5-5") == {}
     assert get_extra_body("claude-fable-5-1") == {}
+    for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-5.6-terra"):
+        assert get_extra_body(model) == {"reasoning_effort": "none"}
+        assert focus_extra_body(model) == {"reasoning_effort": "low"}
+    # Gemini 4 rejects minimal and none
+    assert get_extra_body("gemini-4-hydrogen")["extra_body"]["google"]["thinking_config"]["thinking_level"] == "low"
     # MiniMax reasoning_split is not an on/off knob → preserved, not flipped
     assert focus_extra_body("MiniMax-M2.5") == EXTRA_BODY_MINIMAX
     # non-thinking provider extra (step web_search) preserved on a focus turn
@@ -553,6 +573,51 @@ def test_focus_extra_body_provider_dialects():
     assert focus_extra_body("glm-5.2") == {"thinking": {"type": "enabled"}}
 
 
+@pytest.mark.parametrize("model, url, provider", [
+    ("gpt-6-luna", "https://api.openai.com/v1", "openai"),
+    ("gpt-6.1-terra", "https://api.openai.com/v1", "openai"),
+    ("gpt-6.1-terra", "https://api.opper.ai/v3/compat", "opper"),
+    ("gpt-6.1-terra", "https://api.cheaperinference.com/v1", "cheaperinference"),
+])
+def test_openai_focus_turn_with_tools_does_not_think_on_chat_completions(model, url, provider):
+    """Chat Completions answers 400 to tools with any effort above none; without tools, Focus thinks."""
+    from config.providers import focus_extra_body
+    from utils.llm_client import create_chat_llm
+
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object", "properties": {}}}}]
+    focus = focus_extra_body(model, provider)
+    client = create_chat_llm(model, url, "test-key", api_protocol=provider)
+    try:
+        assert client._params([], extra_body=focus)["extra_body"] == {"reasoning_effort": "low"}
+        assert client._params([], extra_body=focus, tools=tools)["extra_body"] == {"reasoning_effort": "none"}
+        assert focus == {"reasoning_effort": "low"}
+        # Another vendor's thinking knob is not touched.
+        assert client._params([], extra_body={"enable_thinking": True}, tools=tools)["extra_body"] == {"enable_thinking": True}
+    finally:
+        client.close()
+
+
+def test_nodecode_focus_turn_with_tools_keeps_low_reasoning_effort():
+    """Nodecode takes tools together with reasoning_effort=low (measured 2026-12-12).
+
+    The OpenAI rule above must not reach it: a Focus turn with tools keeps thinking there.
+    """
+    from config.providers import EXTRA_BODY_OPENAI_NATIVE, MODELS_EXTRA_BODY_MAP, focus_extra_body
+    from utils.llm_client import create_chat_llm
+
+    model, url, provider = "nodecode-cyber-v1", "https://api.nodecode.ai/v1", "nodecode"
+    assert MODELS_EXTRA_BODY_MAP[model] is not EXTRA_BODY_OPENAI_NATIVE
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object", "properties": {}}}}]
+    focus = focus_extra_body(model, provider)
+    client = create_chat_llm(model, url, "test-key", api_protocol=provider)
+    try:
+        assert client._params([], extra_body=focus)["extra_body"] == {"reasoning_effort": "low"}
+        assert client._params([], extra_body=focus, tools=tools)["extra_body"] == {"reasoning_effort": "low"}
+        assert focus == {"reasoning_effort": "low"}
+    finally:
+        client.close()
+
+
 def test_step_reasoning_effort_stays_low():
     """Step flash / step-5-preview reject reasoning_effort=none.
 
@@ -565,6 +630,7 @@ def test_step_reasoning_effort_stays_low():
     )
 
     for model in (
+        "step-5",
         "step-5-preview",
         "step-3.7-flash",
         "step-3.5-flash",
@@ -573,6 +639,127 @@ def test_step_reasoning_effort_stays_low():
         assert MODELS_EXTRA_BODY_MAP[model] is EXTRA_BODY_STEP_LOW
         assert get_extra_body(model) == {"reasoning_effort": "low"}
         assert focus_extra_body(model) == {"reasoning_effort": "low"}
+
+
+def test_minimax_m31_flash_never_sends_thinking_disabled():
+    """MiniMax-M3.1-Flash rejects thinking.type=disabled and effort none with 400.
+
+    It is the M Plan default for every tier, so a disabled body breaks the whole
+    subscription. low is the floor on direct calls and through routers alike.
+    Since it always thinks, reasoning_split must stay on so the chain of thought
+    is not streamed into content and read aloud.
+    """
+    from config.providers import (
+        EXTRA_BODY_MINIMAX_LOW, MODELS_EXTRA_BODY_MAP, clamp_reasoning_effort,
+        focus_extra_body, get_extra_body,
+    )
+
+    model = "MiniMax-M3.1-Flash"
+    body = {"reasoning_effort": "low", "reasoning_split": True}
+    assert MODELS_EXTRA_BODY_MAP[model] is EXTRA_BODY_MINIMAX_LOW
+    assert get_extra_body(model) == body
+    assert focus_extra_body(model) == body
+    for routed in ("minimax/minimax-m3.1-flash", "minimax/MiniMax-M3.1-Flash"):
+        assert clamp_reasoning_effort(routed, "none") == "low", routed
+    # Plan gateways that list it under a lowercase id resolve to the same body.
+    assert get_extra_body("minimax-m3.1-flash", "ollama_cloud") == body
+    assert get_extra_body("minimax-m3.1-flash", "tencent_token_plan") == body
+    # M3 still turns thinking off; only the Flash floor moved.
+    assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
+
+
+def test_minimax_preset_slots_run_m31_flash_at_low_effort():
+    """Both shipped MiniMax presets (CN and intl) use M3.1-Flash in every slot.
+
+    Each slot must resolve to the low-effort body, or the preset would send a
+    disabled body and get 400 on every call.
+    """
+    import json
+    from pathlib import Path
+
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from config.providers import get_extra_body
+
+    root = Path(__file__).resolve().parents[2]
+    shipped = json.loads((root / "config" / "api_providers.json").read_text(encoding="utf-8"))
+    for key in ("minimax", "minimax_intl"):
+        json_models = {
+            v for k, v in shipped["assist_api_providers"][key].items() if k.endswith("_model")
+        }
+        py_models = {
+            v for k, v in DEFAULT_ASSIST_API_PROFILES[key].items() if k.endswith("_MODEL")
+        }
+        assert json_models == py_models == {"MiniMax-M3.1-Flash"}, key
+    assert get_extra_body("MiniMax-M3.1-Flash") == {"reasoning_effort": "low", "reasoning_split": True}
+
+
+def test_kimi_preset_slots_disable_thinking_and_focus_at_low_effort():
+    """Every shipped Kimi preset slot must name a model registered with the K3 body.
+
+    K3 is documented as always-thinking, but the live API honours
+    ``thinking.disabled``; the owner chose that cheaper form (2026-11-22). Focus
+    must not send ``thinking.enabled`` alone: without an effort K3 thinks at
+    max. Pin the constant identity, since ``_THINKING_ENABLE_FORM`` pairs by id().
+    """
+    import json
+    from pathlib import Path
+
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from config.providers import (
+        EXTRA_BODY_KIMI_K3, MODELS_EXTRA_BODY_MAP, focus_extra_body, get_extra_body,
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    shipped = json.loads((root / "config" / "api_providers.json").read_text(encoding="utf-8"))
+    json_models = {
+        v for k, v in shipped["assist_api_providers"]["kimi"].items() if k.endswith("_model")
+    }
+    py_models = {
+        v for k, v in DEFAULT_ASSIST_API_PROFILES["kimi"].items() if k.endswith("_MODEL")
+    }
+    assert json_models and py_models
+    for model in json_models | py_models:
+        assert MODELS_EXTRA_BODY_MAP.get(model) is EXTRA_BODY_KIMI_K3, model
+        assert get_extra_body(model) == {"thinking": {"type": "disabled"}}
+        assert focus_extra_body(model) == {"reasoning_effort": "low"}
+
+    # K2.x keeps the thinking.type pair until it retires.
+    assert focus_extra_body("kimi-k2.6") == {"thinking": {"type": "enabled"}}
+
+
+def test_silicon_preset_slots_send_the_thinking_params_each_model_accepts():
+    """SiliconFlow hybrid models think by default; an unregistered hybrid preset model
+    would send no extra_body and think on every emotion / rerank / keyword call.
+
+    The recognition slot is the exception: Qwen3-VL-30B-A3B-Instruct (replacing
+    Qwen3.5-35B-A3B, which replaced delisted Ling-mini-2.0) never thinks, and
+    SiliconFlow rejects enable_thinking for it with a 400, so it must send nothing.
+    So is the decision slot: Kev-4B is served on SiliconFlow's native decisions
+    endpoint (POST /v1/systemone), never on chat completions, and sends no extra_body."""
+    import json
+    from pathlib import Path
+
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from config.providers import EXTRA_BODY_OPENAI, MODELS_EXTRA_BODY_MAP, get_extra_body
+    from utils.decision_client.schema import infer_decision_protocol
+
+    recognition = "Qwen/Qwen3-VL-30B-A3B-Instruct"
+    root = Path(__file__).resolve().parents[2]
+    shipped = json.loads((root / "config" / "api_providers.json").read_text(encoding="utf-8"))
+    json_slots = {k: v for k, v in shipped["assist_api_providers"]["silicon"].items() if k.endswith("_model")}
+    py_slots = {k: v for k, v in DEFAULT_ASSIST_API_PROFILES["silicon"].items() if k.endswith("_MODEL")}
+    assert json_slots["recognition_model"] == py_slots["RECOGNITION_MODEL"] == recognition
+    base_url = shipped["assist_api_providers"]["silicon"]["openrouter_url"]
+    decision = json_slots["decision_model"]
+    assert decision == py_slots["DECISION_MODEL"]
+    assert infer_decision_protocol(decision, base_url, dialect="silicon") == "systemone"
+    for model in set(json_slots.values()) | set(py_slots.values()):
+        if model in (recognition, decision):
+            assert model not in MODELS_EXTRA_BODY_MAP
+            assert get_extra_body(model, base_url) == {}
+            continue
+        assert MODELS_EXTRA_BODY_MAP.get(model) is EXTRA_BODY_OPENAI, model
+        assert get_extra_body(model, base_url) == {"enable_thinking": False}, model
 
 
 def test_official_deepseek_v4_registers_the_thinking_type_dialect():

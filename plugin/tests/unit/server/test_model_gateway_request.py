@@ -41,20 +41,51 @@ def test_defaults_and_model_resolution_preserve_original(slot, body):
 
 def test_explicit_options_override_defaults_even_for_models_with_special_main_rules(slot, body):
     slot.model = "o3"
-    slot.defaults = ModelDefaults(temperature=0.8, max_output_tokens=500)
-    body.update(temperature=0, max_completion_tokens=123, stream=True, stream_options={"include_usage": False})
+    slot.defaults = ModelDefaults(max_output_tokens=500)
+    body.update(max_completion_tokens=123, stream=True, stream_options={"include_usage": False})
     result = prepare_chat_request(slot, body)
-    assert result["temperature"] == 0
     assert result["max_completion_tokens"] == 123
     assert "max_tokens" not in result
     assert result["stream_options"] == {"include_usage": False}
 
 
 def test_slot_defaults_are_applied(slot, body):
-    slot.defaults = ModelDefaults(temperature=0.3, max_output_tokens=2048)
+    slot.defaults = ModelDefaults(max_output_tokens=2048)
     result = prepare_chat_request(slot, body)
-    assert result["temperature"] == 0.3
     assert result["max_completion_tokens"] == 2048
+    assert "temperature" not in result
+
+
+# Whatever a plugin sends, including values the gateway once rejected. The
+# warning naming the plugin is ModelExecutor's (test_model_execution.py).
+@pytest.mark.parametrize("value", [0, 0.7, 1.5, 2, -0.1, 2.1, True, None, "hot", float("nan"), float("inf"), 10**1000])
+def test_plugin_temperature_is_accepted_and_dropped(slot, body, value):
+    body["temperature"] = value
+    original = copy.deepcopy(body)
+    result = prepare_chat_request(slot, body)
+    assert "temperature" not in result
+    assert body.keys() == original.keys()  # the caller's body is left as it was
+
+
+def test_deeply_nested_temperature_is_dropped_before_copying(slot, body):
+    # The value is never inspected, so its shape must not matter: dropping it
+    # before the request is copied keeps a deep structure from raising
+    # RecursionError in copy.deepcopy.
+    value: list = []
+    for _ in range(5000):
+        value = [value]
+    body["temperature"] = value
+    result = prepare_chat_request(slot, body)
+    assert "temperature" not in result
+    assert body["temperature"] is value
+
+
+def test_saved_default_temperature_is_ignored(slot, body):
+    slot.defaults = ModelDefaults.model_validate({"temperature": 0.8, "max_output_tokens": 500})
+    assert slot.defaults.model_dump() == {"max_output_tokens": 500}
+    result = prepare_chat_request(slot, body)
+    assert "temperature" not in result
+    assert result["max_completion_tokens"] == 500
 
 
 def test_ordered_images_and_text_are_preserved(slot, body):
@@ -116,8 +147,7 @@ def test_tool_arguments_are_json_objects(slot, body, arguments):
 
 
 @pytest.mark.parametrize("changes", [
-    {"temperature": True}, {"temperature": float("nan")}, {"temperature": float("inf")},
-    {"temperature": -0.1}, {"temperature": 2.1}, {"temperature": 10**1000}, {"top_p": 1.1}, {"top_p": "0.5"},
+    {"top_p": 1.1}, {"top_p": "0.5"}, {"top_p": True}, {"top_p": float("nan")}, {"top_p": -0.1},
     {"max_tokens": True}, {"max_tokens": 0}, {"max_tokens": 1.5}, {"max_tokens": 1_000_001},
     {"max_tokens": 100, "max_completion_tokens": 100}, {"max_completion_tokens": None},
     {"n": 2}, {"n": True}, {"stream": 1},
@@ -229,7 +259,12 @@ def test_preceding_system_and_developer_text_preserved(slot, body):
         {"role": "system", "content": "system"},
         {"role": "developer", "content": [{"type": "text", "text": "developer"}]},
     ]
-    assert prepare_chat_request(slot, body)["messages"] == body["messages"]
+    original = copy.deepcopy(body)
+    expected = copy.deepcopy(body["messages"])
+    # Most providers reject the "developer" role: it goes upstream as system.
+    expected[1]["role"] = "system"
+    assert prepare_chat_request(slot, body)["messages"] == expected
+    assert body == original
 
 
 def test_sdk_message_dump_tool_result_continuation(slot, body):
@@ -281,3 +316,100 @@ def test_assistant_optional_fields_do_not_open_extra_features(slot, body, extra)
 def test_invalid_request_body_has_a_stable_safe_error(slot, invalid):
     with pytest.raises(ModelGatewayError):
         prepare_chat_request(slot, invalid)
+
+
+# Chat prefix completion (DeepSeek "prefix": true): the final assistant
+# message is continued instead of answered. Requests without the field must be
+# exactly as before; with it, only the final plain-text assistant message.
+def _prefix_body(body, **message):
+    body["messages"].append({"role": "assistant", "content": '{"choice":', "prefix": True, **message})
+    return body
+
+
+def test_final_assistant_prefix_is_accepted_and_forwarded(slot, body):
+    original = copy.deepcopy(_prefix_body(body))
+    result = prepare_chat_request(slot, body)
+    assert result["messages"][-1] == {"role": "assistant", "content": '{"choice":', "prefix": True}
+    assert body == original
+
+
+@pytest.mark.parametrize("messages", [
+    [{"role": "user", "content": "Hi"}],
+    [{"role": "system", "content": "Rules"}, {"role": "user", "content": "Hi"},
+     {"role": "assistant", "content": '{"choice":'}],
+    [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "answer", "annotations": [], "tool_calls": []},
+     {"role": "user", "content": "Again"}],
+])
+def test_requests_without_prefix_never_gain_it(slot, body, messages):
+    body["messages"] = messages
+    result = prepare_chat_request(slot, body)
+    assert all("prefix" not in message for message in result["messages"])
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "true", {}])
+def test_prefix_is_marked_only_with_true(slot, body, value):
+    _prefix_body(body, prefix=value)
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+def test_prefix_must_be_the_final_message(slot, body):
+    _prefix_body(body)
+    body["messages"].append({"role": "user", "content": "More"})
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+@pytest.mark.parametrize("role", ["system", "developer", "user"])
+def test_prefix_on_other_roles_stays_unsupported(slot, body, role):
+    body["messages"] = [{"role": role, "content": "text", "prefix": True}]
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.code == "unsupported_parameter"
+    assert error.value.param == "messages[0]"
+
+
+def test_prefix_on_a_tool_result_stays_unsupported(slot, body):
+    body["messages"] += [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "sunny", "prefix": True},
+    ]
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.code == "unsupported_parameter"
+
+
+@pytest.mark.parametrize("message", [
+    {"content": ""},
+    {"content": " \n"},
+    {"content": [{"type": "text", "text": '{"choice":'}]},
+    {"content": "start", "refusal": "no"},
+])
+def test_prefix_needs_plain_nonempty_text(slot, body, message):
+    _prefix_body(body, **message)
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+@pytest.mark.parametrize("message", [
+    {"refusal": None, "tool_calls": []},
+    {"refusal": ""},
+])
+def test_prefix_accepts_empty_refusal_and_tool_call_fields(slot, body, message):
+    _prefix_body(body, **message)
+    result = prepare_chat_request(slot, body)
+    assert result["messages"][-1]["prefix"] is True
+
+
+def test_prefix_cannot_carry_tool_calls(slot, body):
+    _prefix_body(body, content="start", tool_calls=[
+        {"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}},
+    ])
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"

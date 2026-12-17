@@ -485,17 +485,166 @@ async function autoInitMMDOnMainPage() {
         await window.pageConfigReady;
     }
 
+    if (window.__nekoPageModelConfigPending) return;
+    if (window.appState?.isSwitchingCatgirl) {
+        // Tutorial recovery can start before a switch reaches teardown. Read
+        // the settled role below, not the old or provisional role mid-switch.
+        do {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+        } while (window.appState?.isSwitchingCatgirl);
+        if (window.__nekoPageModelConfigPending || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
+    }
     const modelType = (window.lanlan_config?.model_type || '').toLowerCase();
     const subType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
     if (modelType !== 'live3d' || subType !== 'mmd') return;
 
+    // This boot is not a central character switch. Once a switch takes over,
+    // do not resume old settings/assets on the successor's (possibly reused) manager.
+    const catgirlName = window.lanlan_config?.lanlan_name;
+    const startupAttempt = window.appState?._switchAttemptCounter || 0;
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+    const effectiveMmdPath = value => {
+        const raw = typeof value === 'string' ? value.trim() : '';
+        return raw && raw !== 'undefined' && raw !== 'null'
+            ? raw
+            : '/static/mmd/Miku/Miku.pmx';
+    };
+    const startupMmdPath = effectiveMmdPath(window.mmdModel);
+    let manager, loadToken;
+    let loadStarted = false;
+    let loadCompleted = false;
+    let recoveryScheduled = false;
+    let recordLoadedRefresh;
+    const currentStillTargetsMmd = () => window.lanlan_config?.lanlan_name === catgirlName
+        && (window.lanlan_config?.model_type || '').toLowerCase() === 'live3d'
+        && (window.lanlan_config?.live3d_sub_type || '').toLowerCase() === 'mmd';
+    const currentMmdPath = () => effectiveMmdPath(window.mmdModel);
+    const rendererNeedsRecovery = () => window.appCharacter?.rolledBackRendererNeedsRecovery?.(catgirlName) === true;
+    const startupAttemptChanged = () => (window.appState?._switchAttemptCounter || 0) !== startupAttempt;
+    const resolvedMmdPath = value => window._mmdConvertPath ? window._mmdConvertPath(value) : value;
+    const mountedManager = window.mmdManager;
+    const mounted = mountedManager?.currentModel;
+    // A timed-out switch can have attached a mesh without committing its owner.
+    if (mounted?.mesh && mounted.url === resolvedMmdPath(startupMmdPath) && !rendererNeedsRecovery()) return;
+    const revision = window.lanlan_config?.switch_revision;
+    const bootOwnerAttempt = window.appCharacter?.committedPageModelAttempt?.();
+    const pinnedSnapshotRefresh = revision === 0
+        && window.isAcceptedPinnedPageModelSnapshot?.('mmd', catgirlName, window.mmdModel)
+        && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision,
+            { pinnedPreview: true, allowPositivePreviewOwner: true });
+    const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
+        && (window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
+            || window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision, { olderThan: true })
+            || pinnedSnapshotRefresh)
+        ? bootOwnerAttempt : null;
+    const mountedToken = mountedManager?._activeLoadToken;
+    // A failed switch can leave the same accepted refresh and the same old mesh alive.
+    const ownsAcceptedRefresh = () => refreshAttempt != null
+        && window.appCharacter?.committedPageModelAttempt?.() === refreshAttempt
+        && window.mmdManager === mountedManager && !mountedManager._isDisposed
+        && mountedManager.currentModel === mounted && mountedManager._activeLoadToken === mountedToken;
+    const stillOwnsStartup = () => !window.appState?.isSwitchingCatgirl
+        && currentStillTargetsMmd()
+        && currentMmdPath() === startupMmdPath
+        && (!manager || (window.mmdManager === manager && !manager._isDisposed))
+        && (loadStarted
+            ? manager._activeLoadToken === loadToken
+            : !startupAttemptChanged() || ownsAcceptedRefresh()
+                || (!!manager && window.mmdManager === manager
+                    && !manager._isDisposed && !window.mmdManager?.currentModel?.mesh));
+    const retirePendingVrmOnStartupFailure = () => {
+        if (!window.appState?.isSwitchingCatgirl
+            && (initialHostToken === null || window.AvatarRuntimeHost?.getSwitchToken?.() === initialHostToken)
+            && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
+            && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
+            window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
+        }
+    };
+    const scheduleCurrentMmdRecovery = () => {
+        // A fresh initializer exits while a switch owns the page. Preserve the
+        // one recovery opportunity for the surviving owner after settlement.
+        if (recoveryScheduled || window.appState?.isSwitchingCatgirl || !currentStillTargetsMmd()) return;
+        recoveryScheduled = true;
+        Promise.resolve().then(() => autoInitMMDOnMainPage()).catch(error => {
+            console.warn('[MMD Init] 回滚/路径刷新后的重新启动失败:', error);
+        });
+    };
+    const ownsStartupAfterSwitchSettlement = async () => {
+        const deadline = Date.now() + 46000;
+        while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (window.appState?.isSwitchingCatgirl && loadStarted) {
+            // Keep the same post-load continuation without polling or reloading
+            // a mesh that may already be mounted behind the hidden canvas.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            const settled = await new Promise(resolve => {
+                const finish = result => {
+                    window.removeEventListener('neko-character-switch-settled', onSettled);
+                    window.removeEventListener('pagehide', onPageHide);
+                    resolve(result);
+                };
+                const onSettled = () => {
+                    if (!window.appState?.isSwitchingCatgirl) finish(true);
+                };
+                const onPageHide = event => {
+                    if (!event.persisted) finish(false);
+                };
+                window.addEventListener('neko-character-switch-settled', onSettled);
+                window.addEventListener('pagehide', onPageHide);
+            });
+            if (!settled || window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt) return false;
+        } else if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || !mounted?.mesh)) {
+            // A cold boot and an accepted path refresh can both outlive the
+            // bounded wait. Retry only if the same role and owner survive it.
+            const clearResume = () => {
+                window.removeEventListener('neko-character-switch-settled', resumeBoot);
+                window.removeEventListener('pagehide', onPageHide);
+            };
+            const resumeBoot = () => {
+                if (window.appState?.isSwitchingCatgirl) return;
+                clearResume();
+                if (currentStillTargetsMmd() && currentMmdPath() === startupMmdPath
+                    && window.appCharacter?.committedPageModelAttempt?.() === bootOwnerAttempt) {
+                    scheduleCurrentMmdRecovery();
+                }
+            };
+            const onPageHide = event => {
+                if (!event.persisted) clearResume();
+            };
+            window.addEventListener('neko-character-switch-settled', resumeBoot);
+            window.addEventListener('pagehide', onPageHide);
+        }
+        const owns = stillOwnsStartup();
+        if (!owns && currentStillTargetsMmd()) {
+            const activeManager = window.mmdManager;
+            const pathChanged = currentMmdPath() !== startupMmdPath;
+            // Preserve a successful intermediate mesh only when handing off a new saved path.
+            if (pathChanged) recordLoadedRefresh?.();
+            const managerReplaced = !!manager && (activeManager !== manager || manager._isDisposed);
+            const startupManagerLost = !manager && startupAttemptChanged();
+            const desiredResolvedPath = resolvedMmdPath(currentMmdPath());
+            const activeResolvedPath = activeManager?.currentModel?.url || '';
+            const wrongRenderer = rendererNeedsRecovery();
+            const activeAlreadyCurrent = !!activeManager?.currentModel?.mesh
+                && activeResolvedPath === desiredResolvedPath && !wrongRenderer;
+            if (!activeAlreadyCurrent && (pathChanged || managerReplaced || startupManagerLost || wrongRenderer)) {
+                // A same-name config refresh needs the new path; an MMD→MMD
+                // failed takeover may have disposed this startup's manager.
+                // Restart from current globals/settings instead of reviving the
+                // stale instance.
+                scheduleCurrentMmdRecovery();
+            }
+        }
+        return owns;
+    };
+
     const loadingSessionId = window._createMMDLoadingSessionId('mmd-main');
     window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'engine' });
 
-    let mmdPath = window.mmdModel;
-    if (!mmdPath || mmdPath === 'undefined' || mmdPath === 'null' || mmdPath.trim() === '') {
+    let mmdPath = startupMmdPath;
+    if (!window.mmdModel || window.mmdModel === 'undefined' || window.mmdModel === 'null' || String(window.mmdModel).trim() === '') {
         console.warn('[MMD Init] MMD 模型路径为空，使用默认模型');
-        mmdPath = '/static/mmd/Miku/Miku.pmx';
     }
 
     console.log('[MMD Init] 检测到 MMD 模式，自动初始化并加载:', mmdPath);
@@ -516,15 +665,35 @@ async function autoInitMMDOnMainPage() {
 
     try {
         await window._waitForMMDModules(10000);
-        const initializedManager = await initMMDModel();
-        if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
+        if (!await ownsStartupAfterSwitchSettlement()) return;
+        // A stale mesh does not make its canvas or renderer stale. loadModel
+        // already retires the old mesh and animation without recreating WebGL.
+        if (mounted?.mesh && window.mmdManager === mountedManager && mountedManager.currentModel === mounted
+            && mountedManager.scene && mountedManager.renderer && !mountedManager._isDisposed
+            && !mountedManager.renderer.getContext?.()?.isContextLost?.()) {
+            manager = mountedManager;
+            _stopMmdIdleRotation();
+            manager.currentAnimationUrl = null;
+        } else {
+            manager = await initMMDModel();
+        }
+        if (!await ownsStartupAfterSwitchSettlement()) return;
+        if (!manager) {
+            const replacementManager = window.mmdManager;
+            if (replacementManager && !replacementManager._isDisposed) {
+                // Another owner replaced the manager while initMMDModel awaited.
+                // Its loading/model lifecycle owns the surface; do not overlay a
+                // stale failure from this retired startup attempt.
+                window.MMDLoadingOverlay.end(loadingSessionId);
+                return;
+            }
             const detail = (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败';
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail });
+            retirePendingVrmOnStartupFailure();
             return;
         }
-        if (window.mmdManager) {
+        if (manager) {
             // 先获取保存的设置，预置影响加载路径的字段（如物理开关）
-            const catgirlName = window.lanlan_config?.lanlan_name;
             let savedSettings = null;
             if (catgirlName) {
                 try {
@@ -532,16 +701,9 @@ async function autoInitMMDOnMainPage() {
                     const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName) + '/mmd_settings');
                     if (settingsRes.ok) {
                         const settingsData = await settingsRes.json();
+                        if (!await ownsStartupAfterSwitchSettlement()) return;
                         if (settingsData.success && settingsData.settings) {
                             savedSettings = settingsData.settings;
-                            // 预置物理开关和强度，避免 loadModel 时不必要的 Ammo 初始化，
-                            // 且确保 warmup 使用正确的重力（防止 warmup 后变更重力导致拉丝）
-                            if (savedSettings.physics?.enabled != null) {
-                                window.mmdManager.enablePhysics = !!savedSettings.physics.enabled;
-                            }
-                            if (savedSettings.physics?.strength != null) {
-                                window.mmdManager.physicsStrength = Math.max(0.1, Math.min(2.0, savedSettings.physics.strength));
-                            }
                         }
                     }
                 } catch (settingsErr) {
@@ -549,16 +711,41 @@ async function autoInitMMDOnMainPage() {
                 }
             }
 
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(mmdPath) : mmdPath;
             window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'model' });
-            await window.mmdManager.loadModel(resolvedPath, { loadingSessionId });
+            // Once this load starts, its own resulting mesh is not evidence of
+            // takeover. The manager's existing token already distinguishes it.
+            // A switch can own the renderer in the microtask after settlement. Wait
+            // for a failed takeover rather than retiring the only current-model boot.
+            while (!stillOwnsStartup()) {
+                if (!await ownsStartupAfterSwitchSettlement()) return;
+            }
+            // Fall back to the active quality preset, not the previous role's settings.
+            // An explicit per-role override still wins before any physics warmup.
+            const physics = savedSettings?.physics;
+            manager.enablePhysics = physics?.enabled == null ? window.renderQuality !== 'low' : !!physics.enabled;
+            manager.physicsStrength = physics?.strength == null ? 1.0 : Math.max(0.1, Math.min(2.0, physics.strength));
+            const loading = manager.loadModel(resolvedPath, { loadingSessionId });
+            loadToken = manager._activeLoadToken;
+            loadStarted = true;
+            const loaded = await loading;
+            const loadedModel = manager.currentModel;
+            loadCompleted = true;
+            if (refreshAttempt != null && loaded && loadedModel?.url === resolvedPath) {
+                recordLoadedRefresh = () => window.appCharacter?.recordCommittedRendererRefresh?.(catgirlName, 'mmd', {
+                    attempt: refreshAttempt, manager, token: loadToken,
+                    previous: mounted.mesh, mounted: loadedModel.mesh,
+                });
+            }
+            if (!await ownsStartupAfterSwitchSettlement()) return;
 
             // 加载完成后应用外观设置（光照/渲染/鼠标跟踪）
             // physics 已在 loadModel 前预置，不在此重复应用
             // （warmup 后变更重力或切换物理开关会导致拉丝/爆炸）
             if (savedSettings) {
                 const { physics, ...nonPhysicsSettings } = savedSettings;
-                window.mmdManager.applySettings(nonPhysicsSettings);
+                manager.applySettings(nonPhysicsSettings);
             }
 
             // 播放待机动作 & 启动轮换
@@ -567,6 +754,7 @@ async function autoInitMMDOnMainPage() {
                     const charRes = await fetch('/api/characters');
                     if (charRes.ok) {
                         const charData = await charRes.json();
+                        if (!await ownsStartupAfterSwitchSettlement()) return;
                         const catData = charData?.['猫娘']?.[catgirlName];
                         // 优先取列表，向前兼容单字符串
                         let idleList = catData?.mmd_idle_animations;
@@ -574,11 +762,12 @@ async function autoInitMMDOnMainPage() {
                             const single = catData?.mmd_idle_animation;
                             idleList = single ? [single] : [];
                         }
-                        if (idleList.length > 0 && window.mmdManager) {
+                        if (idleList.length > 0) {
                             try {
                                 window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'idle' });
-                                await window.mmdManager.loadAnimation(idleList[0]);
-                                window.mmdManager.playAnimation();
+                                await manager.loadAnimation(idleList[0]);
+                                if (!await ownsStartupAfterSwitchSettlement()) return;
+                                manager.playAnimation();
                                 console.log('[MMD Init] 已播放待机动作:', idleList[0]);
                                 // 多于 1 个时启动轮换
                                 _startMmdIdleRotation(idleList);
@@ -592,18 +781,49 @@ async function autoInitMMDOnMainPage() {
                 }
             }
 
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'done' });
-            await window._waitForMMDRenderFrame(window.mmdManager);
+            await window._waitForMMDRenderFrame(manager);
+            if (!await ownsStartupAfterSwitchSettlement()) return;
             window.MMDLoadingOverlay.end(loadingSessionId);
             if (mmdCanvas) {
                 mmdCanvas.style.visibility = 'visible';
                 mmdCanvas.style.pointerEvents = 'auto';
             }
+            recordLoadedRefresh?.();
+            window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
+            const hostForMmd = window.AvatarRuntimeHost;
+            const hostSwitchedAwayFromMmd = Boolean(
+                hostForMmd
+                && typeof hostForMmd.getLatestRequestedKind === 'function'
+                && hostForMmd.getLatestRequestedKind()
+                && hostForMmd.getLatestRequestedKind() !== 'mmd'
+            );
+            if (!hostSwitchedAwayFromMmd && !manager._isDisposed && manager.currentModel?.mesh) {
+                hostForMmd?.markActive?.('mmd', { modelPath: resolvedPath, source: 'mmd-init' });
+            }
             console.log('[MMD Init] MMD 模型自动加载完成');
         }
     } catch (e) {
-        console.error('[MMD Init] MMD 自动加载失败:', e);
-        window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
+        const deferredFailure = loadStarted && !loadCompleted && window.appState?.isSwitchingCatgirl;
+        if (deferredFailure) {
+            // The loader already tried its normal fallback. Report its error
+            // only if this startup still owns the page after the switch settles.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            do {
+                if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+            } while (window.appState?.isSwitchingCatgirl);
+            if (window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt
+                || mmdContainer?.dataset.mmdLoadingSessionId) return;
+        }
+        if (stillOwnsStartup()) {
+            console.error('[MMD Init] MMD 自动加载失败:', e);
+            if (deferredFailure) window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'failed' });
+            window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
+            retirePendingVrmOnStartupFailure();
+        }
+    } finally {
+        if (!stillOwnsStartup()) window.MMDLoadingOverlay.end(loadingSessionId);
     }
 }
 
@@ -616,6 +836,7 @@ autoInitMMDOnMainPage();
 let _mmdIdleTimer = null;
 let _mmdIdleLastUrl = null;
 let _mmdIdleLoopCleanup = null;
+let _mmdIdleRotationGeneration = 0;
 
 function _clearMmdIdleSchedule() {
     if (_mmdIdleTimer) {
@@ -630,6 +851,8 @@ function _clearMmdIdleSchedule() {
 
 function _startMmdIdleRotation(urls) {
     _stopMmdIdleRotation();
+    const generation = _mmdIdleRotationGeneration;
+    const isRotationCurrent = () => generation === _mmdIdleRotationGeneration;
     if (!Array.isArray(urls) || urls.length < 2) return;
 
     function pickRandom() {
@@ -638,6 +861,7 @@ function _startMmdIdleRotation(urls) {
     }
 
     async function switchToNext() {
+        if (!isRotationCurrent()) return;
         _clearMmdIdleSchedule();
 
         // Jukebox 舞蹈播放中：不打断，续期定时器等舞蹈结束后再轮换
@@ -647,7 +871,7 @@ function _startMmdIdleRotation(urls) {
         }
 
         const mgr = window.mmdManager;
-        if (!mgr || !mgr.currentModel) return;
+        if (!mgr || mgr._isDisposed || !mgr.currentModel) return;
 
         try {
             const url = pickRandom();
@@ -659,6 +883,7 @@ function _startMmdIdleRotation(urls) {
                 // 所以旧动画会一直播放到新动画加载完成那一刻，无 T-pose 闪烁。
                 // 与 model_manager/page-controller.js 的 _playIdleAnimation 保持一致的切换策略。
                 await mgr.loadAnimation(url);
+                if (!isRotationCurrent() || window.mmdManager !== mgr || mgr._isDisposed || !mgr.currentModel) return;
                 mgr.playAnimation();
                 _mmdIdleLastUrl = url;
                 console.debug('[MMD IdleRotation] 切换待机动作:', url.split('/').pop());
@@ -667,6 +892,7 @@ function _startMmdIdleRotation(urls) {
                 const mixer = mgr.animationModule?.mixer;
                 if (mixer) {
                     const handler = () => {
+                        if (!isRotationCurrent()) return;
                         console.debug('[MMD IdleRotation] 动画循环完成，切换下一个');
                         switchToNext();
                     };
@@ -677,13 +903,16 @@ function _startMmdIdleRotation(urls) {
         } catch (e) {
             console.warn('[MMD IdleRotation] 切换失败:', e);
         }
+        if (!isRotationCurrent()) return;
         scheduleFallback();
     }
 
     /** 设置回退定时器 */
     function scheduleFallback() {
+        if (!isRotationCurrent()) return;
         if (_mmdIdleTimer) clearTimeout(_mmdIdleTimer);
         _mmdIdleTimer = setTimeout(() => {
+            if (!isRotationCurrent()) return;
             console.debug('[MMD IdleRotation] 回退定时器触发，强制切换');
             switchToNext();
         }, 20000);
@@ -696,6 +925,7 @@ function _startMmdIdleRotation(urls) {
     const mixer = window.mmdManager?.animationModule?.mixer;
     if (mixer) {
         const handler = () => {
+            if (!isRotationCurrent()) return;
             console.debug('[MMD IdleRotation] 初始动画循环完成，切换下一个');
             switchToNext();
         };
@@ -705,6 +935,7 @@ function _startMmdIdleRotation(urls) {
 }
 
 function _stopMmdIdleRotation() {
+    _mmdIdleRotationGeneration += 1;
     _clearMmdIdleSchedule();
     _mmdIdleLastUrl = null;
 }
@@ -794,16 +1025,305 @@ async function initMMDModel() {
         window.mmdManager.dispose();
     }
 
-    window.mmdManager = new MMDManager();
-    await window.mmdManager.init('mmd-canvas', 'mmd-container');
+    const manager = window.mmdManager = new MMDManager();
+    try {
+        await manager.init('mmd-canvas', 'mmd-container');
+        if (window.mmdManager !== manager || manager._isDisposed) return null;
 
-    // 获取后端路径配置
-    await fetchMMDConfig();
+        // 获取后端路径配置
+        await fetchMMDConfig();
+        if (window.mmdManager !== manager || manager._isDisposed) return null;
+    } catch (err) {
+        if (window.mmdManager === manager) {
+            try {
+                if (typeof manager.dispose === 'function') {
+                    manager.dispose();
+                }
+            } catch (_) { /* ignore */ }
+            manager._isDisposed = true;
+            if (window.mmdManager === manager) {
+                window.mmdManager = null;
+            }
+        } else {
+            manager._isDisposed = true;
+        }
+        throw err;
+    }
 
     console.log('[MMD Init] MMD 管理器已初始化');
-    return window.mmdManager;
+    return manager;
 }
 
 // 导出到全局
 window.initMMDModel = initMMDModel;
 window.fetchMMDConfig = fetchMMDConfig;
+
+function createMMDAvatarAdapter() {
+    const getManager = () => window.mmdManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('mmd-container');
+        if (container) {
+            if (container.dataset && container.dataset.mmdLoadingSessionId && window.MMDLoadingOverlay?.end) {
+                window.MMDLoadingOverlay.end(container.dataset.mmdLoadingSessionId);
+            }
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('mmd-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+            container.style.visibility = 'visible';
+        }
+        const canvas = document.getElementById('mmd-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'visible';
+        }
+    };
+    const removeResidualMmdUi = () => {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('#mmd-floating-buttons, #mmd-lock-icon, #mmd-return-button-container')
+            .forEach((el) => {
+                if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                    window._removeNekoFloatingButtonsElement(el);
+                } else {
+                    el.remove();
+                }
+            });
+    };
+    const restoreFloatingButtonsIfNeeded = (mgr) => {
+        if (!mgr || mgr._isDisposed || !mgr.currentModel?.mesh) return;
+        if (typeof mgr.setupFloatingButtons !== 'function') return;
+        if (document.getElementById('mmd-floating-buttons')) return;
+        mgr.setupFloatingButtons();
+    };
+
+    return {
+        kind: 'mmd',
+        containerId: 'mmd-container',
+        prefix: 'mmd',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && (mgr._idleTickMode || (mgr.core && mgr.core._idleTickMode)));
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (mgr._idleTickFps != null) return mgr._idleTickFps;
+            return mgr.core ? (mgr.core._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr._enterIdleTickMode === 'function') return mgr._enterIdleTickMode(fps);
+            if (mgr.core && typeof mgr.core._enterIdleTickMode === 'function') return mgr.core._enterIdleTickMode(fps);
+        },
+        _exitIdleTickMode(restartRaf) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr._exitIdleTickMode === 'function') return mgr._exitIdleTickMode(restartRaf);
+            if (mgr.core && typeof mgr.core._exitIdleTickMode === 'function') return mgr.core._exitIdleTickMode(restartRaf);
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (typeof mgr._hasRenderActivity === 'function') return Boolean(mgr._hasRenderActivity());
+            if (mgr.core && typeof mgr.core._hasRenderActivity === 'function') return Boolean(mgr.core._hasRenderActivity());
+            return false;
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.boostInteractiveFPS === 'function') return mgr.boostInteractiveFPS(durationMs);
+            if (mgr.core && typeof mgr.core._boostInteractiveFPS === 'function') return mgr.core._boostInteractiveFPS(durationMs);
+        },
+        isMounted() {
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.mesh || mgr._shouldRender === false) {
+                return false;
+            }
+            const container = document.getElementById('mmd-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            if (spec && spec.prepareOnly === true) {
+                const existingMgr = getManager();
+                if (existingMgr && (existingMgr._goodbyeClicked || existingMgr._isInReturnState)) {
+                    return { prepared: true, manager: existingMgr, skippedGoodbye: true };
+                }
+                showContainer();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.mesh) {
+                    const requestedPath = spec.modelPath
+                        ? (window._mmdConvertPath ? window._mmdConvertPath(spec.modelPath) : spec.modelPath)
+                        : '';
+                    const currentUrl = existingMgr.currentModel.url || '';
+                    const sameModel = !requestedPath || !currentUrl || requestedPath === currentUrl;
+                    if (sameModel) {
+                        if (typeof existingMgr.resumeRendering === 'function') {
+                            existingMgr.resumeRendering();
+                        }
+                        restoreFloatingButtonsIfNeeded(existingMgr);
+                    }
+                }
+                return { prepared: true, manager: existingMgr };
+            }
+            showContainer();
+            return (async () => {
+                let mgr = getManager();
+                if (!mgr || mgr._isDisposed) {
+                    try {
+                        mgr = await initMMDModel();
+                    } catch (err) {
+                        if ((guard && typeof guard.isStale === 'function' && guard.isStale())
+                            || (window.mmdManager && !window.mmdManager._isDisposed)) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                }
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (!mgr || mgr._isDisposed) {
+                    return { aborted: true, reason: 'mmd-manager-unavailable' };
+                }
+                const rawPath = spec.modelPath || window.mmdModel || '';
+                if (rawPath && typeof mgr.loadModel === 'function') {
+                    const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(rawPath) : rawPath;
+                    const loadOptions = spec.loadOptions || {};
+                    let mountLoadToken = null;
+                    const isLoadSuperseded = () => Boolean(
+                        (guard && typeof guard.isStale === 'function' && guard.isStale())
+                        || window.mmdManager !== mgr
+                        || mgr._isDisposed
+                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)
+                        || (typeof loadOptions.ownsLoad === 'function' && loadOptions.ownsLoad() === false)
+                    );
+                    let loadedResult;
+                    try {
+                        const loadPromise = mgr.loadModel(resolvedPath, loadOptions);
+                        mountLoadToken = mgr._activeLoadToken;
+                        loadedResult = await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded()) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                    if (isLoadSuperseded()) {
+                        return { stale: true };
+                    }
+                    if (loadedResult === null) {
+                        return {
+                            mounted: false,
+                            manager: mgr,
+                            model: null
+                        };
+                    }
+                    const canvas = document.getElementById('mmd-canvas');
+                    if (canvas) {
+                        canvas.style.visibility = 'visible';
+                    }
+                }
+                if (!mgr._isDisposed && mgr.currentModel?.mesh) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    restoreFloatingButtonsIfNeeded(mgr);
+                }
+                return {
+                    mounted: Boolean(!mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh && mgr._shouldRender !== false),
+                    manager: mgr,
+                    model: mgr.currentModel
+                };
+            })();
+        },
+        unmount(reason = 'switch') {
+            _stopMmdIdleRotation();
+            hideContainer();
+            const mgr = getManager();
+            if (mgr) {
+                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                if (reason === 'dispose') {
+                    if (typeof mgr.dispose === 'function') {
+                        mgr.dispose();
+                    }
+                    if (window.mmdManager === mgr) {
+                        window.mmdManager = null;
+                    }
+                } else {
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
+                }
+            }
+            removeResidualMmdUi();
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else {
+                removeResidualMmdUi();
+            }
+        },
+        setLocked(locked) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked));
+            } else if (mgr.core && typeof mgr.core.setLocked === 'function') {
+                mgr.core.setLocked(Boolean(locked));
+            } else {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (mgr.interaction && typeof mgr.interaction.checkLocked === 'function') {
+                return Boolean(mgr.interaction.checkLocked());
+            }
+            return Boolean(mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (typeof mgr.getFloatingAnchor === 'function') return mgr.getFloatingAnchor();
+            if (typeof mgr.getModelScreenBounds === 'function') return mgr.getModelScreenBounds();
+            return null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createMMDAvatarAdapter());
+}

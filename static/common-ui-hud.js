@@ -23,9 +23,9 @@ function suppressAgentHudInChatMirror() {
     // Handle a late runtime marker as well as an ordinary native startup.
     if (hud) {
         if (window.NekoPluginViews && window.NekoPluginViews.hasContent()) window.NekoPluginViews.clear();
-        if (window.AgentHUD._cleanupDragging) {
-            window.AgentHUD._cleanupDragging();
-            window.AgentHUD._cleanupDragging = null;
+        if (window.AgentHUD._view) {
+            window.AgentHUD._view.destroy();
+            window.AgentHUD._view = null;
         }
         hud.remove();
     }
@@ -39,14 +39,76 @@ function suppressAgentHudInChatMirror() {
 }
 
 var PLUGIN_DASHBOARD_REDIRECT_URL = '/api/agent/user_plugin/dashboard';
-const STANDALONE_HUD_POSITION = Object.freeze({
-    top: '0',
-    left: '0',
-    right: 'auto',
-    transform: 'none'
-});
 const AGENT_TASK_HUD_COLLAPSED_KEY = 'agent-task-hud-collapsed-v2';
 const AGENT_TASK_HUD_VISIBLE_KEY = 'neko-agent-taskhud-visible';
+let _agentHudCsrfToken = '';
+
+async function _getAgentHudMutationHeaders(forceRefresh) {
+    try {
+        const security = window.nekoLocalMutationSecurity;
+        if (security && typeof security.getMutationHeaders === 'function') {
+            if (forceRefresh && typeof security.refreshToken === 'function') {
+                await security.refreshToken();
+            }
+            const headers = await security.getMutationHeaders();
+            if (headers && typeof headers === 'object') {
+                if (typeof headers['X-CSRF-Token'] === 'string' && headers['X-CSRF-Token']) {
+                    _agentHudCsrfToken = headers['X-CSRF-Token'];
+                }
+                return headers;
+            }
+        }
+    } catch (_) { /* fall back to page_config */ }
+    if (forceRefresh) _agentHudCsrfToken = '';
+    if (_agentHudCsrfToken) {
+        return { 'X-CSRF-Token': _agentHudCsrfToken };
+    }
+    try {
+        const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+        const cfg = resp.ok ? await resp.json() : null;
+        const token = cfg && cfg.autostart_csrf_token;
+        if (typeof token === 'string' && token) {
+            _agentHudCsrfToken = token;
+            return { 'X-CSRF-Token': token };
+        }
+    } catch (_) { /* guarded POST will surface rejection */ }
+    return {};
+}
+
+async function _agentHudMutationFetch(url, options) {
+    async function send(forceRefresh) {
+        const csrfHeaders = await _getAgentHudMutationHeaders(forceRefresh);
+        return fetch(url, Object.assign({}, options, {
+            headers: Object.assign({}, (options && options.headers) || {}, csrfHeaders),
+        }));
+    }
+    const response = await send(false);
+    if (response.status !== 403 || typeof response.clone !== 'function') return response;
+    try {
+        const payload = await response.clone().json();
+        if (!payload || payload.error_code !== 'csrf_validation_failed') return response;
+    } catch (_) {
+        return response;
+    }
+    return send(true);
+}
+
+// [ARCHIVED / ALPHA] 完整「节能模式」已整体归档并移除入口（桌面端默认关闭、仅 alpha flag 启用），
+// 「节能探身」在贴边探身裁剪期间仍复用此处悬浮窗抑制逻辑，兼容代码保留不清理。
+// 桌面版的节能模式 / 节能探身（N.E.K.O.-PC，Windows/macOS）正把桌宠窗口裁到模型附近：这时不显示任务悬浮窗
+// （owner 2026-11-26 定；离模型远的悬浮窗本来也会被裁掉）。裁剪期间壳才挂
+// __nekoNiriPetPhysicalCrop；__nekoLive2DPeekHostStage 只在 Windows/macOS 的壳里有，用来和 Linux
+// 上常开的物理裁剪分开。没有 isActive 就当没在裁剪（和 avatar-popup-common.js 同一口径）。
+function isPetPowerSaveCropActive() {
+    try {
+        const crop = window.__nekoNiriPetPhysicalCrop;
+        if (!crop || !window.__nekoLive2DPeekHostStage) return false;
+        return typeof crop.isActive === 'function' && crop.isActive() === true;
+    } catch (_) {
+        return false;
+    }
+}
+window.AgentHUD.isPetPowerSaveCropActive = isPetPowerSaveCropActive;
 
 function isAgentTaskHudVisiblePreferenceEnabled() {
     try {
@@ -62,6 +124,102 @@ function setAgentTaskHudVisiblePreferenceEnabled(enabled) {
     } catch (_) {}
 }
 
+// 悬浮窗显不显示由 agent 进程记着（喵能力界面「设置 → 内置能力」里改，app/agent_task_hud.py），
+// 跟着状态快照的 task_hud_visible 过来；本地存储只是它的镜像，让同步读偏好的老代码照旧工作。
+// options.ifUnset：后端还没存过值时才写（补交本页以前的设置用），不会盖掉用户在这期间做的选择。
+window.AgentHUD.saveTaskHudPreference = function (visible, options) {
+    try {
+        const command = { command: 'set_task_hud_visible', value: !!visible };
+        if (options && options.ifUnset === true) command.if_unset = true;
+        const url = '/api/agent/command';
+        const body = JSON.stringify(command);
+        const security = window.nekoLocalMutationSecurity;
+        const cachedToken = (
+            security && typeof security.peekCachedToken === 'function'
+                ? security.peekCachedToken()
+                : ''
+        ) || _agentHudCsrfToken || '';
+        // Sync fast path when token is already cached OR when nekoLocalMutationSecurity is absent
+        // (preserving synchronous fetch dispatch + zero extra page_config calls in unit harnesses,
+        // while still refreshing & retrying once if the backend returns 403 csrf_validation_failed).
+        if (cachedToken || !security || typeof security.getMutationHeaders !== 'function') {
+            const headers = cachedToken
+                ? { 'Content-Type': 'application/json', 'X-CSRF-Token': cachedToken }
+                : { 'Content-Type': 'application/json' };
+            return fetch(url, { method: 'POST', headers: headers, body: body })
+                .then(async function (r) {
+                    if (r && r.status === 403 && typeof r.clone === 'function') {
+                        let shouldRetryCsrf = false;
+                        try {
+                            const errPayload = await r.clone().json();
+                            shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
+                        } catch (_) { /* keep original 403 */ }
+                        if (shouldRetryCsrf) {
+                            const csrfHeaders = await _getAgentHudMutationHeaders(true);
+                            const retryResp = await fetch(url, {
+                                method: 'POST',
+                                headers: Object.assign({ 'Content-Type': 'application/json' }, csrfHeaders),
+                                body: body,
+                            });
+                            return !!(retryResp && retryResp.ok);
+                        }
+                    }
+                    return !!(r && r.ok);
+                })
+                .catch(function () { return false; });
+        }
+        return _agentHudMutationFetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: body
+        }).then(function (r) { return !!(r && r.ok); }).catch(function () { return false; });
+    } catch (_) {
+        return Promise.resolve(false);
+    }
+};
+
+let agentTaskHudPreferenceHandedIn = false;
+// 后端一直存不上（比如配置目录只读）时，不要每份快照都再发一次。
+const AGENT_TASK_HUD_HAND_IN_TRIES = 3;
+let agentTaskHudPreferenceHandInTries = 0;
+// 本页最后照着做的值。本地存储是同源页面共用的，另一页先写了同一个值，本页的复选框和悬浮窗也还得自己改。
+let agentTaskHudPreferenceApplied = null;
+
+// 返回 true 表示本页照着新值改了。
+window.AgentHUD.syncTaskHudPreference = function (value) {
+    if (typeof value !== 'boolean') {
+        // 后端还没记过：本地关过的（以前在小面板里关的）交给后端一次，喵能力界面上才看得到它是关的。
+        // 没交上（请求失败）就等下一份快照再交，最多交 AGENT_TASK_HUD_HAND_IN_TRIES 次。
+        if (value === null && !agentTaskHudPreferenceHandedIn
+            && agentTaskHudPreferenceHandInTries < AGENT_TASK_HUD_HAND_IN_TRIES
+            && !isAgentTaskHudVisiblePreferenceEnabled()) {
+            agentTaskHudPreferenceHandedIn = true;
+            agentTaskHudPreferenceHandInTries += 1;
+            window.AgentHUD.saveTaskHudPreference(false, { ifUnset: true }).then(function (ok) {
+                if (!ok) agentTaskHudPreferenceHandedIn = false;
+            });
+        }
+        return false;
+    }
+    // 复选框每次都对一遍：小面板里点了却没改动后端时，它可能和后端的值不一样。
+    ['live2d', 'vrm', 'mmd', 'pngtuber'].forEach(function (prefix) {
+        const checkbox = document.getElementById(`${prefix}-agent-taskhud`);
+        if (checkbox && checkbox.checked !== value) {
+            checkbox.checked = value;
+            if (typeof checkbox._updateStyle === 'function') checkbox._updateStyle();
+        }
+    });
+    if (agentTaskHudPreferenceApplied === value && isAgentTaskHudVisiblePreferenceEnabled() === value) return false;
+    agentTaskHudPreferenceApplied = value;
+    if (isAgentTaskHudVisiblePreferenceEnabled() !== value) setAgentTaskHudVisiblePreferenceEnabled(value);
+    if (typeof window.checkAndToggleTaskHUD === 'function') {
+        window.checkAndToggleTaskHUD();
+    } else if (!value && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
+        window.AgentHUD.hideAgentTaskHUD();
+    }
+    return true;
+};
+
 function appendPluginDashboardOpenerOrigin(url) {
     const target = new URL(url, document.baseURI || window.location.href);
     if (window.location && window.location.origin) {
@@ -73,6 +231,252 @@ function appendPluginDashboardOpenerOrigin(url) {
 function getPluginDashboardRedirectUrl() {
     return appendPluginDashboardOpenerOrigin(PLUGIN_DASHBOARD_REDIRECT_URL);
 }
+
+var PLUGIN_DASHBOARD_WINDOW_NAME = 'neko_plugin_dashboard';
+var POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS = 8000;
+var _powerDashboardReadyOrigin = '';
+var _powerDashboardReadyWindow = null;
+var _pendingPowerDetailRef = null;
+var _pendingPowerDetailWindow = null;
+var _pendingPowerDetailAt = 0;
+
+var ALLOWED_POWER_PAGES = {
+    'model-api': true,
+    knowledge: true,
+    commission: true,
+    familiar: true,
+    plugin: true
+};
+var ALLOWED_POWER_TABS = {
+    overview: true,
+    trace: true,
+    diff: true,
+    plan: true,
+    artifacts: true,
+    familiars: true,
+    activity: true,
+    rules: true,
+    notes: true,
+    reviews: true,
+    preferences: true
+};
+
+function normalizePowerDetailRef(ref) {
+    if (!ref || typeof ref !== 'object') return null;
+    const page = typeof ref.page === 'string' ? ref.page.trim() : '';
+    if (!page || !ALLOWED_POWER_PAGES[page]) return null;
+    const normalized = { page };
+    if (typeof ref.commission === 'string' && ref.commission.trim()) {
+        normalized.commission = ref.commission.trim();
+    }
+    if (typeof ref.familiar === 'string' && ref.familiar.trim()) {
+        normalized.familiar = ref.familiar.trim();
+    }
+    if (typeof ref.plugin === 'string' && ref.plugin.trim()) {
+        normalized.plugin = ref.plugin.trim();
+    }
+    if (typeof ref.project === 'string' && ref.project.trim()) {
+        normalized.project = ref.project.trim();
+    }
+    if (typeof ref.tab === 'string' && ALLOWED_POWER_TABS[ref.tab.trim()]) {
+        normalized.tab = ref.tab.trim();
+    }
+    return normalized;
+}
+
+function buildPluginDashboardUrl(ref) {
+    const target = new URL(PLUGIN_DASHBOARD_REDIRECT_URL, document.baseURI || window.location.href);
+    if (window.location && window.location.origin) {
+        target.searchParams.set('yui_opener_origin', window.location.origin);
+    }
+    const normalized = normalizePowerDetailRef(ref);
+    if (normalized) {
+        target.searchParams.set('page', normalized.page);
+        if (normalized.commission) target.searchParams.set('commission', normalized.commission);
+        if (normalized.familiar) target.searchParams.set('familiar', normalized.familiar);
+        if (normalized.plugin) target.searchParams.set('plugin', normalized.plugin);
+        if (normalized.project) target.searchParams.set('project', normalized.project);
+        if (normalized.tab) target.searchParams.set('tab', normalized.tab);
+    }
+    return target.toString();
+}
+
+function invalidatePowerDashboardHandshake(targetWindow) {
+    if (!targetWindow || _powerDashboardReadyWindow === targetWindow) {
+        _powerDashboardReadyOrigin = '';
+        _powerDashboardReadyWindow = null;
+    }
+    if (!targetWindow || _pendingPowerDetailWindow === targetWindow) {
+        _pendingPowerDetailRef = null;
+        _pendingPowerDetailWindow = null;
+        _pendingPowerDetailAt = 0;
+    }
+}
+
+function resolvePowerDashboardOrigin(existingWindow) {
+    // Only navigate via postMessage after the matching window has completed its
+    // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
+    if (_powerDashboardReadyOrigin && _powerDashboardReadyWindow === existingWindow) {
+        return _powerDashboardReadyOrigin;
+    }
+    return '';
+}
+
+window.addEventListener('message', function (event) {
+    try {
+        if (!event || !event.data) return;
+        const msgType = event.data.type;
+        if (msgType === 'neko:power_dashboard_unloading') {
+            if (_powerDashboardReadyWindow
+                && event.source === _powerDashboardReadyWindow
+                && event.origin === _powerDashboardReadyOrigin) {
+                invalidatePowerDashboardHandshake(event.source);
+            }
+            return;
+        }
+        if (msgType !== 'neko:power_dashboard_ready') return;
+        const opened = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
+        if (!opened || opened.closed || event.source !== opened) return;
+        if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
+            _powerDashboardReadyOrigin = event.origin;
+            _powerDashboardReadyWindow = opened;
+            if (_pendingPowerDetailRef && _pendingPowerDetailWindow === opened
+                && typeof opened.postMessage === 'function') {
+                const pendingRef = _pendingPowerDetailRef;
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
+                try {
+                    opened.postMessage({ type: 'neko:navigate_power', ref: pendingRef }, event.origin);
+                } catch (_) { /* ignore */ }
+            }
+        }
+    } catch (_) { /* ignore */ }
+});
+
+function buildPluginDashboardWindowFeatures() {
+    const width = Math.min(1280, Math.round(screen.width * 0.8));
+    const height = Math.min(900, Math.round(screen.height * 0.8));
+    const left = Math.max(0, Math.floor((screen.width - width) / 2));
+    const top = Math.max(0, Math.floor((screen.height - height) / 2));
+    return `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
+}
+
+// 锤子按钮：打开喵能力界面（插件服务的 /ui/，和小面板里「管理面板」是同一个窗口）。
+// 无参时窗口已经开着只把它叫到前面（navigateOnReuse: false）：不重新载入、不改大小；
+// 传入结构化深链 ref 时，若当前开窗者持有未关闭句柄且已知控制台 origin，走跨源 postMessage 无刷新切路由并聚焦，
+// 否则拼接 /api/agent/user_plugin/dashboard?... 直接打开。
+window.AgentHUD.openPowerWindow = function (ref) {
+    const normalizedRef = normalizePowerDetailRef(ref);
+    const features = buildPluginDashboardWindowFeatures();
+    const existingWindow = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
+
+    if (normalizedRef) {
+        if (existingWindow && !existingWindow.closed) {
+            if (_pendingPowerDetailWindow === existingWindow && _powerDashboardReadyWindow !== existingWindow) {
+                const pendingAgeMs = Date.now() - _pendingPowerDetailAt;
+                if (_pendingPowerDetailAt > 0 && pendingAgeMs >= 0 && pendingAgeMs < POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS) {
+                    // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
+                    // Update the pending target so the handshake listener delivers the latest ref once mounted.
+                    _pendingPowerDetailRef = normalizedRef;
+                    if (typeof window.requestOpenedWindowRestore === 'function') {
+                        window.requestOpenedWindowRestore(existingWindow);
+                    }
+                    try {
+                        existingWindow.focus();
+                    } catch (_) {}
+                    return existingWindow;
+                }
+                // Handshake timed out (e.g. error page or non-loopback origin): clear stale pending state
+                // and fall through to URL navigation below to self-heal.
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
+            }
+            const dashboardOrigin = resolvePowerDashboardOrigin(existingWindow);
+            if (dashboardOrigin && typeof existingWindow.postMessage === 'function') {
+                try {
+                    _pendingPowerDetailRef = null;
+                    _pendingPowerDetailWindow = null;
+                    _pendingPowerDetailAt = 0;
+                    existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, dashboardOrigin);
+                    if (typeof window.requestOpenedWindowRestore === 'function') {
+                        window.requestOpenedWindowRestore(existingWindow);
+                    }
+                    existingWindow.focus();
+                    return existingWindow;
+                } catch (_) { /* Fall back to URL navigation below. */ }
+            }
+        }
+        const deepUrl = buildPluginDashboardUrl(normalizedRef);
+        invalidatePowerDashboardHandshake();
+        let deepOpened = null;
+        if (typeof window.openOrFocusWindow === 'function') {
+            deepOpened = window.openOrFocusWindow(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
+                navigateOnReuse: true,
+                preserveGeometryOnReuse: true
+            });
+        } else if (existingWindow && !existingWindow.closed) {
+            try {
+                existingWindow.location.href = deepUrl;
+                deepOpened = existingWindow;
+            } catch (_) {
+                deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+            }
+        } else {
+            deepOpened = window.open(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+        }
+        if (deepOpened) {
+            if (!window._openedWindows) window._openedWindows = {};
+            _pendingPowerDetailRef = normalizedRef;
+            _pendingPowerDetailWindow = deepOpened;
+            _pendingPowerDetailAt = Date.now();
+            window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
+            try {
+                deepOpened.focus();
+            } catch (_) {}
+        }
+        return deepOpened;
+    }
+
+    _pendingPowerDetailRef = null;
+    _pendingPowerDetailWindow = null;
+    _pendingPowerDetailAt = 0;
+    const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
+    let openedWindow = null;
+    if (typeof window.openOrFocusWindow === 'function') {
+        openedWindow = window.openOrFocusWindow(targetUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
+            navigateOnReuse: false,
+            preserveGeometryOnReuse: true
+        });
+    } else if (existingWindow && !existingWindow.closed) {
+        openedWindow = existingWindow;
+    } else {
+        openedWindow = window.open(targetUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features);
+    }
+    if (openedWindow) {
+        if (!window._openedWindows) {
+            window._openedWindows = {};
+        }
+        if (window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] !== openedWindow) {
+            invalidatePowerDashboardHandshake();
+        }
+        window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = openedWindow;
+        try {
+            openedWindow.focus();
+        } catch (_) {}
+    }
+    return openedWindow;
+};
+
+window.addEventListener('neko:open-power-detail', function (event) {
+    try {
+        const ref = event && event.detail ? event.detail : null;
+        if (ref && window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
+            window.AgentHUD.openPowerWindow(ref);
+        }
+    } catch (_) { /* ignore */ }
+});
 
 function appendCacheBuster(url) {
     var separator = typeof url === 'string' && url.indexOf('?') >= 0 ? '&' : '?';
@@ -136,66 +540,198 @@ window.AgentHUD._shortenDesc = function (desc) {
     return s.slice(0, 50) || desc.slice(0, 50);
 };
 
+window.AgentHUD.TERMINAL_LINGER_MS = 25000;
+
+window.AgentHUD.isStickyTerminalTask = function (task) {
+    if (!task || typeof task !== 'object') return false;
+    const status = task.status;
+    if (status === 'failed' || status === 'blocked') return true;
+    if (status === 'completed') {
+        if (task.familiar && task.familiar.leveled) return true;
+        if (task.has_artifacts === true) return true;
+    }
+    return false;
+};
+
+window.AgentHUD._resolveCommissionRef = function (task) {
+    if (!task || typeof task !== 'object') return null;
+    const direct = normalizePowerDetailRef(task.commission_ref);
+    if (direct) return direct;
+    const rawType = task.type || task.source || '';
+    const hasFamiliarContext = rawType === 'task_agent'
+        || Boolean(task.familiar && typeof task.familiar === 'object')
+        || task.has_plan === true
+        || task.has_artifacts === true;
+    if (!hasFamiliarContext || !task.id) return null;
+    const ref = {
+        page: 'commission',
+        commission: String(task.id),
+        tab: (task.has_plan === true || (task.question && task.question.plan_approval === true)) ? 'plan' : 'overview'
+    };
+    if (task.familiar && typeof task.familiar.session_id === 'string' && task.familiar.session_id.trim()) {
+        ref.familiar = task.familiar.session_id.trim();
+    }
+    return ref;
+};
+
+window.AgentHUD._notifyTaskSnapshotChanged = function (tasks) {
+    try {
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('neko:agent-tasks-updated', {
+                detail: { tasks: Array.isArray(tasks) ? tasks : [] }
+            }));
+        }
+    } catch (_) { /* ignore */ }
+};
+
+window.AgentHUD.dismissTerminalTask = function (taskId) {
+    if (!taskId) return false;
+    const id = String(taskId);
+    // 收走的这一件记一分钟：后端的终态推送、收走前就发出的进度和快照可能比「停下」请求的回复晚到，
+    // 晚到的那些不再把它加回来（app-websocket.js 的 isLateWordOfDismissedTask 认这张表）
+    const now = Date.now();
+    if (!window._agentDismissedTaskIds) window._agentDismissedTaskIds = new Map();
+    window._agentDismissedTaskIds.forEach((entry, key) => { if (!(entry && entry.until > now)) window._agentDismissedTaskIds.delete(key); });
+    window._agentDismissedTaskIds.set(id, { at: now, until: now + 60000 });
+    if (window._agentTaskRemoveTimers && window._agentTaskRemoveTimers.has(id)) {
+        clearTimeout(window._agentTaskRemoveTimers.get(id));
+        window._agentTaskRemoveTimers.delete(id);
+    }
+    if (window._agentTaskMap && typeof window._agentTaskMap.delete === 'function') {
+        window._agentTaskMap.delete(id);
+    }
+    if (this._taskFirstSeen) delete this._taskFirstSeen[id];
+    if (this._taskStatusById) delete this._taskStatusById[id];
+    if (this._taskTerminalAt) delete this._taskTerminalAt[id];
+    const remaining = window._agentTaskMap && typeof window._agentTaskMap.values === 'function'
+        ? Array.from(window._agentTaskMap.values())
+        : [];
+    this.updateAgentTaskHUD({
+        success: true,
+        tasks: remaining,
+        total_count: remaining.length,
+        running_count: remaining.filter(t => t.status === 'running' || t.status === 'waiting_user').length,
+        queued_count: remaining.filter(t => t.status === 'queued').length,
+        completed_count: remaining.filter(t => t.status === 'completed').length,
+        failed_count: remaining.filter(t => t.status === 'failed').length,
+        timestamp: new Date().toISOString()
+    });
+    if (typeof window.checkAndToggleTaskHUD === 'function') {
+        window.checkAndToggleTaskHUD();
+    }
+    return true;
+};
+
 window.AgentHUD._getTaskRawDesc = function (task) {
     const params = task && task.params ? task.params : {};
     return params.description || params.instruction || '';
 };
 
-// New cards and differential updates share this path so the visible text and
-// tooltip source cannot drift apart while task_update events reuse DOM nodes.
-window.AgentHUD._syncTaskDescriptionRow = function (card, task, isRunning) {
-    if (!card) return;
-    const rawDesc = this._getTaskRawDesc(task);
-    const descText = rawDesc ? window.AgentHUD._shortenDesc(rawDesc) : '';
-    let descRow = card.querySelector('.task-card-desc');
+const AGENT_HUD_MISSING_UI_NOTICE_SENTINEL = '__NEKO_UI_NOTICE_MISSING__';
 
-    if (!descText) {
-        if (descRow) {
-            if (window.NekoTooltip && typeof window.NekoTooltip.destroyFor === 'function') {
-                window.NekoTooltip.destroyFor(descRow);
+function _renderAgentHudUiNoticePart(part, depth) {
+    if (depth > 8) return '';
+    if (typeof part === 'string') return part;
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return '';
+    if (Array.isArray(part.parts)) {
+        const joiner = typeof part.joiner === 'string' ? part.joiner : '';
+        return part.parts.map(function (child) {
+            return _renderAgentHudUiNoticePart(child, depth + 1);
+        }).join(joiner);
+    }
+    if (typeof part.key === 'string' && part.key.trim()) {
+        const key = part.key.trim();
+        const rawParams = part.params && typeof part.params === 'object' && !Array.isArray(part.params)
+            ? part.params
+            : null;
+        let resolved = null;
+        if (rawParams) {
+            resolved = {};
+            Object.keys(rawParams).forEach(function (k) {
+                const v = rawParams[k];
+                resolved[k] = (v && typeof v === 'object')
+                    ? _renderAgentHudUiNoticePart(v, depth + 1)
+                    : (v == null ? '' : v);
+            });
+        }
+        const arg = resolved
+            ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL })
+            : AGENT_HUD_MISSING_UI_NOTICE_SENTINEL;
+        let translated = '';
+        try {
+            if (typeof window.safeT === 'function') {
+                const fromSafe = window.safeT(key, arg);
+                if (typeof fromSafe === 'string' && fromSafe && fromSafe !== key && fromSafe !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
+                    translated = fromSafe;
+                }
             }
-            descRow.removeAttribute('title');
-            descRow.remove();
+            if (!translated && typeof window.t === 'function') {
+                const fromT = window.t(key, resolved ? Object.assign({}, resolved, { defaultValue: AGENT_HUD_MISSING_UI_NOTICE_SENTINEL }) : undefined);
+                if (typeof fromT === 'string' && fromT && fromT !== key && fromT !== AGENT_HUD_MISSING_UI_NOTICE_SENTINEL) {
+                    translated = fromT;
+                }
+            }
+        } catch (_) {
+            translated = '';
         }
-        return;
-    }
-
-    if (!descRow) {
-        descRow = document.createElement('div');
-        descRow.className = 'task-card-desc';
-        Object.assign(descRow.style, {
-            color: 'var(--neko-popup-text-sub, #888)',
-            fontSize: '11px',
-            lineHeight: '1.3',
-            marginTop: '3px',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap'
-        });
-        const progressRow = card.querySelector('.task-progress-row');
-        if (progressRow) {
-            card.insertBefore(descRow, progressRow);
-        } else {
-            card.appendChild(descRow);
+        if (translated) {
+            if (resolved) {
+                translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+                    const name = dbl || sgl || '';
+                    return Object.prototype.hasOwnProperty.call(resolved, name)
+                        ? (resolved[name] == null ? '' : String(resolved[name]))
+                        : match;
+                });
+            }
+            return translated;
         }
+        return typeof part.fallback === 'string' ? part.fallback : '';
     }
+    return typeof part.fallback === 'string' ? part.fallback : '';
+}
 
-    if (descRow.dataset.rawDesc !== rawDesc) {
-        descRow.textContent = descText;
-        descRow.dataset.rawDesc = rawDesc;
-        // Bind only the description text, not the whole card, so cancel and drag
-        // targets keep their existing pointer behavior.
-        if (window.NekoTooltip && typeof window.NekoTooltip.attach === 'function') {
-            window.NekoTooltip.attach(descRow, { text: rawDesc });
-        } else {
-            descRow.title = rawDesc;
-        }
+window.AgentHUD._renderUiNotice = function (notice, opts) {
+    if (!notice || typeof notice !== 'object') return '';
+    const excludePrefix = Boolean(opts && opts.excludePrefix);
+    if (typeof window.translateUiNotice === 'function') {
+        try {
+            const arg = excludePrefix && Object.prototype.hasOwnProperty.call(notice, 'prefix_text')
+                ? Object.assign({}, notice, { prefix_text: '' })
+                : notice;
+            const custom = window.translateUiNotice(arg);
+            if (typeof custom === 'string' && custom.trim()) return custom.trim();
+        } catch (_) { /* fall through to built-in renderer */ }
     }
+    const uiBody = Array.isArray(notice.parts)
+        ? notice.parts.map(function (child) { return _renderAgentHudUiNoticePart(child, 1); }).join('')
+        : _renderAgentHudUiNoticePart(notice, 0);
+    const uiPrefix = (!excludePrefix && typeof notice.prefix_text === 'string') ? notice.prefix_text : '';
+    const uiJoiner = typeof notice.joiner === 'string' ? notice.joiner : '\n\n';
+    const combined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+    return typeof combined === 'string' ? combined.trim() : '';
+};
 
-    const expectedMargin = isRunning ? '3px' : '0';
-    if (descRow.style.marginBottom !== expectedMargin) {
-        descRow.style.marginBottom = expectedMargin;
+window.AgentHUD._resolveTaskOutcomeText = function (task) {
+    if (!task || typeof task !== 'object') return { text: '', extraTooltip: '' };
+    const rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+    const notice = task.ui_notice && typeof task.ui_notice === 'object' ? task.ui_notice : null;
+    const noticeBody = notice ? this._renderUiNotice(notice, { excludePrefix: true }) : '';
+    const hadPrefix = Boolean(
+        notice && (notice.has_prefix === true || (typeof notice.prefix_text === 'string' && notice.prefix_text.trim()))
+    );
+    if (!noticeBody) return { text: rawBrief, extraTooltip: '' };
+    if (!hadPrefix) return { text: noticeBody, extraTooltip: '' };
+    const isFailureLike = task.status === 'failed' || task.status === 'blocked';
+    if (isFailureLike) {
+        return {
+            text: noticeBody,
+            extraTooltip: rawBrief && rawBrief !== noticeBody ? rawBrief : ''
+        };
     }
+    return {
+        text: rawBrief || noticeBody,
+        extraTooltip: rawBrief && noticeBody && rawBrief !== noticeBody ? noticeBody : ''
+    };
 };
 
 // 缓存当前显示器边界信息（多屏幕支持）
@@ -206,27 +742,8 @@ let cachedDisplayHUD = {
     height: window.innerHeight
 };
 
-function getAgentHudViewportBounds() {
-    return {
-        left: 0,
-        top: 0,
-        width: Math.max(1, Math.round(Number(window.innerWidth) || 1)),
-        height: Math.max(1, Math.round(Number(window.innerHeight) || 1))
-    };
-}
-
-function clampAgentHudViewportPosition(left, top, width, height) {
-    const viewport = getAgentHudViewportBounds();
-    const safeWidth = Math.max(1, Number(width) || 1);
-    const safeHeight = Math.max(1, Number(height) || 1);
-    const maxLeft = Math.max(viewport.left, viewport.left + viewport.width - safeWidth);
-    const maxTop = Math.max(viewport.top, viewport.top + viewport.height - safeHeight);
-    return {
-        left: Math.max(viewport.left, Math.min(Number(left) || 0, maxLeft)),
-        top: Math.max(viewport.top, Math.min(Number(top) || 0, maxTop))
-    };
-}
-
+// 旧版悬浮窗存的位置是面板左上角（{left: '123px', top: '45px', ...}），新版读它时用这个把像素数解出来；
+// 不是像素的（'50%'、'auto'）就用 fallback。
 function getAgentHudPixelCoordinate(value, fallback) {
     const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
     const numeric = parseFloat(normalized);
@@ -235,32 +752,6 @@ function getAgentHudPixelCoordinate(value, fallback) {
     }
     const safeFallback = Number(fallback);
     return Number.isFinite(safeFallback) ? safeFallback : 0;
-}
-
-function clampAgentHudElementToViewport(hud, options = {}) {
-    if (!hud) return null;
-    const rect = hud.getBoundingClientRect();
-    const currentLeft = getAgentHudPixelCoordinate(hud.style.left, rect.left);
-    const currentTop = getAgentHudPixelCoordinate(hud.style.top, rect.top);
-    const clamped = clampAgentHudViewportPosition(currentLeft, currentTop, rect.width, rect.height);
-    hud.style.left = clamped.left + 'px';
-    hud.style.top = clamped.top + 'px';
-    hud.style.right = 'auto';
-    hud.style.transform = 'none';
-
-    if (options.persist) {
-        try {
-            localStorage.setItem('agent-task-hud-position', JSON.stringify({
-                left: hud.style.left,
-                top: hud.style.top,
-                right: hud.style.right,
-                transform: hud.style.transform
-            }));
-        } catch (error) {
-            console.warn('Failed to save position to localStorage:', error);
-        }
-    }
-    return clamped;
 }
 
 // 更新显示器边界信息
@@ -413,15 +904,38 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 if (typeof taskHudCheckbox._updateStyle === 'function') {
                     taskHudCheckbox._updateStyle();
                 }
-                taskHudCheckbox.addEventListener('change', (event) => {
-                    setAgentTaskHudVisiblePreferenceEnabled(taskHudCheckbox.checked);
-                    if (typeof window.checkAndToggleTaskHUD === 'function') {
-                        window.checkAndToggleTaskHUD(event);
-                    } else if (!taskHudCheckbox.checked && typeof this.hideAgentTaskHUD === 'function') {
-                        this.hideAgentTaskHUD();
-                    }
+                // 本页不先改：只交给后端。存上以后后端推来的状态快照会把每个页面（包括这个复选框）
+                // 改过来（syncTaskHudPreference）。本地存储和悬浮窗只跟着快照变，请求的回复不碰它们，
+                // 所以连点几下、回复早到晚到都改不乱。
+                taskHudCheckbox.addEventListener('change', () => {
+                    window.AgentHUD.saveTaskHudPreference(taskHudCheckbox.checked).then((saved) => {
+                        if (saved) return;
+                        // 没存上：复选框退回本页现在生效的值。
+                        const inEffect = isAgentTaskHudVisiblePreferenceEnabled();
+                        if (taskHudCheckbox.checked === inEffect) return;
+                        taskHudCheckbox.checked = inEffect;
+                        if (typeof taskHudCheckbox._updateStyle === 'function') {
+                            taskHudCheckbox._updateStyle();
+                        }
+                    });
                 });
             }
+            // 桌面版的节能模式 / 节能探身把桌宠窗口裁到模型附近时不显示悬浮窗（isPetPowerSaveCropActive）：开关下面说一句。
+            // 平时藏着，裁剪期间由 agent_ui_v2.js 打开（面板每次打开都会 render，裁剪状态变了也刷新）。
+            const cropNote = document.createElement('div');
+            cropNote.id = `${avatarPrefix}-agent-taskhud-crop-note`;
+            cropNote.hidden = true;
+            cropNote.setAttribute('data-i18n', 'settings.toggles.taskHudHiddenByPowerSave');
+            cropNote.textContent = window.t
+                ? window.t('settings.toggles.taskHudHiddenByPowerSave')
+                : '节能裁剪期间不显示悬浮窗';
+            Object.assign(cropNote.style, {
+                fontSize: '11px',
+                lineHeight: '1.4',
+                color: 'var(--neko-popup-text-sub, #888)',
+                padding: '0 12px 6px'
+            });
+            popup.appendChild(cropNote);
         }
 
         if (toggle.separatorAfter) {
@@ -517,11 +1031,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 e.stopPropagation();
                 if (isOpening) return;
                 isOpening = true;
-                const width = Math.min(1280, Math.round(screen.width * 0.8));
-                const height = Math.min(900, Math.round(screen.height * 0.8));
-                const left = Math.max(0, Math.floor((screen.width - width) / 2));
-                const top = Math.max(0, Math.floor((screen.height - height) / 2));
-                const features = `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
+                const features = buildPluginDashboardWindowFeatures();
                 const rawUrl = typeof actionConfig.url === 'function'
                     ? actionConfig.url()
                     : actionConfig.url;
@@ -530,6 +1040,10 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                     ? appendCacheBuster(absoluteUrl)
                     : absoluteUrl;
                 const existingWindow = window._openedWindows && window._openedWindows[actionConfig.windowName];
+                const isDashboardWindow = actionConfig.windowName === PLUGIN_DASHBOARD_WINDOW_NAME;
+                if (isDashboardWindow && actionConfig.forceReloadOnReuse) {
+                    invalidatePowerDashboardHandshake();
+                }
                 let openedWindow = null;
                 if (actionConfig.forceReloadOnReuse && existingWindow && !existingWindow.closed) {
                     try {
@@ -553,6 +1067,9 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                     if (!window._openedWindows) {
                         window._openedWindows = {};
                     }
+                    if (isDashboardWindow && window._openedWindows[actionConfig.windowName] !== openedWindow) {
+                        invalidatePowerDashboardHandshake();
+                    }
                     window._openedWindows[actionConfig.windowName] = openedWindow;
                     try {
                         openedWindow.focus();
@@ -569,403 +1086,413 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
     });
 };
 
-// 创建 Agent 任务 HUD（屏幕正中右侧）
+// 创建 Agent 任务 HUD
+// ---------------------------------------------------------------------------------------------
+// 任务悬浮窗：样子和动效在 static/agent-hud/agent-hud-view.js（window.NekoHudView），样式在 static/css/agent-task-hud.css，
+// 设计定稿是 docs/design/ui-overhaul/experiments/agent-hud/ 那个体验页（2026-12-09）。这里是它和页面其余部分之间的那一层：
+// 把 window._agentTaskMap 里的任务换成悬浮窗认的差事（toHudTask），把回答、停下、去详文这些要发请求的事接到后端，
+// 管显不显示（开关、告别、节能裁剪、聊天窗镜像、教程、插件内容），记位置和收起状态。对外的函数名全部照旧。
+// #agent-task-hud 是一个 position: fixed 的外框，盒子大小跟着看得见的零件走（桌面壳按它的盒子认可点区域）；
+// 收起时是一排小猫坐在窗台上，展开时是面板。没有差事时整个不出现。
+
+const AGENT_TASK_HUD_POSITION_KEY = 'agent-task-hud-position';
+const AGENT_HUD_ROLES = ['boss', 'worker', 'scout', 'inspector', 'planner', 'general', 'messenger'];
+// 悬浮窗里的字：agent.taskHud.<key>；没有翻译时用悬浮窗自己的中文兜底
+function agentHudWords(key, vars) {
+    if (typeof window.t !== 'function') return '';
+    const full = 'agent.taskHud.' + key;
+    try {
+        const said = vars ? window.t(full, vars) : window.t(full);
+        return typeof said === 'string' && said && said !== full ? said : '';
+    } catch (_) {
+        return '';
+    }
+}
+
+// 位置：新版记的是星的位置和面板的宽 {v: 2, x, y, w}。旧版记的是面板左上角 {left: '123px', top: '45px', ...}：
+// 星在面板左边往里 30px、上沿往下 3px 的地方，照这个换过来；旧版没拖过（right / transform 那种）就当没存过，用默认位置
+function loadAgentHudPlace() {
+    let parsed = null;
+    try { parsed = JSON.parse(localStorage.getItem(AGENT_TASK_HUD_POSITION_KEY) || 'null'); } catch (_) { parsed = null; }
+    if (!parsed || typeof parsed !== 'object') return {};
+    if (parsed.v === 2) {
+        const out = {};
+        if (Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) { out.x = parsed.x; out.y = parsed.y; }
+        if (Number.isFinite(parsed.w)) out.w = parsed.w;
+        return out;
+    }
+    const left = getAgentHudPixelCoordinate(parsed.left, NaN);
+    const top = getAgentHudPixelCoordinate(parsed.top, NaN);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return {};
+    return { x: left + 30, y: top + 3 };
+}
+function saveAgentHudPlace(place) {
+    try {
+        localStorage.setItem(AGENT_TASK_HUD_POSITION_KEY, JSON.stringify({ v: 2, x: Math.round(place.x), y: Math.round(place.y), w: Math.round(place.w) }));
+    } catch (error) {
+        console.warn('Failed to save position to localStorage:', error);
+    }
+}
+
+function isAgentTaskTerminalStatus(status) {
+    return status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'blocked';
+}
+
+// 一件任务 → 悬浮窗里的一件差事（形状见 agent-hud-view.js 开头）
+window.AgentHUD._toHudTask = function (task) {
+    const status = task.status;
+    const type = task.type || task.source || '';
+    const params = task.params || {};
+    const plugin = type === 'user_plugin' || type === 'plugin_direct';
+    const familiar = task.familiar && typeof task.familiar === 'object' ? task.familiar : null;
+    const kind = plugin ? 'plugin' : ((type === 'task' && !familiar) ? 'none' : 'familiar');
+    const preset = familiar ? String(familiar.preset || '') : '';
+    const role = AGENT_HUD_ROLES.indexOf(preset) >= 0 ? preset : 'general';
+    const typeWord = (key, fallback) => agentHudWords(key) || fallback;
+    let who = '';
+    if (plugin) who = params.plugin_name || params.plugin_id || typeWord('typeUserPlugin', '用户插件');
+    else if (type === 'computer_use') who = typeWord('typeComputerUse', '键鼠控制');
+    else if (type === 'browser_use') who = typeWord('typeBrowserUse', '浏览器控制');
+    else if (familiar || type === 'task_agent') {
+        const roleName = AGENT_HUD_ROLES.indexOf(preset) >= 0 ? agentHudWords('roles.' + preset) : '';
+        who = roleName || typeWord('typeTaskAgent', '使魔');
+    }
+    const rawDesc = this._getTaskRawDesc(task);
+    const title = (rawDesc ? this._shortenDesc(rawDesc) : '') || who || typeWord('typeTask', '委托');
+    const underWay = status === 'running' || status === 'queued' || status === 'waiting_user';
+    const asks = window.NekoPowerAsk;
+    if (!this._answeredQuestions) this._answeredQuestions = new Set();
+    if (!this._subAskOpen) this._subAskOpen = {};
+    // 问话：等回话时带着的那一句。在这里答过、后端还没把它撤掉的，当作已经接着办了
+    const question = status === 'waiting_user' && task.question && typeof task.question === 'object' && asks ? task.question : null;
+    const questionId = question ? String(question.id || '') : '';
+    const answered = !!(question && this._answeredQuestions.has(task.id + '|' + questionId));
+    let ask = null;
+    if (question && !answered) {
+        // 换了一句问话时按钮先停一下：由视图按它上次真正画出来的那一问来比（agent-hud-view.js 的 askNodeFor）
+        const detailRef = this._resolveCommissionRef(task);
+        ask = { qid: questionId, question, taskId: task.id, detailRef, noNote: type === 'user_plugin' };
+    }
+    let viewStatus = { running: 'running', queued: 'queued', completed: 'done', failed: 'failed', blocked: 'blocked', cancelled: 'cancelled' }[status] || 'running';
+    if (status === 'waiting_user') viewStatus = answered ? 'running' : 'ask';
+    // 它派出去的使魔在等你回话：挂在这一行下面，一只一行；展开哪只由你点（没点过就是先问的那只）
+    let subs = null, openSub = 0;
+    const subList = (underWay && asks && Array.isArray(task.sub_questions) ? task.sub_questions : []).filter((item) =>
+        item && typeof item === 'object' && item.id && item.question && typeof item.question === 'object'
+        && !this._answeredQuestions.has(String(item.id) + '|' + String(item.question.id || '')));
+    if (subList.length) {
+        subs = subList.map((item) => {
+            const qid = String(item.question.id || '');
+            const name = typeof item.name === 'string' ? item.name.trim() : '';
+            const itemTitle = typeof item.title === 'string' ? item.title.trim() : '';
+            // 子使魔深链必须绑定子委托 item.id（优先读 item.commission_ref，绝不绑外层 task.id）
+            const subDetailRef = normalizePowerDetailRef(item.commission_ref) || {
+                page: 'commission',
+                commission: String(item.id),
+                tab: (item.question.plan_approval === true || Boolean(item.question.plan_text)) ? 'plan' : 'overview'
+            };
+            return {
+                id: String(item.id),
+                role: 'general',
+                who: name || itemTitle || typeWord('typeTaskAgent', '使魔'),
+                title: name && itemTitle !== name ? itemTitle : '',
+                ask: { qid, question: item.question, taskId: item.id, detailRef: subDetailRef, noNote: false, parentId: task.id }
+            };
+        });
+        const ids = subs.map((s) => s.id);
+        const before = this._subAskOpen[task.id];
+        openSub = before && ids.indexOf(before) !== -1 ? ids.indexOf(before) : 0;
+        this._subAskOpen[task.id] = ids[openSub];
+    }
+    // 第三行：在办的是阶段汇报（task.milestone，使魔自己的一两句）；结束了是结果；补的那句没送到时写在这里，留一会儿就撤
+    let note = '', noteTone = '', noteTitle = '';
+    if (viewStatus === 'running' && typeof task.milestone === 'string') note = task.milestone.trim();
+    if (isAgentTaskTerminalStatus(status)) {
+        // 结果：鼠标移上去还看得到另一半（ui_notice 和 outcome_brief 里没显示的那一个）
+        const outcome = this._resolveTaskOutcomeText(task);
+        note = outcome.text || '';
+        noteTitle = [note, outcome.extraTooltip].filter(Boolean).join(String.fromCharCode(10));
+    }
+    if (this._askNotices && this._askNotices[task.id]) { note = this._askNotices[task.id]; noteTone = 'danger'; }
+    const doing = typeof task.doing === 'string' ? task.doing.trim() : '';
+    const out = {
+        id: String(task.id),
+        kind, role, who, title,
+        whoFull: familiar ? this._familiarName(task) : who,
+        status: viewStatus,
+        startTime: status === 'running' || (status === 'waiting_user' && answered) ? (task.start_time || '') : '',
+        doing,
+        note, noteTone, noteTitle,
+        detail: !!this._resolveCommissionRef(task),
+        ask,
+        subs,
+        openSub
+    };
+    if (plugin && typeof task.step === 'number' && typeof task.step_total === 'number' && task.step_total > 0) out.steps = [task.step, task.step_total];
+    if (plugin && typeof task.progress === 'number' && task.progress >= 0) out.progress = task.progress;
+    if (status === 'completed' && familiar && familiar.leveled) {
+        const reached = Number(familiar.reached), level = Number(familiar.level);
+        out.level = Number.isInteger(reached) && reached >= 1 ? reached : (Number.isInteger(level) && level >= 1 ? level : null);
+    }
+    return out;
+};
+
+// 问话那一块：NekoPowerAsk.render 画的那一块（look: 'nk'，样式库的按钮和输入框）。回答点下去先告诉悬浮窗（点亮、锁住），
+// 请求有了结果再告诉它（送到了：等亮完就收起；没送到：退回原样，问话那一块自己写出为什么）
+window.AgentHUD._makeHudAsk = function (entry) {
+    const asks = window.NekoPowerAsk;
+    const a = entry.ask;
+    if (!asks || typeof asks.render !== 'function' || !a) return null;
+    const view = () => this._view;
+    return asks.render({
+        taskId: a.taskId,
+        question: a.question,
+        detailRef: a.detailRef,
+        hideDetail: !a.detailRef,
+        // 插件直接办的事没有使魔能收「补一句」
+        noNote: a.noNote,
+        look: 'nk',
+        onGive: (button, input) => {
+            const v = view();
+            return v ? v.answerStart(entry.key, button, input) : true;
+        },
+        onResult: (result) => {
+            const ok = !!(result && result.ok);
+            if (ok) {
+                if (!this._answeredQuestions) this._answeredQuestions = new Set();
+                this._answeredQuestions.add(String(a.taskId) + '|' + String(a.qid));
+                // 只记最近几百条：问话的编号不会重复，记太多没用
+                if (this._answeredQuestions.size > 400) this._answeredQuestions.delete(this._answeredQuestions.values().next().value);
+            }
+            const v = view();
+            if (v) v.answerEnd(entry.key, ok);
+        },
+        // 没送到的那句写在外层任务的那一行上：这一块在任务接着干的那一刻就撤掉了
+        onNoteLost: (said) => this._noteLost(a.parentId || a.taskId, said)
+    });
+};
+
+window.AgentHUD._hudViewOptions = function () {
+    const self = this;
+    const taskOf = (id) => (self._activeTaskById && self._activeTaskById.get(String(id))) || (window._agentTaskMap && window._agentTaskMap.get(id)) || null;
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(AGENT_TASK_HUD_COLLAPSED_KEY) === 'true'; } catch (_) { }
+    return {
+        standalone: isStandaloneAgentHudPage(),
+        startOpen: !collapsed,
+        words: agentHudWords,
+        storage: {
+            load: loadAgentHudPlace,
+            save: saveAgentHudPlace,
+            clear() { try { localStorage.removeItem(AGENT_TASK_HUD_POSITION_KEY); } catch (_) { } }
+        },
+        makeAsk: (entry) => self._makeHudAsk(entry),
+        onAnswered: () => self._hudTasksNow(),
+        onOpenDetail: (vt) => {
+            const task = taskOf(vt.id);
+            const ref = task ? self._resolveCommissionRef(task) : null;
+            if (ref) self.openPowerWindow(ref);
+        },
+        onOpenPower: () => self.openPowerWindow(),
+        onOpenSub: (vt, sub) => {
+            if (!self._subAskOpen) self._subAskOpen = {};
+            self._subAskOpen[vt.id] = sub.id;
+            self._rerenderHud();
+        },
+        onStop: (vt) => self._stopHudTask(vt),
+        onStopAll: () => self._stopAllHudTasks(),
+        onToggle: (open) => {
+            try { localStorage.setItem(AGENT_TASK_HUD_COLLAPSED_KEY, String(!open)); } catch (_) { }
+            const hud = document.getElementById('agent-task-hud');
+            if (hud) hud.dataset.agentHudCollapsed = String(!open);
+            if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
+        },
+        onDragState: (on) => setAgentHudDraggingState(on),
+        onPresence: () => {
+            // 引擎自己的「露出来」那一下（星亮、窗台伸出去、猫探出来）接着就播，外框这边不再另播
+            self._inHudPresence = true;
+            try { self._applyHudPresence(); } finally { self._inHudPresence = false; }
+        }
+    };
+};
+
+// 关开关、告别时藏起，再打开时露出：不做透明度过渡（夜里深色的玻璃浮在浅色桌面上，淡入淡出中间会发灰）。
+// 藏起：外框照展开的反方向裁回星那一格——先竖着收到星那一行，再横着收进星里——星再缩掉；露出反过来。
+// 时长跟着最后一件差事没了时收回星里那一下走。省算力裁剪那条路立刻藏起：窗口正在被裁。系统开了「减少动效」也直接到位
+window.AgentHUD._stopHudSwing = function () {
+    (this._hudSwing || []).forEach((a) => { try { a.cancel(); } catch (_) { } });
+    this._hudSwing = null;
+    const hud = document.getElementById('agent-task-hud');
+    if (hud && hud.classList) hud.classList.remove('is-leaving');
+};
+window.AgentHUD._swingHud = function (hud, leaving, done) {
+    this._stopHudSwing();
+    const view = this._view;
+    const star = hud.querySelector('.nkm-star');
+    if (!view || view.isReduced() || typeof hud.animate !== 'function' || !star || hud.style.display === 'none') return false;
+    const hr = hud.getBoundingClientRect();
+    const sr = star.getBoundingClientRect();
+    if (!hr.width || !sr.width) return false;
+    const tk = view.tokens();
+    const d = Math.max(1, tk.bub || 0);
+    const D = d * 1.3;
+    const px = (v) => Math.round(v) + 'px';
+    const T = sr.top - hr.top, R = hr.right - sr.right, B = hr.bottom - sr.bottom, L = sr.left - hr.left;
+    // 四边多留 40px：投影和星的光不被裁掉；收成一条时两头是圆的，最后收成星那一点
+    const full = 'inset(-40px -40px -40px -40px round 40px)';
+    const band = `inset(${px(T)} -40px ${px(B)} -40px round 14px)`;
+    const point = `inset(${px(T)} ${px(R)} ${px(B)} ${px(L)} round 14px)`;
+    let anims;
+    if (leaving) {
+        hud.classList.add('is-leaving');
+        anims = [
+            hud.animate([{ clipPath: full }, { clipPath: band, offset: .45 }, { clipPath: point }], { duration: D, easing: tk.ease, fill: 'forwards' }),
+            star.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.6)' }], { duration: d, easing: tk.ease, fill: 'forwards', delay: D * .7 })
+        ];
+    } else {
+        anims = [
+            star.animate([{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: d, easing: tk.ease, fill: 'backwards' }),
+            hud.animate([{ clipPath: point }, { clipPath: band, offset: .55 }, { clipPath: full }], { duration: D, easing: tk.ease, fill: 'backwards', delay: d * .3 })
+        ];
+    }
+    this._hudSwing = anims;
+    Promise.all(anims.map((a) => a.finished)).then(() => {
+        if (this._hudSwing !== anims) return;
+        if (done) done();
+        this._stopHudSwing();
+    }).catch(() => { });
+    return true;
+};
+
 window.AgentHUD.createAgentTaskHUD = function () {
     if (suppressAgentHudInChatMirror()) return null;
-    // 如果已存在则不重复创建
-    if (document.getElementById('agent-task-hud')) {
-        return document.getElementById('agent-task-hud');
+    // 如果已存在则不重复创建；上次没建成画面（脚本还没到、建的时候出错）的空外框，这次补建
+    const existing = document.getElementById('agent-task-hud');
+    if (existing) {
+        if (!this._view && window.NekoHudView && typeof window.NekoHudView.create === 'function' && window.NekoUI) {
+            // 上次建到一半出错时，外框里可能已经挂上了半个画面：先清掉，不留两份
+            existing.replaceChildren();
+            try {
+                this._view = window.NekoHudView.create(existing, this._hudViewOptions());
+            } catch (error) {
+                console.error('[AgentHUD] create view failed:', error);
+                this._view = null;
+            }
+            // 补建出来的画面是空的：把已经记着的差事交给它（只调了显示入口、没有新的任务更新时也看得到）
+            if (this._view && this._activeTasks && this._activeTasks.length) this._view.setTasks(this._hudTasksNow(), { instant: true });
+            if (this._view && window.NekoPluginViews) window.NekoPluginViews.syncHud();
+        }
+        return existing;
     }
-
-    if (this._cleanupDragging) {
-        this._cleanupDragging();
-        this._cleanupDragging = null;
-    }
-
     const hud = document.createElement('div');
     hud.id = 'agent-task-hud';
-
-    // 获取保存的位置或使用默认位置
-    const standaloneAgentHud = isStandaloneAgentHudPage();
-    const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');
-    let position = { top: '50%', right: '20px', transform: 'translateY(-50%)' };
-
-    if (standaloneAgentHud) {
-        position = STANDALONE_HUD_POSITION;
-    }
-
-    if (!standaloneAgentHud && savedPos) {
-        try {
-            const parsed = JSON.parse(savedPos);
-            position = {
-                top: parsed.top || '50%',
-                left: parsed.left || null,
-                right: parsed.right || '20px',
-                transform: parsed.transform || 'translateY(-50%)'
-            };
-        } catch (e) {
-            console.warn('Failed to parse saved position:', e);
-        }
-    }
-
-    Object.assign(hud.style, {
-        position: 'fixed',
-        width: standaloneAgentHud ? '100%' : '320px',
-        maxHeight: standaloneAgentHud ? '100vh' : '60vh',
-        height: standaloneAgentHud ? '100%' : '',
-        background: 'var(--neko-popup-bg, rgba(255, 255, 255, 0.65))',
-        backdropFilter: 'saturate(180%) blur(20px)',
-        WebkitBackdropFilter: 'saturate(180%) blur(20px)',
-        borderRadius: '8px',
-        padding: '0',
-        border: 'var(--neko-popup-border, 1px solid rgba(255, 255, 255, 0.18))',
-        boxShadow: 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))',
-        color: 'var(--neko-popup-text, #333)',
-        fontFamily: "'Segoe UI', 'SF Pro Display', -apple-system, sans-serif",
-        fontSize: '13px',
-        zIndex: '9999',
-        display: 'none',
-        flexDirection: 'column',
-        gap: '12px',
-        pointerEvents: 'auto',
-        overflowY: 'auto',
-        transition: 'opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s ease, width 0.4s cubic-bezier(0.16, 1, 0.3, 1), padding 0.4s ease, max-height 0.4s ease',
-        cursor: standaloneAgentHud ? 'default' : 'move',
-        userSelect: 'none',
-        willChange: 'transform, width',
-        contain: 'layout style paint'
-    });
-
-    // 应用保存的位置
-    if (position.top) hud.style.top = position.top;
-    if (position.left) hud.style.left = position.left;
-    if (position.right) hud.style.right = position.right;
-    if (position.transform) hud.style.transform = position.transform;
-
-    // HUD 标题栏
-    const header = document.createElement('div');
-    header.id = 'agent-task-hud-header';
-    Object.assign(header.style, {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '12px 16px',
-        margin: '0',
-        backgroundColor: 'var(--neko-hud-header-bg, rgba(255, 255, 255, 0.85))',
-        borderTopLeftRadius: '8px',
-        borderTopRightRadius: '8px',
-        borderBottom: '1px solid var(--neko-popup-separator, rgba(0, 0, 0, 0.08))',
-        touchAction: 'none',
-        transition: 'padding 0.4s ease, margin 0.4s ease, border-color 0.4s ease, border-radius 0.4s ease, background-color 0.4s ease'
-    });
-
-    const title = document.createElement('div');
-    title.id = 'agent-task-hud-title';
-    title.innerHTML = `<span style="color: var(--neko-popup-accent, #2a7bc4); margin-right: 8px;">⚡</span>${window.t ? window.t('agent.taskHud.title') : 'Agent 任务'}`;
-    Object.assign(title.style, {
-        fontWeight: '600',
-        fontSize: '15px',
-        color: 'var(--neko-popup-text, #333)',
-        transition: 'width 0.3s ease, opacity 0.3s ease',
-        overflow: 'hidden',
-        whiteSpace: 'nowrap'
-    });
-
-    // 统计信息
-    const stats = document.createElement('div');
-    stats.id = 'agent-task-hud-stats';
-    Object.assign(stats.style, {
-        display: 'flex',
-        gap: '12px',
-        fontSize: '11px'
-    });
-    stats.innerHTML = `
-        <span style="color: var(--neko-popup-accent, #2a7bc4);" title="${window.t ? window.t('agent.taskHud.running') : '运行中'}">● <span id="hud-running-count">0</span></span>
-        <span style="color: var(--neko-popup-text-sub, #666);" title="${window.t ? window.t('agent.taskHud.queued') : '队列中'}">◐ <span id="hud-queued-count">0</span></span>
-    `;
-
-    // 右侧容器（stats + minimize）
-    const headerRight = document.createElement('div');
-    Object.assign(headerRight.style, {
-        display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        flexShrink: '0'
-    });
-
-    // 最小化按钮
-    const minimizeBtn = document.createElement('div');
-    minimizeBtn.id = 'agent-task-hud-minimize';
-    minimizeBtn.innerHTML = '▼';
-    Object.assign(minimizeBtn.style, {
-        width: '22px',
-        height: '22px',
-        borderRadius: '6px',
-        background: 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.12))',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '10px',
-        fontWeight: 'bold',
-        color: 'var(--neko-popup-accent, #2a7bc4)',
-        cursor: 'pointer',
-        transition: 'all 0.2s ease',
-        flexShrink: '0'
-    });
-    minimizeBtn.title = window.t ? window.t('agent.taskHud.minimize') : '折叠/展开';
-
-    // 终止按钮
-    const cancelBtn = document.createElement('div');
-    cancelBtn.id = 'agent-task-hud-cancel';
-    cancelBtn.innerHTML = '✕';
-    Object.assign(cancelBtn.style, {
-        width: '22px',
-        height: '22px',
-        borderRadius: '6px',
-        background: 'var(--neko-popup-error-bg, rgba(220, 53, 69, 0.12))',
-        display: 'none',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '11px',
-        fontWeight: 'bold',
-        color: 'var(--neko-popup-error, #dc3545)',
-        cursor: 'pointer',
-        transition: 'all 0.2s ease',
-        flexShrink: '0'
-    });
-    cancelBtn.title = window.t ? window.t('agent.taskHud.cancelAll') : '终止所有任务';
-    cancelBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const msg = window.t ? window.t('agent.taskHud.cancelConfirm') : '确定要终止所有正在进行的任务吗？';
-        const title = window.t ? window.t('agent.taskHud.cancelAll') : '终止所有任务';
-        const confirmed = await window.showConfirm(msg, title, { danger: true });
-        if (!confirmed) return;
-        try {
-            cancelBtn.style.opacity = '0.5';
-            cancelBtn.style.pointerEvents = 'none';
-            const r = await fetch('/api/agent/admin/control', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'end_all' })
-            });
-            // 2xx → end_all ran; 504 → the proxy timed out AFTER forwarding,
-            // so the tool server keeps executing end_all to completion.
-            // Either way the backend registry ends up cleared — apply the
-            // terminal state locally in case its task_update events never
-            // arrive (stuck dispatch). Other failures (500 connect error,
-            // 501 remote block) mean the request never landed: don't lie.
-            if (r.ok || r.status === 504) {
-                if (window.AgentHUD._markTasksCancelledLocally) {
-                    window.AgentHUD._markTasksCancelledLocally();
-                }
-            }
-        } catch (err) {
-            console.error('[AgentHUD] Cancel all tasks failed:', err);
-        } finally {
-            cancelBtn.style.opacity = '1';
-            cancelBtn.style.pointerEvents = 'auto';
-        }
-    });
-
-    headerRight.appendChild(stats);
-    headerRight.appendChild(cancelBtn);
-    headerRight.appendChild(minimizeBtn);
-    header.appendChild(title);
-    header.appendChild(headerRight);
-    hud.appendChild(header);
-
-    // 任务列表容器
-    const taskList = document.createElement('div');
-    taskList.id = 'agent-task-list';
-    Object.assign(taskList.style, {
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        padding: '0 16px 16px 16px',
-        maxHeight: 'calc(60vh - 80px)',
-        overflowY: 'auto',
-        transition: 'max-height 0.3s ease, opacity 0.3s ease, padding 0.3s ease',
-        contain: 'layout style'
-    });
-
-    // 整体折叠逻辑 (key v2: reset stale collapsed state)
-    const applyHudCollapsed = (collapsed) => {
-        hud.dataset.agentHudCollapsed = String(collapsed);
-        if (!collapsed && hud.style.display !== 'none') {
-            // Check edge collision for smooth unfolding direction towards the left
-            const rect = hud.getBoundingClientRect();
-            if (hud.style.left && hud.style.left !== 'auto') {
-                const currentLeft = parseFloat(hud.style.left) || rect.left;
-                if (currentLeft + 320 > window.innerWidth) {
-                    // It will overflow right. Convert left anchor to right anchor
-                    const currentRight = window.innerWidth - rect.right;
-                    if (window.innerWidth - currentRight - 320 > 0) {
-                        hud.style.right = currentRight + 'px';
-                        hud.style.left = 'auto'; // let it expand to the left
-                    } else {
-                        hud.style.left = '0px';
-                        hud.style.right = 'auto';
-                    }
-                }
-            }
-        }
-
-        if (collapsed) {
-            hud.style.width = 'auto';
-            hud.style.gap = '0'; 
-            
-            header.style.padding = '12px 16px';
-            header.style.backgroundColor = 'var(--neko-hud-header-bg, rgba(255, 255, 255, 0.85))';
-            header.style.borderBottom = 'none';
-            header.style.justifyContent = 'center';
-            header.style.borderRadius = '8px'; // round all corners
-            
-            title.style.display = 'none';
-            stats.style.display = 'flex';
-            taskList.style.display = 'none'; 
-            taskList.style.opacity = '0';
-            minimizeBtn.style.transform = 'rotate(-90deg)';
-        } else {
-            hud.style.width = standaloneAgentHud ? '100%' : '320px';
-            hud.style.gap = '12px'; 
-            
-            header.style.padding = '12px 16px';
-            header.style.backgroundColor = 'var(--neko-hud-header-bg, rgba(255, 255, 255, 0.85))';
-            header.style.borderBottom = '1px solid var(--neko-popup-separator, rgba(0, 0, 0, 0.08))';
-            header.style.justifyContent = 'space-between';
-            header.style.borderRadius = '8px 8px 0 0'; // round only top corners
-            
-            title.style.display = '';
-            stats.style.display = 'flex';
-            taskList.style.display = 'flex'; 
-            taskList.style.maxHeight = 'calc(60vh - 80px)';
-            taskList.style.opacity = '1';
-            taskList.style.overflowY = 'auto';
-            minimizeBtn.style.transform = 'rotate(0deg)';
-        }
-        if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
-    };
-
-    // Default: expanded
-    let hudCollapsed = false;
-    try { hudCollapsed = localStorage.getItem(AGENT_TASK_HUD_COLLAPSED_KEY) === 'true'; } catch (_) { }
-    applyHudCollapsed(hudCollapsed);
-
-    minimizeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        hudCollapsed = !hudCollapsed;
-        applyHudCollapsed(hudCollapsed);
-        try { localStorage.setItem(AGENT_TASK_HUD_COLLAPSED_KEY, String(hudCollapsed)); } catch (_) { }
-    });
-
-    hud._setAgentTaskHudCollapsed = (collapsed) => {
-        hudCollapsed = collapsed === true;
-        applyHudCollapsed(hudCollapsed);
-        try { localStorage.setItem(AGENT_TASK_HUD_COLLAPSED_KEY, String(hudCollapsed)); } catch (_) { }
-    };
-
-    // 空状态提示
-    const emptyState = document.createElement('div');
-    emptyState.id = 'agent-task-empty';
-
-    // 空状态容器
-    const emptyContent = document.createElement('div');
-    emptyContent.textContent = window.t ? window.t('agent.taskHud.noTasks') : '暂无活动任务';
-    Object.assign(emptyContent.style, {
-        textAlign: 'center',
-        color: 'var(--neko-popup-text-sub, #64748b)',
-        padding: '20px',
-        fontSize: '12px',
-        transition: 'all 0.3s ease'
-    });
-
-    // 设置空状态容器样式
-    Object.assign(emptyState.style, {
-        position: 'relative',
-        transition: 'all 0.3s ease'
-    });
-
-    emptyState.appendChild(emptyContent);
-    taskList.appendChild(emptyState);
-
-    hud.appendChild(taskList);
-
+    hud.style.display = 'none';
+    hud.style.opacity = '0';
+    hud.setAttribute('role', 'region');
+    hud.setAttribute('aria-label', agentHudWords('panelTitle') || '喵能力');
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(AGENT_TASK_HUD_COLLAPSED_KEY) === 'true'; } catch (_) { }
+    hud.dataset.agentHudCollapsed = String(collapsed);
     document.body.appendChild(hud);
-
-    // 添加拖拽功能
-    this._setupDragging(hud);
+    if (window.NekoHudView && typeof window.NekoHudView.create === 'function' && window.NekoUI) {
+        try {
+            this._view = window.NekoHudView.create(hud, this._hudViewOptions());
+        } catch (error) {
+            console.error('[AgentHUD] create view failed:', error);
+            this._view = null;
+        }
+    }
     if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
-
     return hud;
 };
 
-// 设置空状态折叠功能 (已移除, 之前的 empty-state triangle 不再使用)
-window.AgentHUD._setupCollapseFunctionality = function (emptyState, collapseButton, emptyContent) {
-    // Legacy function, kept for signature compatibility if referenced
+// 插件内容挂在哪：页签挂在面板的标题下面，内容在列表的位置（插件页选中时列表让位）。app-plugin-views.js 用
+window.AgentHUD.pluginMounts = function () {
+    const view = this._view;
+    if (!view || !view.slots) return null;
+    return {
+        tabs: view.slots.tabs,
+        content: view.slots.content,
+        setContentMode: (on) => view.setContentMode(on),
+        setPresence: (on) => { this._hudPluginPresent = !!on; this._applyHudPresence(); }
+    };
+};
+
+// 外框露不露出来：允许显示（show 过、没被 hide），而且悬浮窗里有东西（差事、插件内容，或者教程要指着它）
+window.AgentHUD._applyHudPresence = function () {
+    const hud = document.getElementById('agent-task-hud');
+    const view = this._view;
+    if (!hud || !view) return;
+    view.setPresence(!!(this._hudAllowed && (this._hudForced || this._hudPluginPresent)));
+    const want = !!this._hudAllowed && view.isShown();
+    if (want) {
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
+        if (this._hudSwing && hud.classList.contains('is-leaving')) this._stopHudSwing();   // 正收回星里时又要它：停在原样
+        const wasHidden = hud.style.display === 'none';
+        hud.style.display = 'flex';
+        hud.style.opacity = '1';
+        if (wasHidden) {
+            view.relayout();
+            if (!this._inHudPresence) this._swingHud(hud, false);
+        }
+    } else if (hud.style.display !== 'none' && !view.isShown()) {
+        hud.style.display = 'none';
+        hud.style.opacity = '0';
+    }
 };
 
 // 显示任务 HUD
 window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     if (suppressAgentHudInChatMirror()) return;
     const ignoreVisibilityPreference = options.ignoreVisibilityPreference === true;
-    console.log('[AgentHUD][TimeoutTrace] showAgentTaskHUD called. Current timeout ID:', this._hideTimeout);
     const taskHiddenByPreference = (!ignoreVisibilityPreference && !isAgentTaskHudVisiblePreferenceEnabled());
     const hasPluginContent = !!(window.NekoPluginViews && window.NekoPluginViews.hasContent());
-    if (isAgentHudSuppressedByGoodbye() || (taskHiddenByPreference && !hasPluginContent)) {
-        this.hideAgentTaskHUD();
+    if (isAgentHudSuppressedByGoodbye() || isPetPowerSaveCropActive() || (taskHiddenByPreference && !hasPluginContent)) {
+        this.hideAgentTaskHUD({ instant: isPetPowerSaveCropActive() });
         return;
     }
-    
+
     // 清除任何正在进行的隐藏动画定时器，防止闪现后立刻消失
     if (this._hideTimeout) {
-        console.log('[AgentHUD][TimeoutTrace] Clearing timeout ID:', this._hideTimeout);
         clearTimeout(this._hideTimeout);
         this._hideTimeout = null;
     }
 
     let hud = document.getElementById('agent-task-hud');
-    if (!hud) {
+    // 外框在、画面没建成（上次脚本还没到、建的时候出错）：createAgentTaskHUD 会补建
+    if (!hud || !this._view) {
         hud = this.createAgentTaskHUD();
     }
-    hud.style.display = 'flex';
-    hud.style.opacity = '1';
-    const standaloneAgentHud = isStandaloneAgentHudPage();
-    const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');
-    if (standaloneAgentHud) {
-        hud.style.left = STANDALONE_HUD_POSITION.left;
-        hud.style.top = STANDALONE_HUD_POSITION.top;
-        hud.style.right = STANDALONE_HUD_POSITION.right;
-        hud.style.transform = STANDALONE_HUD_POSITION.transform;
-    } else if (savedPos) {
-        try {
-            const parsed = JSON.parse(savedPos);
-            if (parsed.top) hud.style.top = parsed.top;
-            if (parsed.left) hud.style.left = parsed.left;
-            if (parsed.right) hud.style.right = parsed.right;
-            if (parsed.transform) hud.style.transform = parsed.transform;
-        } catch (e) {
-            hud.style.transform = 'translateY(-50%) translateX(0)';
-        }
-        clampAgentHudElementToViewport(hud, { persist: true });
-    } else {
-        hud.style.transform = 'translateY(-50%) translateX(0)';
+    if (!hud) return;
+    this._hudAllowed = true;
+    // 越过「显示悬浮窗」开关叫它出来的（教程、插件内容）：没有差事也露出来，教程要指着它
+    // （插件内容叫它出来时带 byPluginContent：它留不留由插件页在不在决定，关掉最后一页就撤，不占教程的这一项）
+    if (ignoreVisibilityPreference && options.byPluginContent !== true) this._hudForced = true;
+    if (!this._view) {
+        // 悬浮窗的脚本没加载上：外框照旧显示（没有内容），别处判断它显没显示时照旧
+        hud.style.display = 'flex';
+        hud.style.opacity = '1';
+        return;
     }
+    this._applyHudPresence();
 };
 
-// 隐藏任务 HUD
 window.AgentHUD.expandAgentTaskHUD = function () {
     if (suppressAgentHudInChatMirror()) return false;
     const hud = document.getElementById('agent-task-hud');
     if (!hud) return false;
-    if (typeof hud._setAgentTaskHudCollapsed === 'function') {
-        hud._setAgentTaskHudCollapsed(false);
+    try { localStorage.setItem(AGENT_TASK_HUD_COLLAPSED_KEY, 'false'); } catch (_) {}
+    hud.dataset.agentHudCollapsed = 'false';
+    if (this._view) {
+        this._view.open();
         return true;
     }
-    try { localStorage.setItem(AGENT_TASK_HUD_COLLAPSED_KEY, 'false'); } catch (_) {}
     return false;
 };
 
-window.AgentHUD.hideAgentTaskHUD = function () {
+// 隐藏任务 HUD
+// options.instant：立刻藏起，不播收回星里那一下（省算力裁剪那条路）
+window.AgentHUD.hideAgentTaskHUD = function (options = {}) {
     const hud = document.getElementById('agent-task-hud');
     if (!hud) {
         // HUD 不存在时无需创建再隐藏，直接返回
@@ -976,40 +1503,75 @@ window.AgentHUD.hideAgentTaskHUD = function () {
     if (window.NekoTooltip && typeof window.NekoTooltip.hide === 'function') {
         window.NekoTooltip.hide();
     }
+    this._hudAllowed = false;
+    this._hudForced = false;
+    // 正拖着的时候被藏起来：壳认的「正在拖」一定要撤掉，不然整个桌宠窗口会一直吃鼠标
+    if (document.body && document.body.classList && document.body.classList.contains('neko-agent-hud-dragging')) {
+        setAgentHudDraggingState(false);
+    }
+
+    // 已经在收回星里了（开关关着时，差事每更新一次都会走到这里）：让它收完，不从头再来；要立刻藏起的照旧往下走
+    if (!options.instant && this._hudSwing && hud.classList && hud.classList.contains('is-leaving')) return;
 
     // 已经处于隐藏状态时跳过重复操作
     if (hud.style.display === 'none') {
+        if (this._view) this._view.setPresence(false);
         return;
-    }
-
-    console.log('[AgentHUD] hideAgentTaskHUD: starting fade out');
-    hud.style.opacity = '0';
-    const standaloneAgentHud = isStandaloneAgentHudPage();
-    const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');
-    if (standaloneAgentHud) {
-        hud.style.left = STANDALONE_HUD_POSITION.left;
-        hud.style.top = STANDALONE_HUD_POSITION.top;
-        hud.style.right = STANDALONE_HUD_POSITION.right;
-        hud.style.transform = STANDALONE_HUD_POSITION.transform;
-    } else if (!savedPos) {
-        hud.style.transform = 'translateY(-50%) translateX(20px)';
     }
 
     // 如果之前有正在等待的隐藏定时器，先清理掉
     if (this._hideTimeout) {
         clearTimeout(this._hideTimeout);
-    }
-
-    this._hideTimeout = setTimeout(() => {
-        hud.style.display = 'none';
         this._hideTimeout = null;
-    }, 300);
+    }
+    const finish = () => {
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
+        if (this._hudAllowed) return;   // 收的时候又被叫出来了
+        hud.style.opacity = '0';
+        hud.style.display = 'none';
+        if (this._view) this._view.setPresence(false);
+    };
+    if (options.instant || !this._swingHud(hud, true, finish)) {
+        this._stopHudSwing();
+        finish();
+        return;
+    }
+    // 动画万一没播完（页面切到后台等），也按时收掉
+    this._hideTimeout = setTimeout(finish, 1500);
 };
+
+// 省算力裁剪开始就藏起悬浮窗；结束了按平时的规则重新判断要不要显示（任务、开关、插件内容）。
+// 壳每次应用裁剪状态（进入、更新、退出）都派发这个事件，这里只在「裁不裁」变了时动。
+window.AgentHUD._petPowerSaveCropWasActive = isPetPowerSaveCropActive();
+window.AgentHUD.onPetPowerSaveCropStateApplied = function () {
+    const active = isPetPowerSaveCropActive();
+    if (active === this._petPowerSaveCropWasActive) return;
+    this._petPowerSaveCropWasActive = active;
+    if (active) {
+        this.hideAgentTaskHUD({ instant: true });
+        return;
+    }
+    if (typeof window.checkAndToggleTaskHUD === 'function') window.checkAndToggleTaskHUD();
+    // 开关已关、还有任务在办或在等回话时，checkAndToggleTaskHUD 什么都不做（它当悬浮窗本来就开着），
+    // 可悬浮窗刚被裁剪藏起：这里自己叫回来。「显示悬浮窗」开关和告别模式由 showAgentTaskHUD 把关。
+    const taskMap = window._agentTaskMap;
+    const underWay = !!(taskMap && typeof taskMap.values === 'function') && Array.from(taskMap.values()).some(task =>
+        task && (task.status === 'running' || task.status === 'queued' || task.status === 'waiting_user'));
+    const hasPluginContent = !!(window.NekoPluginViews && typeof window.NekoPluginViews.hasContent === 'function'
+        && window.NekoPluginViews.hasContent());
+    if (underWay || hasPluginContent) this.showAgentTaskHUD();
+};
+window.addEventListener('neko:niri-pet-physical-crop-state-applied', () => {
+    window.AgentHUD.onPetPowerSaveCropStateApplied();
+});
 
 // 更新任务 HUD 内容
 window.AgentHUD.updateAgentTaskHUD = function (tasksData) {
     // Cache latest snapshot so deferred re-render won't use stale closure data.
     this._latestTasksData = tasksData;
+    // Always publish snapshot to ball badge aggregator even when page-in HUD is
+    // suppressed (goodbye/cat form, power-save crop, or native Chat mirror).
+    this._notifyTaskSnapshotChanged(tasksData && Array.isArray(tasksData.tasks) ? tasksData.tasks : []);
     if (suppressAgentHudInChatMirror()) return;
     if (isAgentHudSuppressedByGoodbye()) {
         if (this._updateRafId) {
@@ -1048,16 +1610,18 @@ window.AgentHUD._markTasksCancelledLocally = function (taskIds, status) {
     map.forEach((t, id) => {
         if (!t || (ids && !ids.has(id))) return;
         if (t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user') return;
-        map.set(id, Object.assign({}, t, { status: terminalStatus, terminal_at: now }));
+        const updatedTask = Object.assign({}, t, { status: terminalStatus, terminal_at: now });
+        map.set(id, updatedTask);
         changed = true;
-        // Schedule the same 10s map removal as the websocket event path —
-        // otherwise the entry outlives the HUD's 30s terminal cache and a
-        // later full-map refresh would re-show it as a "new" terminal task.
-        // If the backend's own cancelled event arrives later, app-websocket
+        // Schedule the same 25s map removal as the websocket event path —
+        // sticky terminal tasks (failed/blocked/leveled/artifacts) stay until dismissed.
+        // If the backend's own terminal event arrives later, app-websocket
         // clears this timer and installs its own (idempotent handoff).
         if (window._agentTaskRemoveTimers.has(id)) {
             clearTimeout(window._agentTaskRemoveTimers.get(id));
+            window._agentTaskRemoveTimers.delete(id);
         }
+        if (this.isStickyTerminalTask(updatedTask)) return;
         window._agentTaskRemoveTimers.set(id, setTimeout(() => {
             window._agentTaskRemoveTimers.delete(id);
             const current = window._agentTaskMap && window._agentTaskMap.get(id);
@@ -1074,7 +1638,7 @@ window.AgentHUD._markTasksCancelledLocally = function (taskIds, status) {
                 failed_count: remaining.filter(t2 => t2.status === 'failed').length,
                 timestamp: new Date().toISOString()
             });
-        }, 10000));
+        }, 25000));
     });
     if (!changed) return;
     const tasks = Array.from(map.values());
@@ -1100,33 +1664,21 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
     const tasksData = this._latestTasksData;
     if (!tasksData) return;
 
-    const taskList = document.getElementById('agent-task-list');
-    const emptyState = document.getElementById('agent-task-empty');
-    const runningCount = document.getElementById('hud-running-count');
-    const queuedCount = document.getElementById('hud-queued-count');
-    const cancelBtn = document.getElementById('agent-task-hud-cancel');
-
-    if (!taskList) {
-        // HUD not yet created — create it now so incoming tasks can render
+    if (!document.getElementById('agent-task-hud') || !this._view) {
+        // HUD not yet created (or its frame was left without a view) — create it now so incoming tasks can render
         if (typeof window.AgentHUD.createAgentTaskHUD === 'function') {
             window.AgentHUD.createAgentTaskHUD();
         }
-        const retryList = document.getElementById('agent-task-list');
-        if (!retryList) return;
-        // Re-call with the now-created HUD
-        return this._doUpdateAgentTaskHUD();
+        if (!document.getElementById('agent-task-hud')) return;
     }
 
-    // 更新统计数据
-    if (runningCount) runningCount.textContent = tasksData.running_count || 0;
-    if (queuedCount) queuedCount.textContent = tasksData.queued_count || 0;
-
-    // Show running/queued tasks + recently completed/failed tasks (linger 10s)
+    // Show running/queued tasks + recently completed/cancelled tasks (linger 25s) + sticky terminal tasks
     if (!this._taskFirstSeen) this._taskFirstSeen = {};
     if (!this._taskStatusById) this._taskStatusById = {};
     if (!this._taskTerminalAt) this._taskTerminalAt = {};
     const now = Date.now();
-    const MIN_DISPLAY_MS = 10000; // completed/failed tasks linger for 10 seconds
+    const MIN_DISPLAY_MS = 25000; // non-sticky terminal tasks linger for 25 seconds
+    const previousStatus = Object.assign({}, this._taskStatusById);
 
     // Track first-seen and terminal-at timestamps
     (tasksData.tasks || []).forEach(t => {
@@ -1134,7 +1686,7 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
         if (!this._taskFirstSeen[t.id]) this._taskFirstSeen[t.id] = now;
         this._taskStatusById[t.id] = t.status;
         // Record when a task first transitions to terminal status
-        const isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
+        const isTerminal = isAgentTaskTerminalStatus(t.status);
         if (isTerminal && !this._taskTerminalAt[t.id]) {
             this._taskTerminalAt[t.id] = now;
         } else if (!isTerminal && this._taskTerminalAt[t.id]) {
@@ -1144,18 +1696,19 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
         }
     });
 
-    // Show running/queued tasks + terminal tasks still within linger window.
-    // waiting_user (waiting for the user's reply) is still under way.
+    // Show running/queued/waiting_user tasks + sticky terminal tasks (failed/blocked/leveled/artifacts)
+    // + non-sticky terminal tasks still within the 25s linger window.
     const activeTasks = (tasksData.tasks || []).filter(t => {
         if (t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user') return true;
+        if (this.isStickyTerminalTask(t)) return true;
         const termAt = this._taskTerminalAt[t.id];
         if (termAt && (now - termAt) < MIN_DISPLAY_MS) return true;
         return false;
     });
 
-    // Schedule a deferred re-render to clean up lingering cards after they expire
+    // Schedule a deferred re-render to clean up non-sticky lingering rows after they expire
     const lingeringTasks = activeTasks.filter(t =>
-        t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user'
+        t.status !== 'running' && t.status !== 'queued' && t.status !== 'waiting_user' && !this.isStickyTerminalTask(t)
     );
     if (lingeringTasks.length > 0) {
         // Reset timer so newly arrived terminal tasks get a full linger window
@@ -1180,980 +1733,197 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
     // Auto-show HUD when there are active tasks (handles race with checkAndToggleTaskHUD)
     if (activeTasks.length > 0) {
         const hud = document.getElementById('agent-task-hud');
-        if (hud && (hud.style.display === 'none' || hud.style.opacity === '0')) {
+        // 有差事了：教程那种「没有差事也露出来」不再需要，差事都结束时照常退场
+        this._hudForced = false;
+        if (hud && (hud.style.display === 'none' || hud.style.opacity === '0' || !this._hudAllowed)) {
             if (typeof window.AgentHUD.showAgentTaskHUD === 'function') {
                 window.AgentHUD.showAgentTaskHUD();
             }
         }
     }
 
-    // Clean up old cache entries (older than 30s since terminal or first seen)
+    // Clean up old cache entries (older than 60s since terminal or first seen, skipping currently active/sticky tasks)
+    const activeCacheIds = new Set(activeTasks.map(t => t.id));
     for (const tid in this._taskFirstSeen) {
+        if (activeCacheIds.has(tid)) continue;
         const terminalAt = this._taskTerminalAt[tid];
         const cleanupBase = terminalAt || this._taskFirstSeen[tid];
-        if (!cleanupBase || now - cleanupBase <= 30000) continue;
+        if (!cleanupBase || now - cleanupBase <= 60000) continue;
         delete this._taskFirstSeen[tid];
         delete this._taskStatusById[tid];
         delete this._taskTerminalAt[tid];
     }
-
-    if (cancelBtn) {
-        const hasCancelable = activeTasks.some(t => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user');
-        cancelBtn.style.display = hasCancelable ? 'flex' : 'none';
-    }
-
-    // 显示/隐藏空状态（保留折叠状态）
-    if (emptyState) {
-        if (activeTasks.length === 0) {
-            // 没有任务时显示空状态
-            emptyState.style.display = 'block';
-            emptyState.style.visibility = 'visible';
-        } else {
-            // 有任务时隐藏空状态，但保留折叠状态
-            emptyState.style.display = 'none';
-            emptyState.style.visibility = 'hidden';
-        }
-    }
-
-    // 排序：前台任务（使魔在办的 task_agent / computer_use）优先，插件任务沉底
-    const _taskSortPriority = (t) => {
-        if (t.type === 'task_agent' || t.type === 'computer_use' || t.type === 'browser_use') return 0;
-        // user_plugin / plugin_direct / task（刚登记、还没决定谁来办）→ 沉底
-        return 2;
-    };
-    activeTasks.sort((a, b) => _taskSortPriority(a) - _taskSortPriority(b));
-
-    // --- Differential DOM update: avoid full rebuild to prevent backdrop-filter recomposite flicker ---
-    const activeIds = new Set(activeTasks.map(t => t.id));
-    const existingCards = taskList.querySelectorAll('.task-card');
-    const existingById = new Map();
-    existingCards.forEach(card => {
-        const tid = card.dataset.taskId;
-        if (tid && activeIds.has(tid)) {
-            existingById.set(tid, card);
-        } else {
-            const descRow = card.querySelector('.task-card-desc');
-            if (descRow && window.NekoTooltip && typeof window.NekoTooltip.destroyFor === 'function') {
-                window.NekoTooltip.destroyFor(descRow);
-            }
-            card.remove(); // remove cards no longer active
-        }
+    // 行不在了的那件，上一次展开的是哪只也不用再记着了。
+    [this._subAskOpen].forEach(kept => {
+        if (kept) Object.keys(kept).forEach(taskId => { if (!activeCacheIds.has(taskId)) delete kept[taskId]; });
     });
 
-    // Build the desired card order, reusing/updating existing cards
-    const fragment = document.createDocumentFragment();
-    activeTasks.forEach(task => {
-        const existing = existingById.get(task.id);
-        if (existing) {
-            const node = this._updateTaskCard(existing, task);
-            fragment.appendChild(node || existing);
-        } else {
-            const card = this._createTaskCard(task);
-            fragment.appendChild(card);
+    // 先后由悬浮窗自己按要紧程度排；这里照到达的先后交过去（同样要紧的先来的在前）
+    this._activeTasks = activeTasks;
+    this._activeTaskById = new Map(activeTasks.map(t => [String(t.id), t]));
+    const view = this._view;
+    if (view) {
+        view.setTasks(this._hudTasksNow());
+        // 刚办完的那一件：收起着的时候，它的猫说一句结果，几秒后自己收回去
+        if (!view.isOpen()) {
+            activeTasks.forEach(t => {
+                if (t.status !== 'completed' || !previousStatus[t.id] || previousStatus[t.id] === 'completed') return;
+                const said = this._resolveTaskOutcomeText(t).text || agentHudWords('lineDone') || '办完了';
+                view.say(String(t.id), said);
+            });
         }
-    });
-
-    // Re-append empty state first (it should stay at top), then task cards
-    if (emptyState && emptyState.parentNode === taskList) {
-        taskList.insertBefore(fragment, emptyState.nextSibling);
-    } else {
-        taskList.appendChild(fragment);
+        this._applyHudPresence();
     }
     if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
 };
 
-// 差异更新已有任务卡片（避免全量 DOM 重建触发 backdrop-filter 重合成导致模型闪烁）
-window.AgentHUD._updateTaskCard = function (card, task) {
-    const isRunning = task.status === 'running';
-    // waiting_user：等用户回话，仍在办；blocked：卡住了，已结束。
-    const isWaitingUser = task.status === 'waiting_user';
-    const isCompleted = task.status === 'completed';
-    const isFailed = task.status === 'failed';
-    const isBlocked = task.status === 'blocked';
-    const isCancelled = task.status === 'cancelled';
-    const isTerminal = isCompleted || isFailed || isBlocked || isCancelled;
+// 此刻的差事（悬浮窗认的形状）
+window.AgentHUD._hudTasksNow = function () {
+    return (this._activeTasks || []).map(t => this._toHudTask(t));
+};
+window.AgentHUD._rerenderHud = function () {
+    if (this._view) this._view.setTasks(this._hudTasksNow());
+};
+// 每秒刷新一次已用时间（app-agent.js 的 updateTaskRunningTimes 调）
+window.AgentHUD.tickTaskTimes = function () {
+    if (this._view) this._view.tick();
+};
 
-    // Update start_time data attribute
-    if (task.start_time) card.dataset.startTime = task.start_time;
-
-    // Compute status visuals
-    let statusColor, statusText, cardBg, cardBorder;
-    if (isCompleted) {
-        statusColor = 'var(--neko-popup-success, #16a34a)';
-        statusText = window.t ? window.t('agent.taskHud.statusCompleted') : '已完成';
-        cardBg = 'var(--neko-popup-success-bg, rgba(22, 163, 74, 0.06))';
-        cardBorder = 'var(--neko-popup-success-border, rgba(22, 163, 74, 0.2))';
-    } else if (isFailed || isBlocked) {
-        statusColor = 'var(--neko-popup-error, #dc2626)';
-        statusText = isBlocked
-            ? (window.t ? window.t('agent.taskHud.statusBlocked') : '卡住了')
-            : (window.t ? window.t('agent.taskHud.statusFailed') : '失败');
-        cardBg = 'var(--neko-popup-error-bg, rgba(220, 38, 38, 0.06))';
-        cardBorder = 'var(--neko-popup-error-border, rgba(220, 38, 38, 0.2))';
-    } else if (isCancelled) {
-        statusColor = 'var(--neko-popup-text-sub, #666)';
-        statusText = window.t ? window.t('agent.taskHud.statusCancelled') : '已取消';
-        cardBg = 'var(--neko-popup-bg, rgba(249, 249, 249, 0.6))';
-        cardBorder = 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.06))';
-    } else if (isRunning || isWaitingUser) {
-        statusColor = 'var(--neko-popup-accent, #2a7bc4)';
-        statusText = isWaitingUser
-            ? (window.t ? window.t('agent.taskHud.statusWaitingUser') : '等你回话')
-            : (window.t ? window.t('agent.taskHud.statusRunning') : '运行中');
-        cardBg = 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.08))';
-        cardBorder = 'var(--neko-popup-accent-border, rgba(42, 123, 196, 0.25))';
-    } else {
-        statusColor = 'var(--neko-popup-text-sub, #666)';
-        statusText = window.t ? window.t('agent.taskHud.statusQueued') : '队列中';
-        cardBg = 'var(--neko-popup-bg, rgba(249, 249, 249, 0.6))';
-        cardBorder = 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.06))';
-    }
-
-    // Use semantic state key to avoid comparing CSS var() strings against resolved style values
-    const stateKey = isCancelled ? 'cancelled' : isCompleted ? 'completed' : isBlocked ? 'blocked' : isFailed ? 'failed' : isWaitingUser ? 'waiting_user' : isRunning ? 'running' : 'queued';
-    if (card.dataset.cardState !== stateKey) {
-        card.dataset.cardState = stateKey;
-        card.style.background = cardBg;
-        card.style.border = `1px solid ${cardBorder}`;
-        card.style.opacity = isTerminal ? '0.6' : '1';
-    }
-
-    // Update status badge text & color (keyed by same state)
-    const badge = card.querySelector('.task-status-badge');
-    if (badge && badge.dataset.statusState !== stateKey) {
-        badge.dataset.statusState = stateKey;
-        badge.textContent = statusText;
-        badge.style.color = statusColor;
-        const badgeBg = isCompleted ? 'var(--neko-popup-success-bg, rgba(22, 163, 74, 0.1))' : (isFailed || isBlocked) ? 'var(--neko-popup-error-bg, rgba(220, 38, 38, 0.1))' : (isRunning || isWaitingUser) ? 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.12))' : 'var(--neko-popup-bg, rgba(0, 0, 0, 0.05))';
-        badge.style.background = badgeBg;
-    }
-
-    // Update header marginBottom (running tasks have extra space for progress row)
-    const headerDiv = card.firstElementChild;
-    if (headerDiv) {
-        const expectedMB = isRunning ? '6px' : '0';
-        if (headerDiv.style.marginBottom !== expectedMB) headerDiv.style.marginBottom = expectedMB;
-    }
-
-    // Hide per-card cancel button for terminal tasks
-    const cardCancelBtn = card.querySelector('.task-card-cancel');
-    if (cardCancelBtn) {
-        const cancelDisplay = isTerminal ? 'none' : 'flex';
-        if (cardCancelBtn.style.display !== cancelDisplay) cardCancelBtn.style.display = cancelDisplay;
-    }
-
-    this._syncTaskDescriptionRow(card, task, isRunning);
-
-    // Handle progress row: add if now running but missing, remove if no longer running
-    const progressRow = card.querySelector('.task-progress-row');
-    if (isRunning && !progressRow) {
-        // Status just changed to running — rebuild the card cleanly
-        const newCard = this._createTaskCard(task);
-        const parent = card.parentNode;
-        const oldDescRow = card.querySelector('.task-card-desc');
-        if (oldDescRow && window.NekoTooltip && typeof window.NekoTooltip.destroyFor === 'function') {
-            window.NekoTooltip.destroyFor(oldDescRow);
+// 「停下这件事」：已经结束的就是「知道了，收走」；在办的先请后端停下，停下了这一行收掉
+window.AgentHUD._stopHudTask = async function (vt) {
+    const id = vt && vt.id;
+    if (!id) return false;
+    if (['done', 'failed', 'blocked', 'cancelled'].indexOf(vt.status) !== -1) {
+        // 这一行可能是旧的（等回答结果时悬浮窗先不换行）：它其实又在办了，就不收走，按现在的样子重画
+        const current = window._agentTaskMap && window._agentTaskMap.get(id);
+        if (current && ['queued', 'running', 'waiting_user'].indexOf(current.status) !== -1) {
+            this._rerenderHud();
+            return false;
         }
-        if (parent) parent.replaceChild(newCard, card);
-        return newCard;
-    } else if (!isRunning && progressRow) {
-        // No longer running — remove progress row
-        progressRow.remove();
+        this.dismissTerminalTask(id);
+        return true;
     }
-
-    // Update running timer inline so it stays current between setInterval ticks
-    if (isRunning && task.start_time) {
-        const timeEl = card.querySelector('[id^="task-time-"]');
-        if (timeEl) {
-            const startTime = new Date(task.start_time);
-            const elapsed = Math.floor((Date.now() - startTime.getTime()) / 1000);
-            const minutes = Math.floor(elapsed / 60);
-            const seconds = elapsed % 60;
-            timeEl.textContent = `\u23f1\ufe0f ${minutes}:${seconds.toString().padStart(2, '0')}`;
-        }
-    }
-
-    // Update progress bar and step counter for running tasks
-    if (isRunning && progressRow) {
-        const fill = progressRow.querySelector('.task-progress-fill');
-        if (fill) {
-            const hasDeterminateProgress = typeof task.progress === 'number' && task.progress >= 0;
-            if (hasDeterminateProgress) {
-                const pct = Math.min(100, Math.max(0, Math.round(task.progress * 100)));
-                const newWidth = pct + '%';
-                if (fill.style.width !== newWidth) fill.style.width = newWidth;
-                // Switch from indeterminate animation to determinate if needed
-                if (fill.style.animation) {
-                    fill.style.animation = '';
-                    fill.style.transition = 'width 0.3s ease';
-                }
-            } else {
-                // Revert to indeterminate state
-                if (!fill.style.animation || fill.style.width !== '30%') {
-                    fill.style.width = '30%';
-                    fill.style.transition = '';
-                    fill.style.animation = 'taskProgress 1.5s ease-in-out infinite';
-                }
+    // 同一件的停下请求还在路上（中途重画出来的新按钮又被点了）：等同一个请求，不再发第二个
+    if (!this._stoppingTasks) this._stoppingTasks = new Map();
+    if (this._stoppingTasks.has(id)) return this._stoppingTasks.get(id);
+    const asked = this._cancelHudTask(id);
+    this._stoppingTasks.set(id, asked);
+    asked.finally(() => { if (this._stoppingTasks.get(id) === asked) this._stoppingTasks.delete(id); });
+    return asked;
+};
+window.AgentHUD._cancelHudTask = async function (id) {
+    try {
+        const r = await _agentHudMutationFetch(`/api/agent/tasks/${encodeURIComponent(id)}/cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        // 2xx → the backend handled the cancel (marking locally is an
+        // idempotent fallback for when its event can't arrive);
+        // 404 → the backend no longer tracks this task, the row is an
+        // orphan (e.g. left behind by an earlier end_all) — clear it;
+        // 504 → proxy timed out AFTER forwarding, the cancel did land.
+        // Anything else (502 connect error, 501 remote block) means the
+        // request never reached the tool server — keep the row and
+        // re-enable the button for retry.
+        if (r.ok || r.status === 404 || r.status === 504) {
+            // "task is not active" (200 + success:false) means the task
+            // hit a different terminal state right before the click —
+            // mirror that status instead of faking "cancelled", and leave
+            // the row up so its result can still be read.
+            let realStatus = null;
+            if (r.ok) {
+                try {
+                    const body = await r.json();
+                    if (body && body.success === false
+                        && ['completed', 'failed', 'cancelled', 'blocked'].indexOf(body.status) !== -1) {
+                        realStatus = body.status;
+                    }
+                } catch (_) { /* empty or non-JSON body */ }
             }
-        }
-        const stepEl = progressRow.querySelector('.task-progress-step');
-        if (typeof task.step === 'number' && typeof task.step_total === 'number' && task.step_total > 0) {
-            const stepText = `${task.step}/${task.step_total}`;
-            if (stepEl) {
-                if (stepEl.textContent !== stepText) stepEl.textContent = stepText;
-            } else {
-                // Step counter appeared after card was created — append it
-                const newStep = document.createElement('span');
-                newStep.className = 'task-progress-step';
-                newStep.textContent = stepText;
-                Object.assign(newStep.style, {
-                    color: 'var(--neko-popup-text-sub, #999)',
-                    fontSize: '10px',
-                    flexShrink: '0'
-                });
-                progressRow.appendChild(newStep);
+            if (window.AgentHUD._markTasksCancelledLocally) {
+                window.AgentHUD._markTasksCancelledLocally([id], realStatus || undefined);
             }
-        } else if (stepEl) {
-            // Step info no longer available — remove stale element
-            stepEl.remove();
+            if (!realStatus || realStatus === 'cancelled') this.dismissTerminalTask(id);
+            return true;
         }
+        return false;
+    } catch (err) {
+        console.error('[AgentHUD] Cancel task failed:', err);
+        // Network-level failure: the request never reached the server.
+        // Re-enable the button so the user can retry.
+        return false;
     }
 };
 
-// 创建单个任务卡片
-window.AgentHUD._createTaskCard = function (task) {
-    const card = document.createElement('div');
-    card.className = 'task-card';
-    card.dataset.taskId = task.id;
-    if (task.start_time) {
-        card.dataset.startTime = task.start_time;
-    }
-
-    const isRunning = task.status === 'running';
-    // waiting_user：等用户回话，仍在办；blocked：卡住了，已结束。
-    const isWaitingUser = task.status === 'waiting_user';
-    const isCompleted = task.status === 'completed';
-    const isFailed = task.status === 'failed';
-    const isBlocked = task.status === 'blocked';
-    const isCancelled = task.status === 'cancelled';
-    const isTerminal = isCompleted || isFailed || isBlocked || isCancelled;
-
-    let statusColor, statusText, cardBg, cardBorder;
-    if (isCompleted) {
-        statusColor = 'var(--neko-popup-success, #16a34a)';
-        statusText = window.t ? window.t('agent.taskHud.statusCompleted') : '已完成';
-        cardBg = 'var(--neko-popup-success-bg, rgba(22, 163, 74, 0.06))';
-        cardBorder = 'var(--neko-popup-success-border, rgba(22, 163, 74, 0.2))';
-    } else if (isFailed || isBlocked) {
-        statusColor = 'var(--neko-popup-error, #dc2626)';
-        statusText = isBlocked
-            ? (window.t ? window.t('agent.taskHud.statusBlocked') : '卡住了')
-            : (window.t ? window.t('agent.taskHud.statusFailed') : '失败');
-        cardBg = 'var(--neko-popup-error-bg, rgba(220, 38, 38, 0.06))';
-        cardBorder = 'var(--neko-popup-error-border, rgba(220, 38, 38, 0.2))';
-    } else if (isCancelled) {
-        statusColor = 'var(--neko-popup-text-sub, #666)';
-        statusText = window.t ? window.t('agent.taskHud.statusCancelled') : '已取消';
-        cardBg = 'var(--neko-popup-bg, rgba(249, 249, 249, 0.6))';
-        cardBorder = 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.06))';
-    } else if (isRunning || isWaitingUser) {
-        statusColor = 'var(--neko-popup-accent, #2a7bc4)';
-        statusText = isWaitingUser
-            ? (window.t ? window.t('agent.taskHud.statusWaitingUser') : '等你回话')
-            : (window.t ? window.t('agent.taskHud.statusRunning') : '运行中');
-        cardBg = 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.08))';
-        cardBorder = 'var(--neko-popup-accent-border, rgba(42, 123, 196, 0.25))';
-    } else {
-        statusColor = 'var(--neko-popup-text-sub, #666)';
-        statusText = window.t ? window.t('agent.taskHud.statusQueued') : '队列中';
-        cardBg = 'var(--neko-popup-bg, rgba(249, 249, 249, 0.6))';
-        cardBorder = 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.06))';
-    }
-
-    Object.assign(card.style, {
-        background: cardBg,
-        borderRadius: '8px',
-        padding: '10px 12px',
-        border: `1px solid ${cardBorder}`,
-        transition: 'all 0.2s ease',
-        opacity: isTerminal ? '0.6' : '1'
-    });
-
-    // === 第一行：图标 + 名称 + 状态徽章 + 取消按钮 ===
-    const header = document.createElement('div');
-    Object.assign(header.style, {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: isRunning ? '6px' : '0'
-    });
-
-    // 任务类型图标和名称
-    const rawTypeName = task.type || task.source || 'unknown';
-    const params = task.params || {};
-
-    // 根据类型确定图标
-    let typeIcon;
-    if (rawTypeName === 'user_plugin' || rawTypeName === 'plugin_direct') {
-        typeIcon = '🧩';
-    } else if (rawTypeName === 'task_agent') {
-        typeIcon = '🐾';
-    } else if (rawTypeName === 'computer_use') {
-        typeIcon = '🖱️';
-    } else if (rawTypeName === 'browser_use') {
-        typeIcon = '🌐';
-    } else {
-        typeIcon = '⚙️';
-    }
-
-    // 根据类型确定名称
-    let typeName = rawTypeName;
-    if (rawTypeName === 'user_plugin' || rawTypeName === 'plugin_direct') {
-        // 优先级：plugin_name > plugin_id > 翻译文本
-        typeName = params.plugin_name || params.plugin_id || (window.t ? window.t('agent.taskHud.typeUserPlugin') : '用户插件');
-    } else if (rawTypeName === 'task_agent') {
-        // 后端的 task_agent 在界面上叫「使魔」。
-        typeName = window.t ? window.t('agent.taskHud.typeTaskAgent') : '使魔';
-    } else if (rawTypeName === 'task') {
-        // 刚登记、还没决定谁来办的委托。
-        typeName = window.t ? window.t('agent.taskHud.typeTask') : '委托';
-    } else if (rawTypeName === 'computer_use') {
-        typeName = window.t ? window.t('agent.taskHud.typeComputerUse') : '电脑控制';
-    } else if (rawTypeName === 'browser_use') {
-        typeName = window.t ? window.t('agent.taskHud.typeBrowserUse') : '浏览器控制';
-    }
-
-    const typeLabel = document.createElement('span');
-    typeLabel.style.whiteSpace = 'nowrap';
-    typeLabel.style.overflow = 'hidden';
-    typeLabel.style.textOverflow = 'ellipsis';
-    typeLabel.style.minWidth = '0';
-    typeLabel.title = typeName;
-
-    // 使用 textContent 防止 XSS（避免 plugin_name 中的 HTML 被解析）
-    const iconSpan = document.createElement('span');
-    iconSpan.textContent = typeIcon + ' ';
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = typeName;
-    Object.assign(nameSpan.style, {
-        color: 'var(--neko-popup-text-sub, #666)',
-        fontSize: '12px',
-        fontWeight: '500'
-    });
-    typeLabel.appendChild(iconSpan);
-    typeLabel.appendChild(nameSpan);
-
-    const statusBadge = document.createElement('span');
-    statusBadge.className = 'task-status-badge';
-    statusBadge.textContent = statusText;
-    Object.assign(statusBadge.style, {
-        color: statusColor,
-        fontSize: '11px',
-        fontWeight: '500',
-        padding: '1px 8px',
-        background: isCompleted ? 'var(--neko-popup-success-bg, rgba(22, 163, 74, 0.1))' : (isFailed || isBlocked) ? 'var(--neko-popup-error-bg, rgba(220, 38, 38, 0.1))' : (isRunning || isWaitingUser) ? 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.12))' : 'var(--neko-popup-bg, rgba(0, 0, 0, 0.05))',
-        borderRadius: '10px',
-        flexShrink: '0'
-    });
-
-    const headerLeft = document.createElement('div');
-    Object.assign(headerLeft.style, { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1', overflow: 'hidden' });
-    headerLeft.appendChild(typeLabel);
-    headerLeft.appendChild(statusBadge);
-
-    const taskCancelBtn = document.createElement('div');
-    taskCancelBtn.className = 'task-card-cancel';
-    taskCancelBtn.innerHTML = '✕';
-    Object.assign(taskCancelBtn.style, {
-        width: '18px',
-        height: '18px',
-        borderRadius: '4px',
-        background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))',
-        display: isTerminal ? 'none' : 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '10px',
-        color: 'var(--neko-popup-text-sub, #999)',
-        cursor: 'pointer',
-        transition: 'all 0.15s ease',
-        flexShrink: '0',
-        marginLeft: '6px'
-    });
-    taskCancelBtn.title = window.t ? window.t('agent.taskHud.cancelTask') : '终止任务';
-    taskCancelBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        taskCancelBtn.style.opacity = '0.4';
-        taskCancelBtn.style.pointerEvents = 'none';
-        try {
-            const r = await fetch(`/api/agent/tasks/${encodeURIComponent(task.id)}/cancel`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            // 2xx → the backend handled the cancel (marking locally is an
-            // idempotent fallback for when its event can't arrive);
-            // 404 → the backend no longer tracks this task, the card is an
-            // orphan (e.g. left behind by an earlier end_all) — clear it;
-            // 504 → proxy timed out AFTER forwarding, the cancel did land.
-            // Anything else (502 connect error, 501 remote block) means the
-            // request never reached the tool server — keep the card and
-            // re-enable the button for retry.
-            if (r.ok || r.status === 404 || r.status === 504) {
-                // "task is not active" (200 + success:false) means the task
-                // hit a different terminal state right before the click —
-                // mirror that status instead of faking "cancelled".
-                let realStatus = null;
-                if (r.ok) {
-                    try {
-                        const body = await r.json();
-                        if (body && body.success === false
-                            && ['completed', 'failed', 'cancelled', 'blocked'].indexOf(body.status) !== -1) {
-                            realStatus = body.status;
-                        }
-                    } catch (_) { /* empty or non-JSON body */ }
-                }
-                if (window.AgentHUD._markTasksCancelledLocally) {
-                    window.AgentHUD._markTasksCancelledLocally([task.id], realStatus || undefined);
-                }
-            } else {
-                taskCancelBtn.style.opacity = '1';
-                taskCancelBtn.style.pointerEvents = 'auto';
+// 「全部停下」：先问一句，再请后端把在办的都停下
+window.AgentHUD._stopAllHudTasks = async function () {
+    const msg = window.t ? window.t('agent.taskHud.cancelConfirm') : '确定要终止所有正在进行的任务吗？';
+    const title = agentHudWords('stopAll') || (window.t ? window.t('agent.taskHud.cancelAll') : '终止所有任务');
+    const confirmed = typeof window.showConfirm === 'function' ? await window.showConfirm(msg, title, { danger: true }) : true;
+    if (!confirmed) return false;
+    try {
+        const r = await _agentHudMutationFetch('/api/agent/admin/control', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'end_all' })
+        });
+        // 2xx → end_all ran; 504 → the proxy timed out AFTER forwarding,
+        // so the tool server keeps executing end_all to completion.
+        // Either way the backend registry ends up cleared — apply the
+        // terminal state locally in case its task_update events never
+        // arrive (stuck dispatch). Other failures (500 connect error,
+        // 501 remote block) mean the request never landed: don't lie.
+        if (r.ok || r.status === 504) {
+            if (window.AgentHUD._markTasksCancelledLocally) {
+                window.AgentHUD._markTasksCancelledLocally();
             }
-        } catch (err) {
-            console.error('[AgentHUD] Cancel task failed:', err);
-            // Network-level failure: the request never reached the server.
-            // Re-enable the button so the user can retry.
-            taskCancelBtn.style.opacity = '1';
-            taskCancelBtn.style.pointerEvents = 'auto';
+            return true;
         }
-    });
-
-    header.appendChild(headerLeft);
-    header.appendChild(taskCancelBtn);
-    card.appendChild(header);
-
-    this._syncTaskDescriptionRow(card, task, isRunning);
-
-    // === 第二行：倒计时 + 进度条（仅运行中任务） ===
-    if (isRunning) {
-        const secondRow = document.createElement('div');
-        secondRow.className = 'task-progress-row';
-        Object.assign(secondRow.style, {
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px'
-        });
-
-        // 倒计时
-        if (task.start_time) {
-            const timeSpan = document.createElement('span');
-            const startTime = new Date(task.start_time);
-            const elapsed = Math.floor((Date.now() - startTime.getTime()) / 1000);
-            const minutes = Math.floor(elapsed / 60);
-            const seconds = elapsed % 60;
-
-            timeSpan.id = `task-time-${task.id}`;
-            timeSpan.textContent = `⏱️ ${minutes}:${seconds.toString().padStart(2, '0')}`;
-            Object.assign(timeSpan.style, {
-                color: 'var(--neko-popup-text-sub, #888)',
-                fontSize: '11px',
-                flexShrink: '0',
-                whiteSpace: 'nowrap'
-            });
-            secondRow.appendChild(timeSpan);
-        }
-
-        // 进度条
-        const hasDeterminateProgress = typeof task.progress === 'number' && task.progress >= 0;
-        const progressBar = document.createElement('div');
-        Object.assign(progressBar.style, {
-            flex: '1',
-            height: '3px',
-            background: 'var(--neko-popup-accent-bg, rgba(42, 123, 196, 0.15))',
-            borderRadius: '2px',
-            overflow: 'hidden'
-        });
-
-        const progressFill = document.createElement('div');
-        progressFill.className = 'task-progress-fill';
-        if (hasDeterminateProgress) {
-            const pct = Math.min(100, Math.max(0, Math.round(task.progress * 100)));
-            Object.assign(progressFill.style, {
-                height: '100%',
-                width: pct + '%',
-                background: 'linear-gradient(90deg, var(--neko-popup-accent, #2a7bc4), #66b5ff)',
-                borderRadius: '2px',
-                transition: 'width 0.3s ease'
-            });
-        } else {
-            Object.assign(progressFill.style, {
-                height: '100%',
-                width: '30%',
-                background: 'linear-gradient(90deg, var(--neko-popup-accent, #2a7bc4), #66b5ff)',
-                borderRadius: '2px',
-                animation: 'taskProgress 1.5s ease-in-out infinite'
-            });
-        }
-        progressBar.appendChild(progressFill);
-        secondRow.appendChild(progressBar);
-
-        // Step counter (e.g. "2/3") — 紧凑显示在进度条右侧
-        if (typeof task.step === 'number' && typeof task.step_total === 'number' && task.step_total > 0) {
-            const stepSpan = document.createElement('span');
-            stepSpan.className = 'task-progress-step';
-            stepSpan.textContent = `${task.step}/${task.step_total}`;
-            Object.assign(stepSpan.style, {
-                color: 'var(--neko-popup-text-sub, #999)',
-                fontSize: '10px',
-                flexShrink: '0'
-            });
-            secondRow.appendChild(stepSpan);
-        }
-
-        card.appendChild(secondRow);
+    } catch (err) {
+        console.error('[AgentHUD] Cancel all tasks failed:', err);
     }
-
-    return card;
+    return false;
 };
 
-// 设置HUD全局拖拽功能
-window.AgentHUD._setupDragging = function (hud) {
-    if (isStandaloneAgentHudPage()) {
-        hud.addEventListener('dragstart', (e) => e.preventDefault());
-        this._cleanupDragging = () => {};
-        return;
-    }
-
-    let isDragging = false;
-    let dragOffsetX = 0;
-    let dragOffsetY = 0;
-
-    const resetDragVisualState = () => {
-        hud.style.cursor = 'move';
-        hud.style.boxShadow = 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))';
-        hud.style.opacity = '1';
-        hud.style.transition = 'opacity 0.3s ease, transform 0.3s ease, box-shadow 0.2s ease, width 0.3s ease, padding 0.3s ease, max-height 0.3s ease';
-    };
-
-    const cancelDragState = () => {
-        if (!isDragging && !touchDragging) return;
-        isDragging = false;
-        touchDragging = false;
-        setAgentHudDraggingState(false);
-        resetDragVisualState();
-    };
-
-    // 高性能拖拽函数
-    const performDrag = (clientX, clientY) => {
-        if (!isDragging) return;
-
-        // 使用requestAnimationFrame确保流畅动画
-        requestAnimationFrame(() => {
-            // 计算新位置
-            const newX = clientX - dragOffsetX;
-            const newY = clientY - dragOffsetY;
-
-            // 获取HUD尺寸和窗口尺寸
-            const hudRect = hud.getBoundingClientRect();
-            const windowWidth = window.innerWidth;
-            const windowHeight = window.innerHeight;
-
-            // 边界检查 - 确保HUD不会超出窗口
-            const constrainedX = Math.max(0, Math.min(newX, windowWidth - hudRect.width));
-            const constrainedY = Math.max(0, Math.min(newY, windowHeight - hudRect.height));
-
-            // 使用transform进行高性能定位
-            hud.style.left = constrainedX + 'px';
-            hud.style.top = constrainedY + 'px';
-            hud.style.right = 'auto';
-            hud.style.transform = 'none';
-        });
-    };
-
-    // 鼠标按下事件 - 全局可拖动
-    const handleMouseDown = (e) => {
-        // 排除内部可交互元素
-        const interactiveSelectors = ['button', 'input', 'textarea', 'select', 'a', '.task-card', '#agent-task-hud-minimize', '#agent-task-hud-cancel', '.task-card-cancel', '.collapse-button'];
-        const isInteractive = e.target.closest(interactiveSelectors.join(','));
-
-        if (isInteractive) return;
-
-        // Body-level tooltips are outside the HUD tree, so close them before moving the HUD.
-        if (window.NekoTooltip && typeof window.NekoTooltip.hide === 'function') {
-            window.NekoTooltip.hide();
-        }
-
-        isDragging = true;
-        setAgentHudDraggingState(true);
-
-        // 视觉反馈
-        hud.style.cursor = 'grabbing';
-        hud.style.boxShadow = '0 12px 48px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.2)';
-        hud.style.opacity = '0.95';
-        hud.style.transition = 'none'; // 拖拽时禁用过渡动画
-
-        const rect = hud.getBoundingClientRect();
-        // 计算鼠标相对于HUD的偏移
-        dragOffsetX = e.clientX - rect.left;
-        dragOffsetY = e.clientY - rect.top;
-
-        e.preventDefault();
-        e.stopPropagation();
-    };
-
-    // 鼠标移动事件 - 高性能处理
-    const handleMouseMove = (e) => {
-        if (!isDragging) return;
-
-        // 使用节流优化性能
-        performDrag(e.clientX, e.clientY);
-
-        e.preventDefault();
-        e.stopPropagation();
-    };
-
-    // 鼠标释放事件
-    const handleMouseUp = (e) => {
-        if (!isDragging) return;
-
-        isDragging = false;
-        setAgentHudDraggingState(false);
-
-        // 恢复视觉状态
-        resetDragVisualState();
-
-        // DOM HUD 使用 viewport 坐标；不要混用 Electron screen 坐标。
-        requestAnimationFrame(() => {
-            clampAgentHudElementToViewport(hud, { persist: true });
-        });
-
-        e.preventDefault();
-        e.stopPropagation();
-    };
-
-    // 绑定事件监听器 - 全局拖拽
-    hud.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    // 防止在拖拽时选中文本
-    hud.addEventListener('dragstart', (e) => e.preventDefault());
-
-    // 触摸事件支持（移动设备）- 全局拖拽
-    let touchDragging = false;
-
-    // 触摸开始
-    const handleTouchStart = (e) => {
-        // 排除内部可交互元素
-        const interactiveSelectors = ['button', 'input', 'textarea', 'select', 'a', '.task-card', '#agent-task-hud-minimize', '#agent-task-hud-cancel', '.task-card-cancel', '.collapse-button'];
-        const isInteractive = e.target.closest(interactiveSelectors.join(','));
-
-        if (isInteractive) return;
-
-        // Body-level tooltips are outside the HUD tree, so close them before moving the HUD.
-        if (window.NekoTooltip && typeof window.NekoTooltip.hide === 'function') {
-            window.NekoTooltip.hide();
-        }
-
-        touchDragging = true;
-        isDragging = true;  // 让performDrag函数能正常工作
-        setAgentHudDraggingState(true);
-
-        // 视觉反馈
-        hud.style.boxShadow = '0 12px 48px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.2)';
-        hud.style.opacity = '0.95';
-        hud.style.transition = 'none';
-
-        const touch = e.touches[0];
-        const rect = hud.getBoundingClientRect();
-        // 使用与鼠标事件相同的偏移量变量喵
-        dragOffsetX = touch.clientX - rect.left;
-        dragOffsetY = touch.clientY - rect.top;
-
-        e.preventDefault();
-    };
-
-    // 触摸移动
-    const handleTouchMove = (e) => {
-        if (!touchDragging) return;
-
-        const touch = e.touches[0];
-        performDrag(touch.clientX, touch.clientY);
-
-        e.preventDefault();
-    };
-
-    // 触摸结束
-    const handleTouchEnd = (e) => {
-        if (!touchDragging) return;
-
-        touchDragging = false;
-        isDragging = false;  // 确保performDrag函数停止工作
-        setAgentHudDraggingState(false);
-
-        // 恢复视觉状态
-        resetDragVisualState();
-
-        // DOM HUD 使用 viewport 坐标；不要混用 Electron screen 坐标。
-        requestAnimationFrame(() => {
-            clampAgentHudElementToViewport(hud, { persist: true });
-        });
-
-        e.preventDefault();
-    };
-
-    // 绑定触摸事件
-    hud.addEventListener('touchstart', handleTouchStart, { passive: false });
-    document.addEventListener('touchmove', handleTouchMove, { passive: false });
-    document.addEventListener('touchend', handleTouchEnd, { passive: false });
-    document.addEventListener('touchcancel', cancelDragState, { passive: true });
-    window.addEventListener('blur', cancelDragState);
-    window.addEventListener('pointercancel', cancelDragState, true);
-
-    // 窗口大小变化时重新校准位置（多屏幕支持）
-    const handleResize = () => {
-        if (isDragging || touchDragging) return;
-
-        requestAnimationFrame(() => {
-            const rect = hud.getBoundingClientRect();
-            const viewport = getAgentHudViewportBounds();
-
-            if (rect.left < viewport.left || rect.top < viewport.top ||
-                rect.right > viewport.left + viewport.width || rect.bottom > viewport.top + viewport.height) {
-                clampAgentHudElementToViewport(hud, { persist: true });
-            }
-        });
-    };
-
-    window.addEventListener('resize', handleResize);
-
-    // 清理函数
-    this._cleanupDragging = () => {
-        setAgentHudDraggingState(false);
-        hud.removeEventListener('mousedown', handleMouseDown);
-        document.removeEventListener('mousemove', handleMouseMove);
-        document.removeEventListener('mouseup', handleMouseUp);
-        hud.removeEventListener('touchstart', handleTouchStart);
-        document.removeEventListener('touchmove', handleTouchMove);
-        document.removeEventListener('touchend', handleTouchEnd);
-        document.removeEventListener('touchcancel', cancelDragState);
-        window.removeEventListener('blur', cancelDragState);
-        window.removeEventListener('pointercancel', cancelDragState, true);
-        window.removeEventListener('resize', handleResize);
-    };
+// 「补的那句没送到」：写在这件任务那一行的第三行，留一会儿就撤。
+window.AgentHUD._noteLost = function (taskId, said) {
+    if (!this._askNotices) this._askNotices = {};
+    this._askNotices[taskId] = said;
+    setTimeout(() => {
+        if (this._askNotices[taskId] !== said) return;
+        delete this._askNotices[taskId];
+        this._rerenderHud();
+    }, 15000);
+    this._rerenderHud();
 };
 
-// 添加任务进度动画样式
-(function () {
-    if (document.getElementById('agent-task-hud-styles')) return;
+// 办这件事的使魔的全称：职能加名片标题（task.familiar：后端从台账里数出来的职能、名片标题）。
+// 悬浮窗那一行里只写职能（地方小），全称放在鼠标移上去的提示里。没有它的任务（插件、还没分到使魔的委托）照旧只写「使魔」。
+window.AgentHUD._familiarName = function (task) {
+    // 缺译时 window.t 原样返回键名（是个真值），所以和行里的简称一样走 agentHudWords 的回退
+    const base = agentHudWords('typeTaskAgent') || '使魔';
+    const familiar = task && task.familiar;
+    if (!familiar || typeof familiar !== 'object') return base;
+    const preset = String(familiar.preset || '');
+    const role = (/^[a-z_]+$/.test(preset) ? agentHudWords('roles.' + preset) : '') || base;
+    const title = String(familiar.title || '').trim();
+    return title ? role + ' "' + title + '"' : role;
+};
 
-    const style = document.createElement('style');
-    style.id = 'agent-task-hud-styles';
-    style.textContent = `
-        @keyframes taskProgress {
-            0% { transform: translateX(-100%); }
-            50% { transform: translateX(200%); }
-            100% { transform: translateX(-100%); }
-        }
-        
-        #agent-task-hud::-webkit-scrollbar {
-            width: 4px;
-        }
-        
-        #agent-task-hud::-webkit-scrollbar-track {
-            background: rgba(0, 0, 0, 0.03);
-            border-radius: 2px;
-        }
-        
-        #agent-task-hud::-webkit-scrollbar-thumb {
-            background: rgba(0, 0, 0, 0.12);
-            border-radius: 2px;
-        }
-        
-        #agent-task-list::-webkit-scrollbar {
-            width: 4px;
-        }
-        
-        #agent-task-list::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        
-        #agent-task-list::-webkit-scrollbar-thumb {
-            background: rgba(0, 0, 0, 0.1);
-            border-radius: 2px;
-        }
-        
-        .task-card:hover {
-            background: rgba(68, 183, 254, 0.12) !important;
-            transform: translateX(-2px);
-        }
-        
-        .task-card-cancel:hover {
-            background: rgba(220, 53, 69, 0.15) !important;
-            color: #dc3545 !important;
-            transform: scale(1.15);
-        }
-        
-        .task-card-cancel:active {
-            transform: scale(0.9);
-        }
-        
-        #agent-task-hud-minimize:hover {
-            background: rgba(68, 183, 254, 0.25);
-            transform: scale(1.1);
-        }
-        
-        #agent-task-hud-minimize:active {
-            transform: scale(0.95);
-        }
-        
-        #agent-task-hud-cancel:hover {
-            background: rgba(220, 53, 69, 0.25);
-            transform: scale(1.1);
-        }
-        
-        #agent-task-hud-cancel:active {
-            transform: scale(0.95);
-        }
-        
-        /* 折叠功能样式 */
-        #agent-task-empty {
-            position: relative;
-            transition: all 0.3s ease;
-            overflow: hidden;
-        }
-        
-        #agent-task-empty > div:first-child {
-            transition: all 0.3s ease;
-            opacity: 1;
-            height: auto;
-            padding: 20px;
-            margin: 0;
-        }
-        
-        #agent-task-empty.collapsed > div:first-child {
-            opacity: 0;
-            height: 0;
-            padding: 0;
-            margin: 0;
-        }
-        
-        .collapse-button {
-            position: absolute;
-            top: 8px;
-            right: 8px;
-            width: 20px;
-            height: 20px;
-            border-radius: 50%;
-            background: rgba(68, 183, 254, 0.12);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 10px;
-            color: #999;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            z-index: 1;
-            user-select: none;
-            -webkit-user-select: none;
-            -moz-user-select: none;
-            -ms-user-select: none;
-        }
-        
-        .collapse-button:hover {
-            background: rgba(68, 183, 254, 0.25);
-            transform: scale(1.1);
-        }
-        
-        .collapse-button:active {
-            transform: scale(0.95);
-        }
-        
-        .collapse-button.collapsed {
-            background: rgba(68, 183, 254, 0.18);
-            color: #888;
-        }
-        
-        /* 移动设备优化 */
-        @media (max-width: 768px) {
-            .collapse-button {
-                width: 24px;
-                height: 24px;
-                font-size: 12px;
-                top: 6px;
-                right: 6px;
-            }
-            
-            .collapse-button:hover {
-                transform: scale(1.05);
-            }
-        }
-    `;
-    document.head.appendChild(style);
-})();
-
-// ===== i18n 就绪 / 语言切换后重译任务 HUD 外壳 =====
-// HUD 外壳文案（标题 / 统计 / 折叠·终止按钮 title / 空态文本）由 createAgentTaskHUD
-// 用 window.t 直接写入且没有 data-i18n 属性，因此 i18n 的 updatePageTexts() 不会重译它们。
-// 当 HUD 在 i18n 初始化完成前就抢先构建时（典型场景：启动时后端恢复了上次 NekoClaw 会话的
-// 任务，agenthud 页面拉到 active_tasks 后立即渲染 HUD），这些外壳文案会停留在初始兜底态，
-// 表现为「i18n 文字加载异常」。这里监听 localechange（i18n 初始化完成及语言切换时派发），
-// 补一次外壳重译，并用缓存快照刷新任务卡片状态/类型文案。
+// ===== i18n 就绪 / 语言切换后重译任务 HUD =====
+// 悬浮窗里的字（标题、状态那句、按钮）是建的时候用 window.t 写进去的，没有 data-i18n，i18n 的 updatePageTexts() 不会重译它们。
+// HUD 可能在 i18n 初始化完成前就抢先建好（启动时后端恢复了上次的任务），语言切换时也一样：
+// 这里监听 localechange（i18n 初始化完成及语言切换时派发），把整块按当前语言重建一遍（问话那一块也重画）。
 window.AgentHUD.refreshHudI18n = function () {
     if (typeof window.t !== 'function') return;
     // 仅当 i18n 真正解析出翻译（而非降级返回 key）时才重译，避免把兜底文案覆盖成 key。
-    const titleText = window.t('agent.taskHud.title');
-    if (!titleText || titleText === 'agent.taskHud.title') return;
-
-    const title = document.getElementById('agent-task-hud-title');
-    if (title) {
-        // 用 DOM 节点重建（图标 span + 文本节点），避免 innerHTML 拼接触发静态扫描告警；
-        // titleText 是受信任的 i18n 文案，此处仅为规避 innerHTML 用法。
-        title.textContent = '';
-        const icon = document.createElement('span');
-        icon.textContent = '⚡';
-        icon.style.color = 'var(--neko-popup-accent, #2a7bc4)';
-        icon.style.marginRight = '8px';
-        title.appendChild(icon);
-        title.appendChild(document.createTextNode(titleText));
-    }
-    const stats = document.getElementById('agent-task-hud-stats');
-    if (stats) {
-        const labelled = stats.querySelectorAll('span[title]');
-        if (labelled[0]) labelled[0].title = window.t('agent.taskHud.running');
-        if (labelled[1]) labelled[1].title = window.t('agent.taskHud.queued');
-    }
-    const minimizeBtn = document.getElementById('agent-task-hud-minimize');
-    if (minimizeBtn) minimizeBtn.title = window.t('agent.taskHud.minimize');
-    const cancelBtn = document.getElementById('agent-task-hud-cancel');
-    if (cancelBtn) cancelBtn.title = window.t('agent.taskHud.cancelAll');
-    const emptyState = document.getElementById('agent-task-empty');
-    if (emptyState && emptyState.firstElementChild) {
-        emptyState.firstElementChild.textContent = window.t('agent.taskHud.noTasks');
-    }
-
-    // 用缓存的任务快照重渲染卡片，刷新状态 / 类型 / 终止按钮等文案。
-    // 仅在 HUD 已存在且当前可见时执行：updateAgentTaskHUD 在 HUD 缺失时会创建、
-    // 在有活动任务且隐藏时会自动显示，纯 i18n 重译不应触发这些副作用。
+    const titleText = window.t('agent.taskHud.panelTitle');
+    if (!titleText || titleText === 'agent.taskHud.panelTitle') return;
     const hud = document.getElementById('agent-task-hud');
-    const hudVisible = !!(hud && hud.style.display !== 'none' && hud.style.opacity !== '0');
-    if (hudVisible && this._latestTasksData && typeof this.updateAgentTaskHUD === 'function') {
-        // 卡片走差分更新：_updateTaskCard 仅在状态变化时改状态徽标，且从不更新类型标签 /
-        // 卡片终止按钮 title。语言切换而任务状态不变时（例如运行中的 computer_use 任务）
-        // 卡片文案会停留旧语言。差分门控是每次 WS 更新的热路径，不宜改动；因此在这条低频的
-        // 重译路径里显式清空已有卡片，再走 updateAgentTaskHUD（保留其 RAF 节流，与常规渲染
-        // 管线一致）用当前语言重建，完整覆盖状态 / 类型 / 终止按钮等本地化字段。
-        const taskList = document.getElementById('agent-task-list');
-        if (taskList) {
-            taskList.querySelectorAll('.task-card').forEach((card) => {
-                const descRow = card.querySelector('.task-card-desc');
-                if (descRow && window.NekoTooltip && typeof window.NekoTooltip.destroyFor === 'function') {
-                    try { window.NekoTooltip.destroyFor(descRow); } catch (_) { /* ignore */ }
-                }
-                card.remove();
-            });
-        }
-        try { this.updateAgentTaskHUD(this._latestTasksData); } catch (_) { /* ignore */ }
-    }
+    if (hud) hud.setAttribute('aria-label', titleText);
+    if (!this._view) return;
+    this._view.relayout(true);
+    if (this._activeTasks) this._rerenderHud();
 };
 
 window.addEventListener('localechange', function () {

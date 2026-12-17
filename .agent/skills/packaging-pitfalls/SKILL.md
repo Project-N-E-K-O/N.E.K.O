@@ -28,6 +28,7 @@ description: 桌面打包、冻结版专属缺陷、CI 构建矩阵、nightly �
 | 症状 | 先想到 | 详见 |
 |---|---|---|
 | 冻结版里函数返回 `None`、进程静默退出或段错误，源码模式和单测全绿 | Nuitka 4.3.1 丢「`try` 里 `return` + `finally` 含 `while`」的返回值 | `references/frozen-build-bugs.md` |
+| Nuitka 编译中途报 `AssertionError: listcomp_1__.0_clone`，三个平台一起红 | Nuitka 4.2.2 复制「`finally` 含推导式、`try` 有两种以上出口」时临时变量重名 | `references/frozen-build-bugs.md` |
 | 冻结版 `No module named 'cython'` | PyAV 的影子 `.py` 被编进去盖掉了扩展模块 | 同上 |
 | 冻结版里本地端点检测、声纹、向量记忆悄悄降级 | 模型权重没进包（权重不入库，冻结版没有运行时下载路径） | `references/assets-plugins-deps.md` |
 | 某平台的包启动报 `Bad CPU type in executable`，CI 一直绿 | runner label 的原生架构和矩阵声明不一致 | `references/ci-matrix-and-nightly.md` |
@@ -45,7 +46,7 @@ description: 桌面打包、冻结版专属缺陷、CI 构建矩阵、nightly �
 
 - **新增或改动 `runs-on` 之前先查 runner label 的原生架构。** `macos-15` 和 `macos-latest` 是 Apple Silicon，x64 的 label 是 `macos-15-intel`。`actions/setup-python` 的 `architecture: x64` 只让 Python 走 Rosetta，Nuitka 仍然吐 arm64。新 label 要先加进 `tests/unit/test_desktop_build_arch_contract.py` 的 `_RUNNER_NATIVE_ARCH`，矩阵里每条腿都要带 `expect_arch` / `expect_platform`，由 `scripts/check_dist_arch.py` 在上传前读二进制头把关（#2898）。
 - **Unix 腿的后端产物先打成 tar 再上传。** `actions/upload-artifact` 会把符号链接展开成实体文件、丢掉可执行位；macOS 的 `.app` 里框架靠符号链接组织，展开后同一份框架存多份，包体积直接越过上限。
-- **试验腿（目前是 linux-arm64）不能挡住正式产物。** 它带 `continue-on-error`；nightly 的发布条件是 `build-python` 成功且 `build-electron` 不是 failure。发布说明里的 arm64 行按 artifact 目录是否存在来生成，不要写死。
+- **试验腿（目前是 linux-arm64）不能挡住正式产物。** 它带 `continue-on-error`；nightly 的发布条件是 `success()` 且 `build-python` 与 `build-electron` 均整体成功（试验腿步骤失败不改变 `success` 结论，但正式平台腿因抢不到 runner 被系统标 `cancelled` 时不再放行），发布前还会校验所有必需平台的 artifact 目录与载荷齐全。发布说明里的 arm64 行按 artifact 目录是否存在来生成，不要写死。
 - **打包用的配置种子是 workflow 现场生成的中性文件**（`config/characters.json`、`config/core_config.json`、`config/user_preferences.json`），不是开发机上的真实配置。`core_config.json` 的出厂默认必须是 `coreApi: free` / `assistApi: free`，不写任何密钥；写成空对象会让新装用户没有默认服务商。
 - **`check_nuitka_dist.py` 只查「在不在」，不查「新不新」，也查不到编进二进制的模块。** 所以前端构建失败必须让整个构建失败，不能降级成警告：旧的构建产物能通过存在性检查，然后被原样发出去。
 - **重的可选原生依赖放 `[dependency-groups]`，不进主依赖。** 构建时用 `uv sync --group galgame` 带上。OCR 走仓库内的 `deps/rapidocr_pillow`，目的就是不引入 opencv 那条依赖链；主程序不 import `cv2`，不要把它加回来。
@@ -56,7 +57,7 @@ description: 桌面打包、冻结版专属缺陷、CI 构建矩阵、nightly �
 
 ## references 索引
 
-- `references/frozen-build-bugs.md`：冻结版才出现的问题（Nuitka 版本缺陷、PyAV 影子 `.py`）、冻结冒烟都有哪些、本地最小复现的注意事项。冻结版行为和源码模式不一致，或者要动 Nuitka 版本和参数时读。
+- `references/frozen-build-bugs.md`：冻结版才出现的问题（Nuitka 版本缺陷和编译期崩溃、PyAV 影子 `.py`）、冻结冒烟都有哪些、本地最小复现的注意事项。冻结版行为和源码模式不一致，或者要动 Nuitka 版本和参数时读。
 - `references/ci-matrix-and-nightly.md`：构建矩阵的架构陷阱、linux-arm64 试验腿、产物传递、nightly 的四步发布和体积预检、契约测试对 workflow 写法的依赖。改 `build-desktop*.yml` 时读。
 - `references/local-build-and-signing.md`：本地打包脚本和 CI 的关系、有意保留的差异、编译后失败怎么续跑、Windows 批处理和签名的坑。帮维护者出本地包、排查签名问题时读。
 - `references/assets-plugins-deps.md`：内置模型和离线权重、内置插件与市场插件的边界、依赖体积、Intel Mac 和旧版 Windows 的依赖约束。加内置资源、移除内置插件、加依赖时读。

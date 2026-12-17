@@ -28,27 +28,58 @@ import websockets
 import io
 import wave
 import asyncio
+import time
 import queue as queue_module
 from collections import deque
+from urllib.parse import urlparse
 
 from utils.config_manager import get_config_manager
+from utils.free_route import is_free_overseas_route
 from utils.tts.providers.stepfun import STEPFUN_TTS_DEFAULT_VOICE, get_stepfun_tts_default_voice, normalize_stepfun_tts_voice
 
 from .._infra import (
     AudioDoneEmitter,
+    TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
+    _ws_is_open,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
+)
+from .._preconnect import (
+    NEW_SOCKET_CONFIRM_TIMEOUT_SECONDS,
+    PRECONNECT_HANDSHAKE_TIMEOUT_SECONDS,
+    PRECONNECT_IDLE_SECONDS,
+    SPARE_CLOSE_TIMEOUT_SECONDS,
+    SpareSocket,
+    ws_may_hold_connection,
 )
 from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
 
+_STEP_REALTIME_TTS_MODEL = "stepaudio-3-tts"
+_STEP_REALTIME_TTS_URL = (
+    f"wss://api.stepfun.com/v1/realtime/audio?model={_STEP_REALTIME_TTS_MODEL}"
+)
+
 _FINISH_RETRY_SENTINEL = "__step_finish_retry__"
 # Request-queue ids that are control messages, not speech rounds.
-_NON_SPEECH_REQUEST_IDS = frozenset({TTS_SHUTDOWN_SENTINEL, "__interrupt__", _FINISH_RETRY_SENTINEL})
+_NON_SPEECH_REQUEST_IDS = frozenset({
+    TTS_SHUTDOWN_SENTINEL,
+    "__interrupt__",
+    _FINISH_RETRY_SENTINEL,
+    TTS_PRECONNECT_SENTINEL,
+})
+
+# Timing of the socket opened ahead of the next speech (see .._preconnect).
+# Read when each worker starts, so tests can patch them here.
+_PRECONNECT_IDLE_SECONDS = PRECONNECT_IDLE_SECONDS
+_PRECONNECT_HANDSHAKE_TIMEOUT_SECONDS = PRECONNECT_HANDSHAKE_TIMEOUT_SECONDS
+_NEW_SOCKET_CONFIRM_TIMEOUT_SECONDS = NEW_SOCKET_CONFIRM_TIMEOUT_SECONDS
+_ws_may_hold_connection = ws_may_hold_connection
 
 # Lanlan free servers finish the WebSocket handshake first and only then apply
 # their limits, so a rejection arrives as a close frame, never as an HTTP
@@ -110,7 +141,14 @@ def _get_tts_language_code() -> str:
     from utils.language_utils import get_tts_language_code
     return get_tts_language_code()
 
-def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_app: bool) -> dict:
+def _build_step_tts_create_data(
+    sid_: str,
+    voice_id: str,
+    lang_hint,
+    is_lanlan_app: bool,
+    *,
+    is_free: bool = False,
+) -> dict:
     """Assemble the shared wire payload from the endpoint and language hint."""
     data = {
         "session_id": sid_,
@@ -122,8 +160,9 @@ def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_a
         # Send actual voice_id already present in data; www.lanlan.app forwards it to
         # Gemini and maps it, without forcing Leda on the client.
         data["language_code"] = "ja-JP" if lang_hint == "ja" else _get_tts_language_code()
-    else:
-        # lanlan.tech free and standard StepFun currently both accept voice_label.
+    elif is_free:
+        # lanlan.tech free proxy still accepts the legacy voice_label language hint;
+        # standard StepFun (stepaudio-3-tts) does not support voice_label.
         if lang_hint == "ja":
             data["voice_label"] = {"language": "日语"}
     return data
@@ -192,9 +231,14 @@ def run_step_protocol_tts_worker(
         if is_free:
             tts_url = _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         else:
-            tts_url = "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
-        is_lanlan_app = 'lanlan.app' in tts_url
+            tts_url = _STEP_REALTIME_TTS_URL
+        is_lanlan_app = is_free_overseas_route(is_free, tts_url)
+        tts_host = urlparse(tts_url).hostname or tts_url
         ws = None
+        # Socket opened ahead of the next speech on core's preconnect request,
+        # bound to no speech until a connect adopts it; created below once
+        # the connect parameters are known.
+        spare = None
         current_speech_id = None
         receive_task = None
         session_id = None
@@ -282,7 +326,8 @@ def run_step_protocol_tts_worker(
             their completion waiters resolve as failed instead of timing out.
             """
             logger.warning("%s TTS 被服务端永久拒绝，worker 退出", provider_label)
-            audio_done.emit(rejected_speech_id)
+            if not (deferred_requests and deferred_requests[0][0] in {TTS_SHUTDOWN_SENTINEL, "__interrupt__"}):
+                audio_done.emit(rejected_speech_id)
             dropped_speech_ids = []
             pending_requests = list(deferred_requests)
             deferred_requests.clear()
@@ -340,9 +385,16 @@ def run_step_protocol_tts_worker(
         def _build_tts_create_data(sid_: str, lang_hint):
             """Assemble the tts.create data field from the URL and language hint.
             - lanlan.app: language_code (Gemini streaming-TTS style; overrides the global language on a ja hit)
-            - lanlan.tech / self-hosted StepFun: protocol-symmetric, voice_label.language="Japanese" (on a ja hit)
+            - lanlan.tech free: voice_label.language="Japanese" on a ja hit
+            - standard StepFun (stepaudio-3-tts): omits voice_label, which is unsupported by the model
             """
-            return _build_step_tts_create_data(sid_, voice_id, lang_hint, is_lanlan_app)
+            return _build_step_tts_create_data(
+                sid_,
+                voice_id,
+                lang_hint,
+                is_lanlan_app,
+                is_free=is_free,
+            )
 
         async def _reconnect_after_buffered_delta_failure() -> bool:
             """Replace a dead socket while retaining the current text buffer."""
@@ -363,8 +415,22 @@ def run_step_protocol_tts_worker(
                 except Exception as close_exc:
                     logger.debug("关闭失效 TTS WebSocket 失败: %s", close_exc)
 
+            if not await spare.await_cleanup():
+                # A queued interrupt/shutdown owns this boundary; leave the
+                # retained text to it rather than reconnecting.
+                ws = None
+                session_id = None
+                session_created = False
+                return False
             try:
-                ws = await websockets.connect(tts_url, additional_headers=headers)
+                # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5)) so a
+                # socket later retired via spare.close_tracked() cannot outlive
+                # worker shutdown drain or stall subsequent connects for 10s.
+                ws = await websockets.connect(
+                    tts_url,
+                    additional_headers=headers,
+                    close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
+                )
                 session_id = None
                 session_ready.clear()
 
@@ -534,6 +600,32 @@ def run_step_protocol_tts_worker(
             except Exception as close_exc:
                 logger.debug("%s: %s", context, close_exc)
 
+        async def _confirm_spare_socket(spare_ws):
+            """Wait for ``tts.connection.done`` and return its session id."""
+            async for message in spare_ws:
+                event = json.loads(message)
+                if event.get("type") == "tts.connection.done":
+                    return event.get("data", {}).get("session_id")
+            return None
+
+        async def _connect_spare_socket():
+            # Short close_timeout: every later connect waits for a retired
+            # spare's close, so a peer ignoring the close handshake must not
+            # cost websockets' default 10s.
+            return await websockets.connect(
+                tts_url, additional_headers=headers, close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
+            )
+
+        def _spare_blocked() -> bool:
+            # The previous round's socket is still open (its audio is still
+            # streaming, or the upstream keeps a finished round's socket
+            # until the next speech) or still closing, or the warmup socket
+            # is still closing in the background. A spare now would be a
+            # second concurrent connection, which the free server limits per IP.
+            return _ws_may_hold_connection(ws) or (
+                warmup_close_task is not None and not warmup_close_task.done()
+            )
+
         async def _flush_deferred_create(
             force: bool = False,
             *,
@@ -552,7 +644,7 @@ def run_step_protocol_tts_worker(
                 return False
             if not force and len(pending_text_buffer) < TTS_LANG_DETECT_MIN_CHARS:
                 return False
-            lang_hint = detect_tts_language_hint(pending_text_buffer)
+            lang_hint = detect_tts_language_hint(pending_text_buffer) if is_free else None
             if lang_hint:
                 logger.info("%s TTS 语言提示: %s", provider_label, lang_hint)
             create_data = _build_tts_create_data(session_id, lang_hint)
@@ -599,7 +691,7 @@ def run_step_protocol_tts_worker(
             return True
 
         async def _finish_current_speech() -> bool:
-            nonlocal text_done_sent
+            nonlocal text_done_sent, rejected_speech_id
             if not ws or not session_id or current_speech_id is None or text_done_sent:
                 return False
             # Force-flush buffered text below MIN_CHARS too so short sentences can synthesize.
@@ -614,7 +706,12 @@ def run_step_protocol_tts_worker(
                 text_done_sent = True
             except Exception as e:
                 logger.warning(f"发送TTS完成信号失败: {e}")
-                _reject_on_server_close(e)
+                if not _reject_on_server_close(e):
+                    # Text already reached this socket. A new socket cannot
+                    # finish it or safely replay audio already delivered.
+                    rejected_speech_id = current_speech_id
+                    response_queue.put(("__tts_sentence_failed__", current_speech_id, ""))
+                    _enqueue_error(response_queue, json.dumps({"code": "TTS_CONNECTION_FAILED"}))
                 await _invalidate_current_socket("发送 tts.text.done 失败后的")
                 return False
             return True
@@ -622,6 +719,14 @@ def run_step_protocol_tts_worker(
         try:
             # Connect the websocket.
             headers = {"Authorization": f"Bearer {audio_api_key}"}
+            spare = SpareSocket(
+                connect=_connect_spare_socket,
+                confirm=_confirm_spare_socket,
+                defer_control=_defer_queued_work_until_control,
+                idle_seconds=_PRECONNECT_IDLE_SECONDS,
+                handshake_timeout=_PRECONNECT_HANDSHAKE_TIMEOUT_SECONDS,
+                confirm_timeout=_NEW_SOCKET_CONFIRM_TIMEOUT_SECONDS,
+            )
 
             # close_timeout bounds warmup-connection residue during background closure, described below.
             ws = await websockets.connect(
@@ -694,7 +799,7 @@ def run_step_protocol_tts_worker(
                 logger.warning("会话创建超时")
 
             # Send ready to tell the main process TTS is usable.
-            logger.info("%s TTS 已就绪，发送就绪信号", provider_label)
+            logger.info("%s TTS 已就绪 (节点 %s)，发送就绪信号", provider_label, tts_host)
             response_queue.put(("__ready__", True))
 
             # Warmup connections verify connectivity only and are never reused; the first real speech_id
@@ -757,6 +862,15 @@ def run_step_protocol_tts_worker(
                     _signal_permanent_rejection_exit(sid)
                     break
 
+                if sid == TTS_PRECONNECT_SENTINEL:
+                    # A reply's LLM request just started; have its socket ready
+                    # before the first text. Touches no speech state. Retain
+                    # the request across a background close (after_cleanup=True)
+                    # so an interrupt followed immediately by the next reply
+                    # still preconnects once the retired socket finishes closing.
+                    spare.start(_spare_blocked, after_cleanup=True)
+                    continue
+
                 if sid == _FINISH_RETRY_SENTINEL:
                     finish_speech_id = tts_text
                     if (
@@ -771,6 +885,10 @@ def run_step_protocol_tts_worker(
 
                 if sid == "__interrupt__":
                     # Interruption: close immediately without tts.text.done or waiting for server confirmation.
+                    # A preconnected spare is bound to no speech and is kept on
+                    # purpose: an interrupt is usually followed by the user's
+                    # next reply, which adopts it. If none comes, its idle
+                    # expiry (_PRECONNECT_IDLE_SECONDS) closes it.
                     audio_jitter.begin_interrupt()
                     audio_done.begin_interrupt()  # Interrupted rounds send no audio_done; they use the independent cancellation channel.
                     try:
@@ -785,10 +903,9 @@ def run_step_protocol_tts_worker(
                                 logger.debug(f"Step TTS interrupted receive task cleanup failed: {e}")
                             receive_task = None
                         if ws:
-                            try:
-                                await ws.close()
-                            except Exception as e:
-                                logger.debug(f"Step TTS interrupted websocket close failed: {e}")
+                            # Off the interrupt path so ack is not delayed by a slow close;
+                            # the next connect waits on spare.await_cleanup() and finally drains.
+                            spare.close_tracked(ws)
                             ws = None
                     finally:
                         session_id = None
@@ -803,6 +920,7 @@ def run_step_protocol_tts_worker(
                         audio_jitter.end_interrupt()
                         audio_done.reset()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if rejected_speech_id is not None and (
@@ -822,20 +940,12 @@ def run_step_protocol_tts_worker(
                     # Audio continues through receive_task into response_queue. lanlan.app's receive_task closes
                     # after tts.response.done; other upstream connections close on
                     # the next speech_id change / __interrupt__.
-                    if ws and session_id and current_speech_id is not None and not text_done_sent:
-                        if not await _finish_current_speech() and pending_text_buffer.strip():
-                            await _queue_finish_retry(current_speech_id)
+                    if current_speech_id is None or text_done_sent:
                         continue
-                    if (
-                        current_speech_id is None
-                        or text_done_sent
-                        or not pending_text_buffer.strip()
-                    ):
+                    if not (ws and session_id) and not pending_text_buffer.strip():
                         continue
-                    # A failed create/replay deliberately retains the original
-                    # prefix while invalidating the socket. Reconnect the same
-                    # speech for this terminal queue entry instead of waiting
-                    # for another text chunk that may never arrive.
+                    # A failed create retains its prefix. The terminal queue
+                    # item reconnects and flushes it even without another chunk.
                     finish_requested = True
                     sid = current_speech_id
 
@@ -890,49 +1000,82 @@ def run_step_protocol_tts_worker(
                     if is_new_speech:
                         audio_done.reset()  # Reset audio_done deduplication for the new round.
 
-                    # Establish a new connection.
+                    # Establish a new connection, adopting the preconnected
+                    # socket when there is one.
                     candidate_ws = None
+                    connect_started = time.perf_counter()
                     try:
-                        candidate_ws = await websockets.connect(
-                            tts_url,
-                            additional_headers=headers,
-                        )
-
-                        # Wait for successful connection.
                         candidate_session_id = None
+                        adopted = None
                         candidate_rejected = False
-
-                        async def wait_conn():
-                            nonlocal candidate_session_id, candidate_rejected
-                            try:
-                                async for message in candidate_ws:
-                                    event = json.loads(message)
-                                    if event.get("type") == "tts.connection.done":
-                                        candidate_session_id = event.get("data", {}).get("session_id")
-                                        break
-                            except Exception as e:
-                                # The timeout/session_id checks below own the
-                                # reconnect decision; retain the exception only
-                                # as diagnostic context. An explicit server
-                                # rejection is the one exception that is
-                                # reported and ends this speech's retries.
-                                candidate_rejected = _report_server_close(e, current_speech_id)
-                                logger.debug("等待新 TTS 连接确认失败: %s", e)
-
+                        handshake_timed_out = False
                         try:
-                            await asyncio.wait_for(wait_conn(), timeout=1.0)
+                            adopted = await spare.take()
                         except asyncio.TimeoutError:
+                            # Already cancelled and closed by the take; same
+                            # path as a fresh socket that missed the window.
+                            adopted = None
+                            handshake_timed_out = True
+                        if adopted is not None:
+                            candidate_ws, candidate_session_id = adopted
+                        elif not handshake_timed_out:
+                            if not await spare.await_cleanup():
+                                # A queued interrupt/shutdown owns this boundary.
+                                continue
+                            # Match SPARE_CLOSE_TIMEOUT_SECONDS (< spare.drain(2.5))
+                            # so sockets retired by spare.close_tracked() on
+                            # interrupt finish closing within the shutdown drain
+                            # budget instead of falling back to websockets' 10s default.
+                            candidate_ws = await websockets.connect(
+                                tts_url,
+                                additional_headers=headers,
+                                close_timeout=SPARE_CLOSE_TIMEOUT_SECONDS,
+                            )
+
+                            async def wait_conn():
+                                nonlocal candidate_session_id, candidate_rejected
+                                try:
+                                    async for message in candidate_ws:
+                                        event = json.loads(message)
+                                        if event.get("type") == "tts.connection.done":
+                                            candidate_session_id = event.get("data", {}).get("session_id")
+                                            break
+                                except Exception as e:
+                                    # The timeout/session_id checks below own the
+                                    # reconnect decision; retain the exception only
+                                    # as diagnostic context. An explicit server
+                                    # rejection is the one exception that is
+                                    # reported and ends this speech's retries.
+                                    candidate_rejected = _report_server_close(e, current_speech_id)
+                                    logger.debug("等待新 TTS 连接确认失败: %s", e)
+
+                            try:
+                                await asyncio.wait_for(
+                                    wait_conn(), timeout=_NEW_SOCKET_CONFIRM_TIMEOUT_SECONDS,
+                                )
+                            except asyncio.TimeoutError:
+                                handshake_timed_out = True
+
+                        if handshake_timed_out:
                             logger.warning("新连接超时")
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                # Control already owns this boundary; close in the
+                                # tracked background task so a slow peer close
+                                # cannot delay __interrupt_ack__ while
+                                # await_cleanup() still prevents overlapping connects.
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭握手超时的 TTS socket 失败",
+                                )
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭握手超时的 TTS socket 失败",
                             )
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
-                            if control_preempted:
+                            if _defer_queued_work_until_control():
                                 continue
                             if finish_requested:
                                 await _queue_finish_retry(current_speech_id)
@@ -942,19 +1085,29 @@ def run_step_protocol_tts_worker(
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭缺少 session_id 的 TTS socket 失败",
+                                )
+                                if candidate_rejected:
+                                    rejected_speech_id = current_speech_id
+                                    pending_text_buffer = ""
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭缺少 session_id 的 TTS socket 失败",
                             )
+                            control_preempted = _defer_queued_work_until_control()
                             if candidate_rejected:
                                 # Retrying this speech per chunk (or its finish
                                 # every second) only piles rejected connects on
                                 # the server. The next speech tries again.
                                 rejected_speech_id = current_speech_id
                                 pending_text_buffer = ""
+                                if finish_requested and not control_preempted:
+                                    audio_done.emit(rejected_speech_id)
                                 continue
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
                             if control_preempted:
                                 continue
                             if finish_requested:
@@ -967,10 +1120,12 @@ def run_step_protocol_tts_worker(
                         if _defer_queued_work_until_control():
                             control_candidate_ws = candidate_ws
                             candidate_ws = None
-                            # Control already owns this boundary.  A cleanup
-                            # failure must not re-enter reconnect/backoff before
-                            # the queued interrupt or shutdown is processed.
-                            await _close_candidate_best_effort(
+                            # Control already owns this boundary.  Close in the
+                            # tracked background task so a slow peer close
+                            # cannot delay __interrupt_ack__ or stall shutdown,
+                            # while await_cleanup() still prevents overlapping
+                            # connects.
+                            spare.close_tracked(
                                 control_candidate_ws,
                                 "关闭被控制消息抢占的 TTS socket 失败",
                             )
@@ -980,6 +1135,13 @@ def run_step_protocol_tts_worker(
                         candidate_ws = None
                         session_id = candidate_session_id
                         session_ready.set()
+                        logger.info(
+                            "[voice-chain] stage=tts_socket speech_id=%s host=%s preconnected=%s wait_ms=%d",
+                            current_speech_id,
+                            tts_host,
+                            adopted is not None,
+                            int((time.perf_counter() - connect_started) * 1000),
+                        )
 
                         # Defer tts.create until the first text arrives, then send through _flush_deferred_create
                         # with language hints. Start only the receiver task here to consume server events.
@@ -1053,14 +1215,21 @@ def run_step_protocol_tts_worker(
                     except Exception as e:
                         failed_candidate_ws = candidate_ws
                         candidate_ws = None
-                        await _close_candidate_best_effort(
-                            failed_candidate_ws,
-                            "关闭失败的新 TTS socket 失败",
-                        )
+                        control_preempted = _defer_queued_work_until_control()
+                        if control_preempted:
+                            spare.close_tracked(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
+                        else:
+                            await _close_candidate_best_effort(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
                         ws = None
                         session_id = None
                         logger.error(f"重新建立连接失败: {e}")
-                        if _defer_queued_work_until_control():
+                        if control_preempted or _defer_queued_work_until_control():
                             continue
                         if 'HTTP 503' in str(e):
                             _enqueue_error(response_queue, json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
@@ -1073,8 +1242,14 @@ def run_step_protocol_tts_worker(
                         continue
 
                 if finish_requested:
-                    if not await _finish_current_speech() and pending_text_buffer.strip():
-                        await _queue_finish_retry(current_speech_id)
+                    if not await _finish_current_speech():
+                        if (
+                            rejected_speech_id is not None
+                            and current_speech_id == rejected_speech_id
+                        ):
+                            audio_done.emit(rejected_speech_id)
+                        elif pending_text_buffer.strip():
+                            await _queue_finish_retry(current_speech_id)
                     continue
 
                 # Validate text.
@@ -1114,16 +1289,11 @@ def run_step_protocol_tts_worker(
                 except Exception as e:
                     logger.error(f"发送TTS文本失败: {e}")
                     rejected_now = _reject_on_server_close(e)
-                    # Connection closed: mark invalid for reconnection next time.
-                    ws = None
-                    session_id = None
                     if not rejected_now:
-                        # Clear ID to force reconnection; retain rejected-round IDs so finalization can match them.
-                        current_speech_id = None
-                    session_created = False
-                    pending_text_buffer = ""
-                    if receive_task and not receive_task.done():
-                        receive_task.cancel()
+                        # Retain the unsent chunk for the next same-speech reconnect/finalization.
+                        pending_text_buffer += tts_text
+                    await _invalidate_current_socket("发送 tts.text.delta 失败后的")
+                    session_ready.clear()
 
         except Exception as e:
             logger.error(
@@ -1138,6 +1308,12 @@ def run_step_protocol_tts_worker(
             response_queue.put(("__ready__", False))
         finally:
             # Clean up resources.
+            try:
+                if spare is not None:
+                    spare.discard()
+                    await spare.drain(2.5)
+            except Exception as e:
+                logger.debug("关闭预建 TTS socket 失败: %s", e)
             if warmup_close_task is not None and not warmup_close_task.done():
                 # Background closure bounded by close_timeout; give it one final chance before worker exit.
                 try:

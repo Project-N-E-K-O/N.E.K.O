@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
+SESSION_CONTROL_STORE_PATH = PROJECT_ROOT / "static" / "app" / "session-control-store.js"
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 COMMON_UI_PATH = PROJECT_ROOT / "static" / "common_ui.js"
 
@@ -161,10 +162,10 @@ def _event_listener_block(source: str, event_name: str) -> str:
 
 
 def _mic_button_start_flow(source: str) -> str:
-    marker = "micButton.addEventListener('click', async function () {"
+    marker = "async function handleStartVoiceAction() {"
     start = source.find(marker)
     if start < 0:
-        raise AssertionError("missing mic button click listener")
+        raise AssertionError("missing handleStartVoiceAction")
     brace = source.find("{", start)
     return source[start : _balanced_js_block_end(source, brace) + 1]
 
@@ -174,10 +175,42 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
     if node_executable is None:
         pytest.skip("node not found")
 
-    listeners = _js_function_block(_read(APP_UI_PATH), "initFloatingButtonListeners")
+    app_part_utils_js = json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))
+    repo_root_js = json.dumps(str(PROJECT_ROOT))
+    store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
+const {{ readMigratedPartSource }} = require({app_part_utils_js});
+const {{ createSessionControlStore }} = require({store_path_js});
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {{
+  repoRoot: {repo_root_js},
+  transpile: true,
+}});
+function extractJsFunctionBlock(source, name) {{
+  const marker = 'function ' + name + '(';
+  const start = source.indexOf(marker);
+  if (start < 0) throw new Error('missing function ' + name);
+  const openBrace = source.indexOf('{{', start);
+  let depth = 0, quote = null, escaped = false;
+  for (let i = openBrace; i < source.length; i += 1) {{
+    const ch = source[i];
+    if (quote) {{
+      if (escaped) {{ escaped = false; continue; }}
+      if (ch === '\\\\') {{ escaped = true; continue; }}
+      if (ch === quote) quote = null;
+      continue;
+    }}
+    if (ch === "'" || ch === '"' || ch === '`') {{ quote = ch; continue; }}
+    if (ch === '{{') depth += 1;
+    else if (ch === '}}') {{
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }}
+  }}
+  throw new Error('unterminated function ' + name);
+}}
+const listenersSource = extractJsFunctionBlock(surfaceSource, 'initFloatingButtonListeners');
 
 class FakeClassList {{
   constructor() {{
@@ -205,14 +238,28 @@ class FakeButton {{
     this.onClick = null;
   }}
   click() {{
-    if (this.disabled) return;
-    this.clickCount += 1;
-    if (typeof this.onClick === 'function') this.onClick();
+    throw new Error('floating mic toggle must not call synthetic DOM .click()');
   }}
 }}
 
 const micButton = new FakeButton();
 const screenButton = new FakeButton();
+const resetSessionButton = new FakeButton();
+const muteButton = new FakeButton();
+const stopButton = new FakeButton();
+const elementsById = new Map([
+  ['micButton', micButton],
+  ['screenButton', screenButton],
+  ['resetSessionButton', resetSessionButton],
+  ['muteButton', muteButton],
+  ['stopButton', stopButton],
+]);
+const fakeDoc = {{ getElementById: (id) => elementsById.get(id) || null }};
+const sessionControl = createSessionControlStore({{ document: fakeDoc }});
+sessionControl.registerAction('startVoice', () => {{
+  micButton.clickCount += 1;
+  if (typeof micButton.onClick === 'function') micButton.onClick();
+}});
 const stopCalls = [];
 const startScreenCalls = [];
 const stopScreenCalls = [];
@@ -224,13 +271,14 @@ global.localStorage = {{
 }};
 
 global.window = {{
+  nekoSessionControl: sessionControl,
   appState: {{
     dom: {{
       micButton,
       screenButton,
-      resetSessionButton: new FakeButton(),
-      muteButton: new FakeButton(),
-      stopButton: new FakeButton(),
+      resetSessionButton,
+      muteButton,
+      stopButton,
       textSendButton: new FakeButton(),
       textInputBox: {{}},
       screenshotButton: new FakeButton(),
@@ -275,16 +323,18 @@ global.window = {{
   }},
   startScreenSharing: async function () {{
     startScreenCalls.push('start');
-    screenButton.classList.add('active');
+    sessionControl.setScreenState({{ active: true }}, 'test-start-screen');
   }},
   stopScreenSharing: async function () {{
     stopScreenCalls.push('stop');
-    screenButton.classList.remove('active');
+    sessionControl.setScreenState({{ active: false }}, 'test-stop-screen');
   }},
 }};
 
 const S = window.appState;
-vm.runInThisContext({json.dumps(listeners)}, {{ filename: 'initFloatingButtonListeners.js' }});
+const rt = {{ S }};
+global.rt = rt;
+vm.runInThisContext(listenersSource, {{ filename: 'initFloatingButtonListeners.js' }});
 initFloatingButtonListeners();
 
 async function runScenario() {{
@@ -384,51 +434,65 @@ def test_floating_mic_popup_keeps_speaker_volume_without_microphone_devices():
     assert "listBody.appendChild(noMicItem);" in render
 
 
-def test_floating_mic_popup_exposes_screen_share_start_and_stop_action():
+def test_floating_mic_popup_screen_row_only_picks_a_source():
     source = _read(APP_AUDIO_CAPTURE_PATH)
-    toggle_factory = _js_function_block(source, "createScreenShareToggleButton")
-
-    assert "button.dataset.nekoScreenShareAction = 'toggle';" in toggle_factory
-    assert "window.startScreenSharing" in toggle_factory
-    assert "window.stopScreenSharing" in toggle_factory
-    assert "window.t('voiceControl.stopShare')" in toggle_factory
+    # The browser panel's share button starts / stops sharing through this.
+    toggle = _js_function_block(source, "toggleScreenSharingFromPanel")
+    assert "window.startScreenSharing" in toggle
+    assert "window.stopScreenSharing" in toggle
     voice_guard = "if (!window.isRecording) {"
     start_call = "await window.startScreenSharing();"
-    assert voice_guard in toggle_factory
-    assert "window.t('app.screenShareRequiresVoice')" in toggle_factory
-    assert toggle_factory.index(voice_guard) < toggle_factory.index(start_call)
+    assert voice_guard in toggle
+    assert "window.t('app.screenShareRequiresVoice')" in toggle
+    assert toggle.index(voice_guard) < toggle.index(start_call)
+    assert "isScreenShareActive()" in toggle
 
-    # Activation animation: a blue wave fills from the knob, followed by sparkles.
-    assert "neko-share-toggle-wave" in toggle_factory
-    assert "createShareSparkleLayer()" in toggle_factory
-    assert "isScreenShareActive()" in toggle_factory
-    cleanup = "pruneShareToggleButtons();"
-    register = "shareToggleButtonRegistry.push(button);"
-    assert cleanup in toggle_factory
-    assert toggle_factory.index(cleanup) < toggle_factory.index(register)
-    assert "button.setAttribute('aria-label', accessibleLabel);" in toggle_factory
-    assert "button.setAttribute('aria-busy', 'true');" in toggle_factory
-
-    # All three entry points share the same noninteractive action-row; row switches and panel buttons are siblings.
+    # All three entry points share the same noninteractive action-row.
     render_start = source.index("window.renderFloatingMicList = async function")
     render_end = source.index("function updateMicListSelection()", render_start)
     render = source[render_start:render_end]
     screen_row = "leftColumn.insertBefore(screenActionRow, firstContent);"
     mic_row = "leftColumn.insertBefore(micActionRow, firstContent);"
-    voice_row = "leftColumn.insertBefore(asrActionRow, firstContent);"
-    assert screen_row in render and mic_row in render and voice_row in render
+    speaker_row = "leftColumn.insertBefore(speakerActionRow, firstContent);"
+    assert screen_row in render and mic_row in render and speaker_row in render
     assert render.index(screen_row) < render.index(mic_row)
-    assert render.index(mic_row) < render.index(voice_row)
-    assert "createScreenShareToggleButton({ mini: true })" in render
-    assert "var screenActionRow = createMainActionRow(" in render
+    assert render.index(mic_row) < render.index(speaker_row)
+    # The voice recognition row left the panel; it lives in the settings window.
+    assert "asrActionRow" not in render
+    assert "var screenActionRow = createMainActionRow(screenActionButton);" in render
     assert "var micActionRow = createMainActionRow(" in render
-    assert "var asrActionRow = createMainActionRow(" in render
+    assert "var speakerActionRow = createMainActionRow(" in render
     assert "screenActionButton.replaceChild(" not in render
-    assert "asrActionButton.replaceChild(" not in render
-    assert "leftColumn.insertBefore(shareToggleButton, firstContent);" not in render
-    assert "document.createElement('button')" in toggle_factory
-    assert "button.type = 'button';" in toggle_factory
-    assert "button.addEventListener('keydown'" not in toggle_factory
+    assert "speakerActionButton.replaceChild(" not in render
+    # No share switch in the panel any more, and nothing left over from it.
+    for retired in (
+        "createScreenShareToggleButton",
+        "nekoScreenShareAction",
+        "neko-share-toggle",
+        "neko-share-active-change",
+        "syncShareToggleButtons",
+    ):
+        assert retired not in source
+    # The browser panel's button calls the shared start / stop path directly.
+    assert "toggleScreenSharingFromPanel()" in render
+
+
+def test_screen_row_summary_watches_the_screen_button_class():
+    source = _read(APP_AUDIO_CAPTURE_PATH)
+    render_start = source.index("window.renderFloatingMicList = async function")
+    render_end = source.index("function updateMicListSelection()", render_start)
+    render = source[render_start:render_end]
+    # Sharing state is the hidden #screenButton's .active class; the row's
+    # summary and the browser panel's share button follow it through an
+    # observer that the panel disposes.
+    assert "screenShareStateObserver = new MutationObserver(refreshScreenShareState);" in render
+    refresh = _js_function_block(render, "refreshScreenShareState")
+    assert "refreshScreenSummary();" in refresh
+    assert "refreshBrowserShareButtonLabel();" in refresh
+    assert "attributeFilter: ['class']" in render
+    assert "screenShareStateObserver.disconnect();" in render
+    for name in ("refreshScreenSummary", "refreshBrowserShareButtonLabel"):
+        assert "setInterval" not in _js_function_block(render, name)
 
 
 def test_screen_share_start_is_single_flight_across_ui_entry_points():
@@ -453,7 +517,7 @@ function discardCancelledScreenSharingStart(attempt) {{
   discardCalls += 1;
   return attempt.cancelled;
 }}
-function releaseReusedStreamUnderPrivacy() {{}}
+function releaseReusedStreamIfUnheld() {{}}
 async function startScreenSharingOnce(attempt) {{
   startCalls += 1;
   await new Promise((resolve) => {{ releaseStart = resolve; }});
@@ -560,6 +624,8 @@ const S = {{
   screenCaptureStreamLastUsed: 123,
   screenCaptureStreamIdleTimer: idleTimer,
 }};
+let scopeNotices = 0;
+const notifyScreenScopeChanged = () => {{ scopeNotices += 1; }};
 {remember_stream}
 {discard_start}
 
@@ -578,6 +644,8 @@ assert.strictEqual(S.screenCaptureStream, null);
 assert.strictEqual(S.screenCaptureStreamLastUsed, null);
 assert.strictEqual(S.screenCaptureStreamIdleTimer, null);
 assert.strictEqual(attempt.acquiredStream, null);
+// The cancelled pick was the cached stream: the backend hears the scope changed.
+assert.strictEqual(scopeNotices, 1);
 
 const proactiveTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const proactiveStream = {{
@@ -596,6 +664,7 @@ assert.strictEqual(discardCancelledScreenSharingStart(racedAttempt), true);
 assert.strictEqual(lateTrack.stopCalls, 1);
 assert.strictEqual(S.screenCaptureStream, proactiveStream, 'a concurrent proactive stream must be preserved');
 assert.strictEqual(proactiveTrack.stopCalls, 0);
+assert.strictEqual(scopeNotices, 1, 'a pick never cached changes no scope');
 
 const cachedTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const cachedStream = {{
@@ -729,12 +798,12 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
     assert "const isActiveOrPending = isActive || isStartPending;" in toggle
     assert "detail: { active: !isActiveOrPending }" in toggle
 
-    inner_toggle = _js_function_block(audio_capture_source, "handleToggleClick")
+    inner_toggle = _js_function_block(audio_capture_source, "toggleScreenSharingFromPanel")
     assert inner_toggle.index("if (startPending") < inner_toggle.index(
-        "if (button._nekoShareBusy) return;"
+        "if (panelShareBusy) return;"
     )
-    assert "if (button._nekoShareCancelBusy) return;" in inner_toggle
-    assert "finishShareToggleOperation(cancelGeneration);" in inner_toggle
+    assert "if (panelShareCancelBusy) return;" in inner_toggle
+    assert "if (panelShareGeneration === cancelGeneration) {" in inner_toggle
     assert "await window.stopScreenSharing();" in inner_toggle
     assert "取消待处理启动失败" in inner_toggle
 
@@ -756,9 +825,11 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
     stale_guard = start_once.index(
         "if (S.screenCaptureStream !== captureStream)", onended
     )
-    onended_stop = start_once.index("stopScreening();", onended)
+    onended_stop = start_once.index(
+        "handleScreenCaptureTrackEnded(captureStream);", onended
+    )
     assert stale_guard < onended_stop
-    activate = start_once.index("screenButton().classList.add('active')")
+    activate = start_once.index("screen: { disabled: true, active: true }")
     activation_guard = start_once.rfind(
         "discardCancelledScreenSharingStart(attempt)", 0, activate
     )
@@ -770,61 +841,6 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
         start_once.index("// 使用标准的getDisplayMedia"),
     )
     assert first_post_capture_guard < commit_stream
-
-
-def test_screen_share_toggle_has_blue_wave_and_four_point_sparkles():
-    source = _read(APP_AUDIO_CAPTURE_PATH)
-    styles = _js_function_block(source, "injectShareToggleStyles")
-
-    # The fill is clipped from the resting knob centre and settles on a blue background.
-    assert ".neko-share-toggle-btn .neko-share-toggle-wave" in styles
-    assert "clip-path:circle(0 at var(--neko-share-wave-x) 50%)" in styles
-    assert "clip-path:circle(var(--neko-share-wave-radius) at var(--neko-share-wave-x) 50%)" in styles
-    assert "#61ccff" in styles and "#44b7fe" in styles and "#269fe8" in styles
-    assert "#8a5ce8" not in source
-    assert "neko-share-toggle-goal" not in source
-    assert "neko-share-toggle-fill" not in source
-    assert "image-rendering:pixelated" not in source
-
-    # Stars start only after the wave completes and are removed after one pass.
-    fx = _js_function_block(source, "createShareWaveFx")
-    assert "SHARE_WAVE_FILL_MS" in fx
-    assert "setTimeout(startSparkles, SHARE_WAVE_FILL_MS)" in fx
-    assert "is-sparkling" in fx
-    assert "prefersReducedMotion" in fx
-    assert "setInterval" not in fx
-    sparkle_factory = _js_function_block(source, "createShareSparkleLayer")
-    assert "http://www.w3.org/2000/svg" in sparkle_factory
-    assert "M12 1.5C13.6 7.9" in sparkle_factory
-    assert "#00aeef" in sparkle_factory
-    assert "rgba(255,255,255,0.96)" in sparkle_factory
-
-    # The real toggle uses the wave/sparkle layers; stopping never replays activation.
-    toggle_factory = _js_function_block(source, "createScreenShareToggleButton")
-    assert "document.createElement('canvas')" not in toggle_factory
-    assert "neko-share-toggle-wave" in toggle_factory
-    assert "neko-share-toggle-knob" in toggle_factory
-    assert "waveFx.activate" in toggle_factory
-    assert "waveFx.deactivate" in toggle_factory
-    assert ".replay(" not in toggle_factory
-
-    # Full and inline variants keep matching knob positions and wave origins.
-    assert ".neko-share-toggle-btn.is-active .neko-share-toggle-knob{left:calc(100% - 36px);}" in styles
-    assert ".neko-share-toggle-btn.neko-share-toggle-mini" in styles
-    assert ".neko-share-toggle-mini.is-active .neko-share-toggle-knob{left:calc(100% - 21px);}" in styles
-    assert "--neko-share-wave-x:20px" in styles
-    assert "--neko-share-wave-x:12px" in styles
-    assert "--neko-share-wave-radius:148%" in styles
-    assert "--neko-share-wave-radius:116%" in styles
-    assert "prefers-reduced-motion:reduce" in styles
-
-    prune = _js_function_block(source, "pruneShareToggleButtons")
-    assert "btn._nekoShareFxCleanup()" in prune
-
-    # State remains sourced from the hidden #screenButton .active class.
-    assert "isScreenShareActive" in source
-    assert "MutationObserver" in source
-    assert "syncShareToggleButtons" in source
 
 
 def test_mic_main_action_matches_settings_chevron_and_hover_expands():
@@ -861,9 +877,9 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
     assert "deferEnumeration: deferEnumeration" in screen_subwindow
     assert "retryOnFailure: true" in screen_subwindow
     assert "var micActionButton = createMainActionButton(\n                null," in source
-    assert "asrActionButton = createMainActionButton(\n                null," in source
-    assert "'voice-recognition'" in source
-    assert "openVoiceRecognitionSubwindow" in source
+    assert "var speakerActionButton = createMainActionButton(\n                null," in source
+    assert "'speaker-device'" in source
+    assert "openSpeakerDeviceSubwindow" in source
     subwindow = _js_function_block(source, "createMicSubwindow")
     assert "if (iconText) {" in subwindow
     assert "titleWrap.appendChild(icon);" in subwindow
@@ -875,12 +891,12 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
         "window.t ? window.t('buttons.screenShare') : 'Screen Share',\n"
         "                    null,"
     ) in source
-    voice_subwindow = _js_function_block(
-        source, "openVoiceRecognitionSubwindow"
+    # The remaining light panels are built by the same shared helper.
+    speaker_subwindow = _js_function_block(
+        source, "openSpeakerDeviceSubwindow"
     )
-    assert "createMicSubwindow(" in voice_subwindow
-    assert "panel._nekoMicSubwindowBody" in voice_subwindow
-    assert "panel.classList.add('neko-mic-voice-subwindow')" in voice_subwindow
+    assert "createMicSubwindow(" in speaker_subwindow
+    assert "panel._nekoMicSubwindowBody" in speaker_subwindow
 
 
 def test_mic_device_subwindow_retries_permission_when_device_cache_is_empty():
@@ -898,10 +914,8 @@ def test_outer_voice_start_failure_clears_pending_flags_before_composer_restore(
     start_flow = _mic_button_start_flow(source)
     catch_split = start_flow.split("} catch (error) {", 1)
     assert len(catch_split) == 2, "missing outer catch in mic button start flow"
-    cleanup_marker = "screenButton.classList.remove('active');"
-    cleanup_split = catch_split[1].split(cleanup_marker, 1)
-    assert len(cleanup_split) == 2, "missing screen button cleanup in mic button failure flow"
-    failure = cleanup_split[0]
+    failure = catch_split[1]
+    assert "screen: { disabled: true, active: false }" in failure
 
     sync_call = "window.syncVoiceChatComposerHidden(preserveGoodbyeUi);"
     assert "S.voiceStartPending = false;" in failure
@@ -956,14 +970,13 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
     listeners = _js_function_block(source, "initFloatingButtonListeners")
     mic_toggle = _event_listener_block(listeners, "live2d-mic-toggle")
 
-    assert "micButton.click();" in mic_toggle
-    pending_guard = "if (S.voiceStartPending || window.isMicStarting) {"
-    stale_cleanup = "micButton.classList.remove('active');"
+    assert "sessionControl.startVoice(" in mic_toggle
+    assert "micButton.click()" not in mic_toggle
+    pending_guard = "if (rt.S.voiceStartPending || window.isMicStarting) {"
+    stale_cleanup = "prePatch: { mic: { active: false, recording: false, disabled: false } }"
     assert pending_guard in mic_toggle
     assert mic_toggle.index(pending_guard) < mic_toggle.index(stale_cleanup)
-    assert "micButton.classList.remove('active');" in mic_toggle
-    assert "micButton.classList.remove('recording');" in mic_toggle
-    assert "micButton.disabled = false;" in mic_toggle
+    assert "if (startResult !== false) {" in mic_toggle
     assert "window.startMicCapture()" not in mic_toggle
 
 
@@ -982,7 +995,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "recording active click is ignored",
             """
     S.isRecording = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ active: true, recording: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -992,8 +1005,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "pending voice start active click does not restart or clean active state",
             """
     S.voiceStartPending = true;
-    micButton.disabled = true;
-    micButton.classList.add('active');
+    sessionControl.setMicState({ disabled: true, active: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -1003,8 +1015,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "mic starting active click does not restart or clean active state",
             """
     window.isMicStarting = true;
-    micButton.disabled = true;
-    micButton.classList.add('active');
+    sessionControl.setMicState({ disabled: true, active: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -1013,8 +1024,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
         (
             "stale active failed start is normalized before re-entering main lifecycle",
             """
-    micButton.disabled = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ disabled: true, active: true, recording: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -1024,7 +1034,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "inactive toggle during recording stops mic capture",
             """
     S.isRecording = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ active: true, recording: true });
     await window.dispatchMicToggle(false);
     return {};
             """,
@@ -1053,15 +1063,15 @@ def test_floating_mic_click_during_cat_return_replays_after_return_completion():
     result = _run_floating_mic_toggle_scenario(
         """
     await window.dispatchNamed('neko:cat-return-commit');
-    micButton.disabled = true;
+    sessionControl.setMicState({ disabled: true });
     const togglePromise = window.dispatchMicToggle(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const clicksBeforeReturnComplete = micButton.clickCount;
 
-    micButton.disabled = false;
+    sessionControl.setMicState({ disabled: false });
     micButton.onClick = function () {
       S.isRecording = true;
-      micButton.classList.add('active', 'recording');
+      sessionControl.setMicState({ active: true, recording: true });
     };
     await window.dispatchNamed('neko:cat-return-complete');
     await togglePromise;
@@ -1078,17 +1088,17 @@ def test_floating_mic_click_during_aborted_cat_return_is_released_immediately():
     result = _run_floating_mic_toggle_scenario(
         """
     await window.dispatchNamed('neko:cat-return-commit');
-    micButton.disabled = true;
+    sessionControl.setMicState({ disabled: true });
     const abortedTogglePromise = window.dispatchMicToggle(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await window.dispatchNamed('neko:cat-return-abort');
     await abortedTogglePromise;
     const clicksAfterAbort = micButton.clickCount;
 
-    micButton.disabled = false;
+    sessionControl.setMicState({ disabled: false });
     micButton.onClick = function () {
       S.isRecording = true;
-      micButton.classList.add('active', 'recording');
+      sessionControl.setMicState({ active: true, recording: true });
     };
     await window.dispatchMicToggle(true);
     return { clicksAfterAbort };
@@ -1102,31 +1112,41 @@ def test_floating_mic_click_during_aborted_cat_return_is_released_immediately():
 
 def test_cat_return_commit_always_publishes_complete_or_abort_terminal_event():
     source = _read(APP_UI_PATH)
-    marker = "const handleReturnClick = async (event) => {"
+    marker = "const handleReturnClick = async (event: any) => {"
     start = source.index(marker)
     brace = source.index("{", start)
     handler = source[start : _balanced_js_block_end(source, brace) + 1]
 
+    guard_index = handler.index("let returnTerminalPublished = false;")
+    abort_helper_index = handler.index("const publishReturnAbort =", guard_index)
+    abort_helper_brace = handler.index("{", abort_helper_index)
+    abort_helper_end = _balanced_js_block_end(handler, abort_helper_brace)
+    abort_helper = handler[abort_helper_brace : abort_helper_end + 1]
+    abort_index = abort_helper.index("new CustomEvent('neko:cat-return-abort'")
+    abort_guard_index = abort_helper.index(
+        "if (returnTerminalPublished || returnAbortPublished) return;"
+    )
+    abort_published_index = abort_helper.index("returnAbortPublished = true;")
+    cancel_index = handler.index("returnOperation.cancel = publishReturnAbort;")
     commit_index = handler.index("new CustomEvent('neko:cat-return-commit'")
-    guard_index = handler.index("let returnTerminalPublished = false;", commit_index)
-    try_index = handler.index("try {", guard_index)
+    try_index = handler.index("try {", commit_index)
     failed_model_return = handler.index("if (modelDisplayReady === false) {", try_index)
     finally_index = handler.index("} finally {", failed_model_return)
-    abort_index = handler.index("new CustomEvent('neko:cat-return-abort'", finally_index)
+    published_index = handler.index("returnTerminalPublished = true;", try_index)
     complete_index = handler.index(
         "new CustomEvent('neko:cat-return-complete'",
-        try_index,
-    )
-    published_index = handler.index(
-        "returnTerminalPublished = true;",
-        complete_index,
+        published_index,
     )
     finally_brace = handler.index("{", finally_index)
     finally_end = _balanced_js_block_end(handler, finally_brace)
+    finally_block = handler[finally_brace : finally_end + 1]
+    finally_guard_index = finally_block.index("if (!returnTerminalPublished) {")
+    finally_abort_index = finally_block.index("publishReturnAbort();")
 
-    assert commit_index < guard_index < try_index < failed_model_return < finally_index < abort_index
-    assert try_index < complete_index < published_index < finally_index
-    assert finally_brace < abort_index <= finally_end
+    assert guard_index < abort_helper_index < abort_helper_end < cancel_index < commit_index
+    assert abort_guard_index < abort_published_index < abort_index
+    assert commit_index < try_index < failed_model_return < published_index < complete_index < finally_index
+    assert finally_guard_index < finally_abort_index
 
 
 def test_voice_auto_screen_stops_owned_share_even_after_setting_is_disabled():

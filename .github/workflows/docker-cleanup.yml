@@ -4,12 +4,13 @@ name: Docker Image Cleanup
 # 长期堆积。保留：浮动别名（latest, ci-standard 等）+ release 版本 + 最近 N 个版本。
 #
 # 触发方式：
-#   - 每周日 03:00 UTC 定时跑
+#   - Daily at 03:00 UTC. It used to run weekly, but a week's worth was ~31k
+#     serial DELETE calls taking ~5.5 h (~1.6/s); daily runs handle ~1/7 of that.
 #   - 也可通过 Actions 页面手动 dispatch，调整 min_versions_to_keep
 
 on:
   schedule:
-    - cron: '0 3 * * 0'
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       min_versions_to_keep:
@@ -33,6 +34,10 @@ jobs:
   cleanup-ghcr:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O'
     runs-on: ubuntu-latest
+    # Cap well below the 6 h default. Deletions are idempotent (already-deleted
+    # versions are treated as done), so a run stopped here simply leaves the rest
+    # for the next daily run.
+    timeout-minutes: 180
     steps:
       # 换用 manifest-aware 的 dataaxiom/ghcr-cleanup-action：
       # 旧的 actions/delete-package-versions@v5 不懂 multi-arch manifest list ↔
@@ -48,7 +53,7 @@ jobs:
         # 触发 GHCR 连带删子 digest 后，第二个已消失 digest 的 404 不被 catch，
         # 直接 ##[error]Package not found 把 job 挂掉（每周稳定复现）。v1.2.1 的
         # "tolerate every 404 on package version delete" 修掉这条路径。
-        uses: dataaxiom/ghcr-cleanup-action@f092b48ba3b604b2a83690dc4b2bbb3392e1045f # v1.2.1
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           owner: project-n-e-k-o

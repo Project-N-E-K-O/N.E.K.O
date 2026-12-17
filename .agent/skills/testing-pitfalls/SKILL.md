@@ -37,17 +37,19 @@ description: 在本仓库跑测试、写测试、写护栏测试、做变异验�
 | `tests/unit` 里带 `unit_fast` / `runtime` / `integration_serial` / `frontend_contract` 标记的 | `unit-test-shards.yml` | Windows，一个标记一个 job |
 | `tests/unit` 里没带这四个标记的 | `unit-tests.yml` | Windows，`-n auto --dist loadfile` |
 | `tests/unit/*.test.js` | `unit-test-shards.yml` 的 frontend-contract (Node) | 按通配收集，pytest 不收集这些文件 |
-| `tests/frontend/*.cjs`、`static/*.test.cjs` | 同上那一步的**手列清单**，加 `unit-tests.yml` 里 React chat job 点名的几个、`frontend/react-neko-chat` 的 `npm test` | 另有一部分由 `tests/unit` 里的 pytest 用例调起 |
-| `frontend/react-neko-chat` 的类型检查和 vitest、`frontend/plugin-manager` 的 vitest 和启动 e2e | `unit-tests.yml` | |
+| `tests/frontend/*.cjs`、`static/*.test.cjs` | 同上那一步的**手列清单**，加同一 job 里搬过来的 click-guide / VRM / Live2D 情绪几个 node 套件（原先在 `unit-tests.yml` 的 React chat job 里）、`frontend/react-neko-chat` 的 `npm test`（后者只在合入 main 后跑） | 另有一部分由 `tests/unit` 里的 pytest 用例调起 |
+| `frontend/react-neko-chat` 的类型检查和 vitest、`frontend/plugin-manager` 的 vitest、类型检查和启动 e2e | `unit-tests.yml` | **只在 push main / 手动触发时跑，PR 上不跑**（job 条件 `github.event_name != 'pull_request'`）；红了由 `main-red-reporter.yml` 报 |
 | `plugin/tests` | `plugin-tests.yml` | 在 PR 上按路径过滤，清单见 `pr-workflow` 的 `references/ci-and-gates.md` |
-| `scripts/check_*.py` 静态门 | `analyze.yml` | |
+| `scripts/check_*.py` 静态门 | `analyze.yml` | 单个 `Analyze` job（原来是五个并行 job），每步带 `!cancelled()`，一步红不挡后面的步骤；结构由 `tests/unit/test_analyze_workflow_contract.py` 钉住 |
+| 真实浏览器 / Electron 页面（cat basic、social hub、remote voice、voice enrollment、voice readiness）、`historical review audit`、`test_voice_enrollment_duration_real.py` 真实声纹模型验收 | `unit-test-shards.yml` | **只在 push main / 手动触发时跑，PR 上不跑**，条件同上 |
 | `tests/unit` 随机顺序 | `random-order-tests.yml` | 定时跑，不挡 PR |
 
 CI **不跑**的：
 
-- `tests/frontend/*.py`（Playwright 页面测试；只有 `test_social_hub_presence_browser.py` 被 `unit-test-shards.yml` 单独点名）、`tests/e2e`、`tests/integration`（只点名跑了 `test_voice_enrollment_duration_real.py`）、`tests/` 根目录下的 `test_*.py`。
+- `tests/frontend/*.py`（Playwright 页面测试；只有 `test_social_hub_presence_browser.py` 被 `unit-test-shards.yml` 单独点名，且只在合入 main 后跑）、`tests/e2e`、`tests/integration`（只点名跑了 `test_voice_enrollment_duration_real.py`，同样只在合入 main 后跑）、`tests/` 根目录下的 `test_*.py`。
+- **PR 上不跑、合入 main 后才跑的前端 / 浏览器 / 声纹模型验收**（见上表）：动到对应代码时要自己在本地跑，并在汇报里写明。
 - 没进手列清单、也没被 pytest 用例调起的 `tests/frontend/*.cjs` 和 `static/*.test.cjs`。写这份文档时这样的文件有几十个。⚠️ 新增这类文件要么加进清单，要么在 `tests/unit` 里包一条 pytest 用例，否则它从不在 CI 执行。
-- POSIX 专用分支：Python 单测几乎全在 Windows 上跑，`skipif` 掉 Windows 的用例在 CI 里就是跳过的。例外是 `runtime-process-model.yml`（三个平台跑三个进程模型文件）和 `plugin-tests.yml` 里 Linux job 点名的那批。
+- POSIX 专用分支：Python 单测几乎全在 Windows 上跑，`skipif` 掉 Windows 的用例在 CI 里就是跳过的。例外是 `runtime-process-model.yml`（三个平台跑三个进程模型文件）和 `plugin-tests.yml`（`plugin/tests` 整个目录在 Linux 和 Windows 上都跑）。
 
 改到 CI 不跑的范围，要本地跑并在汇报里写明跑了什么。只有 base 是 main 的 PR 才自动跑这些工作流，见 `pr-workflow` 的 `references/ci-and-gates.md`。
 
@@ -58,6 +60,7 @@ CI **不跑**的：
 - ⚠️ 不要在 pytest 之外用 `python -c "import <产品模块>"` 做探针。没有 conftest 的隔离，导入时就会在真实运行数据目录里初始化日志、清理旧日志。语法检查用 `python -m py_compile`，导入检查放进 pytest。
 - 测试里起 Python 子进程要传 `child_process_env(root)`，子进程不跑 conftest。
 - 用例不能把 `NEKO_STORAGE_SELECTED_ROOT` 及其同族变量留在环境里，也不能整进程替换 `time.monotonic` 这类标准库时钟；`tests/storage_root_env_guard.py` 和 `tests/clock_guard.py` 会让这样的用例报错。
+- 用例（和它起的 Python 子进程）往这台机器的真实数据目录写东西会被 `tests/real_data_write_guard.py` 拦下并判失败，失败信息里有路径和调用栈。按调用栈找到算出这个目录的地方改道到临时目录，不要去捕获那个 `PermissionError`。
 
 ## 改前端时最容易漏跑的两处
 

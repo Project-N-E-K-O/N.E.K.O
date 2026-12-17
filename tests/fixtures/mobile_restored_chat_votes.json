@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 3,
+  "completedAt": 300,
+  "entries": [
+    {
+      "kind": "fact",
+      "subject": "master",
+      "id": "hike-0",
+      "text": "I hike the granite ridge on Sundays.",
+      "metadata": {
+        "createdAt": 10,
+        "updatedAt": 20,
+        "sourceMessageIds": [
+          "chat-sync-00000000-0000-4000-8000-000000000001-44444444444444444444444444444444-11111111111111111111111111111111"
+        ],
+        "importance": 5,
+        "source": "chat",
+        "absorbed": false,
+        "signalJudged": false,
+        "sourceSyncId": "mobile:hike-0"
+      }
+    },
+    {
+      "kind": "fact",
+      "subject": "master",
+      "id": "hike-1",
+      "text": "I follow the ridge trail on Sunday mornings.",
+      "metadata": {
+        "createdAt": 10,
+        "updatedAt": 20,
+        "sourceMessageIds": [
+          "recent:11111111111111111111111111111111"
+        ],
+        "importance": 5,
+        "source": "chat",
+        "absorbed": false,
+        "signalJudged": false,
+        "sourceSyncId": "mobile:hike-1"
+      }
+    },
+    {
+      "kind": "fact",
+      "subject": "master",
+      "id": "hike-2",
+      "text": "I walked the ridge again this Thursday.",
+      "metadata": {
+        "createdAt": 10,
+        "updatedAt": 20,
+        "sourceMessageIds": [
+          "recent:22222222222222222222222222222222"
+        ],
+        "importance": 5,
+        "source": "chat",
+        "absorbed": false,
+        "signalJudged": false,
+        "sourceSyncId": "mobile:hike-2"
+      }
+    },
+    {
+      "kind": "persona",
+      "subject": "master",
+      "id": "p",
+      "text": "Existing persona",
+      "metadata": {
+        "createdAt": 1,
+        "updatedAt": 1,
+        "sourceSyncId": "mobile:p"
+      }
+    }
+  ],
+  "progress": {
+    "a": [],
+    "b": []
+  },
+  "evidence": {
+    "retirements": [],
+    "confirmations": [
+      {
+        "fingerprint": "1:2:3",
+        "factId": "f"
+      }
+    ]
+  }
+}

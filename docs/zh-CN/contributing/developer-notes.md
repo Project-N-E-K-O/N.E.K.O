@@ -23,7 +23,7 @@ uv run ruff check .
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-面向用户的 i18n 修改必须更新 `static/locales/` 中的全部文件。插件管理器 locale 使用自己的同步组。CI 会检查同步修改。
+面向用户的 i18n 修改必须更新 `static/locales/` 中的全部文件。插件管理器 locale 使用自己的同步组（`frontend/plugin-manager/src/i18n/locales/` 及按模块拆分的 `power/`、`authoring/` 等目录）。CI 会检查同步修改。禁止把前端 UI 文案或面向用户的 API 报错塞进后端 Python 或 `config/prompts/prompts_*.py`——后端返回稳定结构化标识 + 插值参数（以及可选的单语英文 fallback），由前端渲染。`scripts/check_prompt_hygiene.py` 提供启发式 CI 防线（覆盖非 `config/` 下的多语言字典、`config/prompts/` 中的 UI 命名/HTML 片段及路由将 `config.prompts` 直接传入 `HTTPException`/UI 载荷），纯单语字符串仍需人工评审把关。
 
 ### 隐私敏感输出
 
@@ -51,7 +51,7 @@ Provider、backend 和 feature 实现应结构成对。拆分、重命名、配�
 - 异步处理器中不得直接执行阻塞工作。
 - 启动期间的同步配置写入，如果也用于异步路径，应提供对应的异步 `a*` 接口。
 - 主包层级和 `main_logic/core/` facade 契约由 CI 检查。
-- 受限的 LLM 构造/调用点不得传入 `temperature=`；同时关注输出、超时和输入预算。
+- 仓库内代码不给模型设置 `temperature`，例外（如实时语音会话）在 `scripts/check_no_temperature.py` 里逐条写明理由（CI 扫全仓库）；同时关注输出、超时和输入预算。
 
 ## 记忆系统
 

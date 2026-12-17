@@ -39,12 +39,12 @@ def test_resolve_plugin_config_returns_base_effective_profiles_and_warnings(
     monkeypatch.setattr(
         module,
         "apply_user_config_profiles",
-        lambda *, plugin_id, base_config, config_path: {**base_config, "runtime": {"enabled": True}},
+        lambda *, plugin_id, base_config, config_path, **_kwargs: {**base_config, "runtime": {"enabled": True}},
     )
     monkeypatch.setattr(
         module,
         "get_profiles_state",
-        lambda *, plugin_id, config_path: {"config_profiles": {"active": "dev", "files": {}}},
+        lambda *, plugin_id, config_path, **_kwargs: {"config_profiles": {"active": "dev", "files": {}}},
     )
     monkeypatch.setattr(
         module,
@@ -72,7 +72,7 @@ def test_resolve_plugin_config_returns_base_effective_profiles_and_warnings(
 
     payload = module.resolve_plugin_config("demo")
 
-    assert payload["base_config"] == base_config
+    assert payload["base_config"] == {}
     assert payload["config_fingerprint"] == fingerprint_config(payload["effective_config"])
     assert payload["effective_config"] == {
         "plugin": {"id": "demo", "name": "", "entry": "demo:Plugin"},
@@ -117,7 +117,7 @@ def test_resolve_plugin_config_can_skip_effective_merge_and_schema_validation(
     monkeypatch.setattr(
         module,
         "get_profiles_state",
-        lambda *, plugin_id, config_path: {"config_profiles": None},
+        lambda *, plugin_id, config_path, **_kwargs: {"config_profiles": None},
     )
     monkeypatch.setattr(
         module,
@@ -179,12 +179,12 @@ def test_resolve_plugin_config_from_path_reuses_preloaded_manifest_config(
     monkeypatch.setattr(
         module,
         "apply_user_config_profiles",
-        lambda *, plugin_id, base_config, config_path: {"plugin": {"id": plugin_id}, "runtime": {"enabled": True}},
+        lambda *, plugin_id, base_config, config_path, **_kwargs: {"plugin": {"id": plugin_id}, "runtime": {"enabled": True}},
     )
     monkeypatch.setattr(
         module,
         "get_profiles_state",
-        lambda *, plugin_id, config_path: {"config_profiles": {"active": None, "files": {}}},
+        lambda *, plugin_id, config_path, **_kwargs: {"config_profiles": {"active": None, "files": {}}},
     )
     monkeypatch.setattr(
         module,
@@ -241,12 +241,12 @@ def test_resolve_plugin_config_warnings_keep_schema_before_semantic(
     monkeypatch.setattr(
         module,
         "apply_user_config_profiles",
-        lambda *, plugin_id, base_config, config_path: base_config,
+        lambda *, plugin_id, base_config, config_path, **_kwargs: base_config,
     )
     monkeypatch.setattr(
         module,
         "get_profiles_state",
-        lambda *, plugin_id, config_path: {"config_profiles": None},
+        lambda *, plugin_id, config_path, **_kwargs: {"config_profiles": None},
     )
     monkeypatch.setattr(
         module,
@@ -500,4 +500,56 @@ def test_runtime_paths_use_current_storage_after_migration(tmp_path, monkeypatch
         assert not new_layout.config_path.exists()
     assert not old_layout.config_path.exists()
     if operation != "lookup":
-        assert new_layout.config_path.read_bytes() == manifest.read_bytes()
+        assert new_layout.config_path.is_file()
+        assert new_layout.config_path.read_bytes() == b""
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("resolver", ["discovery", "initialized"])
+def test_reserved_permissions_table_stays_out_of_effective_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolver: str
+) -> None:
+    from plugin.core.plugin_layout import resolve_plugin_layout
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path / "storage"))
+    installed = tmp_path / "demo"
+    installed.mkdir()
+    manifest = installed / "plugin.toml"
+    manifest.write_text(
+        "[plugin]\nid='demo'\nname='Demo'\nentry='demo:Plugin'\n"
+        "[plugin.config_profiles]\nactive='dev'\n"
+        "[plugin.config_profiles.files]\ndev='profiles/dev.toml'\n"
+        "[permissions.require.'system.network:connect']\nreason='sync'\n"
+        "[runtime]\nlevel=1\n",
+        encoding="utf-8",
+    )
+    (installed / "profiles").mkdir()
+    (installed / "profiles/dev.toml").write_text(
+        "[runtime]\nlevel=2\n[permissions]\nfrom_profile=true\n", encoding="utf-8"
+    )
+    # The runtime config is seeded from plugin.toml, so it may carry the table
+    # (or a user-edited copy of it) as well.
+    layout = resolve_plugin_layout("demo", installed)
+    layout.config_path.parent.mkdir(parents=True)
+    layout.config_path.write_text(
+        "[runtime]\nlevel=1\nregion='user'\n[permissions]\nfrom_user=true\n",
+        encoding="utf-8",
+    )
+
+    resolve = (
+        module.read_plugin_config_from_path
+        if resolver == "discovery"
+        else module.resolve_plugin_config_from_path
+    )
+    payload = resolve("demo", config_path=manifest)
+
+    effective = payload["effective_config"]
+    assert "permissions" not in effective
+    assert effective["plugin"]["id"] == "demo"
+    assert effective["plugin"]["entry"] == "demo:Plugin"
+    assert effective["runtime"] == {"level": 2, "region": "user"}
+    assert payload["config_fingerprint"] == fingerprint_config(effective)
+
+    base_only = resolve("demo", config_path=manifest, include_effective_config=False)
+    assert "permissions" not in base_only["effective_config"]
+    assert base_only["effective_config"]["runtime"] == {"level": 1, "region": "user"}

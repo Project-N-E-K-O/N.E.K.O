@@ -622,7 +622,7 @@ async def test_only_bodyless_source_approval_closes_new_fact_schema_channel(monk
 
     async def config(_):
         # 连接与调用全部mock；兼容配置仅使原生response_format真实携带Schema。
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def factory(*args, **kwargs):
         settings.append(kwargs)

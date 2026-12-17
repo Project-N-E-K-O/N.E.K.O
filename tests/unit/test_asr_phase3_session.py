@@ -257,7 +257,7 @@ async def test_segmented_routes_use_smart_turn_and_openai_uses_provider_vad(
     import utils.config_manager as config_manager
 
     class _ConfigManager:
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {
                 "ASSIST_API_KEY_OPENAI": "openai-key",
                 "ASSIST_API_KEY_GLM": "glm-key",

@@ -52,7 +52,6 @@ _REQUIRED_TOP_LEVEL = (
     "VISIT_SPEAKER_HEADER_CAT",
     "VISIT_SPEAKER_HEADER_HUMAN",
     "VISIT_FIXED_LINE",
-    "VISIT_INVITE_INVALID_MESSAGE",
     "FAMILY_NEUTRAL_TERM",
     "VISIT_FORBIDDEN_TERMS",
     "VISIT_SYSTEM_NOTICE_WRAP_UP_GUEST",
@@ -71,11 +70,12 @@ _REQUIRED_TOP_LEVEL = (
     "VISIT_PERSONA_PRIVATE_SCAN_INSTRUCTION",
 )
 
-# Removed in v2/v3 of the design; must not come back.
+# Removed in v2/v3 of the design (or moved to frontend static/locales/*.json); must not come back.
 _RETIRED = (
     "VISIT_SYSTEM_NOTICE_GO_HOME",
     "VISIT_RETURN_LINE_FALLBACK",
     "VISIT_RETURN_REPORT_SUMMARY",
+    "VISIT_INVITE_INVALID_MESSAGE",
 )
 
 
@@ -574,5 +574,25 @@ def test_getters_cover_both_sides_and_unknown_reason_falls_back():
         assert pv.get_visit_arrival_notice("host", lang) == pv.VISIT_SYSTEM_NOTICE_PEER_ARRIVED[lang]
         assert pv.get_visit_goodbye_fallback("host", lang) == pv.VISIT_GOODBYE_FALLBACK_HOST[lang]
         assert pv.get_visit_fixed_line("no_such_reason", lang) == pv.VISIT_FIXED_LINE["ended"][lang]
-        assert pv.get_visit_invite_invalid_message("?", lang) == pv.VISIT_INVITE_INVALID_MESSAGE["invite_invalid"][lang]
     assert set(pv.VISIT_FIXED_LINE) >= {"disconnect", "switch", "shutdown", "goodbye"}
+
+
+def test_visit_invite_error_reasons_live_in_frontend_locales():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    expected_paths = (
+        ("preview", "invalid"),
+        ("preview", "expired"),
+        ("join", "blocked"),
+        ("inviteError", "invite_expiring"),
+        ("inviteError", "room_full"),
+        ("inviteError", "self_invite"),
+        ("inviteError", "role_taken"),
+    )
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        visit = json.loads((root / "static" / "locales" / f"{lang}.json").read_text(encoding="utf-8"))["visit"]
+        for section, key in expected_paths:
+            value = visit.get(section, {}).get(key)
+            assert isinstance(value, str) and value.strip(), (lang, section, key)

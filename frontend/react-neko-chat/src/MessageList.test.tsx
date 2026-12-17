@@ -2,6 +2,7 @@ import { fireEvent, render } from '@testing-library/react';
 import MessageList from './MessageList';
 import { MEME_IMAGE_LOAD_FAILED_STICKER_URL } from './memeImageFallback';
 import { parseChatMessage } from './message-schema';
+import chatStyles from './styles.css?raw';
 
 const message = parseChatMessage({
   id: 'm1',
@@ -11,6 +12,25 @@ const message = parseChatMessage({
   createdAt: 1,
   blocks: [{ type: 'text', text: 'hi' }],
   status: 'sent',
+});
+
+it('hides empty message rows and shows streaming messages when their first block arrives', () => {
+  const empty = { ...message, id: 'empty', author: 'Empty author', blocks: [] };
+  const streaming = { ...message, id: 'streaming', author: 'Streaming author', blocks: [], status: 'streaming' as const };
+  const actionOnly = {
+    ...message, id: 'action-only', blocks: [],
+    actions: [{ id: 'continue', action: 'continue', label: '继续' }],
+  };
+  const { queryByText, getByText, getByRole, rerender } = render(
+    <MessageList messages={[message, empty, streaming, actionOnly]} />,
+  );
+
+  expect(queryByText('Empty author')).toBeNull();
+  expect(queryByText('Streaming author')).toBeNull();
+  expect(getByRole('button', { name: '继续' })).toBeVisible();
+
+  rerender(<MessageList messages={[message, { ...streaming, blocks: [{ type: 'text', text: '第一段回复' }] }]} />);
+  expect(getByText('第一段回复')).toBeVisible();
 });
 
 describe('MessageList 凝神 thinking-dots', () => {
@@ -227,5 +247,29 @@ describe('plugin system bubble', () => {
       container.querySelector('.system-chip-source')?.textContent,
     ).toBe('plugin');
     expect(container.querySelector('.system-chip')).not.toBeNull();
+  });
+});
+
+// 完整聊天窗里一条带长代码行的消息（代码行不折行）：只能在代码块自己里面横向滚动，窗口其余部分的宽度不变。
+// 以前 .chat-window 这个网格的列没限宽，最窄也有内容的最小宽度那么宽：60 个字符的一行把顶栏、消息列表、
+// 输入区一起从 428px 撑到 463px，右边 35px 被窗口裁掉。jsdom 不排版量不出宽度（真页面里量过），这里钉住让它成立的样式。
+describe('a long unbreakable line inside a message (full chat window)', () => {
+  const css = chatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, selectors]) => selectors.split(',').some(part => part.trim() === selector))
+    .map(([, , body]) => body)
+    .join('\n');
+
+  it('sizes the one column of the window by the window, not by the widest line inside it', () => {
+    expect(rules('.chat-window')).toMatch(/display:\s*grid;/);
+    expect(rules(':root .chat-window.chat-surface-mode-full')).toMatch(/grid-template-columns:\s*minmax\(0(?:px)?,\s*1fr\);/);
+  });
+
+  it('lets the line scroll inside its own code block, and lets every layer above it get narrower than the line', () => {
+    expect(rules('.message-markdown-pre')).toMatch(/overflow:\s*auto;/);
+    expect(rules('.message-code-block')).toMatch(/overflow:\s*hidden;/);
+    for (const layer of ['.message-block', '.message-bubble', '.message-stack']) {
+      expect(rules(layer)).toMatch(/min-width:\s*0;/);
+    }
   });
 });

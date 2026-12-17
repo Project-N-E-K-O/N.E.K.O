@@ -18,7 +18,7 @@ import MessageReactions from './MessageReactions';
 import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
 import { isTopicHintMessage } from './TopicHintBubble';
-import { hasVisibleMessageContent, type ChatMessage, type MessageAction } from './message-schema';
+import { hasVisibleMessageContent, isStickerOnlyMessage, type ChatMessage, type MessageAction } from './message-schema';
 
 export const COMPACT_EXPORT_SELECTION_LIMIT = 100;
 
@@ -163,6 +163,7 @@ function getCompactHistoryScrollbarMetrics(scrollNode: HTMLDivElement) {
 }
 
 function getCompactHistoryMessageClassName(message: ChatMessage, selected: boolean, selectable: boolean, hasSelection: boolean) {
+  const stickerOnly = isStickerOnlyMessage(message);
   return clsx('compact-export-history-message', {
     'is-user': message.role === 'user',
     'is-assistant': message.role === 'assistant' || message.role === 'tool',
@@ -173,6 +174,8 @@ function getCompactHistoryMessageClassName(message: ChatMessage, selected: boole
     'is-disabled': !selectable,
     'is-streaming': message.status === 'streaming',
     'is-failed': message.status === 'failed',
+    'is-sticker-only': stickerOnly,
+    'is-sticker-multi': stickerOnly && message.blocks.length > 1,
   });
 }
 
@@ -193,7 +196,9 @@ function getStableCompactHistoryHash(seed: string) {
 }
 
 function hasRichCompactHistoryContent(message: ChatMessage) {
-  return message.blocks.some(block => block.type === 'image' || block.type === 'buttons' || block.type === 'html_card');
+  return message.blocks.some(
+    block => block.type === 'image' || block.type === 'sticker' || block.type === 'buttons' || block.type === 'html_card' || block.type === 'task_outcome',
+  );
 }
 
 function getCompactHistoryBubbleTone(
@@ -706,6 +711,7 @@ export default function CompactExportHistoryPanel({
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>, message: ChatMessage, selectable: boolean) {
     if (!selectable) return;
+    if (isSelectionIgnoredTarget(event.target, event.currentTarget)) return;
     if (!selectionControlsInteractive) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -762,6 +768,7 @@ export default function CompactExportHistoryPanel({
       <div className="compact-export-preview-fallback" role="list" aria-label={i18n('chat.exportPreviewTitle', 'Export Preview')}>
         {selectedMessages.map((message) => {
           const streaming = message.status === 'streaming';
+          const stickerOnly = isStickerOnlyMessage(message);
           return (
             <article
               key={message.id}
@@ -770,6 +777,8 @@ export default function CompactExportHistoryPanel({
                 'is-assistant': message.role === 'assistant' || message.role === 'tool',
                 'is-visit-peer': message.role === 'tool',
                 'is-system': message.role === 'system',
+                'is-sticker-only': stickerOnly,
+                'is-sticker-multi': stickerOnly && message.blocks.length > 1,
               })}
               role="listitem"
               data-compact-export-preview-message-id={message.id}
@@ -861,6 +870,7 @@ export default function CompactExportHistoryPanel({
     <div
       className="compact-export-preview-region"
       data-compact-export-preview-open="true"
+      data-neko-capture-mask="history"
       data-compact-hit-region="true"
       data-compact-hit-region-id="history:preview"
       data-compact-hit-region-kind="preview"
@@ -896,58 +906,61 @@ export default function CompactExportHistoryPanel({
           </div>
         </div>
       </div>
-      {exportFormatOptions.length > 1 ? (
-        <div className="compact-export-preview-format-strip" aria-label={i18n('chat.exportFormatLabel', 'Export Format')}>
-          {exportFormatOptions.map(option => (
-            <button
-              key={option.id}
-              type="button"
-              className={clsx('compact-export-preview-chip', {
-                'is-active': exportFormat === option.id,
-              })}
-              aria-pressed={exportFormat === option.id}
-              onClick={() => setExportFormat(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {exportFormat === 'image' ? (
-        <div className="compact-export-preview-options" aria-label={i18n('chat.exportFormatImage', 'Image')}>
-          <div className="compact-export-preview-option-row">
-            {imageStyleOptions.map(option => (
+      {/* 窗口矮时只有中间这一段自己滚，返回和导出一直露着 */}
+      <div className="compact-export-preview-body">
+        {exportFormatOptions.length > 1 ? (
+          <div className="compact-export-preview-format-strip" aria-label={i18n('chat.exportFormatLabel', 'Export Format')}>
+            {exportFormatOptions.map(option => (
               <button
                 key={option.id}
                 type="button"
                 className={clsx('compact-export-preview-chip', {
-                  'is-active': imageStyle === option.id,
+                  'is-active': exportFormat === option.id,
                 })}
-                aria-pressed={imageStyle === option.id}
-                onClick={() => setImageStyle(option.id)}
+                aria-pressed={exportFormat === option.id}
+                onClick={() => setExportFormat(option.id)}
               >
                 {option.label}
               </button>
             ))}
           </div>
-          <div className="compact-export-preview-option-row">
-            {imageFormatOptions.map(option => (
-              <button
-                key={option.id}
-                type="button"
-                className={clsx('compact-export-preview-chip', {
-                  'is-active': imageFormat === option.id,
-                })}
-                aria-pressed={imageFormat === option.id}
-                onClick={() => setImageFormat(option.id)}
-              >
-                {option.label}
-              </button>
-            ))}
+        ) : null}
+        {exportFormat === 'image' ? (
+          <div className="compact-export-preview-options" aria-label={i18n('chat.exportFormatImage', 'Image')}>
+            <div className="compact-export-preview-option-row">
+              {imageStyleOptions.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={clsx('compact-export-preview-chip', {
+                    'is-active': imageStyle === option.id,
+                  })}
+                  aria-pressed={imageStyle === option.id}
+                  onClick={() => setImageStyle(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <div className="compact-export-preview-option-row">
+              {imageFormatOptions.map(option => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={clsx('compact-export-preview-chip', {
+                    'is-active': imageFormat === option.id,
+                  })}
+                  aria-pressed={imageFormat === option.id}
+                  onClick={() => setImageFormat(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      ) : null}
-      {renderPreviewStage()}
+        ) : null}
+        {renderPreviewStage()}
+      </div>
       <div className="compact-export-preview-actions" role="group" aria-label={i18n('chat.exportAction', 'Export')}>
         <button
           type="button"
@@ -1089,6 +1102,7 @@ export default function CompactExportHistoryPanel({
                     >
                       <div
                         className="compact-export-history-bubble"
+                        data-neko-capture-mask="history"
                         role={selectionEnabled ? 'button' : undefined}
                         aria-pressed={selectionEnabled ? selected : undefined}
                         aria-disabled={selectionEnabled ? false : undefined}
@@ -1136,7 +1150,7 @@ export default function CompactExportHistoryPanel({
                     data-message-role="assistant"
                     data-focus-thinking="true"
                   >
-                    <div className="compact-export-history-bubble focus-thinking-history-bubble">
+                    <div className="compact-export-history-bubble focus-thinking-history-bubble" data-neko-capture-mask="history">
                       <div className="compact-export-history-content">
                         <ThinkingDots label={thinkingLabel} />
                       </div>

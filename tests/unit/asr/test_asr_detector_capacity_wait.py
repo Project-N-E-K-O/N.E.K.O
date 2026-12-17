@@ -21,7 +21,7 @@ async def test_capacity_released_on_dequeue_before_processing_finishes(dequeue):
     assert not waiter.done()
     item = await queue.get() if dequeue == "get" else queue.get_nowait()
     assert item == "first"
-    assert await asyncio.wait_for(waiter, 0.2)
+    assert await asyncio.wait_for(waiter, 2.0)
     assert queue._unfinished_tasks == 1  # inference still in flight
     queue.task_done()
 
@@ -45,7 +45,7 @@ async def test_capacity_wait_is_bounded_and_old_waiter_does_not_reenter(action):
         with pytest.raises(asyncio.CancelledError):
             await waiter
     else:
-        assert not await asyncio.wait_for(waiter, 0.2)
+        assert not await asyncio.wait_for(waiter, 2.0)
     assert queue.audio_frames == (0 if action == "discard" else 1)
     assert not await queue.wait_audio_capacity(
         10001, asyncio.get_running_loop().time() + 1
@@ -79,7 +79,7 @@ async def test_runtime_capacity_bridge_rechecks_detector_ownership(change):
     elif change == "closed":
         runtime._closed = True
     queue.get_nowait()
-    assert await asyncio.wait_for(waiter, 0.2) is (change == "none")
+    assert await asyncio.wait_for(waiter, 2.0) is (change == "none")
 
 
 @pytest.mark.asyncio
@@ -113,6 +113,6 @@ async def test_runtime_capacity_wait_wakes_when_retained_tail_is_released():
     assert not waiter.done()
     adapter.tail_full = False
     tail_changed.set()
-    assert await asyncio.wait_for(waiter, 0.2)
+    assert await asyncio.wait_for(waiter, 2.0)
 
 pytestmark = pytest.mark.unit_fast

@@ -196,7 +196,10 @@ async def test_startup_greeting_records_followup_only_after_text_commit(
     assert memory_client.post_calls == [
         (
             "http://127.0.0.1:48912/record_surfaced/Test",
-            {"reflection_ids": ["ref_book"]},
+            {
+                "reflection_ids": ["ref_book"],
+                "spoken_text": "A different committed startup greeting.",
+            },
             5.0,
         )
     ]

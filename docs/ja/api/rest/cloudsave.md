@@ -50,9 +50,17 @@ Content-Type: application/json
 
 ```text
 recent.json
+theater_runs.json
 settings.json
 facts.json
 facts_archive.json
+subject_forget_tombstones.json
+external_import_state.json
+pinned_facts.json
+shared_experiences.json
+habitual_phrase_overrides.json
+prompt_locale.json
+scoped_prompt_locales.json
 persona.json
 persona_corrections.json
 reflections.json
@@ -61,7 +69,7 @@ surfaced.json
 time_indexed.db
 ```
 
-現在の分割アーカイブである `reflection_archive/` と `persona_archive/`、直近サマリーのメタデータ `recent_meta.json`、復旧状態の `cursors.json`、`outbox.ndjson`、`events.ndjson`、`events_applied.json`、および `facts_pending_dedup.json` などの worker sidecar は含まれません。これらはアップロードされず、別デバイスでも復元されません。上書き前の操作バックアップはローカルロールバック用であり、クラウドの対象範囲を広げるものではありません。クラウド側に既に存在し、`overwrite` が false の場合は HTTP `409` です。
+現在の分割アーカイブである `reflection_archive/` と `persona_archive/`、共有体験のコールドシャード `experience_cold/`、直近サマリーのメタデータ `recent_meta.json`、復旧状態の `cursors.json`、`outbox.ndjson`、`events.ndjson`、`events_applied.json`、および `facts_pending_dedup.json` などの worker sidecar は含まれません。これらはアップロードされず、別デバイスでも復元されません。上書き前の操作バックアップはローカルロールバック用であり、クラウドの対象範囲を広げるものではありません。クラウド側に既に存在し、`overwrite` が false の場合は HTTP `409` です。
 
 ## キャラクターをダウンロード
 

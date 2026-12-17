@@ -181,7 +181,13 @@
         if (!document.body) {
             return false;
         }
-        if (!document.getElementById('resetSessionButton')) {
+        const sessionControl = window.nekoSessionControl;
+        const hasSessionControl = !!(
+            sessionControl
+            && typeof sessionControl.isReady === 'function'
+            && sessionControl.isReady()
+        );
+        if (!hasSessionControl && !document.getElementById('resetSessionButton')) {
             return false;
         }
         if (!window.appState || !window.appConst) {
@@ -330,7 +336,8 @@
             appState.assistantTurnAwaitingBubble
             || appState.assistantSpeechActiveTurnId
             || (appState.assistantTurnId
-                && appState.assistantTurnId !== appState.assistantTurnCompletedId)
+                && appState.assistantTurnId !== appState.assistantTurnCompletedId
+                && appState.assistantTurnId !== appState.assistantTurnSettledId)
         );
     }
 
@@ -355,11 +362,14 @@
             return false;
         }
 
-        const screenButton = document && typeof document.getElementById === 'function'
+        const sessionControl = window.nekoSessionControl;
+        const screenButton = !sessionControl && document && typeof document.getElementById === 'function'
             ? document.getElementById('screenButton')
             : null;
         const manualScreenShareActive = !!(
-            (screenButton && screenButton.classList && screenButton.classList.contains('active'))
+            (sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : (screenButton && screenButton.classList && screenButton.classList.contains('active')))
             || appState.videoSenderInterval
         );
 
@@ -433,6 +443,12 @@
         }
         if (hasActiveDragInteraction()) {
             reasons.push('dragging');
+        }
+        // A read-only terminal cannot be interacted with, so its own idle clock
+        // never resets: it would turn the character into a cat while the
+        // controller is still talking to her.
+        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
+            reasons.push('readonly-terminal');
         }
         return reasons;
     }

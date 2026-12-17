@@ -21,11 +21,14 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from main_logic.activity.system_presence import get_system_inactive_reason
+from main_logic.activity.system_signals import is_remote_backend_deployment
 from main_logic.proactive_chat import service as proactive_service
 from main_logic.proactive_chat.contracts import (
     PROACTIVE_REASON_ERROR_INTERNAL,
     PROACTIVE_REASON_ERROR_TIMEOUT,
     PROACTIVE_REASON_PASS_ROUTE_ACTIVE,
+    PROACTIVE_REASON_PASS_SYSTEM_INACTIVE,
     ProactiveChatCommand,
     _proactive_error_body,
     _proactive_pass_body,
@@ -39,11 +42,12 @@ from main_logic.proactive_chat.music_recommendation import (
     _record_music_played_through,
 )
 from main_logic.proactive_chat.music_refusal import record_music_card_choice
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.theater_activity import is_theater_active
 from main_routers.recommendation_router import capture_owner, attach_music_recommendation, attach_proactive_recommendations
 
 from ..shared_state import get_config_manager, get_session_manager
-from ._shared import _validate_local_mutation_request, logger, router
+from ._shared import _is_loopback_request, _validate_local_mutation_request, logger, router
 
 __all__ = [
     "_PHASE1_FETCH_PER_SOURCE",
@@ -127,6 +131,23 @@ async def _push_mini_game_invite_options(mgr: Any, payload: dict) -> None:
     await websocket.send_json(payload)
 
 
+def _is_unpatched_helper(fn: Any, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(lanlan_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(lanlan_name)
+    return bool(is_theater_active(lanlan_name))
+
+
 def _external_route_active_for(lanlan_name: str) -> bool:
     """Proactive chat stays out while any external route owns the character."""
     # Imported lazily to avoid router cycles; importing game_router is what
@@ -134,11 +155,45 @@ def _external_route_active_for(lanlan_name: str) -> bool:
     from main_routers import game_router  # noqa: F401
     from utils.external_route_registry import is_external_route_active
 
-    return bool(is_external_route_active(lanlan_name))
+    if not _is_unpatched_helper(
+        is_external_route_active,
+        "utils.external_route_registry",
+        "is_external_route_active",
+    ):
+        return bool(is_external_route_active(lanlan_name))
+    return bool(
+        get_takeover_lease_registry().has_blocking_activity(
+            lanlan_name,
+            include_theater=False,
+            include_icebreaker=False,
+        )
+        or is_external_route_active(lanlan_name)
+    )
 
 
 def _adapt_result(result) -> JSONResponse:
     return JSONResponse(result.body, status_code=result.status_code)
+
+
+def _local_system_inactive_reason(
+    request: Request, *, voice_session_active: bool = False,
+) -> str | None:
+    """Why the local desktop session should not be spoken to, or ``None``.
+
+    The OS signals describe the machine the backend runs on. They only say
+    something about the user when the request comes straight from this
+    machine; for remote clients (another device, a proxy, a declared remote
+    deployment) they are ignored and only the frontend's own wake guard
+    applies. ``voice_session_active`` (a voice call is running in the client)
+    limits the gate to lock and suspend.
+    """
+    try:
+        if is_remote_backend_deployment() or not _is_loopback_request(request):
+            return None
+        return get_system_inactive_reason(voice_session_active=voice_session_active)
+    except Exception as exc:  # noqa: BLE001 - this guard must never block proactive chat
+        logger.debug("System presence check skipped: %s", exc)
+        return None
 
 
 @router.post("/proactive_chat")
@@ -179,7 +234,29 @@ async def proactive_chat(request: Request):
         payload = await request.json()
         command = ProactiveChatCommand.from_payload(payload)
         lanlan_name = command.lanlan_name or her_name_current
-        if is_theater_active(lanlan_name):
+        inactive_reason = _local_system_inactive_reason(
+            request,
+            # Only a voice-mode request can claim a running voice call; a text
+            # request carrying the field by mistake stays display-off gated.
+            voice_session_active=(
+                command.voice_mode
+                and isinstance(payload, dict)
+                and payload.get("voice_session_active") is True
+            ),
+        )
+        if inactive_reason is not None:
+            # Display off, session locked, asleep, or just back from one of
+            # those: nobody is there to hear it. The frontend treats this
+            # like a busy server and does not count it as an attempt.
+            logger.info("[%s] 主动搭话本轮未发起：系统处于非活动状态 (%s)", lanlan_name, inactive_reason)
+            return JSONResponse(
+                _proactive_pass_body(
+                    PROACTIVE_REASON_PASS_SYSTEM_INACTIVE,
+                    message="local session inactive; proactive skipped",
+                    system_inactive_reason=inactive_reason,
+                )
+            )
+        if _is_theater_blocking(lanlan_name):
             # Server-side backstop for the frontend theater suppression: a
             # performance owns the character, so ordinary proactive chat passes.
             logger.info("[%s] 主动搭话本轮未发起：小剧场演绎中", lanlan_name)

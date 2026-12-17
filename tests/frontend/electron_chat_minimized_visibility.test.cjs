@@ -22,6 +22,7 @@ function createDeferred() {
 function createHarness({
   available = true,
   collapsed = true,
+  desktopRuntime = false,
   exposeAvailabilityEpoch = true,
   getBounds = () => Promise.resolve({ x: 100, y: 200, width: 88, height: 88 }),
 } = {}) {
@@ -61,6 +62,7 @@ function createHarness({
     ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS: 1000,
   };
   const window = {
+    __NEKO_DESKTOP_RUNTIME__: desktopRuntime,
     __appReactChatWindowParts: parts,
     reactChatWindowHost: {},
     nekoChatWindow: bridge,
@@ -270,6 +272,17 @@ test('user minimize queued before Playground entry keeps ownership after the tra
   }
 });
 
+test('the Playground broadcast only changes the chat surface in the browser', () => {
+  for (const desktopRuntime of [true, false]) {
+    const { parts } = createHarness({ desktopRuntime });
+    const requestedModes = [];
+    parts.getCurrentChatSurfaceMode = () => 'compact';
+    parts.setChatSurfaceMode = (mode) => requestedModes.push(mode);
+    parts._handleIdleCat1PlaygroundYarnRequest({ detail: { via: 'broadcast-channel' } });
+    assert.deepEqual(requestedModes, desktopRuntime ? [] : ['minimized']);
+  }
+});
+
 test('cat return preserves an independently minimized chat surface', () => {
   const harness = createHarness();
   const restored = [];
@@ -310,6 +323,32 @@ test('returning from Playground reapplies the ordinary Web ball viewport clamp',
   });
   assert.deepEqual(positions, [[-6, 680]]);
   assert.equal(harness.parts.idleCatPlaygroundYarnSkinActive, false);
+});
+
+test('host mode changes preserve an active voice message', () => {
+  const { parts } = createHarness({ collapsed: false });
+  let audioActive = true;
+  parts.getShell = () => ({
+    querySelector(selector) {
+      assert.equal(selector, '.audio-message-composer[data-audio-message-active="true"]');
+      return audioActive ? {} : null;
+    },
+  });
+  parts.coerceChatSurfaceModeForHost = mode => mode;
+  parts.getCurrentChatSurfaceMode = () => 'compact';
+  parts.isMinimizeTransitioning = true;
+  parts.pendingChatSurfaceMode = null;
+
+  assert.equal(parts.setChatSurfaceMode('minimized'), 'compact');
+  assert.equal(parts.pendingChatSurfaceMode, null);
+
+  assert.equal(parts.setChatSurfaceMode('minimized', { fromCompactMinimizeButton: true }), 'compact');
+  assert.equal(parts.pendingChatSurfaceMode.mode, 'minimized');
+  parts.pendingChatSurfaceMode = null;
+
+  audioActive = false;
+  assert.equal(parts.setChatSurfaceMode('minimized'), 'compact');
+  assert.equal(parts.pendingChatSurfaceMode.mode, 'minimized');
 });
 
 test('a visible collapsed Electron chat publishes its minimized yarn target', async () => {

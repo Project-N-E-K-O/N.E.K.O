@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
+import time
 from collections.abc import Mapping
+from functools import cached_property
 
-from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, ui
+from pydantic import BaseModel, Field
+
+from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, timer_interval, ui
 from plugin.sdk.shared.core.context import SdkContext
 
 
@@ -41,6 +46,27 @@ class HealthyUiContextFixturePlugin(NekoPluginBase):
         return {"greeting": "hi"}
 
 
+class DeferredPropertiesUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @property
+    def connection(self) -> object:
+        raise RuntimeError("connection is not ready during plugin discovery")
+
+    @cached_property
+    def service(self) -> object:
+        return object()
+
+    @ui.context(id="main")
+    async def main_context(self, **_: object) -> dict[str, object]:
+        return {"service_loaded": "service" in vars(self)}
+
+
+class TimerActionUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @ui.action(id="timer", label="Timer")
+    @timer_interval(id="tick", seconds=3600, auto_start=False)
+    async def tick(self, **_: object) -> None:
+        pass
+
+
 class HangingUiContextFixturePlugin(NekoPluginBase):
     """Has a provider that never returns."""
 
@@ -53,6 +79,16 @@ class HangingUiContextFixturePlugin(NekoPluginBase):
     async def main_context(self, **_: object) -> dict[str, object]:
         await asyncio.sleep(3600)
         return {}
+
+
+class SlowToListenHangingUiContextFixturePlugin(HangingUiContextFixturePlugin):
+    """Hanging provider in a process that reads its first command late, like a busy CI machine."""
+
+    async def _on_command_loop_start(self) -> None:
+        # Blocks the loop on purpose: the request waits unread, as it does while a loaded machine finishes startup.
+        # Longer than the 0.75s reply headroom, so a budget counted from the read misses the caller's deadline
+        # however fast the rest of startup is.
+        time.sleep(1.0)  # noqa: ASYNC251 - blocking the loop is what this fixture simulates
 
 
 class UncancellableUiContextFixturePlugin(NekoPluginBase):
@@ -117,6 +153,31 @@ class BareModelDumpUiContextFixturePlugin(NekoPluginBase):
     @ui.context(id="main")
     async def main_context(self, **_: object) -> object:
         return _BareDumpState()
+
+
+class _NonFiniteFloatState(BaseModel):
+    finite: float = 1.0
+    nan_val: float = Field(default=float("nan"))
+    inf_val: float = Field(default=float("inf"))
+
+
+class NonFiniteFloatUiContextFixturePlugin(NekoPluginBase):
+    @ui.action(
+        id="ping",
+        label="Ping",
+        confirm={"title": "Proceed?", "threshold": float("nan")},
+    )
+    @plugin_entry(id="ping", name="Ping")
+    async def ping(self, **_: object) -> dict[str, object]:
+        return {"ok": True}
+
+    @ui.context(id="main")
+    async def main_context(self, **_: object) -> object:
+        return _NonFiniteFloatState(
+            finite=2.5,
+            nan_val=float("nan"),
+            inf_val=float("-inf"),
+        )
 
 
 class _ConfirmMapping(Mapping):

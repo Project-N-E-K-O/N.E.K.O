@@ -1,4 +1,5 @@
 from pathlib import Path
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -9,14 +10,14 @@ def test_social_hub_assets_are_loaded_before_primary_click_handler():
     assert "/static/css/social-hub.css" in template
     assert "/static/social-hub.js" in template
     assert template.index("/static/social-hub.js") < template.index(
-        "/static/app/app-ui/surface-floating-controls.js"
+        'data-init-domain="ui"'
     )
 
 
 def test_community_button_prefers_hub_and_keeps_full_community_bypass():
-    source = (
+    source = read_path_or_parts(
         ROOT / "static" / "app" / "app-ui" / "surface-floating-controls.js"
-    ).read_text(encoding="utf-8")
+    )
     assert "window.nekoSocialHub.handlePrimaryClick" in source
     assert "window.electronShell.openSocialHub" in source
     assert source.index("window.nekoSocialHub.handlePrimaryClick") < source.index(
@@ -208,14 +209,26 @@ def test_invite_code_join_is_a_public_visit_chat_capability():
 
 def test_standalone_hub_page_uses_the_same_production_assets():
     page = (ROOT / "templates" / "social_hub.html").read_text(encoding="utf-8")
+    source = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
     assert "__NEKO_SOCIAL_HUB_STANDALONE__" in page
     assert "/static/css/social-hub.css" in page
+    assert "/static/i18n-i18next.js" in page
+    assert "/static/theme-manager.js" in page
+    assert 'data-i18n="visit.socialHub.windowTitle"' in page
     assert "/static/social-hub.js" in page
+    # The shared motion helpers (spinner fade, content swap) come from the style library's script.
+    assert page.index("/static/neko-ui.js") < page.index("/static/social-hub.js")
+    assert "tr('visit.socialHub.windowTitle'" in source
+    assert "window.addEventListener('localechange'" in source
+    assert "(window.i18n && window.i18n.language)" in source
 
 
 def test_hub_styles_include_dark_responsive_and_reduced_motion_states():
     source = (ROOT / "static" / "css" / "social-hub.css").read_text(encoding="utf-8")
-    assert '[data-theme="dark"] .neko-social-hub-panel' in source
+    # Night colours come from theme variables re-bound on the panel, so the
+    # dark block sets variables instead of restyling the panel selector.
+    assert '[data-theme="dark"] {' in source
+    assert ".neko-social-hub-panel,\n.neko-social-hub-presence-menu {\n  /*" in source
     assert "@media (max-width: 520px)" in source
     assert "@media (prefers-reduced-motion: reduce)" in source
 
@@ -340,7 +353,9 @@ def test_social_hub_renders_three_followable_recommendations_without_auto_rotati
     assert "width: min(360px, calc(100vw - 24px))" in styles
     assert "max-height: min(620px, calc(100vh - 24px))" in styles
     assert "panel.offsetWidth || 360" in source
-    assert "scrollbar-gutter: stable" in styles
+    # The friend list scrolls under the library's floating scrollbar, which takes no width:
+    # a reserved gutter would only leave an empty strip.
+    assert "scrollbar-gutter" not in styles
     assert "background: rgba(226, 244, 255, 0.42)" not in styles
     assert "[data-theme=\"dark\"] .neko-social-hub-recommendations" not in styles
     assert "tr('visit.socialHub.recommendedUsers', '你可能感兴趣的人')" in source

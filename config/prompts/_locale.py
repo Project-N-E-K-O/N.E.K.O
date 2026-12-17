@@ -51,10 +51,6 @@ Three axes cover every prompt module's needs:
     ``False`` left, waiting on its own call-site flip in
     ``main_logic/proactive_chat/service.py``.
 
-    ``prompts_directives._trim_term`` passes ``False`` for an
-    unrelated reason and stays that way: it is picking a *particle table family*,
-    and Traditional and Simplified Chinese share one. See issue #2500.
-
 Unlike ``config._runtime.normalize_language_code``, this normalizer is
 self-contained: it never routes through the runtime-injected forwarder, so a
 bare ``import`` in a test resolves Steam codes exactly the way the running app

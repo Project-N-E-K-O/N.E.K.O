@@ -90,18 +90,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Startup-chain source trees: everything launcher_core.runtime.run_merged_servers
 # reaches via `from app import memory_server / agent_server / main_server`, plus the
 # launcher itself (launcher.py + launcher_core) and the config package (imported by
-# all of them). That includes knowledge (the Memory Server's knowledge routes) and
+# all of them). That includes services/knowledge (the Memory Server's knowledge routes) and
 # services (main_server's chat-sync / theater routers and main_logic.core import it
-# at module scope). nekoclaw is not imported at startup yet; it is listed ahead of
+# at module scope). nekopower is not imported at startup yet; it is listed ahead of
 # being wired into the agent server so it can never grow a heavy module-scope import.
 DEFAULT_PATHS: list[str] = [
     "app",
     "config",
-    "knowledge",
     "main_logic",
     "main_routers",
     "memory",
-    "nekoclaw",
+    "nekopower",
     "services",
     "utils",
     "launcher.py",
@@ -145,10 +144,11 @@ BANNED_MODULES: dict[str, str] = {
 # moves the cost back into startup — yet importing the module remains valid and necessary (the same file has other
 # lightweight names in use), so banning the whole module would fail main and only a symbol-level ban works.
 BANNED_SYMBOLS: dict[tuple[str, str], str] = {
-    # Compiling the 21 banned-topic templates takes 294–298 ms in practice. Module __getattr__ evaluates them lazily;
-    # they are warmed by the table in utils/module_warmup.py. Accessing this name at module scope moves the work before bind.
-    ("config.prompts.prompts_directives", "DIRECTIVE_PATTERNS"): (
-        "evaluated on first access via the module __getattr__; warmed in "
+    # Loading o200k_base (200k BPE ranks) takes ~170 ms from warm disk cache and
+    # several seconds if uncached. Module __getattr__ evaluates it lazily; it is
+    # warmed off the startup path by utils/module_warmup.py.
+    ("utils.tokenize", "DEFAULT_ENCODER"): (
+        "evaluated on first access via utils/tokenize.py __getattr__; warmed in "
         "utils/module_warmup.py"
     ),
 }
@@ -260,8 +260,8 @@ def _module_alias_map(body: list[ast.stmt]) -> dict[str, str]:
     """Names bound at module scope -> the module path each one stands for.
 
     Needed because the expensive read can be spelled through an alias:
-    ``import config.prompts.prompts_directives as directives`` followed by
-    ``directives.DIRECTIVE_PATTERNS``. Only module-scope bindings count; a name
+    ``import utils.tokenize as tokenize`` followed by
+    ``tokenize.DEFAULT_ENCODER``. Only module-scope bindings count; a name
     rebound inside a function cannot put anything on the import chain.
     """
     aliases: dict[str, str] = {}
@@ -294,7 +294,7 @@ def _dotted_name(node: ast.AST) -> str | None:
 
 
 def _banned_symbol_read(dotted: str, aliases: dict[str, str]) -> tuple[str, str] | None:
-    """Resolve ``directives.DIRECTIVE_PATTERNS`` to a BANNED_SYMBOLS hit."""
+    """Resolve ``tokenize.DEFAULT_ENCODER`` to a BANNED_SYMBOLS hit."""
     parts = dotted.split(".")
     if len(parts) < 2:
         return None
@@ -380,7 +380,7 @@ def check_source(path: Path, source: str, tree: ast.Module) -> list[tuple[int, i
                                 True,
                             )
                         )
-        # Attribute form: `import ... as d` followed by module-scope `d.DIRECTIVE_PATTERNS`.
+        # Attribute form: `import ... as t` followed by module-scope `t.DEFAULT_ENCODER`.
         # Checking only from-imports would let this equivalent form bypass the gate, even though it triggers the same
         # __getattr__ and incurs the same cost (CodeRabbit). Only inspect Load contexts, not assignment targets.
         for node in _iter_eager_nodes(stmt):

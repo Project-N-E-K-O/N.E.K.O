@@ -60,6 +60,7 @@ from memory.archive_shards import (
     append_to_shard_sync,
     shard_filename_for,
 )
+from memory.scopes import is_legacy_private_entry
 from utils.file_utils import atomic_write_json, read_json_tolerating_replace
 from utils.logger_config import get_module_logger
 
@@ -440,7 +441,7 @@ def sync_stubs(directory: str, *, repair: Callable[[str, list[dict]], None] | No
 
 
 def _private(row: dict) -> bool:
-    return not (row.get("scope") or row.get("subject_kind"))
+    return isinstance(row, dict) and is_legacy_private_entry(row)
 
 
 def _resolve_persona_subjects(directory, repair):

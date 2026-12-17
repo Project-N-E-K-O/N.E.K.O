@@ -31,7 +31,12 @@ DELIBERATELY_UNMIGRATED = {
     # ``node_modules``) and the profile of the browser the browser tools
     # start: both contain links, and the copier stops a whole migration at a
     # link. Its plain files move one by one instead, which is checked below.
-    "nekoclaw",
+    "nekopower",
+    # Where familiars write plugins (``utils.config_manager.get_plugin_dev_directory``).
+    # Its sources may hold links, which stop a whole migration, and the
+    # workbench records each project by absolute path, so a moved copy would
+    # not be the registered project anyway.
+    "plugin_dev",
 }
 
 # Files under state that belong to the anchor root and stay with it, with the
@@ -150,7 +155,7 @@ def _first_segment(value: str) -> str:
     return value.replace("\\", "/").strip("/").split("/")[0]
 
 
-def _scan_module(tree: ast.Module) -> set[str]:
+def _scan_module(tree: ast.Module, *, companion_root: bool = False) -> set[str]:
     constants = {
         target.id: node.value.value
         for node in tree.body
@@ -188,6 +193,8 @@ def _scan_module(tree: ast.Module) -> set[str]:
                         if value:
                             found.add(_first_segment(value))
                         break
+        if "companion" in found or companion_root:
+            found.update(_companion_entries(scope, aliases, constants, companion_root))
     found.discard("")
     return found
 
@@ -221,6 +228,34 @@ def _parts_after_runtime_root(node: ast.AST, aliases: set[str]) -> list[ast.AST]
     if _is_runtime_root(node, aliases):
         return []
     return None
+
+
+def _companion_entries(scope, aliases, constants, companion_root):
+    """See both direct child paths and paths through a local companion alias."""
+    def segments(node, roots):
+        parts = _parts_after_runtime_root(node, roots)
+        if parts is None:
+            return None
+        names = []
+        for part in parts:
+            value = _string_value(part, constants)
+            if value is None:
+                break
+            names.extend(name for name in value.replace("\\", "/").split("/") if name)
+        return names
+
+    bases = {"root"} if companion_root else set()
+    for node in ast.walk(scope):
+        if isinstance(node, ast.Assign) and segments(node.value, aliases) == ["companion"]:
+            bases.update(target.id for target in node.targets if isinstance(target, ast.Name))
+    for node in ast.walk(scope):
+        if not isinstance(node, (ast.BinOp, ast.Call)):
+            continue
+        names = segments(node, aliases)
+        if names is None and bases:
+            names = ["companion", *(segments(node, bases) or [])]
+        if names and len(names) >= 2 and names[0] == "companion":
+            yield f"companion/{names[1]}"
 
 
 def _scan_state_children(tree: ast.Module) -> set[str]:
@@ -287,7 +322,11 @@ def _top_level_dirs_in_source() -> dict[str, list[str]]:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
-        for name in _scan_module(tree):
+        # install_life hands these modules the companion directory as "root".
+        companion_root = relative.as_posix() in {
+            "main_logic/hobby_ledger.py", "main_logic/hobby_preview.py",
+        }
+        for name in _scan_module(tree, companion_root=companion_root):
             found.setdefault(name, []).append(relative.as_posix())
     return found
 
@@ -295,6 +334,9 @@ def _top_level_dirs_in_source() -> dict[str, list[str]]:
 @pytest.mark.unit
 def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
     found = _top_level_dirs_in_source()
+    # Recovery alone must not opt a build into publishing the ledger. Only a
+    # build that actually creates this nested entry may start migrating it.
+    assert ("companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES) == ("companion/hobbies" in found)
     # The scan must see directories built every way the code builds them, or
     # it proves nothing: a literal (config), a module constant through
     # os.path.join (embedding_models), and a variable holding the root (state).
@@ -313,6 +355,21 @@ def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
         "REGENERABLE_RUNTIME_ENTRY_NAMES (recreated by the app) in "
         "utils/storage/migration.py."
     )
+
+
+@pytest.mark.unit
+def test_companion_scan_includes_unlisted_siblings():
+    tree = ast.parse(
+        "base = cm.app_docs_dir\n"
+        "desk = base / 'companion'\n"
+        "a = desk / 'hobbies' / 'file.sqlite3'\n"
+        "b = desk.joinpath('other')\n"
+        "c = os.path.join(base, 'companion', 'another')\n"
+        "d = base / 'companion/nested'\n"
+    )
+    assert _scan_module(tree) == {
+        "companion", "companion/hobbies", "companion/other", "companion/another", "companion/nested",
+    }
 
 
 @pytest.mark.unit
@@ -458,14 +515,53 @@ def test_conditional_runtime_root_alias_is_still_scanned(expression):
 
 
 @pytest.mark.unit
-def test_the_plain_files_of_nekoclaw_move_one_by_one():
-    """nekoclaw does not move as a directory (the links below it would stop a
+def test_companion_root_is_only_assumed_in_the_hobby_modules(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    modules = tmp_path / "main_logic"
+    modules.mkdir()
+    source = "def ledger(root):\n    return Path(root) / 'hobbies' / 'a.sqlite3'\n"
+    for name in ("hobby_ledger.py", "hobby_preview.py", "other.py"):
+        (modules / name).write_text(source, encoding="utf-8")
+
+    found = _top_level_dirs_in_source()
+    assert set(found["companion/hobbies"]) == {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"}
+
+
+@pytest.mark.unit
+def test_recovery_reads_only_the_hobby_checkpoint_without_granting_cleanup(tmp_path):
+    from utils.storage import migration
+
+    hobby = "companion/hobbies"
+    sibling = "companion/other"
+    proof = {name: {} for name in ("config", hobby, sibling, "companion")}
+    assert set(migration.copy_evidence_entries(proof, recovery=True)) == {"config", hobby}
+
+    # A reader can restore the entry before a later writer starts moving it.
+    migrated = set(migration.migrated_runtime_entry_names(tmp_path))
+    assert not {"companion", sibling} & migrated
+    assert set(migration.copy_evidence_entries(proof)) == migrated & set(proof)
+    if hobby not in migrated:
+        assert hobby not in migration._V1_CATCH_UP_ENTRIES
+        private = migration.private_cleanup_name(hobby, "a" * 12)
+        assert migration.private_cleanup_entry_name(private) is None
+
+    (tmp_path / sibling).mkdir(parents=True)
+    (tmp_path / sibling / "keep").write_bytes(b"other")
+    (tmp_path / hobby).mkdir()
+    assert not migration._has_recovery_only_content(tmp_path)
+    (tmp_path / hobby / "work.sqlite3").write_bytes(b"draft")
+    assert migration._has_recovery_only_content(tmp_path) == (hobby not in migrated)
+
+
+@pytest.mark.unit
+def test_the_plain_files_of_nekopower_move_one_by_one():
+    """nekopower does not move as a directory (the links below it would stop a
     whole migration), so every file the host and the browser tools keep
     directly in it has to be named among the migrated entries."""
-    from nekoclaw.builtin.browser.settings import BrowserSettingsStore
-    from nekoclaw.host.paths import HostPaths
+    from nekopower.builtin.browser.settings import BrowserSettingsStore
+    from nekopower.host.paths import HostPaths
 
-    root = Path("data-root") / "nekoclaw"
+    root = Path("data-root") / "nekopower"
     paths = HostPaths(root)
     kept = {
         getattr(paths, name)().name
@@ -476,15 +572,15 @@ def test_the_plain_files_of_nekoclaw_move_one_by_one():
     # The scan must see the files there are, or it proves nothing.
     assert {"ledger.db", "permissions.json", "model_capabilities.json", "browser.json"} <= kept
 
-    migrated = {name.removeprefix("nekoclaw/") for name in MIGRATED_RUNTIME_ENTRY_NAMES if name.startswith("nekoclaw/")}
+    migrated = {name.removeprefix("nekopower/") for name in MIGRATED_RUNTIME_ENTRY_NAMES if name.startswith("nekopower/")}
     assert kept <= migrated, (
-        "A file kept directly in <data root>/nekoclaw is not migrated. Add it to "
-        "MIGRATED_RUNTIME_ENTRY_NAMES in utils/storage/migration.py as nekoclaw/<name>."
+        "A file kept directly in <data root>/nekopower is not migrated. Add it to "
+        "MIGRATED_RUNTIME_ENTRY_NAMES in utils/storage/migration.py as nekopower/<name>."
     )
     # What was committed to the ledger and not yet written into its file is in the write-ahead log.
     assert "ledger.db-wal" in migrated
     # Neither the directory as a whole nor the two directories with links in them.
-    assert "nekoclaw" not in MIGRATED_RUNTIME_ENTRY_NAMES
+    assert "nekopower" not in MIGRATED_RUNTIME_ENTRY_NAMES
     assert not {"task_agents", "browser_profile"} & migrated
     # What task agents keep for later commissions is plain text in a directory
     # of its own, apart from their session directories, and moves as a whole.

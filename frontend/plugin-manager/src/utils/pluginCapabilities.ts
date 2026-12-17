@@ -1,24 +1,24 @@
 import { isAxiosError } from 'axios'
-import type { ConsentSnapshot, PluginConsent } from '@/api/pluginConsent'
+import type { PluginConsentSummary } from '@/api/pluginConsent'
 import { readErrorCode } from '@/utils/request'
+import { permissionErrorKey } from '@/utils/pluginPermissionErrors'
 
-/** Shared capability/identity helpers mirroring server consent policy. */
+/** Permission labels, and the list's mark for code the scan could not check. */
 
-export const ANALYZING_STATUSES = new Set(['queued', 'running', 'unavailable'])
-export const INCOMPLETE_STATUSES = new Set(['partial', 'failed'])
-
+/** Earlier names (`memory.read`) and permission ids (`plugin_sdk.main_agent.memory:read`) alike. */
 export function capabilityMessageKey(capability: string, field: 'title' | 'description') {
-  return `pluginConsent.capabilities.${capability.replace(/\./g, '_')}.${field}`
+  return `pluginConsent.capabilities.${capability.replace(/[.:]/g, '_')}.${field}`
 }
 
-export function consentSnapshot(consent: PluginConsent): ConsentSnapshot {
-  return {
-    version: consent.version,
-    unconfirmed: consent.unconfirmed,
-    analysis_status: consent.analysis.status,
-  }
+/** Message for a failed consent decision: a permission-store failure says what to do. */
+export function consentSaveErrorKey(error: unknown): string {
+  return (isAxiosError(error) && permissionErrorKey(readErrorCode(error))) || 'pluginConsent.saveFailed'
 }
 
-export function isConsentChanged(error: unknown): boolean {
-  return isAxiosError(error) && readErrorCode(error) === 'PLUGIN_CONSENT_CHANGED'
+/**
+ * The list's "partly unconfirmable" mark: the analysis has blind spots, or it
+ * was partial or failed and so did not check all of the code.
+ */
+export function isPartlyUnconfirmed(consent: PluginConsentSummary | null | undefined): boolean {
+  return (consent?.blind_spots ?? 0) > 0 || Boolean(consent?.analysis_incomplete)
 }

@@ -311,6 +311,7 @@
             this.currentCharacterName = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
             this.currentLanguage = await resolveCurrentLanguage(this.currentCharacterName);
             this.presets = await this.fetchPresets(this.currentLanguage, true);
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -491,6 +492,7 @@
                 return false;
             }
 
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -511,6 +513,7 @@
                 return;
             }
 
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -576,8 +579,8 @@
                 return;
             }
 
-            const overlay = createElement('div', 'character-personality-overlay');
-            overlay.className = 'character-personality-overlay';
+            const overlay = createElement('div', 'character-personality-overlay nk');
+            overlay.className = 'character-personality-overlay nk';
             overlay.dataset.testid = 'character-personality-overlay';
             overlay.hidden = true;
 
@@ -746,17 +749,17 @@
 
         getEyebrowText() {
             if (this.openReason === 'manual_reselect') {
-                return translate('memory.characterSelection.manualEyebrow', '当前角色人格重选');
+                return translate('memory.characterSelection.manualEyebrow', '当前角色风格重选');
             }
             if (this.openReason === 'settings') {
-                return translate('memory.characterSelection.settingsEyebrow', '角色人格设置');
+                return translate('memory.characterSelection.settingsEyebrow', '角色风格设置');
             }
-            return translate('memory.characterSelection.onboardingEyebrow', '初始人格选择');
+            return translate('memory.characterSelection.onboardingEyebrow', '初始风格选择');
         }
 
         getTitleText() {
             if (this.openReason === 'manual_reselect') {
-                return translate('memory.characterSelection.manualTitle', '这一次，想让我用哪种性格陪着你呀喵？');
+                return translate('memory.characterSelection.manualTitle', '这一次，想让我用哪种风格陪着你呀喵？');
             }
             if (this.openReason === 'settings') {
                 return translate('memory.characterSelection.settingsTitle', '来帮我换一种陪着你的语气吧喵');
@@ -768,13 +771,13 @@
             if (this.openReason === 'manual_reselect') {
                 return translate(
                     'memory.characterSelection.manualHint',
-                    '这是当前角色的人格重选喵，确认后会立刻写回这只角色现在生效的人格。'
+                    '这是当前角色的风格重选喵，确认后会立刻写回这只角色现在生效的风格。'
                 );
             }
             if (this.openReason === 'settings') {
                 return translate(
                     'memory.characterSelection.settingsHint',
-                    '不用担心喵，这里不会改坏角色卡原本设定，只会覆盖当前角色现在生效的人格。'
+                    '不用担心喵，这里不会改坏角色卡原本设定，只会覆盖当前角色现在生效的风格。'
                 );
             }
             return translate('memory.characterSelection.chooseHint', '先挑现在最喜欢的感觉就好喵，之后也能在设置里再改。');
@@ -787,7 +790,7 @@
         getContextWarningText() {
             return translate(
                 'memory.characterSelection.contextWarning',
-                '小提醒喵，切换人格后，我会先清空当前角色最近这段聊天上下文，再用新的语气继续陪你。'
+                '切换风格不会改动角色卡原本设定，但会清空当前角色近期聊天上下文。'
             );
         }
 
@@ -876,10 +879,15 @@
 
         getPresetHighlights(preset) {
             const highlightMap = {
-                frail_younger_sister: ['主动留人', '黏人迟疑', '拒绝不纠缠'],
-                empathetic_older_sister: ['温柔接管', '从容坚定', '可靠承诺'],
-                sharp_tongued_junior: ['强势毒舌', '行动偏爱', '嘴硬不认'],
+                natural_chat: ['自然口语', '嘴快灵动', '不当管家婆'],
+                caring_assistant: ['温和淡定', '话少靠谱', '偶闪小傲娇'],
                 chaotic_online_friend: ['正经胡说', '玩梗装傻', '事实可靠'],
+                empathetic_older_sister: ['温柔接管', '从容坚定', '可靠承诺'],
+                classic_genki: ['阳光直球', '灵动带喵', '情绪充电'],
+                frail_younger_sister: ['主动留人', '黏人迟疑', '拒绝不纠缠'],
+                tsundere_helper: ['软傲娇', '一夸破防', '护短兜底'],
+                sharp_tongued_junior: ['强势毒舌', '行动偏爱', '嘴硬不认'],
+                elegant_butler: ['从容优雅', '细节周全', '专属纵容'],
             };
             const presetId = preset && preset.preset_id;
             const fallbacks = highlightMap[presetId] || [];
@@ -949,6 +957,49 @@
             ].filter(Boolean).join('\n\n');
         }
 
+        createPresetCard(preset, extraClassName) {
+            const cardClass = extraClassName
+                ? `character-personality-card ${extraClassName}`
+                : 'character-personality-card';
+            const card = createElement('button', cardClass);
+            card.type = 'button';
+            card.dataset.testid = `character-personality-preset-${preset.preset_id}`;
+            card.dataset.presetId = preset.preset_id;
+            if (preset.display_tier) {
+                card.dataset.tier = preset.display_tier;
+            }
+
+            const watermark = createElement('div', 'card-watermark', this.currentCharacterName || '');
+            card.appendChild(watermark);
+
+            const presetBadge = createElement('span', 'cpc-pill', this.getPresetName(preset));
+            card.appendChild(presetBadge);
+
+            const name = createElement(
+                'h3',
+                'cpc-title character-personality-card-name',
+                this.getPresetName(preset)
+            );
+            card.appendChild(name);
+
+            const desc = createElement(
+                'p',
+                'cpc-desc character-personality-card-desc',
+                this.getPresetSummary(preset)
+            );
+            card.appendChild(desc);
+
+            const quote = createElement(
+                'div',
+                'cpc-quote character-personality-card-quote nk-voice',
+                this.getPresetPreviewLine(preset)
+            );
+            card.appendChild(quote);
+
+            card.addEventListener('click', () => this.renderStageTwo(preset, this.currentLanguage));
+            return card;
+        }
+
         renderStageOne() {
             if (!this.overlay) {
                 return;
@@ -979,73 +1030,113 @@
             const title = createElement('h2', 'cph-title character-personality-title', this.getTitleText());
             title.dataset.role = 'title';
             header.appendChild(title);
-
-            const hint = createElement('p', 'character-personality-hint', this.getHintText());
-            hint.dataset.role = 'hint';
-            header.appendChild(hint);
             stageOne.appendChild(header);
 
-            const intro = createElement(
-                'div',
-                'character-personality-intro',
-                translate(
-                    'memory.characterSelection.stageOneIntro',
-                    '先挑一个最对味的气质喵，再听听我开口是不是你想要的感觉。'
-                )
-            );
             if (this.shouldShowContextWarning()) {
                 stageOne.appendChild(this.createContextWarning());
             }
-            stageOne.appendChild(intro);
 
-            const grid = createElement('div', 'character-personality-grid');
-            stageOne.appendChild(grid);
+            const featuredPresets = this.presets.filter((preset) => preset && preset.display_tier === 'featured');
+            const collapsedPresets = this.presets.filter((preset) => preset && preset.display_tier === 'collapsed');
+            const standardPresets = this.presets.filter(
+                (preset) => preset && preset.display_tier !== 'featured' && preset.display_tier !== 'collapsed'
+            );
+            const hasTieredLayout = featuredPresets.length > 0 || collapsedPresets.length > 0;
 
-            this.presets.forEach((preset) => {
-                const card = createElement('button', 'character-personality-card');
-                card.type = 'button';
-                card.dataset.testid = `character-personality-preset-${preset.preset_id}`;
-                card.dataset.presetId = preset.preset_id;
+            if (!hasTieredLayout) {
+                const grid = createElement('div', 'character-personality-grid');
+                stageOne.appendChild(grid);
+                this.presets.forEach((preset) => {
+                    grid.appendChild(this.createPresetCard(preset));
+                });
+            } else {
+                if (featuredPresets.length > 0) {
+                    const featuredSection = createElement('section', 'character-personality-tier character-personality-tier-featured');
+                    featuredSection.dataset.tier = 'featured';
+                    const tierLabel = createElement(
+                        'div',
+                        'character-personality-tier-label character-personality-tier-label-featured',
+                        translate('memory.characterSelection.tierFeaturedLabel', '推荐上手')
+                    );
+                    featuredSection.appendChild(tierLabel);
 
-                const watermark = createElement('div', 'card-watermark', this.currentCharacterName || '');
-                card.appendChild(watermark);
+                    const featuredGrid = createElement('div', 'character-personality-grid character-personality-grid-featured');
+                    featuredPresets.forEach((preset) => {
+                        featuredGrid.appendChild(this.createPresetCard(preset, 'character-personality-card-featured'));
+                    });
+                    featuredSection.appendChild(featuredGrid);
+                    stageOne.appendChild(featuredSection);
+                }
 
-                const presetBadge = createElement('span', 'cpc-pill', this.getPresetName(preset));
-                card.appendChild(presetBadge);
+                if (standardPresets.length > 0) {
+                    const standardSection = createElement('section', 'character-personality-tier character-personality-tier-standard');
+                    standardSection.dataset.tier = 'standard';
+                    const tierLabel = createElement(
+                        'div',
+                        'character-personality-tier-label',
+                        translate('memory.characterSelection.tierStandardLabel', '特色风格')
+                    );
+                    standardSection.appendChild(tierLabel);
 
-                const name = createElement(
-                    'h3',
-                    'cpc-title character-personality-card-name',
-                    this.getPresetName(preset)
-                );
-                card.appendChild(name);
+                    const standardGrid = createElement('div', 'character-personality-grid');
+                    standardPresets.forEach((preset) => {
+                        standardGrid.appendChild(this.createPresetCard(preset));
+                    });
+                    standardSection.appendChild(standardGrid);
+                    stageOne.appendChild(standardSection);
+                }
 
-                const desc = createElement(
-                    'p',
-                    'cpc-desc character-personality-card-desc',
-                    this.getPresetSummary(preset)
-                );
-                card.appendChild(desc);
+                if (collapsedPresets.length > 0) {
+                    const collapsedSection = createElement('section', 'character-personality-tier character-personality-tier-collapsed');
+                    collapsedSection.dataset.tier = 'collapsed';
+                    const isExpanded = Boolean(this.morePresetsExpanded);
 
-                const quote = createElement(
-                    'div',
-                    'cpc-quote character-personality-card-quote',
-                    this.getPresetPreviewLine(preset)
-                );
-                card.appendChild(quote);
+                    const toggleButton = createElement('button', 'character-personality-more-toggle nk-btn nk-btn--secondary');
+                    toggleButton.type = 'button';
+                    toggleButton.dataset.testid = 'character-personality-more-toggle';
+                    toggleButton.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
 
-                card.addEventListener('click', () => this.renderStageTwo(preset, this.currentLanguage));
-                grid.appendChild(card);
-            });
+                    const collapsedGrid = createElement('div', 'character-personality-grid character-personality-collapsed-grid');
+                    collapsedGrid.dataset.testid = 'character-personality-collapsed-grid';
+                    collapsedGrid.hidden = !isExpanded;
+                    collapsedPresets.forEach((preset) => {
+                        collapsedGrid.appendChild(this.createPresetCard(preset));
+                    });
+
+                    const updateToggleCopy = (expanded) => {
+                        toggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                        toggleButton.classList.toggle('is-expanded', expanded);
+                        toggleButton.textContent = expanded
+                            ? translate('memory.characterSelection.tierMoreToggleCollapse', '收起更多风格')
+                            : translate(
+                                'memory.characterSelection.tierMoreToggleExpand',
+                                '展开更多风格 ({{count}})',
+                                { count: collapsedPresets.length }
+                            );
+                    };
+                    updateToggleCopy(isExpanded);
+
+                    toggleButton.addEventListener('click', () => {
+                        this.morePresetsExpanded = !this.morePresetsExpanded;
+                        collapsedGrid.hidden = !this.morePresetsExpanded;
+                        updateToggleCopy(this.morePresetsExpanded);
+                    });
+
+                    collapsedSection.appendChild(toggleButton);
+                    collapsedSection.appendChild(collapsedGrid);
+                    stageOne.appendChild(collapsedSection);
+                }
+            }
 
             const actions = createElement('div', 'character-personality-actions');
             const skipButton = createElement(
                 'button',
-                'character-personality-button btn-ghost-jelly',
+                'character-personality-button btn-ghost-jelly nk-btn nk-btn--ghost',
                 translate('memory.characterSelection.skip', '先跳过喵')
             );
             skipButton.type = 'button';
             skipButton.dataset.testid = 'character-personality-skip';
+            skipButton.setAttribute('data-nk-ghost-exit', 'true');
             skipButton.addEventListener('click', async () => {
                 if (this.openReason === 'manual_reselect') {
                     await requestJson('/api/characters/persona-reselect-current', {
@@ -1081,12 +1172,13 @@
             stageTwo.replaceChildren();
 
             const header = createElement('div', 'stage-two-header');
-            const iconBack = createElement('button', 'btn-back-icon');
+            const iconBack = createElement('button', 'btn-back-icon nk-btn nk-btn--ghost');
             iconBack.type = 'button';
+            iconBack.setAttribute('data-nk-ghost-exit', 'true');
             iconBack.setAttribute('aria-label', translate('memory.characterSelection.back', '返回重选'));
             iconBack.innerHTML = (
-                '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
-                + 'stroke="currentColor" stroke-width="3" stroke-linecap="round" '
+                '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
+                + 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
                 + 'stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>'
             );
             iconBack.addEventListener('click', () => this.renderStageOne());
@@ -1125,7 +1217,7 @@
             bubbleWrapper.appendChild(avatar);
 
             const bubble = createElement('div', 'preview-bubble');
-            const stream = createElement('span', 'character-personality-preview-stream');
+            const stream = createElement('span', 'character-personality-preview-stream nk-voice');
             stream.dataset.testid = 'character-personality-preview-stream';
             bubble.appendChild(stream);
             bubbleWrapper.appendChild(bubble);
@@ -1193,17 +1285,18 @@
             const actions = createElement('div', 'character-personality-actions');
             const backButton = createElement(
                 'button',
-                'character-personality-button btn-ghost-jelly',
+                'character-personality-button btn-ghost-jelly nk-btn nk-btn--ghost',
                 translate('memory.characterSelection.back', '再挑挑看喵')
             );
             backButton.type = 'button';
             backButton.dataset.testid = 'character-personality-back';
+            backButton.setAttribute('data-nk-ghost-exit', 'true');
             backButton.addEventListener('click', () => this.renderStageOne());
             actions.appendChild(backButton);
 
             const confirmButton = createElement(
                 'button',
-                'character-personality-button btn-primary-jelly',
+                'character-personality-button btn-primary-jelly nk-btn nk-btn--primary',
                 translate('memory.characterSelection.confirmGreeting', '就用这个喵')
             );
             confirmButton.type = 'button';
@@ -1217,6 +1310,7 @@
                 const currentCharacterName = this.currentCharacterName;
                 const openReason = this.openReason;
                 confirmButton.disabled = true;
+                confirmButton.setAttribute('aria-busy', 'true');
                 confirmButton.classList.add('success');
                 try {
                     await requestJson(
@@ -1246,6 +1340,8 @@
                     confirmButton.disabled = false;
                     confirmButton.classList.remove('success');
                     throw error;
+                } finally {
+                    confirmButton.removeAttribute('aria-busy');
                 }
             });
             actions.appendChild(confirmButton);

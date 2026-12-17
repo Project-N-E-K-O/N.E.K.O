@@ -46,6 +46,22 @@ function normalizeBundledVrmAnimationPath(animationPath) {
     return value.replace(/\.vrma(?=[?#]|$)/i, '.vrma.gz');
 }
 
+// 渲染尺寸、画布缓冲区、画布样式尺寸和相机宽高比都已经是目标值。
+function isVRMRendererSizeCurrent(renderer, camera, width, height) {
+    const canvas = renderer && renderer.domElement;
+    const THREE = typeof window !== 'undefined' ? window.THREE : null;
+    if (!canvas || !canvas.style || !camera || !THREE || typeof renderer.getSize !== 'function'
+        || typeof renderer.getPixelRatio !== 'function') return false;
+    const size = renderer.getSize(new THREE.Vector2());
+    const pixelRatio = renderer.getPixelRatio();
+    return size.x === width && size.y === height
+        && canvas.width === Math.floor(width * pixelRatio)
+        && canvas.height === Math.floor(height * pixelRatio)
+        && canvas.style.width === width + 'px'
+        && canvas.style.height === height + 'px'
+        && camera.aspect === width / height;
+}
+
 class VRMManager {
     constructor() {
         this.scene = null;
@@ -902,7 +918,12 @@ class VRMManager {
 
             // 9. 渲染场景
             if (this.renderer && this.scene && this.camera) {
-                this.renderer.render(this.scene, this.camera);
+                const restorePose = window.nekoMusicGroove?.pose3D?.(this);
+                try {
+                    this.renderer.render(this.scene, this.camera);
+                } finally {
+                    restorePose?.();
+                }
             }
             window.nekoVisitParentBridge?.onExternalRender?.();
 
@@ -948,11 +969,17 @@ class VRMManager {
             // VMC 启用时使用累计目标时间，避免 144Hz 等非整数倍刷新率
             // 下发送速率退化；关闭时保留原渲染节流行为，隔离功能影响。
             const now = performance.now();
-            // 与定时器路径同一套解析：负数/NaN/Infinity 一律按 60，0 = 不限帧
-            const targetFps = this._resolveConfiguredTargetFps();
+            // 与定时器路径同一套解析：负数/NaN/Infinity 一律按 60，0 = 不限帧；
+            // 配置不明显低于实测刷新率时放宽软件上限（见 _resolveRafCapFps）
+            const configuredFps = this._resolveConfiguredTargetFps();
+            const targetFps = this._resolveRafCapFps(configuredFps);
+            // 放宽后的上限要严格执行（和 Live2D / MMD 的节流一样不超过它）：下面非 VMC 分支
+            // 留了 0.9 的间隔容差，放宽到 90 时实际可到 100fps；改走累计截止时间。
+            // 正常测准的屏上帧间隔远大于放宽后的间隔，仍逐帧渲染。
+            const loosened = targetFps !== configuredFps;
             if (targetFps > 0) {
                 const frameInterval = 1000 / targetFps;
-                if (window.__NEKO_VMC_ACTIVE__ === true) {
+                if (window.__NEKO_VMC_ACTIVE__ === true || loosened) {
                     if (this._nextRenderTime <= 0 || now - this._nextRenderTime > frameInterval * 4) {
                         this._nextRenderTime = now;
                     }
@@ -982,6 +1009,17 @@ class VRMManager {
     _resolveConfiguredTargetFps() {
         const raw = typeof window.targetFrameRate === 'number' ? Number(window.targetFrameRate) : 60;
         return Number.isFinite(raw) && raw >= 0 ? raw : 60;
+    }
+
+    // rAF 驱动下实际执行的帧率上限：配置帧率 ≥ 实测刷新率×0.9（即总闸让它留在 rAF）时放宽到 max(配置, 刷新率×1.5)，
+    // 显示器本身就是上限。与 live2d-core.js / mmd-core.js 的同名方法对称，判定在 frame-pacing.js；
+    // 非 Pet / 刷新率未测出 / 换屏后未重测 / 配置明显低于刷新率：原样返回。
+    _resolveRafCapFps(fps) {
+        const requested = Number(fps);
+        const pacing = window.nekoFramePacing;
+        if (!pacing || typeof pacing.rafCapFps !== 'function') return requested;
+        const capped = Number(pacing.rafCapFps(requested));
+        return Number.isFinite(capped) && capped >= 0 ? capped : requested;
     }
 
     _resolveIdleFps() {
@@ -1388,6 +1426,9 @@ class VRMManager {
             ).catch(err => console.warn('[VRM Manager] 保存重置偏好失败:', err));
         }
 
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
+        }
         console.log('[VRM Manager] 模型位置已重置，相机已复位，目标缩放:', targetScale.toFixed(3));
     }
 
@@ -1420,6 +1461,31 @@ class VRMManager {
             this.startAnimateLoop();
             console.log('[VRM Manager] 渲染循环已恢复');
         }
+    }
+
+    retireAfterNonVrmCommit() {
+        const vrm = this.currentModel?.vrm;
+        if (!vrm && !this._isLoadingModel) return;
+
+        // A non-VRM switch won without starting another VRM load to fence the old one.
+        ++this._activeLoadToken;
+        this._loadState = 'idle';
+        this._isModelReadyForInteraction = false;
+        this.pauseRendering();
+        if (!vrm) return;
+
+        // A load may also have attached between the initial teardown and commit.
+        this.currentModel = null;
+        if (vrm.scene) {
+            vrm.scene.visible = false;
+            vrm.scene.removeFromParent();
+        }
+        this.animation?.reset?.();
+        this.animationMixer?.stopAllAction();
+        this.animationMixer = null;
+        this._disposeShadowResources();
+        this.cleanupUI?.();
+        void this.core?._disposeAbandonedVRM(vrm);
     }
 
     async loadModel(modelUrl, options = {}) {
@@ -1795,6 +1861,10 @@ class VRMManager {
 
             if (!Number.isFinite(visibleWidth) || !Number.isFinite(visibleHeight)
                 || visibleWidth <= 0 || visibleHeight <= 0) return;
+            // 尺寸没变就不重设：setSize 会重新分配画布缓冲区，画布在下一次渲染前是空的。
+            // 宿主改了窗口尺寸、页面视口却不变时（resize 事件照常派发）就是这种情况。
+            // 一并跳过的 _revalidateMovementTarget、refreshSyntheticOutlineWidth 只依赖画布尺寸，结果不变。
+            if (isVRMRendererSizeCurrent(this.renderer, this.camera, visibleWidth, visibleHeight)) return;
             this.camera.aspect = visibleWidth / visibleHeight;
             this.camera.updateProjectionMatrix();
             this.renderer.setSize(visibleWidth, visibleHeight, false);
@@ -1814,6 +1884,7 @@ class VRMManager {
         }
 
         if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+        if (isVRMRendererSizeCurrent(this.renderer, this.camera, width, height)) return;
         this.camera.aspect = width / height;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(width, height);
@@ -1827,6 +1898,9 @@ class VRMManager {
         if (!this.currentModel?.vrm?.scene) return;
         this.interaction?._cancelGuidedMovement({ invalidateInteraction: true });
         this.currentModel.vrm.scene.position.set(x, y, z);
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
+        }
     }
 
     /**
@@ -1873,6 +1947,9 @@ class VRMManager {
             });
 
             console.log(`[VRM] Scaled ${colliders.length} colliders with factor ${scaleFactor.toFixed(3)}`);
+        }
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
         }
     }
 
@@ -2133,12 +2210,16 @@ class VRMManager {
             }
         }
 
+        // 仅当本实例仍是当前共享画布与 UI 所有者时才隐藏共享 #vrm-canvas 或清理共享 UI/init 监听；
+        // 防止异步 dispose 跨越让出点后误伤已接管画布的新 VRMManager 实例。
+        const stillOwnsSharedSurface = !window.vrmManager || window.vrmManager === this;
+
         // 9. 清理渲染器（但不销毁 canvas，因为后续可能还要用）
         if (this.renderer) {
             // 清理所有纹理
             this.renderer.dispose();
-            // 重置 canvas 样式
-            if (this.renderer.domElement) {
+            // 重置 canvas 样式（仅在未被新实例接管时执行）
+            if (stillOwnsSharedSurface && this.renderer.domElement) {
                 this.renderer.domElement.style.display = 'none';
                 this.renderer.domElement.style.opacity = '0';
             }
@@ -2152,45 +2233,95 @@ class VRMManager {
             this.controls = null;
         }
 
-        // 11. 清理 UI 元素（浮动按钮、锁图标等）
-        if (typeof this.cleanupUI === 'function') {
+        // 11. 清理 UI 元素（浮动按钮、锁图标等；仅在未被新实例接管时操作共享 DOM；
+        // 被新实例接管时仍须解绑本实例自有的拖拽/快捷按钮监听与 RAF/定时器，避免泄漏旧实例）
+        if (stillOwnsSharedSurface && typeof this.cleanupUI === 'function') {
             this.cleanupUI();
+        } else if (!stillOwnsSharedSurface) {
+            if (this._returnButtonDragHandlers) {
+                if (typeof this._returnButtonDragHandlers.cleanup === 'function') {
+                    try { this._returnButtonDragHandlers.cleanup(); } catch (_) {}
+                }
+                if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                    if (this._returnButtonDragHandlers.mouseMove) document.removeEventListener('mousemove', this._returnButtonDragHandlers.mouseMove);
+                    if (this._returnButtonDragHandlers.mouseUp) document.removeEventListener('mouseup', this._returnButtonDragHandlers.mouseUp);
+                    if (this._returnButtonDragHandlers.touchMove) document.removeEventListener('touchmove', this._returnButtonDragHandlers.touchMove);
+                    if (this._returnButtonDragHandlers.touchEnd) document.removeEventListener('touchend', this._returnButtonDragHandlers.touchEnd);
+                    if (this._returnButtonDragHandlers.touchCancel) document.removeEventListener('touchcancel', this._returnButtonDragHandlers.touchCancel);
+                    if (this._returnButtonDragHandlers.visibilityChange) document.removeEventListener('visibilitychange', this._returnButtonDragHandlers.visibilityChange);
+                }
+                if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+                    if (this._returnButtonDragHandlers.windowBlur) window.removeEventListener('blur', this._returnButtonDragHandlers.windowBlur);
+                    if (this._returnButtonDragHandlers.cropStateApplied) {
+                        window.removeEventListener('neko:niri-pet-physical-crop-state-applied', this._returnButtonDragHandlers.cropStateApplied);
+                    }
+                }
+                this._returnButtonDragHandlers = null;
+            }
+            if (this._floatingButtons) {
+                Object.values(this._floatingButtons).forEach((buttonData) => {
+                    if (buttonData && typeof buttonData.cleanup === 'function') {
+                        try { buttonData.cleanup(); } catch (_) {}
+                    }
+                });
+            }
+            if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) {
+                cancelAnimationFrame(this._uiUpdateLoopId);
+                this._uiUpdateLoopId = null;
+            }
+            if (this._uiLoopIdleTimeout) {
+                clearTimeout(this._uiLoopIdleTimeout);
+                this._uiLoopIdleTimeout = null;
+            }
+            if (this._physicsRestoreTimer) {
+                clearTimeout(this._physicsRestoreTimer);
+                this._physicsRestoreTimer = null;
+            }
+            this._updateFloatingButtonsPositionNow = null;
+            this._floatingButtons = null;
+            this._floatingButtonsContainer = null;
+            this._returnButtonContainer = null;
+            this._buttonConfigs = null;
         }
 
         // 11.5. 关闭所有设置窗口并清理定时器（防止定时器泄漏）
-        if (typeof this.closeAllSettingsWindows === 'function') {
+        if (stillOwnsSharedSurface && typeof this.closeAllSettingsWindows === 'function') {
             this.closeAllSettingsWindows();
         }
 
         // 清理 vrm-init.js 中的 visibilitychange 监听器
-        if (typeof window.cleanupVRMInit === 'function') {
+        if (stillOwnsSharedSurface && typeof window.cleanupVRMInit === 'function') {
             window.cleanupVRMInit();
         }
 
-        // 清理 window 事件监听器（按模块分别清理，避免模块间冲突）
+        const detachTrackedHandlers = (list) => {
+            if (!Array.isArray(list) || list.length === 0) return;
+            list.forEach(({ event, handler, target, options: opts }) => {
+                const listenerTarget = target || window;
+                if (listenerTarget && typeof listenerTarget.removeEventListener === 'function') {
+                    listenerTarget.removeEventListener(event, handler, opts);
+                }
+            });
+        };
+
+        // 清理 window/document 事件监听器（按模块分别清理，尊重每条记录的 target 与 options）
         // 清理 Core 模块的 handlers（VRMCore.init() 中注册的 resize 监听器等）
         if (this._coreWindowHandlers && this._coreWindowHandlers.length > 0) {
-            this._coreWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._coreWindowHandlers);
             this._coreWindowHandlers = [];
         }
 
-        // 清理 UI 模块的 handlers（VRMUIButtons 中注册的 resize, live2d-goodbye-click 等）
-        // 注意：UI 模块有自己的 cleanupUI() 方法，但这里也清理以确保完整性
+        // 清理 UI 模块的 handlers（VRMUIButtons 中注册的 resize, live2d-goodbye-click, document click 等）
+        // 注意：UI 模块有自己的 cleanupUI() 方法，但这里也按 target 清理以确保被新实例接管时亦不泄漏
         if (this._uiWindowHandlers && this._uiWindowHandlers.length > 0) {
-            this._uiWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._uiWindowHandlers);
             this._uiWindowHandlers = [];
         }
 
         // 清理 Init 模块的 handlers（vrm-init.js 中的 visibilitychange 等）
         // 注意：Init 模块有自己的 cleanupVRMInit() 方法，但这里也清理以确保完整性
         if (this._initWindowHandlers && this._initWindowHandlers.length > 0) {
-            this._initWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._initWindowHandlers);
             this._initWindowHandlers = [];
         }
 
@@ -2402,6 +2533,54 @@ class VRMManager {
             centerX: (screenLeft + screenRight) / 2,
             centerY: (screenTop + screenBottom) / 2
         };
+    }
+
+    boostInteractiveFPS(durationMs) {
+        if (typeof this._boostInteractiveFPS === 'function') {
+            return this._boostInteractiveFPS(durationMs);
+        }
+    }
+
+    cleanupUI() {
+        if (typeof this.cleanupFloatingButtons === 'function') {
+            this.cleanupFloatingButtons();
+        } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container, [data-neko-sidepanel-owner^="vrm-popup-"]')
+                .forEach((el) => {
+                    if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                        window._removeNekoFloatingButtonsElement(el);
+                    } else {
+                        el.remove();
+                    }
+                });
+        }
+    }
+
+    setLocked(locked) {
+        const nextLocked = Boolean(locked);
+        if (this.core && typeof this.core.setLocked === 'function') {
+            this.core.setLocked(nextLocked);
+        } else if (this.interaction && typeof this.interaction.setLocked === 'function') {
+            this.interaction.setLocked(nextLocked);
+        } else {
+            this.isLocked = nextLocked;
+        }
+    }
+
+    getCaptureDrawable() {
+        if (!this.currentModel || !this.currentModel.vrm || this._isDisposed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('vrm-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
+        return (this.renderer && this.renderer.domElement) || this.canvas || document.getElementById('vrm-canvas') || null;
+    }
+
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        return bounds || null;
     }
 }
 

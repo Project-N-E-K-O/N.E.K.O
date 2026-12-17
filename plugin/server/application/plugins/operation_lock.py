@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -17,192 +16,33 @@ import threading
 from types import TracebackType
 from typing import Any, ParamSpec, TypeVar
 
+from plugin.server.domain.operation_wait import (
+    _OPERATION_WAIT_BUDGET as _OPERATION_WAIT_BUDGET,
+    PluginOperationBusy as PluginOperationBusy,
+    _wait_deadline as _wait_deadline,
+    bounded_operation_wait as bounded_operation_wait,
+)
 from plugin.utils.asyncio_utils import await_cancellation_safe
+from plugin.utils.cross_loop_lock import CrossLoopLock
 
 P = ParamSpec("P")
 T = TypeVar("T")
 
 
-class _Waiter:
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.loop = loop
-        self.future: asyncio.Future[None] = loop.create_future()
-        self.state = "waiting"
-
-
-class _CrossLoopLock:
+class _CrossLoopLock(CrossLoopLock):
     """A FIFO async lock whose waiters never occupy an executor thread."""
 
     def __init__(self) -> None:
-        self._state_lock = threading.Lock()
-        self._held = False
-        self._waiters: deque[_Waiter] = deque()
+        super().__init__(
+            timeout_error_factory=lambda: PluginOperationBusy(
+                "another plugin operation is holding the lock"
+            ),
+        )
 
-    async def acquire(self, deadline: float | None = None) -> None:
-        loop = asyncio.get_running_loop()
-        with self._state_lock:
-            if not self._held:
-                self._held = True
-                return
-            waiter = _Waiter(loop)
-            self._waiters.append(waiter)
-
-        def _abandon_waiter() -> None:
-            wake: _Waiter | None = None
-            with self._state_lock:
-                if waiter.state == "waiting":
-                    waiter.state = "cancelled"
-                    try:
-                        self._waiters.remove(waiter)
-                    except ValueError:
-                        pass
-                elif waiter.state == "granted":
-                    # Our turn arrived but we no longer want it; pass ownership to the next waiter,
-                    # or the lock remains stranded with nobody to release it.
-                    waiter.state = "cancelled"
-                    wake = self._handoff_locked()
-            self._schedule_wake(wake)
-
-        # Same-process contention occurs here before the file lock; two HTTP requests to one server
-        # block at this step. A file-lock-only deadline covers only the rarer half.
-        #
-        # Calculate the deadline once at the caller and share it across both locks. Separate budgets are spent twice
-        # under both local and cross-process contention: wait a full budget here, then restart it at the file lock.
-        # A nominal 20-second request may mutate state after the frontend has given up at 30 seconds (codex).
+    async def acquire(self, deadline: float | None = None) -> None:  # type: ignore[override]
         if deadline is None:
             deadline = _wait_deadline()
-        try:
-            if deadline is None:
-                await waiter.future
-            else:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError
-                await asyncio.wait_for(asyncio.shield(waiter.future), remaining)
-        except asyncio.TimeoutError:
-            _abandon_waiter()
-            raise PluginOperationBusy(
-                "another plugin operation is holding the lock"
-            ) from None
-        except asyncio.CancelledError:
-            _abandon_waiter()
-            raise
-
-        with self._state_lock:
-            if waiter.state != "granted":  # pragma: no cover - invariant
-                raise RuntimeError("plugin operation lock waiter lost its grant")
-            waiter.state = "acquired"
-
-    def release(self) -> None:
-        with self._state_lock:
-            if not self._held:
-                raise RuntimeError("plugin operation lock is not held")
-            wake = self._handoff_locked()
-        self._schedule_wake(wake)
-
-    def _handoff_locked(self) -> _Waiter | None:
-        while self._waiters:
-            waiter = self._waiters.popleft()
-            if (
-                waiter.state != "waiting"
-                or waiter.future.cancelled()
-                or waiter.loop.is_closed()
-            ):
-                waiter.state = "cancelled"
-                continue
-            waiter.state = "granted"
-            return waiter
-        self._held = False
-        return None
-
-    def _schedule_wake(self, waiter: _Waiter | None) -> None:
-        if waiter is None:
-            return
-        try:
-            waiter.loop.call_soon_threadsafe(self._finish_wake, waiter)
-        except RuntimeError:
-            self._abandon_grant(waiter)
-
-    def _finish_wake(self, waiter: _Waiter) -> None:
-        wake: _Waiter | None = None
-        with self._state_lock:
-            if waiter.state != "granted":
-                return
-            if waiter.future.cancelled() or waiter.loop.is_closed():
-                waiter.state = "cancelled"
-                wake = self._handoff_locked()
-            else:
-                waiter.future.set_result(None)
-        self._schedule_wake(wake)
-
-    def _abandon_grant(self, waiter: _Waiter) -> None:
-        with self._state_lock:
-            if waiter.state != "granted":
-                return
-            waiter.state = "cancelled"
-            wake = self._handoff_locked()
-        self._schedule_wake(wake)
-
-
-class PluginOperationBusy(Exception):
-    """The cross-process plugin lock was held past the caller's deadline."""
-
-
-# How long the caller will wait for the lock. None means unbounded, preserving existing behavior; unattended background
-# callers such as autostart reconciliation and install transactions should not fail merely for waiting too long.
-#
-# HTTP routes set deadlines because a person is waiting and the frontend gives up at 30 seconds. Worse, the operation
-# still completes afterward under asyncio.shield, making users see failure while the plugin actually starts/stops.
-# Prefer telling them immediately that another plugin operation is in progress.
-_OPERATION_WAIT_BUDGET: ContextVar[float | None] = ContextVar(
-    "plugin_operation_wait_budget", default=None
-)
-
-
-def _wait_deadline() -> float | None:
-    """Deadline for a lock wait starting now, or None when unbounded.
-
-    Store budget seconds rather than an absolute deadline, starting afresh for each acquisition. An absolute deadline
-    was incorrect: reload-all refreshes the registry before acquiring its first lock, potentially consuming
-    that refresh's entire budget and expiring the lock deadline before waiting, producing 409
-    without any contention (codex). The budget expresses how long the user will wait for the lock,
-    not the total duration allowed for the request.
-    """
-    budget = _OPERATION_WAIT_BUDGET.get()
-    return None if budget is None else time.monotonic() + budget
-
-
-class bounded_operation_wait:
-    """Give lock acquisition inside this block a deadline.
-
-    A class, not ``@contextmanager``, and that is load-bearing:
-    ``_GeneratorContextManager.__exit__`` assigns ``exc.__traceback__`` before
-    throwing back into the generator, and ``ServerDomainError`` refuses
-    attribute assignment — so wrapping an endpoint that raises one in a
-    generator-based manager turns a clean 409 into
-    ``TypeError: super(type, obj)``. A plain ``__exit__`` never touches the
-    exception, so anything raised inside propagates untouched.
-    """
-
-    __slots__ = ("_seconds", "_token")
-
-    def __init__(self, seconds: float) -> None:
-        self._seconds = max(0.0, float(seconds))
-        self._token: Token[float | None] | None = None
-
-    def __enter__(self) -> None:
-        self._token = _OPERATION_WAIT_BUDGET.set(self._seconds)
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> bool:
-        if self._token is not None:
-            _OPERATION_WAIT_BUDGET.reset(self._token)
-            self._token = None
-        return False
+        await super().acquire(deadline=deadline)
 
 
 class _FileLockAcquireCancelled(Exception):
@@ -217,6 +57,12 @@ _FILE_LOCK_EXECUTOR = ThreadPoolExecutor(
 _OPERATION_DEPTH: ContextVar[int] = ContextVar("plugin_operation_depth", default=0)
 _OPERATION_OWNER: ContextVar[asyncio.Task[Any] | None] = ContextVar(
     "plugin_operation_owner",
+    default=None,
+)
+# The file-lock handle owned by the serialized operation whose context this is.
+# asyncio.to_thread copies contextvars, so a thread the owner awaits sees it too.
+_OPERATION_FILE_LOCK_HANDLE: ContextVar[Any | None] = ContextVar(
+    "plugin_operation_file_lock_handle",
     default=None,
 )
 _FILE_LOCK_RETRY_INTERVAL_SECONDS = 0.05
@@ -371,10 +217,40 @@ def _release_file_lock_sync(handle: Any) -> None:
             _OPEN_FILE_LOCK_HANDLES.discard(handle)
 
 
+def _file_lock_held_by_current_context() -> bool:
+    """Whether this context belongs to the operation currently holding the file lock.
+
+    True in a thread started with asyncio.to_thread by a serialized operation:
+    the owner awaits that thread, so no other operation can move plugin files
+    until it returns, and taking the lock again would wait on ourselves (the
+    OS lock is per handle, not per process). Comparing against the active
+    handle keeps a context snapshot that outlived its operation from counting.
+    Threads started with an empty context (executors, threading.Thread) still
+    acquire normally.
+    Tasks created inside the operation inherit the context too, so they must
+    finish before the operation does (as awaited work always has).
+    """
+    handle = _OPERATION_FILE_LOCK_HANDLE.get()
+    return handle is not None and handle is _ACTIVE_FILE_LOCK_HANDLE
+
+
 @contextmanager
-def hold_plugin_operation_file_lock(stop: threading.Event) -> Iterator[None]:
-    """Serialize background source reads with operations that move plugin files."""
-    handle = _acquire_file_lock_sync(stop)
+def hold_plugin_operation_file_lock(
+    stop: threading.Event | None,
+    *,
+    timeout: float | None = None,
+) -> Iterator[None]:
+    """Serialize background source reads with operations that move plugin files.
+
+    ``timeout`` bounds the wait (raising PluginOperationBusy); when omitted the
+    caller's bounded_operation_wait budget applies, else the wait is unbounded.
+    Inside the owning operation's context the held lock is reused.
+    """
+    if _file_lock_held_by_current_context():
+        yield
+        return
+    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    handle = _acquire_file_lock_sync(stop, deadline)
     try:
         yield
     finally:
@@ -428,6 +304,7 @@ class _HeldPluginOperationLock:
     def __init__(self) -> None:
         self._depth_token: Token[int] | None = None
         self._owner_token: Token[asyncio.Task[Any] | None] | None = None
+        self._file_lock_token: Token[Any | None] | None = None
         self._acquired = False
         self._file_lock_handle: Any | None = None
         self._owner_loop: asyncio.AbstractEventLoop | None = None
@@ -459,6 +336,10 @@ class _HeldPluginOperationLock:
             _PROCESS_LOCK.release()
             raise
         self._owner_token = _OPERATION_OWNER.set(current_task)
+        # Every context copied from here on (asyncio.to_thread, create_task)
+        # may reuse this file lock in hold_plugin_operation_file_lock, so work
+        # spawned inside the operation must finish before it ends.
+        self._file_lock_token = _OPERATION_FILE_LOCK_HANDLE.set(self._file_lock_handle)
         self._depth_token = _OPERATION_DEPTH.set(1)
         return self
 
@@ -486,6 +367,9 @@ class _HeldPluginOperationLock:
             return
         if self._owner_token is not None:
             _OPERATION_OWNER.reset(self._owner_token)
+        if self._file_lock_token is not None:
+            _OPERATION_FILE_LOCK_HANDLE.reset(self._file_lock_token)
+            self._file_lock_token = None
         if self._file_lock_handle is not None:
             _release_file_lock_sync(self._file_lock_handle)
         self._acquired = False
@@ -532,3 +416,13 @@ def serialized_plugin_operation(
         )
 
     return wrapped
+
+
+__all__ = [
+    "_OPERATION_WAIT_BUDGET",
+    "PluginOperationBusy",
+    "_wait_deadline",
+    "bounded_operation_wait",
+    "plugin_operation_lock",
+    "serialized_plugin_operation",
+]

@@ -126,8 +126,10 @@ def record_music_card_choice(
 def on_user_utterance(bucket: str, event: Dict[str, Any]) -> None:
     """user_utterance sink: a verbal refusal starts the cooldown right away.
 
-    Same bucket dedup as ``memory.user_directives._on_user_utterance``: one
-    message is dispatched to both the "default" bucket and the character bucket.
+    Bucket dedup: one message is dispatched to both the "default" bucket and
+    the character bucket. A real character is handled only on its own bucket;
+    an empty or literal "default" character only ever gets the "default" copy,
+    which is then the one to handle.
     """
     if not isinstance(event, dict):
         return

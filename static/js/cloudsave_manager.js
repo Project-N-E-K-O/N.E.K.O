@@ -17,12 +17,16 @@
 
     const WARNING_MESSAGES = {
         local_resource_missing_on_this_device: {
+            titleKey: 'cloudsave.scopePrefix.localMissing',
+            titleFallback: 'Local resources are missing',
             key: 'cloudsave.warning.local_resource_missing_on_this_device',
-            fallback: 'Local resources are already missing on this device. Restore them using the source guidance above.',
+            fallback: 'Model files are missing on this device; follow the notes below to restore',
         },
         cloud_resource_may_be_missing_after_download: {
+            titleKey: 'cloudsave.scopePrefix.cloudAfterDownload',
+            titleFallback: 'When applying snapshot',
             key: 'cloudsave.warning.cloud_resource_may_be_missing_after_download',
-            fallback: 'Resources may still be missing after download. Restore the model manually based on the recorded source if needed.',
+            fallback: 'Restore model files according to their source after applying',
         },
     };
 
@@ -420,6 +424,14 @@
         }
     }
 
+    function summarizeWarningTitle(code) {
+        const entry = WARNING_MESSAGES[code];
+        if (entry && entry.titleKey) {
+            return translate(entry.titleKey, entry.titleFallback);
+        }
+        return translate('common.warning', 'Warning');
+    }
+
     function summarizeWarning(code) {
         return translateCode(WARNING_MESSAGES[code], {}, code);
     }
@@ -762,6 +774,9 @@
             });
         }
 
+        guidanceItems.forEach(guidanceItem => {
+            guidanceItem.coversMissingScope = scope;
+        });
         return guidanceItems;
     }
 
@@ -903,9 +918,17 @@
         buildWorkshopOriginGuidanceForScope(item, 'local').forEach(guidanceItem => pushGuidanceItem(guidanceItems, guidanceItem));
         buildWorkshopOriginGuidanceForScope(item, 'cloud').forEach(guidanceItem => pushGuidanceItem(guidanceItems, guidanceItem));
 
-        if (item.local_exists && item.local_asset_state === 'import_required') {
+        const isSourceDiverged = item.local_exists
+            && item.cloud_exists
+            && isManualImportSource(item.local_asset_source)
+            && item.cloud_asset_source === 'steam_workshop';
+        const hasLocalImportRequired = item.local_exists && item.local_asset_state === 'import_required';
+        const hasCloudImportRequired = item.cloud_exists && item.cloud_asset_state === 'import_required';
+
+        if (hasLocalImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-import',
+                coversMissingScope: 'local',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.localManualImport.title',
@@ -917,9 +940,10 @@
                 ),
             });
         }
-        if (item.cloud_exists && item.cloud_asset_state === 'import_required') {
+        if (hasCloudImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'cloud-manual-import',
+                coversMissingScope: 'cloud',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.cloudManualImport.title',
@@ -932,17 +956,17 @@
             });
         }
 
-        if (shouldShowLocalManualSourceGuidance(item)) {
+        if (shouldShowLocalManualSourceGuidance(item) && !isSourceDiverged) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-source',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.localManualSource.title',
-                    'This character currently uses a local or manual model',
+                    'Uses a manual model',
                 ),
                 body: translate(
                     'cloudsave.guidance.localManualSource.body',
-                    'Cloud save only syncs the character data. The current local or external model files are not included and must still be prepared manually on other devices.',
+                    'Cloud save only syncs character data, not appearance models',
                 ),
             });
         }
@@ -966,21 +990,16 @@
                 tone: 'strong',
                 title: translate(
                     'cloudsave.guidance.cloudManualSource.title',
-                    'This cloud character currently records a local or manual model',
+                    'Cloud uses a manual model',
                 ),
                 body: translate(
                     'cloudsave.guidance.cloudManualSource.body',
-                    'Downloading this cloud character restores the character data only. The recorded local or external model files are still not included and must be prepared manually on this device.',
+                    'Cloud save only syncs character data, not appearance models',
                 ),
             });
         }
 
-        if (
-            item.local_exists
-            && item.cloud_exists
-            && isManualImportSource(item.local_asset_source)
-            && item.cloud_asset_source === 'steam_workshop'
-        ) {
+        if (isSourceDiverged) {
             pushGuidanceItem(guidanceItems, {
                 key: 'source-diverged',
                 tone: 'strong',
@@ -1001,12 +1020,12 @@
     function appendMetaCards(container, entries) {
         entries.forEach(([label, value]) => {
             const card = document.createElement('div');
-            card.className = 'cloudsave-meta';
+            card.className = 'cloudsave-meta nk-kv__row';
             const labelEl = document.createElement('span');
-            labelEl.className = 'cloudsave-meta-label';
+            labelEl.className = 'cloudsave-meta-label nk-kv__label';
             labelEl.textContent = label;
             const valueEl = document.createElement('span');
-            valueEl.className = 'cloudsave-meta-value';
+            valueEl.className = 'cloudsave-meta-value nk-kv__value';
             valueEl.textContent = value;
             card.appendChild(labelEl);
             card.appendChild(valueEl);
@@ -1024,7 +1043,7 @@
         section.appendChild(title);
 
         const grid = document.createElement('div');
-        grid.className = 'cloudsave-meta-grid';
+        grid.className = 'cloudsave-meta-grid nk-kv';
         appendMetaCards(grid, entries);
         section.appendChild(grid);
 
@@ -1116,7 +1135,7 @@
 
     function createGroupSection(options) {
         const section = document.createElement('section');
-        section.className = `cloudsave-group ${options.kind || ''}`.trim();
+        section.className = `cloudsave-group nk-groupcard ${options.kind || ''}`.trim();
 
         const header = document.createElement('div');
         header.className = 'cloudsave-group-header';
@@ -1125,11 +1144,11 @@
         titleRow.className = 'cloudsave-group-title-row';
 
         const title = document.createElement('h2');
-        title.className = 'cloudsave-group-title';
+        title.className = 'cloudsave-group-title nk-groupcard__title nk-capbox';
         title.textContent = options.title;
 
         const count = document.createElement('span');
-        count.className = 'cloudsave-group-count';
+        count.className = 'cloudsave-group-count nk-chip';
         count.textContent = translate(
             'cloudsave.group.count',
             '{{count}} items',
@@ -1483,28 +1502,38 @@
         expandButton.appendChild(expandIcon);
 
         const titleGroup = document.createElement('div');
+        titleGroup.className = 'cloudsave-item-copy';
+        const displayName = item.display_name || item.character_name;
         const title = document.createElement('h2');
         title.className = 'cloudsave-item-title';
-        title.textContent = item.display_name || item.character_name;
+        title.textContent = displayName;
         const subtitle = document.createElement('p');
         subtitle.className = 'cloudsave-item-subtitle';
-        subtitle.textContent = `${item.character_name} - ${summarizeRelationState(item.relation_state)}`;
+        const relationText = summarizeRelationState(item.relation_state);
+        subtitle.textContent = displayName !== item.character_name
+            ? `${item.character_name} - ${relationText}`
+            : relationText;
         titleGroup.appendChild(title);
         titleGroup.appendChild(subtitle);
-        headerMain.appendChild(expandButton);
         headerMain.appendChild(titleGroup);
+
+        const headerRight = document.createElement('div');
+        headerRight.className = 'cloudsave-item-right';
 
         const badges = document.createElement('div');
         badges.className = 'cloudsave-badges';
         buildBadgeItems(item).forEach(({ text }) => {
             const badge = document.createElement('span');
-            badge.className = 'cloudsave-badge';
+            badge.className = 'cloudsave-badge nk-chip';
             badge.textContent = text;
             badges.appendChild(badge);
         });
 
+        headerRight.appendChild(badges);
+        headerRight.appendChild(expandButton);
+
         header.appendChild(headerMain);
-        header.appendChild(badges);
+        header.appendChild(headerRight);
         wrapper.appendChild(header);
 
         const details = document.createElement('div');
@@ -1566,24 +1595,51 @@
         );
         details.appendChild(metaSections);
 
-        if (Array.isArray(item.warnings) && item.warnings.length > 0) {
+        const guidanceItems = buildResourceGuidance(item);
+        const coveredLocalMissing = guidanceItems.some(g => g.coversMissingScope === 'local');
+        const coveredCloudMissing = guidanceItems.some(g => g.coversMissingScope === 'cloud');
+        const visibleWarnings = (Array.isArray(item.warnings) ? item.warnings : []).filter(code => {
+            if (code === 'local_resource_missing_on_this_device' && coveredLocalMissing) return false;
+            if (code === 'cloud_resource_may_be_missing_after_download' && coveredCloudMissing) return false;
+            return true;
+        });
+
+        if (visibleWarnings.length > 0) {
             const warnings = document.createElement('div');
             warnings.className = 'cloudsave-warning-list';
-            item.warnings.forEach(code => {
+            visibleWarnings.forEach(code => {
                 const warning = document.createElement('div');
                 warning.className = 'cloudsave-warning';
-                warning.textContent = summarizeWarning(code);
+                warning.setAttribute('role', 'note');
+
+                const warningTitle = document.createElement('span');
+                warningTitle.className = 'cloudsave-warning-title';
+                warningTitle.textContent = summarizeWarningTitle(code);
+
+                const warningBody = document.createElement('span');
+                warningBody.className = 'cloudsave-warning-body';
+                warningBody.textContent = summarizeWarning(code);
+
+                warning.appendChild(warningTitle);
+                warning.appendChild(warningBody);
                 warnings.appendChild(warning);
             });
             details.appendChild(warnings);
         }
 
-        const guidanceItems = buildResourceGuidance(item);
         if (guidanceItems.length > 0) {
-            const titleNode = document.createElement('div');
+            const guidancePanel = document.createElement('details');
+            guidancePanel.className = 'cloudsave-guidance-panel';
+            guidancePanel.open = true;
+
+            const guidanceSummary = document.createElement('summary');
+            guidanceSummary.className = 'cloudsave-guidance-summary';
+
+            const titleNode = document.createElement('span');
             titleNode.className = 'cloudsave-section-title';
             titleNode.textContent = translate('cloudsave.resourceRecoveryTitle', 'Resource recovery notes');
-            details.appendChild(titleNode);
+            guidanceSummary.appendChild(titleNode);
+            guidancePanel.appendChild(guidanceSummary);
 
             const guidanceList = document.createElement('div');
             guidanceList.className = 'cloudsave-guidance-list';
@@ -1603,7 +1659,8 @@
                 guidance.appendChild(guidanceBody);
                 guidanceList.appendChild(guidance);
             });
-            details.appendChild(guidanceList);
+            guidancePanel.appendChild(guidanceList);
+            details.appendChild(guidancePanel);
         }
 
         const actions = document.createElement('div');
@@ -1614,7 +1671,7 @@
 
         const uploadButton = document.createElement('button');
         uploadButton.type = 'button';
-        uploadButton.className = 'btn';
+        uploadButton.className = 'btn nk-btn nk-btn--tonal nk-btn--sm';
         uploadButton.textContent = !providerAvailable
             ? translate('cloudsave.action.uploadDisabledByProvider', 'Prepare snapshot unavailable')
             : (canUpload
@@ -1626,7 +1683,7 @@
 
         const downloadButton = document.createElement('button');
         downloadButton.type = 'button';
-        downloadButton.className = 'btn danger';
+        downloadButton.className = 'btn danger nk-btn nk-btn--danger nk-btn--sm';
         downloadButton.textContent = !providerAvailable
             ? translate('cloudsave.action.downloadDisabledByProvider', 'Apply snapshot unavailable')
             : (canDownload
@@ -1643,22 +1700,70 @@
         wrapper.classList.toggle('is-open', shouldBeOpen);
         updateExpandButtonState(expandButton, shouldBeOpen);
 
-        expandButton.addEventListener('click', () => {
+        const toggleDetails = () => {
             const nextExpanded = details.hidden;
             details.hidden = !nextExpanded;
             wrapper.classList.toggle('is-open', nextExpanded);
             setCharacterExpanded(item.character_name, nextExpanded);
             updateExpandButtonState(expandButton, nextExpanded);
+        };
+
+        expandButton.addEventListener('click', (event) => {
+            event.stopPropagation();
+            toggleDetails();
+        });
+        header.addEventListener('click', (event) => {
+            if (event.target && event.target.closest('button, a')) {
+                return;
+            }
+            toggleDetails();
         });
 
         wrapper.appendChild(details);
         return wrapper;
     }
 
+    function hasNameConflictRisk(items) {
+        if (!Array.isArray(items) || items.length === 0) {
+            return false;
+        }
+        const seenNames = new Set();
+        for (let idx = 0; idx < items.length; idx += 1) {
+            const item = items[idx];
+            if (!item || typeof item !== 'object') {
+                continue;
+            }
+            const normalizedName = String(item.character_name || item.display_name || '').trim().toLowerCase();
+            if (normalizedName) {
+                if (seenNames.has(normalizedName)) {
+                    return true;
+                }
+                seenNames.add(normalizedName);
+            }
+            if (item.local_exists && item.cloud_exists) {
+                if (item.relation_state === 'diverged') {
+                    return true;
+                }
+                const localWs = isWorkshopSource(item.local_origin_source);
+                const cloudWs = isWorkshopSource(item.cloud_origin_source);
+                if (localWs !== cloudWs) {
+                    return true;
+                }
+                const localId = String(item.local_origin_source_id || '').trim();
+                const cloudId = String(item.cloud_origin_source_id || '').trim();
+                if (localWs && cloudWs && localId && cloudId && localId !== cloudId) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     function renderSummary(summary) {
         const providerStatus = document.getElementById('cloudsave-provider-status');
         const providerScope = document.getElementById('cloudsave-provider-scope');
         const currentCharacter = document.getElementById('cloudsave-current-character');
+        const nameNote = document.getElementById('cloudsave-name-note');
         const list = document.getElementById('cloudsave-list');
         const emptyState = document.getElementById('cloudsave-empty-state');
         const steamAutoCloud = getSteamAutoCloudStatus(summary);
@@ -1674,7 +1779,7 @@
                 setTranslatedText(
                     providerStatus,
                     'cloudsave.providerSteamAutoCloudSourceLaunch',
-                    'This session was started from source. If Steam is running and logged in, the desktop RemoteStorage helper can assist with cloudsave download and upload, but this still is not the same as the packaged Steam Auto-Cloud path. For production-path verification, launch once through Steam or the desktop launcher.',
+                    'Developer mode: Prepare snapshot only writes to local staging and Apply snapshot overwrites local character data from that staged snapshot; neither syncs directly to Steam Cloud (the desktop helper may assist on exit if Steam is signed in). Launch and exit via Steam for automatic cloud sync.',
                 );
             } else if (isSteamAutoCloudBackend(summary) && isSteamAutoCloudSessionReady(summary)) {
                 setTranslatedText(
@@ -1747,9 +1852,15 @@
                 'Current character: Not set',
             );
         }
+        if (currentCharacter) {
+            currentCharacter.title = currentCharacter.textContent || '';
+        }
 
         list.innerHTML = '';
         const sourceItems = Array.isArray(summary.items) ? summary.items : [];
+        if (nameNote) {
+            nameNote.hidden = !hasNameConflictRisk(sourceItems);
+        }
         if (sourceItems.length === 0) {
             emptyState.style.display = 'block';
             return;
@@ -1775,7 +1886,7 @@
                 ),
                 subtitle: translate(
                     'cloudsave.group.otherDescription',
-                    'Characters here use local imports, built-in resources, or other non-Workshop asset sources.',
+                    'Custom or non-Steam Workshop characters; model source is shown in details',
                 ),
                 items: getLocallyUpdatedItems(otherItems),
             }));
@@ -1790,23 +1901,147 @@
                 ),
                 subtitle: translate(
                     'cloudsave.group.workshopDescription',
-                    'Characters here are currently related to Steam Workshop assets on either the local side or the cloud side.',
+                    'Characters originating from Steam Workshop (model-only swaps stay in My characters)',
                 ),
                 items: getOrderedItems(workshopItems),
             }));
         }
     }
 
+    let summaryLoadGeneration = 0;
+    let committedSummaryGeneration = 0;
+    let activeSummaryLeave = null;
+    let pendingVisibleRefreshGeneration = 0;
+    let pendingVisibleRefreshAnimate = false;
+    let pendingLocaleRerender = false;
+
+    function flushPendingLocaleRerender() {
+        if (!pendingLocaleRerender || activeSummaryLeave || !state.summary) return;
+        pendingLocaleRerender = false;
+        renderSummary(state.summary);
+    }
+
+    function canCommitSupersededSummary(gen) {
+        return gen > committedSummaryGeneration && !activeSummaryLeave;
+    }
+
+    function clearCloudsaveListLeave(list, options) {
+        const flushLocale = !options || options.flushLocale !== false;
+        if (activeSummaryLeave) {
+            const pending = activeSummaryLeave;
+            activeSummaryLeave = null;
+            pending.cancel();
+        }
+        if (list) {
+            if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+                window.NekoUI.clearSwapLeave(list);
+            } else if (list.classList && typeof list.classList.contains === 'function'
+                && list.classList.contains('nk-swap-leaving')) {
+                list.classList.remove('nk-swap-leaving');
+                list.inert = false;
+            }
+        }
+        if (flushLocale) {
+            flushPendingLocaleRerender();
+        }
+    }
+
     async function loadSummary(options = {}) {
-        const silent = options.silent === true;
+        const opts = options && typeof options === 'object' && !(options instanceof Event) ? options : {};
+        const silent = opts.silent === true;
+        const userRefresh = opts.userRefresh === true;
+        const generation = ++summaryLoadGeneration;
+        const list = document.getElementById('cloudsave-list');
+        const hadSummary = Boolean(state.summary);
+        if (!silent) {
+            pendingVisibleRefreshGeneration = generation;
+            pendingVisibleRefreshAnimate = pendingVisibleRefreshAnimate || userRefresh;
+        }
+        // Release any pending leave state from an earlier refresh immediately when a newer request takes over.
+        clearCloudsaveListLeave(list);
+        let leave = null;
+        const releaseOwnedLeave = () => {
+            if (generation !== summaryLoadGeneration) return;
+            if (leave) {
+                if (activeSummaryLeave === leave) activeSummaryLeave = null;
+                leave.cancel();
+                flushPendingLocaleRerender();
+            } else {
+                clearCloudsaveListLeave(list);
+            }
+        };
+        const commitSummary = (summary, animateSwap) => {
+            committedSummaryGeneration = generation;
+            state.summary = summary;
+            if (generation >= pendingVisibleRefreshGeneration) {
+                pendingVisibleRefreshGeneration = 0;
+                pendingVisibleRefreshAnimate = false;
+            }
+            pendingLocaleRerender = false;
+            if (animateSwap && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+                if (activeSummaryLeave === leave) activeSummaryLeave = null;
+                window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
+            } else {
+                clearCloudsaveListLeave(list, { flushLocale: false });
+                renderSummary(summary);
+            }
+        };
+        let swapped = false;
         try {
             const summary = await requestJson('/api/cloudsave/summary');
-            state.summary = summary;
-            renderSummary(summary);
+            if (generation !== summaryLoadGeneration) {
+                // Do not drop a fresher summary while a newer superseding request is still in flight
+                // (unless that newer request is already running its own swap leave).
+                if (canCommitSupersededSummary(generation)) {
+                    commitSummary(summary, false);
+                    swapped = true;
+                }
+                return summary;
+            }
+            const shouldAnimate = !silent && (userRefresh || !hadSummary || pendingVisibleRefreshAnimate);
+            if (shouldAnimate && hadSummary && list && list.children.length > 0
+                && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function') {
+                leave = window.NekoUI.beginSwapLeave(list);
+                if (leave) {
+                    activeSummaryLeave = leave;
+                    await leave.done;
+                    if (generation !== summaryLoadGeneration) {
+                        if (canCommitSupersededSummary(generation)) {
+                            commitSummary(summary, false);
+                            swapped = true;
+                        }
+                        return summary;
+                    }
+                }
+            }
+            commitSummary(summary, shouldAnimate);
+            swapped = true;
             return summary;
         } catch (error) {
+            releaseOwnedLeave();
+            if (generation !== summaryLoadGeneration) {
+                if (silent) {
+                    throw error;
+                }
+                return null;
+            }
             if (silent) {
+                if (pendingVisibleRefreshGeneration > 0) {
+                    const retryFromGeneration = generation;
+                    // Keep pendingVisibleRefreshGeneration intact until a summary commits or a visible
+                    // failure alerts, so another silent refresh starting before this microtask still
+                    // retries visibly if it also fails.
+                    Promise.resolve().then(() => {
+                        if (summaryLoadGeneration === retryFromGeneration && pendingVisibleRefreshGeneration > 0) {
+                            loadSummary({ userRefresh: pendingVisibleRefreshAnimate });
+                        }
+                    });
+                }
                 throw error;
+            }
+            if (generation >= pendingVisibleRefreshGeneration) {
+                pendingVisibleRefreshGeneration = 0;
+                pendingVisibleRefreshAnimate = false;
             }
             const payload = error.payload || {};
             const message = translateErrorPayload(payload, payload.message || payload.error || error.message)
@@ -1821,13 +2056,15 @@
                 ),
             );
             return null;
+        } finally {
+            if (!swapped) releaseOwnedLeave();
         }
     }
 
     function bindEvents() {
         const refreshButton = document.getElementById('refresh-cloudsave-btn');
         if (refreshButton) {
-            refreshButton.addEventListener('click', loadSummary);
+            refreshButton.addEventListener('click', () => loadSummary({ userRefresh: true }));
         }
 
         const backButton = document.getElementById('back-to-chara-manager-btn');
@@ -1847,9 +2084,12 @@
             window.__cloudsaveLocaleListenerBound = true;
             window.addEventListener('localechange', () => {
                 window.setTimeout(() => {
-                    if (state.summary) {
-                        renderSummary(state.summary);
+                    if (!state.summary) return;
+                    if (activeSummaryLeave) {
+                        pendingLocaleRerender = true;
+                        return;
                     }
+                    renderSummary(state.summary);
                 }, 0);
             });
         }

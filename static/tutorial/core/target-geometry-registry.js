@@ -63,7 +63,8 @@
             shape: 'rounded-rect',
             fallbackGroup: 'chat-tool-toggle',
             localSelectors: Object.freeze([
-                '#react-chat-window-root .compact-input-tool-item-avatar > .composer-emoji-btn',
+                // 道具直接挂在聊天条外面，没有单独的「道具」那一格了：指第一句台词说到的猫爪
+                '#react-chat-window-root .compact-input-tool-item-avatar[data-avatar-tool-id="fist"]',
                 '#react-chat-window-root .compact-input-tool-item-avatar'
             ])
         }),
@@ -72,9 +73,11 @@
             externalKind: 'avatar-tool-items',
             shape: 'rounded-rect',
             fallbackGroup: 'chat-avatar-tools',
+            // 跟着台词的先后：摸摸头（猫爪）、棒棒糖、小锤子。后面那条是完整聊天窗的道具弹层
             localSelectors: Object.freeze([
-                '#react-chat-window-root #composer-tool-popover-compact .composer-icon-button[data-avatar-tool-id]',
-                '#react-chat-window-root #composer-avatar-tool-quickbar .composer-icon-button[data-avatar-tool-id]',
+                '#react-chat-window-root .compact-input-tool-item-avatar[data-avatar-tool-id="fist"]',
+                '#react-chat-window-root .compact-input-tool-item-avatar[data-avatar-tool-id="lollipop"]',
+                '#react-chat-window-root .compact-input-tool-item-avatar[data-avatar-tool-id="hammer"]',
                 '#react-chat-window-root .composer-icon-button[data-avatar-tool-id]'
             ])
         }),

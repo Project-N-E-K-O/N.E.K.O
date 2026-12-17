@@ -13,7 +13,7 @@ const SOURCE_PATH = path.join(
     'idle-cat-mind-observations.js'
 );
 
-function createHarness() {
+function createHarness(button = {}) {
     const listeners = new Map();
     const rafQueue = [];
     const timers = new Map();
@@ -80,8 +80,11 @@ function createHarness() {
         _NEKO_IDLE_CAT1_WALK_ENTER_DISTANCE_PX: 180,
         _NEKO_IDLE_CAT1_WALK_EXIT_DISTANCE_PX: 14,
         _NEKO_IDLE_CAT1_RECHECK_MOVE_DISTANCE_PX: 24,
+        _NEKO_IDLE_CAT1_PLAYGROUND_MIN_CLICK_DRAG_PX: 5,
         _normalizeNekoIdleScreenRect: normalizeRect,
-        _findNekoCatMindVisibleButtonForTier() { return {}; },
+        _findNekoCatMindVisibleButtonForTier() { return button; },
+        _isNekoCatMindCat1NearChat() { return !!button.nearChat; },
+        _canNekoCatMindControlPlayYarn() { return !!button.playable; },
         _getNekoIdleReturnContainerFromButton() { return catContainer; },
         _getNekoIdleCat1Target() {
             throw new Error('observation geometry must not call the mutating journey target helper');
@@ -116,11 +119,152 @@ function createHarness() {
         const rect = vm.runInContext(`_nekoCatMindStableYarnRectBySpace[${JSON.stringify(coordinateSpace)}] || null`, context);
         return rect ? JSON.parse(JSON.stringify(rect)) : null;
     }
-    return { window, emit, emitMinimized, flushOneRaf, observations, runTimers, gate, stableRect };
+    function attachMind() {
+        context.Date = { now: () => 1200 };
+        window.setInterval = () => 1;
+        window.clearInterval = () => {};
+        const mindPath = path.join(PROJECT_ROOT, 'static', 'app', 'app-cat-mind.js');
+        vm.runInContext(fs.readFileSync(mindPath, 'utf8'), context, { filename: mindPath });
+        emit('neko:cat-local-active-change', { active: true, source: 'manual-goodbye', tier: 'cat1', timestamp: 1000 });
+        return window.nekoCatMind;
+    }
+    return { window, emit, emitMinimized, flushOneRaf, observations, runTimers, gate, stableRect, attachMind };
 }
 
 const FAR_RECT = { left: 0, top: 120, width: 40, height: 40 };
 const NEAR_RECT = { left: 360, top: 120, width: 40, height: 40 };
+
+test('ordinary yarn distinguishes a cancelled approach or play from a completed action and a mere offer', () => {
+    for (const kind of ['walk', 'play', 'finished', 'offer', 'unavailable', 'gravity']) {
+        const activity = {};
+        const button = {
+            nearChat: true,
+            playable: kind !== 'unavailable',
+            __nekoIdleCat1PlaygroundDropState: {active: kind === 'gravity'},
+            __nekoIdleCat1Journey: {targetKind: 'minimized-side', walkActivity: kind === 'walk' ? activity : null},
+            __nekoIdleCat1PlayActionState: {active: ['play', 'finished'].includes(kind), playbackActivity: activity},
+        };
+        const h = createHarness(button);
+        const phase = (phase, screenRect, timestamp) => h.emit('neko:chat-yarn-user-drag', {
+            sessionId: 'one', source: 'react-chat-window', coordinateSpace: 'viewport',
+            phase, moved: phase !== 'start', screenRect, timestamp,
+        });
+        phase('start', FAR_RECT, 1000);
+        activity.cancelled = ['walk', 'play'].includes(kind);
+        button.__nekoIdleCat1Journey.walkActivity = null;
+        button.__nekoIdleCat1PlayActionState.active = false;
+        phase('end', NEAR_RECT, 1200);
+        h.flushOneRaf();
+        h.flushOneRaf();
+        const [observation] = h.observations();
+        assert.equal(!!observation.detail.interruptedYarn, activity.cancelled, kind);
+        assert.equal(!!observation.detail.playable, !['unavailable', 'gravity'].includes(kind), kind);
+    }
+});
+
+test('ordinary yarn settles one interruption or offer in Cat Mind, with no new short-drag intent', () => {
+    for (const kind of ['walk', 'play', 'offer']) {
+        for (const distance of [0, 5, 6, 12, 23, 24, 60]) {
+            const activity = {};
+            const button = {
+                nearChat: true, playable: true,
+                __nekoIdleCat1Journey: { targetKind: 'minimized-side', walkActivity: kind === 'walk' ? activity : null },
+                __nekoIdleCat1PlayActionState: { active: kind === 'play', playbackActivity: activity },
+            };
+            const h = createHarness(button);
+            const mind = h.attachMind();
+            const before = mind.getState();
+            const observations = [];
+            h.window.addEventListener('neko:cat-mind:observation', e => observations.push(e.detail.type));
+            const phase = (phase, offset, timestamp) => h.emit('neko:chat-yarn-user-drag', {
+                sessionId: 'drag', phase, timestamp, moved: phase !== 'start' && distance > 5,
+                screenRect: { ...NEAR_RECT, left: NEAR_RECT.left - offset },
+            });
+            phase('start', distance, 1000);
+            phase('move', 0, 1100);
+            phase('end', 0, 1200);
+            phase('end', 0, 1201);
+            h.flushOneRaf();
+            assert.deepEqual(mind.getState().emotions, before.emotions);
+            activity.cancelled = kind !== 'offer';
+            h.flushOneRaf();
+            h.runTimers();
+            const after = mind.getState();
+            const interrupted = activity.cancelled && distance > 5;
+            const offered = kind === 'offer' && distance >= 24;
+            assert.deepEqual({ ...after.emotions }, {
+                happy: interrupted ? 2 : offered ? 14 : 10, angry: interrupted ? 16 : 0, sad: 0,
+            }, kind + distance);
+            assert.deepEqual(after.fields, before.fields);
+            assert.deepEqual(observations, distance >= 24 ? ['chat_yarn_drag_completed'] : []);
+        }
+    }
+});
+
+test('short offers, cancelled gestures and gravity mirrors never send ordinary interruption feedback', () => {
+    for (const kind of ['offer', 'cancel', 'gravity', 'unmoved']) {
+        const activity = {};
+        const h = createHarness({
+            nearChat: true, playable: true,
+            __nekoIdleCat1PlaygroundDropState: { active: kind === 'gravity' },
+            __nekoIdleCat1PlayActionState: { active: true, playbackActivity: activity },
+        });
+        h.window.nekoCatMind = { recordYarnInteraction: () => assert.fail(kind) };
+        h.emitMinimized({ reason: 'ball-drag-start', screenRect: NEAR_RECT, timestamp: 1000 });
+        activity.cancelled = kind !== 'offer';
+        h.emitMinimized({
+            reason: kind === 'cancel' ? 'ball-drag-cancel' : 'ball-drag-end',
+            screenRect: { ...NEAR_RECT, left: NEAR_RECT.left - (kind === 'unmoved' ? 3 : 12) }, timestamp: 1100,
+        });
+        h.runTimers();
+        h.flushOneRaf();
+        h.flushOneRaf();
+        assert.deepEqual(h.observations(), []);
+    }
+});
+
+test('old yarn gestures cannot settle across cat sessions, modes, or tiers', () => {
+    for (const boundary of ['exit', 'return', 'reset', 'gravity', 'tier']) {
+        for (const distance of [12, 40]) {
+            const activity = {};
+            const button = {
+                nearChat: true, playable: true,
+                __nekoIdleCat1PlayActionState: { active: distance === 12, playbackActivity: activity },
+            };
+            const h = createHarness(button);
+            const mind = h.attachMind();
+            const send = (phase, x, timestamp) => h.emit('neko:chat-yarn-user-drag', {
+                sessionId: 'retired', phase, timestamp, moved: phase !== 'start',
+                screenRect: { ...NEAR_RECT, left: x },
+            });
+            send('start', 360 - distance, 1001);
+            send('end', 360, 1100);
+            activity.cancelled = true;
+            h.flushOneRaf();
+            assert.equal(h.gate().yarnSettling, true);
+            if (boundary === 'gravity') {
+                h.emit('neko:idle-cat1-playground-state', { active: true, timestamp: 1120 });
+                h.emit('neko:idle-cat1-playground-state', { active: false, timestamp: 1140 });
+            } else if (boundary === 'tier') {
+                mind.observe({ type: 'tier_changed', tier: 'cat2', timestamp: 1120 });
+                mind.observe({ type: 'tier_changed', tier: 'cat1', timestamp: 1140 });
+            } else {
+                if (boundary === 'reset') mind.reset('test');
+                else h.emit('neko:cat-local-active-change', {
+                    active: false, returnCommitted: boundary === 'return', returnSource: 'live2d-return-click',
+                });
+                h.emit('neko:cat-local-active-change', { active: true, tier: 'cat1', timestamp: 1150 });
+            }
+            assert.deepEqual(h.gate(), { yarnDragActive: false, yarnSettling: false }, boundary);
+            const before = mind.getState();
+            h.runTimers();
+            h.flushOneRaf();
+            assert.deepEqual(mind.getState().emotions, before.emotions);
+            assert.equal(mind.getState().recentEventCount, before.recentEventCount);
+            assert.deepEqual({ ...mind.getDebugSnapshot().actionIntentEvidence }, {});
+        }
+    }
+});
 
 test('end-only Wayland drag uses stable rect and dispatches after the journey RAF', () => {
     const harness = createHarness();

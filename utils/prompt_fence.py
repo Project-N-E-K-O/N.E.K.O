@@ -28,6 +28,8 @@ inside a fenced block:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+import json
 import re
 import unicodedata
 
@@ -105,3 +107,34 @@ def neutralize_fence(value: str) -> str:
 def fence_safe(value: object) -> str:
     """Both helpers in the order a fenced block needs them."""
     return neutralize_fence(strip_chat_markup(str(value or "")))
+
+
+def fenced_json_string(value: object) -> str:
+    """``value`` without chat markup, quoted as one JSON string literal that
+    can neither leave its line nor form a fence.
+
+    Markup is stripped first, so a line break of any kind -- including
+    U+2028 / U+2029 / U+0085, which ``json.dumps`` leaves raw and the
+    stripping turns into a real newline -- ends up escaped inside the
+    quotes. A run of ``=`` is escaped as ``\\u003d`` rather than shortened
+    as ``fence_safe`` does, so "a === b" still reads back as written.
+    """
+    quoted = json.dumps(strip_chat_markup(str(value or "")), ensure_ascii=False)
+    return _FENCE_RUN_RE.sub(lambda run: "\\u003d" * len(run.group()), quoted)
+
+
+def render_prompt_template(
+    template: str,
+    values: Mapping[str, object],
+) -> str:
+    """Substitute ``{KEY}`` placeholders from ``values`` in a single pass.
+
+    Unlike chained ``str.replace`` calls, placeholder tokens inside already
+    substituted untrusted values are never expanded again. Unlike ``str.format``,
+    literal JSON braces in the template are left untouched.
+    """
+    if not values:
+        return template
+    normalized = {f"{{{key}}}": str(val) for key, val in values.items()}
+    pattern = re.compile("|".join(re.escape(token) for token in normalized))
+    return pattern.sub(lambda match: normalized[match.group(0)], template)

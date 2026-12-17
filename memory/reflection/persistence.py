@@ -28,6 +28,7 @@ from datetime import datetime
 
 
 
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import assert_cloudsave_writable
 
 
@@ -328,8 +329,9 @@ class PersistenceMixin:
 
     async def aload_reflections(self, name: str, include_archived: bool = False) -> list[dict]:
         from memory.long_term_sync import require_consistent_views, consistent_view_read
-        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
-        path = self._reflections_path(name)
+        directory = os.path.join(self._config_manager.memory_dir, name)
+        require_consistent_views(directory)
+        path = os.path.join(directory, "reflections.json")
         if not await asyncio.to_thread(os.path.exists, path):
             return []
         try:
@@ -562,7 +564,7 @@ class PersistenceMixin:
             )
         return {"reflections": len(removed), "surfaced": surfaced_removed}
 
-    async def asave_reflections(self, name: str, reflections: list[dict]) -> None:
+    async def asave_reflections(self, name: str, reflections: list[dict]) -> bool:
         from memory.archive_shards import aappend_to_shard
         assert_cloudsave_writable(
             self._config_manager,
@@ -578,7 +580,7 @@ class PersistenceMixin:
                     all_on_disk = [r for r in data if isinstance(r, dict)]
             except (json.JSONDecodeError, OSError) as e:
                 logger.warning(f"[Reflection] {name}: 读取现有 reflections 失败，中止保存以保护归档数据: {e}")
-                return
+                return False
 
         merged, to_archive, _ = self._prepare_save_reflections(name, reflections, all_on_disk)
 
@@ -598,7 +600,10 @@ class PersistenceMixin:
                 )
                 merged = merged + to_archive
 
-        await atomic_write_json_async(path, merged, indent=2, ensure_ascii=False)
+        await await_retirement(
+            atomic_write_json_async(path, merged, indent=2, ensure_ascii=False)
+        )
+        return True
 
     def load_surfaced(self, name: str) -> list[dict]:
         """Load the list of reflections that were surfaced in proactive chat."""

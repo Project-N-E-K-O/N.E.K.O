@@ -23,10 +23,8 @@
               v-for="section in groupedActions"
               :key="section.key"
               class="context-menu__section"
-              :class="`context-menu__section--${section.tone}`"
             >
               <div class="context-menu__section-label">
-                <span class="context-menu__section-dot" />
                 {{ section.label }}
               </div>
               <button
@@ -46,12 +44,11 @@
                 @mouseenter="focusAction(item.index)"
                 @click="handleSelect(item.action)"
               >
-                <span class="context-menu__icon" :class="`context-menu__icon--${item.action.sectionTone}`">
+                <span class="context-menu__icon" aria-hidden="true">
                   <el-icon><component :is="resolveActionIcon(item.action)" /></el-icon>
                 </span>
                 <span class="context-menu__content">
-                  <span class="context-menu__label">{{ item.action.label }}</span>
-                  <span v-if="item.action.danger" class="context-menu__hint">!</span>
+                  <span class="context-menu__label nk-capbox">{{ item.action.label }}</span>
                 </span>
               </button>
             </div>
@@ -145,7 +142,7 @@ async function syncPosition() {
   await nextTick()
   const menuRect = menuRef.value?.getBoundingClientRect()
   const padding = 12
-  const menuWidth = menuRect?.width ?? 220
+  const menuWidth = menuRect?.width ?? 200
   const menuHeight = menuRect?.height ?? 0
 
   const maxLeft = Math.max(padding, window.innerWidth - menuWidth - padding)
@@ -316,154 +313,126 @@ onBeforeUnmount(() => {
 .context-menu-overlay {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: var(--nk-z-dialog);
 }
 
 .context-menu {
   position: fixed;
-  width: min(244px, calc(100vw - 24px));
-  padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 86%, transparent);
-  border-radius: 18px;
-  background:
-    radial-gradient(circle at top left, color-mix(in srgb, var(--el-color-primary) 8%, transparent), transparent 38%),
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 92%, white) 0%, color-mix(in srgb, var(--el-bg-color) 96%, white) 100%);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 34%, transparent),
-    0 0 0 1px color-mix(in srgb, white 18%, transparent),
-    0 18px 44px color-mix(in srgb, var(--el-text-color-primary) 16%, transparent),
-    0 5px 14px color-mix(in srgb, var(--el-text-color-primary) 10%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.2);
-  backdrop-filter: blur(18px) saturate(1.2);
+  min-width: 184px;
+  width: max-content;
+  max-width: min(224px, calc(100vw - 24px));
+  padding: 6px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  background-image: none;
+  box-shadow: var(--nk-shadow-2);
+  backdrop-filter: none;
+  color: var(--nk-ink);
   transform-origin: top left;
   outline: none;
 }
 
 .context-menu__section {
-  padding: 4px 3px;
+  padding: 2px 0;
 }
 
 .context-menu__section + .context-menu__section {
-  margin-top: 5px;
-  padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--el-border-color) 58%, transparent);
-}
-
-.context-menu__section-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--el-color-primary);
-  opacity: 0.72;
-}
-
-.context-menu__section--mint .context-menu__section-dot {
-  background: var(--el-color-success);
-}
-
-.context-menu__section--sky .context-menu__section-dot {
-  background: var(--el-color-info);
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--nk-line);
 }
 
 .context-menu__section-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 2px 7px 6px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--el-text-color-secondary);
-  text-transform: uppercase;
+  padding: 2px 10px 4px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
 }
 
 .context-menu__item {
   width: 100%;
-  border: 1px solid color-mix(in srgb, var(--el-border-color-light) 58%, transparent);
-  border-radius: 12px;
-  padding: 6px 7px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 90%, white) 0%, color-mix(in srgb, var(--el-fill-color-light) 54%, transparent) 100%);
-  color: var(--el-text-color-primary);
+  border: 0;
+  border-radius: var(--nk-r-row);
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--nk-ink);
   text-align: left;
   cursor: pointer;
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   transition:
-    transform 0.16s ease,
-    background-color 0.14s ease,
-    color 0.14s ease,
-    box-shadow 0.14s ease;
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu__item + .context-menu__item {
-  margin-top: 5px;
+  margin-top: 2px;
 }
 
 .context-menu__item:hover,
 .context-menu__item:focus-visible,
 .context-menu__item--active {
-  border-color: color-mix(in srgb, var(--el-color-primary) 42%, var(--el-border-color));
-  background: color-mix(in srgb, var(--el-color-primary) 8%, var(--el-bg-color));
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
-    0 6px 14px color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
   outline: none;
 }
 
+.context-menu__item:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
+.context-menu__item:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
 .context-menu__icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 10px;
+  width: 16px;
+  height: 16px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 16%, transparent);
+  font-size: 16px;
+  color: var(--nk-ink-2);
+  background: transparent;
+  border-radius: 0;
+  transition: color var(--nk-t-fast) var(--nk-ease);
 }
 
-.context-menu__icon--mint {
-  color: var(--el-color-success);
-  background: color-mix(in srgb, var(--el-color-success) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-success) 16%, transparent);
-}
-
-.context-menu__icon--sky {
-  color: var(--el-color-info);
-  background: color-mix(in srgb, var(--el-color-info) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-info) 16%, transparent);
+.context-menu__item:hover .context-menu__icon,
+.context-menu__item:focus-visible .context-menu__icon,
+.context-menu__item--active .context-menu__icon {
+  color: var(--nk-primary-ink);
 }
 
 .context-menu__content {
   min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
 .context-menu__item--danger {
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
 }
 
-.context-menu__item--danger .context-menu__icon {
-  color: var(--el-color-danger);
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-danger) 16%, transparent);
+.context-menu__item--danger .context-menu__icon,
+.context-menu__item--danger:hover .context-menu__icon,
+.context-menu__item--danger:focus-visible .context-menu__icon,
+.context-menu__item--danger.context-menu__item--active .context-menu__icon {
+  color: var(--nk-danger);
+  background: transparent;
 }
 
 .context-menu__item--danger:hover,
 .context-menu__item--danger:focus-visible,
 .context-menu__item--danger.context-menu__item--active {
-  border-color: color-mix(in srgb, var(--el-color-danger) 48%, var(--el-border-color));
-  background: color-mix(in srgb, var(--el-color-danger) 9%, var(--el-bg-color));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
-    0 6px 14px color-mix(in srgb, var(--el-color-danger) 12%, transparent);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
 }
 
 .context-menu__item--disabled,
@@ -474,58 +443,24 @@ onBeforeUnmount(() => {
 
 .context-menu__item--disabled:hover,
 .context-menu__item:disabled:hover {
-  border-color: color-mix(in srgb, var(--el-border-color-light) 58%, transparent);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 90%, white) 0%, color-mix(in srgb, var(--el-fill-color-light) 54%, transparent) 100%);
+  background: transparent;
   transform: none;
-  box-shadow: none;
 }
 
 .context-menu__label {
   display: block;
-  font-size: 13px;
-  font-weight: 620;
-  line-height: 1.35;
-  overflow: hidden;
+  min-width: 0;
+  font: 500 var(--nk-fs-md) / 1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.context-menu__hint {
-  min-width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--el-color-danger);
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-/* Dark overlays use the same neutral elevation as native poppers. The light
- * theme's white sheen would otherwise turn into grey glare on this surface. */
-:global(html.dark .context-menu) {
-  background: var(--el-bg-color-overlay);
-  border-color: var(--el-border-color);
-  box-shadow: var(--shadow-lg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-:global(html.dark .context-menu__item) {
-  background: transparent;
-}
-
-:global(html.dark .context-menu__item:is(:hover, :focus-visible, .context-menu__item--active)) {
-  background: var(--el-color-primary-light-9);
-  box-shadow: none;
-}
-
 .context-menu-fade-enter-active,
 .context-menu-fade-leave-active {
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu-fade-enter-from,
@@ -536,14 +471,14 @@ onBeforeUnmount(() => {
 .context-menu-pop-enter-active,
 .context-menu-pop-leave-active {
   transition:
-    opacity var(--motion-duration-fast) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard);
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu-pop-enter-from,
 .context-menu-pop-leave-to {
   opacity: 0;
-  transform: translateY(4px) scale(0.96);
+  transform: translateY(var(--nk-drop-shift, -8px));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -556,7 +491,8 @@ onBeforeUnmount(() => {
   }
 
   .context-menu-pop-enter-from,
-  .context-menu-pop-leave-to {
+  .context-menu-pop-leave-to,
+  .context-menu__item:active:not(:disabled) {
     transform: none;
   }
 }

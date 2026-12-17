@@ -1400,10 +1400,11 @@ def test_badminton_quick_lines_uses_dedicated_prompt_module_for_neko_core_locale
     assert "duel" in english_prompt
     assert "對拉" in traditional_prompt
 
-    for locale in prompts_badminton.NEKO_CORE_LOCALES:
-        fallback = prompts_badminton.get_badminton_quick_lines_fallback(locale)
-        assert set(fallback) == prompts_badminton.BADMINTON_QUICK_LINE_KEYS
-        assert all(fallback[key] for key in prompts_badminton.BADMINTON_QUICK_LINE_KEYS)
+    assert not hasattr(prompts_badminton, "BADMINTON_QUICK_LINES_FALLBACKS")
+    assert not hasattr(prompts_badminton, "get_badminton_quick_lines_fallback")
+    assert "_get_badminton_quick_lines_fallback" not in router_source
+    html = BADMINTON_TEMPLATE.read_text(encoding="utf-8")
+    assert "if (!res || res.ok === false || res.fallback === true || !res.lines) return;" in html
 
 
 @pytest.mark.unit

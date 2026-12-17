@@ -32,9 +32,12 @@ the same reason.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
+import inspect
+import sys
+import threading
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -43,6 +46,12 @@ from pydantic import BaseModel
 from memory import (
     CompressedRecentHistoryManager, ImportantSettingsManager, TimeIndexedMemory,
     FactStore, PersonaManager, ReflectionEngine,
+)
+from memory._store_state import (
+    FactStoreSharedState,
+    MemoryStoreStateContainer,
+    PersonaSharedState,
+    ReflectionSharedState,
 )
 from memory.cursors import CursorStore
 from memory.event_log import EventLog, Reconciler, EVT_LONG_TERM_MEMORY_REPLACED
@@ -70,6 +79,11 @@ from utils.host_origin_guard import HostOriginGuardMiddleware
 
 from . import gates, locale_state
 from ._shared import logger, validate_lanlan_name
+from .lifecycle_gate import (
+    CharacterLifecycleGate,
+    CharacterWriteMode,
+    character_write_policy,
+)
 
 
 class ContinueStorageStartupRequest(BaseModel):
@@ -77,42 +91,9 @@ class ContinueStorageStartupRequest(BaseModel):
 
 
 app = FastAPI()
-# Character write endpoints -> allowed methods, driving fencing/draining. Method matters:
-# /prompt-locale/{name} GET reads only, while PUT writes.
-_CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("/cache/", frozenset({"POST"})),
-    ("/process/", frozenset({"POST"})),
-    ("/renew/", frozenset({"POST"})),
-    ("/settle/", frozenset({"POST"})),
-    # Reflection synthesis and surfaced cooldown registration also write reflections.json /
-    # surfaced.json under character directories; late post-deletion writes recreate old identities.
-    ("/reflect/", frozenset({"POST"})),
-    ("/record_surfaced/", frozenset({"POST"})),
-    # Only PUT writes; GET reads sidecars and bypasses fencing.
-    # Callers already treat 409 as retryable (cloud-save maintenance fences also return it).
-    ("/prompt-locale/", frozenset({"PUT"})),
-)
-# Group-memory writes use /internal/memory/{lanlan_name}/<op>, ultimately writing the character's
-# FactStore / TimeIndexedMemory. Missing fences neither reject nor drain these requests during deletion,
-# letting checked-out SQLite connections survive disposal.
-# scoped_context is read-only and excluded; engine admission protects reads.
+# Scoped write route prefix used to derive the backward-compatible
+# ``_CHARACTER_SCOPED_WRITE_OPS`` view from declarative route policies.
 _CHARACTER_SCOPED_WRITE_PATH_PREFIX = "/internal/memory/"
-_CHARACTER_SCOPED_WRITE_OPS = frozenset({
-    "scoped_facts",
-    "scoped_history",
-    "scoped_forget",
-    "scoped_mentions",
-    # Visit remember-as-diary fact writes (OD-16 v4).
-    "visit_facts",
-    # Theater forgetting changes recent and time indexes; it must share the fence during character deletion.
-    "theater/forget",
-    # Retracting a declined archive capsule writes recent and the time index too.
-    "theater/retract",
-    # The memory browser's "recompute now" rewrites habitual_phrases.json.
-    "habitual_phrases/recompute",
-    # Restoring what the one-time duplicate cleanup folded away rewrites facts.json.
-    "legacy_dedup/restore",
-})
 _admitted_character_context: ContextVar[frozenset[str]] = ContextVar(
     "admitted_character_context",
     default=frozenset(),
@@ -124,6 +105,16 @@ _active_character_request_events: dict[str, asyncio.Event] = {}
 # Tightest is unsubscribe: _release_workshop_character_handles per_call_timeout=2.5s
 # (rename/delete use release_memory_server_character(), 5s).
 _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS = 2.0
+# Unified per-character lifecycle gate late-bound to this module's containers
+# and review.task_registry via SlotBinding.
+lifecycle_gate = CharacterLifecycleGate.bind_memory_server(
+    runtime_module=sys.modules[__name__],
+)
+# Shutdown waits for the queued final stats save only until this long after it
+# began, below the launcher's 12 s Memory budget (graceful_shutdown_timeout and
+# the merged coordinator alike). Past it the wait stops; the save is not
+# cancelled and goes on in the save worker.
+_SHUTDOWN_SAVE_WAIT_DEADLINE_SECONDS = 10.0
 _STORAGE_LIMITED_MODE_ALLOWED_PATHS = {
     "/health",
     "/shutdown",
@@ -133,67 +124,45 @@ _STORAGE_LIMITED_MODE_ALLOWED_PATHS = {
 
 
 def _character_write_name_from_path(path: str, method: str) -> str | None:
-    raw_name = None
-    method = (method or "").upper()
-    for prefix, methods in _CHARACTER_WRITE_ROUTES:
-        if path.startswith(prefix):
-            candidate = path[len(prefix):]
-            if method in methods and candidate and "/" not in candidate:
-                raw_name = candidate
-            break
-    if (
-        raw_name is None
-        and method in {"POST", "GET"}
-        and path.startswith(_CHARACTER_SCOPED_WRITE_PATH_PREFIX)
-    ):
-        segments = path[len(_CHARACTER_SCOPED_WRITE_PATH_PREFIX):].split("/")
-        # Operation names may contain fixed subpaths but still match complete-string allowlists exactly.
-        operation = "/".join(segments[1:])
-        if len(segments) >= 2 and (
-            (method == "POST" and operation in _CHARACTER_SCOPED_WRITE_OPS)
-            # The private snapshot uses the normal ensure path, which may
-            # initialize, migrate or synchronize and save persona data.
-            or (method == "GET" and operation == "persona")
-        ):
-            raw_name = segments[0]
-    if not raw_name:
-        return None
-    # Endpoints normalize via validate_lanlan_name before character I/O; admission must use
-    # the same key, or /process/ Alice evades all fences except the spaced name,
-    # and request leases mismatch the engine's actual Alice key.
-    try:
-        return validate_lanlan_name(raw_name)
-    except HTTPException:
-        return None
+    """Resolve normalized character name for a path-addressed write route."""
+    return lifecycle_gate.match_path_write(path, method)
+
+
+def __getattr__(name: str):
+    if name == "_CHARACTER_SCOPED_WRITE_OPS":
+        return lifecycle_gate.derived_scoped_write_ops(
+            prefix=_CHARACTER_SCOPED_WRITE_PATH_PREFIX,
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"_CHARACTER_SCOPED_WRITE_OPS"})
 
 
 def _begin_character_request(
     lanlan_name: str,
 ) -> Token[frozenset[str]] | None:
     """Atomically admit one foreground request before its first await."""
-    if not _is_character_publication_admitted(lanlan_name):
-        return None
-    _active_character_requests[lanlan_name] = (
-        _active_character_requests.get(lanlan_name, 0) + 1
-    )
-    return _admitted_character_context.set(
-        _admitted_character_context.get() | {lanlan_name}
-    )
+    return lifecycle_gate.begin_foreground_request(lanlan_name)
 
 
 def _end_character_request(
     lanlan_name: str,
     context_token: Token[frozenset[str]],
 ) -> None:
-    _admitted_character_context.reset(context_token)
-    remaining = _active_character_requests.get(lanlan_name, 0) - 1
-    if remaining > 0:
-        _active_character_requests[lanlan_name] = remaining
-        return
-    _active_character_requests.pop(lanlan_name, None)
-    event = _active_character_request_events.pop(lanlan_name, None)
-    if event is not None:
-        event.set()
+    lifecycle_gate.end_foreground_request(lanlan_name, context_token)
+
+
+def _finish_character_request(lanlan_name: str) -> None:
+    lifecycle_gate.finish_foreground_request(lanlan_name)
+
+
+@contextmanager
+def _optional_character_write(name: str):
+    """Count a read's optional JSON work without admitting new engine access."""
+    with lifecycle_gate.optional_character_write(name) as admitted:
+        yield admitted
 
 
 async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
@@ -204,14 +173,7 @@ async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
     unbounded acquire here would keep this handler running long after the caller
     gave up, so a lock that cannot be taken in time fails the release instead.
     """
-    remaining = deadline - asyncio.get_running_loop().time()
-    if remaining <= 0:
-        return False
-    try:
-        await asyncio.wait_for(lock.acquire(), timeout=remaining)
-    except asyncio.TimeoutError:
-        return False
-    return True
+    return await lifecycle_gate.acquire_within_deadline(lock, deadline)
 
 
 async def _wait_for_character_requests(
@@ -225,25 +187,7 @@ async def _wait_for_character_requests(
     handler running past that point and dispose engines behind the caller's
     back, so the drain stays strictly inside the caller's window.
     """
-    loop = asyncio.get_running_loop()
-    if deadline is None:
-        deadline = loop.time() + _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS
-    while _active_character_requests.get(lanlan_name, 0):
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            return False
-        event = _active_character_request_events.setdefault(
-            lanlan_name,
-            asyncio.Event(),
-        )
-        event.clear()
-        if not _active_character_requests.get(lanlan_name, 0):
-            break
-        try:
-            await asyncio.wait_for(event.wait(), timeout=remaining)
-        except asyncio.TimeoutError:
-            return False
-    return True
+    return await lifecycle_gate.wait_for_foreground_requests(lanlan_name, deadline)
 
 
 @app.middleware("http")
@@ -256,7 +200,11 @@ async def character_publication_guard(request: Request, call_next):
     context_token = _begin_character_request(lanlan_name)
     if context_token is None:
         return JSONResponse(
-            {"status": "cancelled", "message": "character release in progress"},
+            {
+                "status": "cancelled",
+                "error_code": "character_publication_fenced",
+                "message": "character release in progress",
+            },
             status_code=409,
         )
     try:
@@ -273,7 +221,7 @@ async def storage_limited_mode_guard(request: Request, call_next):
     if request.url.path in _STORAGE_LIMITED_MODE_ALLOWED_PATHS:
         return await call_next(request)
 
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason or _memory_storage_blocked_after_init:
         blocking_reason = blocking_reason or "storage_startup_blocked_after_init"
         logger.info(
@@ -311,7 +259,12 @@ async def storage_limited_mode_guard(request: Request, call_next):
 
 # Global inbound-body guard (issue #1586): mirror main_server; memory_server endpoints
 # (chat cache / reflections, etc.) use small JSON, so apply the same consistent guard.
-app.add_middleware(InboundBodySizeLimitMiddleware)
+# Raw package ZIPs have a larger bounded transport contract; other memory
+# endpoints retain the global 16 MiB request guard.
+from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES
+app.add_middleware(InboundBodySizeLimitMiddleware, json_path_limits={
+    "/internal/knowledge/packs/import": PACK_BODY_MAX_BYTES,
+})
 from utils.instance_access import InstanceAccessMiddleware
 app.add_middleware(InstanceAccessMiddleware)
 app.add_middleware(HostOriginGuardMiddleware)
@@ -358,7 +311,7 @@ reconciler: Reconciler | None = None
 
 # memory-enhancements P2: vector embedding warmup + backfill worker.
 # Lazily constructed in startup hook; held at module scope so
-# /process / /renew handlers can call notify_first_process() to
+# /settle / /process / /renew handlers can call notify_first_process() to
 # unblock the warmup wait early. None when vectors are disabled or
 # the worker bootstrap raised.
 embedding_warmup_worker = None
@@ -372,10 +325,29 @@ fact_dedup_resolver = None
 # persona manager on reload; its file locks are module-level, so in-flight
 # writes on the old instance still serialize against the new one.
 pinned_fact_store = None
+# Shared experiences (memory/experiences.py): written by the recent-history
+# compression and the structured channels, read by recall. One instance for
+# the life of the process: it keeps no data in memory (every write re-reads
+# the file under its per-character lock), so a reload or a cloud-save restore
+# has nothing of it to drop, and keeping the instance keeps those locks.
+experience_store = None
+# Shared cross-character user profile (memory/user_profile.py): derived,
+# rebuildable cache at memory/_user_profile.json (not cloudsave-managed).
+# Holds no long-lived in-process cache; every read inspects disk under a
+# module-level lock.
+user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
+_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
+_pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
+# Pure-memory lock synchronizing cross-thread reads/writes of _deferred_time_managers
+# between event-loop prune/reload/shutdown paths and worker-thread engine opens.
+# Never held across await or SQLite disposal I/O.
+# Lock order DAG: TimeIndexedMemory._get_engine_lock -> _deferred_time_managers_lock -> TimeIndexedMemory._state_guard.
+_deferred_time_managers_lock = threading.Lock()
+_store_state_container = MemoryStoreStateContainer()
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
 _memory_storage_blocked_after_init = False
@@ -383,116 +355,94 @@ _memory_background_tasks_started = False
 _recent_sync_wake_task: asyncio.Task | None = None
 
 
-def _share_subject_forget_state(old_component, new_component) -> None:
-    """Keep scoped-erasure fences alive across a component hot reload."""
-    if old_component is None:
-        return
-    for attr in (
-        "_subject_forget_generations",
-        "_subject_forget_epochs",
-        "_active_subject_forgets",
-        "_subject_forget_transaction_locks",
-    ):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _resolve_shared_state(
+    old_component,
+    expected_type: type,
+    fallback,
+):
+    """Prefer the active component's own shared state container during reload.
+
+    Tests frequently replace ``runtime.fact_store`` / ``persona_manager`` /
+    ``reflection_engine`` with isolated instances constructed without
+    ``_store_state_container``.  Checking ``isinstance`` avoids inheriting a
+    child ``MagicMock`` attribute while keeping replaced store locks, caches,
+    and forget fences intact across reload.
+    """
+    candidate = getattr(old_component, "_shared_state", None)
+    if isinstance(candidate, expected_type):
+        return candidate
+    return fallback
 
 
-def _share_fact_store_write_state(old_component, new_component) -> None:
-    """Keep full-file fact writers serialized and cache-coherent on reload."""
-    if old_component is None:
-        return
-    # _external_daily_call_gate: the courtesy call-start gate (last call time lives on the lock object),
-    # shared on hot replacement too; otherwise old and new imports cannot see each other's interval, breaking
-    # the global call-start pacing that spares free quotas / WAFs.
-    for attr in ("_locks", "_locks_guard", "_persist_alocks", "_facts",
-                 "_external_daily_call_gate"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _factory_accepts_kwarg(factory, kwarg_name: str) -> bool:
+    """Return whether ``factory`` accepts ``kwarg_name`` as a keyword argument."""
+    try:
+        sig = inspect.signature(factory)
+    except (TypeError, ValueError):
+        return False
+    for name, param in sig.parameters.items():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if name == kwarg_name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
 
 
-def _share_reflection_write_locks(old_component, new_component) -> None:
-    """Keep reflection and surfaced full-file writers serialized on reload."""
-    if old_component is None:
-        return
-    for attr in ("_alocks", "_alocks_guard"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _construct_with_shared_state(factory, *args, shared_state, **kwargs):
+    """Construct a store with ``shared_state`` when supported by ``factory``.
+
+    Falls back cleanly when unit tests monkeypatch ``FactStore``,
+    ``PersonaManager``, or ``ReflectionEngine`` with custom stubs whose
+    signature does not accept ``shared_state``.
+    """
+    if _factory_accepts_kwarg(factory, "shared_state"):
+        return factory(*args, shared_state=shared_state, **kwargs)
+    return factory(*args, **kwargs)
 
 
-def _share_persona_write_state(old_component, new_component) -> None:
-    """Keep persona writes and their cache coherent across a hot reload."""
-    if old_component is None:
-        return
-    for attr in ("_alocks", "_resolve_alocks", "_alocks_guard", "_personas"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _retrack_deferred_time_manager(manager: TimeIndexedMemory) -> None:
+    """Re-register an evicted non-current TimeIndexedMemory via lifecycle_gate."""
+    lifecycle_gate.retrack_deferred_time_manager(manager)
+
+
+def _construct_time_indexed_memory(recent_mgr):
+    """Construct ``TimeIndexedMemory`` with admission and late-open tracking hooks."""
+    kwargs: dict[str, object] = {
+        "engine_admission_check": _is_character_engine_admitted,
+    }
+    if _factory_accepts_kwarg(TimeIndexedMemory, "on_engine_opened"):
+        kwargs["on_engine_opened"] = _retrack_deferred_time_manager
+    return TimeIndexedMemory(recent_mgr, **kwargs)
+
+
+def _prune_empty_deferred_time_managers() -> int:
+    """Evict empty deferred ``TimeIndexedMemory`` generations via lifecycle_gate."""
+    return lifecycle_gate.prune_empty_deferred_time_managers()
 
 
 def _defer_time_manager_cleanup(manager: TimeIndexedMemory | None) -> None:
-    """Defer cleanup of the old TimeIndexedMemory until process shutdown, so concurrent requests in the switchover window don't hit a released handle."""
-    if manager is None:
-        return
-    if any(existing is manager for existing in _deferred_time_managers):
-        return
-    _deferred_time_managers.append(manager)
-    logger.info("[MemoryServer] 旧的 TimeIndexedMemory 已加入延迟清理队列")
+    """Defer cleanup of an old TimeIndexedMemory via lifecycle_gate."""
+    lifecycle_gate.defer_time_manager_cleanup(manager)
 
 
 def _is_character_publication_admitted(lanlan_name: str) -> bool:
     """Keep a released identity from reopening storage before publication."""
-    from . import review
-
-    return not review.is_character_publication_held(lanlan_name)
+    return lifecycle_gate.is_publication_admitted(lanlan_name)
 
 
 def _is_character_engine_admitted(lanlan_name: str) -> bool:
     """Allow a request admitted before the publication hold to finish."""
-    return (
-        lanlan_name in _admitted_character_context.get()
-        or _is_character_publication_admitted(lanlan_name)
-    )
+    return lifecycle_gate.is_engine_admitted(lanlan_name)
 
 
 def _dispose_character_engines_across_generations(
     lanlan_name: str,
 ) -> tuple[int, int]:
-    """Release one character from the current and every deferred manager.
-
-    Hot reload deliberately keeps old managers alive for requests that already
-    captured them.  A character rename/delete must nevertheless close that
-    character's idle SQLite pools in every retained generation before touching
-    its files.  Other characters and the deferred-manager lifecycle are left
-    unchanged.
-    """
-    managers: list[TimeIndexedMemory] = []
-    seen: set[int] = set()
-    for manager in (time_manager, *_deferred_time_managers):
-        if manager is None or id(manager) in seen:
-            continue
-        seen.add(id(manager))
-        managers.append(manager)
-
-    released_count = 0
-    errors: list[tuple[int, Exception]] = []
-    for index, manager in enumerate(managers):
-        try:
-            if manager.dispose_engine(lanlan_name, retain_on_failure=True):
-                released_count += 1
-        except Exception as exc:
-            # Continue so one broken generation cannot hide the manager that
-            # actually owns the Windows file handle.
-            errors.append((index, exc))
-
-    if errors:
-        summary = ", ".join(
-            f"manager[{index}]={type(exc).__name__}: {exc}"
-            for index, exc in errors
-        )
-        raise RuntimeError(
-            f"failed to dispose character engines: {summary}"
-        ) from errors[0][1]
-
-    return len(managers), released_count
+    """Release one character from the current and every deferred manager via lifecycle_gate."""
+    return lifecycle_gate.dispose_character_engines_across_generations(lanlan_name)
 
 
 async def reload_memory_components(
@@ -500,6 +450,7 @@ async def reload_memory_components(
     resume_derived_task_names: set[str] | None = None,
     resume_derived_task_generations: dict[str, int] | None = None,
     release_derived_task_claims: dict[str, set[str]] | None = None,
+    replay_released_outbox: bool = False,
 ):
     """Reload memory component config (used after a new character is created)
 
@@ -515,7 +466,7 @@ async def reload_memory_components(
     extreme last-writer-wins case at most one cursor advance is lost — the next tick
     recovers it.
     """
-    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store
+    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     requested_resume_names = set(resume_derived_task_names or ())
     capture_characters = None
     requested_resume_generations = dict(resume_derived_task_generations or {})
@@ -526,38 +477,72 @@ async def reload_memory_components(
     }
     async with _reload_lock:
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
+        if requested_resume_names:
+            from . import routes
+            for name in requested_resume_names:
+                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
+            if experience_store is None:
+                from memory.experiences import ExperienceStore
+                experience_store = ExperienceStore(_config_manager)
+            new_recent.experience_store = experience_store
             new_settings = ImportantSettingsManager()
-            new_time = TimeIndexedMemory(
-                new_recent,
-                engine_admission_check=_is_character_engine_admitted,
+            new_time = _construct_time_indexed_memory(new_recent)
+            # Requests may have captured the old managers before entering a
+            # long out-of-lock LLM call.  Injecting the typed shared state
+            # container at construction keeps per-character write locks,
+            # in-memory caches, rate-limit gates, and scoped-forget fences
+            # coherent across the swap without post-construction copying.
+            new_facts = _construct_with_shared_state(
+                FactStore,
+                time_indexed_memory=new_time,
+                shared_state=_resolve_shared_state(
+                    fact_store,
+                    FactStoreSharedState,
+                    _store_state_container.facts,
+                ),
             )
-            new_facts = FactStore(time_indexed_memory=new_time)
             # Reuse EventLog (retain per-character lock dict across reload),
             # but rebuild Reconciler so handlers point to new managers.
             new_event_log = event_log if event_log is not None else EventLog()
-            new_persona = PersonaManager(event_log=new_event_log)
-            new_reflection = ReflectionEngine(new_facts, new_persona, event_log=new_event_log)
-            # Requests may have captured the old managers before entering a
-            # long out-of-lock LLM call.  Sharing these process-local fences
-            # lets a forget on the replacement generation invalidate those
-            # late writes and keeps restore/forget mutually exclusive across
-            # the swap.
-            _share_subject_forget_state(fact_store, new_facts)
-            _share_subject_forget_state(reflection_engine, new_reflection)
-            _share_fact_store_write_state(fact_store, new_facts)
-            _share_reflection_write_locks(reflection_engine, new_reflection)
-            _share_persona_write_state(persona_manager, new_persona)
+            new_persona = _construct_with_shared_state(
+                PersonaManager,
+                event_log=new_event_log,
+                shared_state=_resolve_shared_state(
+                    persona_manager,
+                    PersonaSharedState,
+                    _store_state_container.persona,
+                ),
+            )
+            new_reflection = _construct_with_shared_state(
+                ReflectionEngine,
+                new_facts,
+                new_persona,
+                event_log=new_event_log,
+                shared_state=_resolve_shared_state(
+                    reflection_engine,
+                    ReflectionSharedState,
+                    _store_state_container.reflection,
+                ),
+            )
             new_cursor_store = CursorStore()
             new_outbox = Outbox()
             new_reconciler = Reconciler(new_event_log)
             _register_evidence_handlers(new_reconciler, new_persona, new_reflection)
             from .long_term_sync import register_replay
             register_replay(new_reconciler, new_persona, new_facts)
+            from memory.analytics.snapshots import register_snapshot_restore_replay
+            register_snapshot_restore_replay(
+                new_reconciler, persona_manager=new_persona, fact_store=new_facts,
+                reflection_engine=new_reflection,
+            )
             # P2 step 2: rebind the existing fact_dedup_resolver to the
             # NEW FactStore in place rather than constructing a new
             # resolver. Going via rebind_fact_store preserves the
@@ -591,6 +576,16 @@ async def reload_memory_components(
             except Exception as e:
                 logger.warning(f"[MemoryServer] reload: pinned_fact_store 重建失败: {e}")
                 new_pinned_fact_store = None
+            try:
+                from memory.user_profile import UserProfileStore
+                new_user_profile_store = (
+                    user_profile_store
+                    if user_profile_store is not None
+                    else UserProfileStore(config_manager=_config_manager)
+                )
+            except Exception as e:
+                logger.warning(f"[MemoryServer] reload: user_profile_store 初始化失败: {e}")
+                new_user_profile_store = None
 
             # Then swap references atomically.
             recent_history_manager = new_recent
@@ -605,9 +600,11 @@ async def reload_memory_components(
             reconciler = new_reconciler
             fact_dedup_resolver = new_fact_dedup_resolver
             pinned_fact_store = new_pinned_fact_store
+            user_profile_store = new_user_profile_store
 
             if old_time_manager is not None and old_time_manager is not new_time:
                 _defer_time_manager_cleanup(old_time_manager)
+            _prune_empty_deferred_time_managers()
 
             # /release_character retires old-name derived-task entry points before rename/delete publication.
             # Reopen only when reload actually sees a name in characters.json (rollback or later reuse);
@@ -631,6 +628,45 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
+            cfg_mgr = _config_manager
+
+            async def _reconcile_summary_alerts_after_reload() -> None:
+                try:
+                    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+                    new_sig, changed, _instance_id, _clear_epoch, config_gen = (
+                        await areconcile_memory_config_signature(cfg_mgr, clear_if_unknown=True)
+                    )
+                    if new_sig:
+                        review.cancel_pending_backup_trims(
+                            new_sig,
+                            cancel_unknown=bool(changed),
+                            expected_config_generation=config_gen,
+                        )
+                        await review.reset_compress_backup_backoff_for_config_change(
+                            new_sig,
+                            expected_config_generation=config_gen,
+                        )
+                except Exception as alert_exc:
+                    logger.debug(
+                        "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                        alert_exc,
+                    )
+
+            reconcile_task = asyncio.create_task(_reconcile_summary_alerts_after_reload())
+            _pending_reload_reconcile_tasks.add(reconcile_task)
+            reconcile_task.add_done_callback(_pending_reload_reconcile_tasks.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(reconcile_task),
+                    timeout=_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(
+                    "[MemoryServer] reload: summary alert reconciliation deferred to background after %.1fs",
+                    _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:
@@ -641,7 +677,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import review
+                from . import outbox_infra, review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -650,6 +686,11 @@ async def reload_memory_components(
                                 name,
                                 token,
                             )
+                        # An abort/rollback may have cancelled durable work.
+                        # Queue its replay when admission reopens, even if the
+                        # requester timed out or the component rebuild failed.
+                        if replay_released_outbox:
+                            outbox_infra._schedule_resumed_outbox_replay(name)
                     for name in sorted(requested_resume_names):
                         await review.resume_character_derived_task_admission(
                             name,
@@ -672,11 +713,16 @@ async def reload_memory_components(
 
 
 @app.post("/release_character/{lanlan_name}")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="establishes the character release fence itself; cannot be fenced by itself",
+)
 async def release_character_resources(
     lanlan_name: str,
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
     derived_task_claim_generation: int | None = None,
+    flush_recent_pending: bool = False,
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
@@ -703,129 +749,158 @@ async def release_character_resources(
             status_code=400,
         )
 
-    cancelled_tasks = await review.cancel_character_derived_tasks(
-        lanlan_name,
-        hold_until_publication=hold_derived_task_admission,
-        claim_token=derived_task_claim_token,
-        claim_generation=derived_task_claim_generation,
-    )
-    if cancelled_tasks is None:
+    if flush_recent_pending and not hold_derived_task_admission:
         return JSONResponse(
-            {
-                "status": "cancelled",
-                "character_name": lanlan_name,
-                "message": "release claim was already withdrawn",
-            },
-            status_code=409,
-        )
-    # The publication hold above prevents queued/new work from reopening the
-    # engine. Requests admitted before the hold keep their request-local lease;
-    # drain them and their spawned post-turn tasks before disposing any manager.
-    from . import post_turn
-
-    # One budget for the whole release: drain plus both lock waits must fit caller
-    # timeouts, or abandoned/compensated calls still dispose in the background.
-    deadline = (
-        asyncio.get_running_loop().time()
-        + _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS
-    )
-    # Draining and post-turn cancellation both require publication hold blocking new admission.
-    # Callers without holds (cloud downloads, unsubscribe) leave characters alive; draining cannot
-    # reach zero amid new requests, and cancellation cannot prevent new tasks a millisecond later.
-    # Net effect only interrupts in-flight outbox operations. Preserve pre-PR semantics for both paths.
-    holding_publication = review.is_character_publication_held(lanlan_name)
-    cancelled_post_turn_tasks = 0
-    drained = True
-    if holding_publication:
-        # Post-turn tasks lack foreground leases and still write fact / mention / reflection for old
-        # names during foreground drain. Cancel registered tasks first, drain foreground requests,
-        # then cancel again because admitted requests can spawn tasks during draining.
-        cancelled_post_turn_tasks = await post_turn.cancel_character_post_turn_tasks(
-            lanlan_name
-        )
-        drained = await _wait_for_character_requests(lanlan_name, deadline)
-        cancelled_post_turn_tasks += (
-            await post_turn.cancel_character_post_turn_tasks(lanlan_name)
+            {"status": "error", "message": "pending flush requires a publication hold"},
+            status_code=400,
         )
 
-    async def _fail_release(message: str, status_code: int):
-        await review.release_character_derived_task_admission_claim(
+    with lifecycle_gate.releasing_character(lanlan_name):
+        cancelled_tasks = await review.cancel_character_derived_tasks(
             lanlan_name,
-            derived_task_claim_token,
+            hold_until_publication=hold_derived_task_admission,
+            claim_token=derived_task_claim_token,
+            claim_generation=derived_task_claim_generation,
         )
-        logger.warning("[MemoryServer] 释放角色 %s 中止：%s", lanlan_name, message)
-        return JSONResponse(
-            {
-                "status": "error",
-                "character_name": lanlan_name,
-                "message": message,
-            },
-            status_code=status_code,
-        )
-
-    if not drained:
-        return await _fail_release(
-            "timed out draining admitted character writes", 503,
-        )
-    # Bind the same object: _get_settle_lock is a function; separate acquire/release calls risk
-    # different instances (tests sometimes patch it to return fresh locks).
-    settle_lock = _get_settle_lock(lanlan_name)
-    if not await _acquire_within_deadline(settle_lock, deadline):
-        return await _fail_release("timed out acquiring the settle lock", 503)
-    try:
-        if not await _acquire_within_deadline(_reload_lock, deadline):
-            return await _fail_release("timed out acquiring the reload lock", 503)
-        try:
-            # Drain/lock waits may exceed caller timeout, after main-process compensation releases
-            # this claim and reopens admission; do not secretly dispose afterward.
-            if not review.is_character_derived_task_claim_active(
-                lanlan_name, derived_task_claim_token,
-            ):
-                logger.warning(
-                    "[MemoryServer] 角色 %s 的释放声明已被撤回，跳过 dispose",
-                    lanlan_name,
-                )
-                return JSONResponse(
-                    {
-                        "status": "cancelled",
-                        "character_name": lanlan_name,
-                        "message": "release claim was withdrawn while draining",
-                    },
-                    status_code=409,
-                )
-            try:
-                scanned_managers, released_managers = (
-                    _dispose_character_engines_across_generations(lanlan_name)
-                )
-                logger.info(
-                    "[MemoryServer] 已扫描角色 %s 的 %d 个 TimeIndexedMemory 实例，"
-                    "实际释放 %d 个 SQLite 引擎并排空 %d 个派生任务",
-                    lanlan_name,
-                    scanned_managers,
-                    released_managers,
-                    cancelled_tasks + cancelled_post_turn_tasks,
-                )
-                return {
-                    "status": "success",
+        if cancelled_tasks is None:
+            return JSONResponse(
+                {
+                    "status": "cancelled",
                     "character_name": lanlan_name,
-                    "cancelled_derived_tasks": cancelled_tasks,
-                    "derived_task_claim_token": derived_task_claim_token,
-                }
-            except Exception as exc:
-                if derived_task_claim_token:
-                    await review.release_character_derived_task_admission_claim(
+                    "message": "release claim was already withdrawn",
+                },
+                status_code=409,
+            )
+        # The publication hold above prevents queued/new work from reopening the
+        # engine. Requests admitted before the hold keep their request-local lease;
+        # drain them and their spawned post-turn tasks before disposing any manager.
+        from . import outbox_infra, post_turn
+
+        # A cloud download can reopen the same name without a publication hold.
+        # Its new roster may be visible before an earlier replay scan finishes.
+        outbox_infra._invalidate_resumed_outbox_replays(lanlan_name)
+
+        # One budget for the whole release: drain plus both lock waits must fit caller
+        # timeouts, or abandoned/compensated calls still dispose in the background.
+        deadline = (
+            asyncio.get_running_loop().time()
+            + _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS
+        )
+        # Draining and post-turn cancellation both require publication hold blocking new admission.
+        # Callers without holds (cloud downloads, unsubscribe) leave characters alive; draining cannot
+        # reach zero amid new requests, and cancellation cannot prevent new tasks a millisecond later.
+        # Net effect only interrupts in-flight outbox operations. Preserve pre-PR semantics for both paths.
+        holding_publication = review.is_character_publication_held(lanlan_name)
+        cancelled_post_turn_tasks = 0
+        drained = True
+        if holding_publication:
+            # Post-turn tasks lack foreground leases and still write fact / mention / reflection for old
+            # names during foreground drain. Cancel registered tasks first, drain foreground requests,
+            # then cancel again because admitted requests can spawn tasks during draining.
+            cancelled_post_turn_tasks = await post_turn.cancel_character_post_turn_tasks(
+                lanlan_name
+            )
+            drained = await _wait_for_character_requests(lanlan_name, deadline)
+            cancelled_post_turn_tasks += (
+                await post_turn.cancel_character_post_turn_tasks(lanlan_name)
+            )
+
+        async def _fail_release(message: str, status_code: int):
+            await review.release_character_derived_task_admission_claim(
+                lanlan_name,
+                derived_task_claim_token,
+            )
+            if holding_publication:
+                outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
+            logger.warning("[MemoryServer] 释放角色 %s 中止：%s", lanlan_name, message)
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "character_name": lanlan_name,
+                    "message": message,
+                },
+                status_code=status_code,
+            )
+
+        if not drained:
+            return await _fail_release(
+                "timed out draining admitted character writes", 503,
+            )
+        # Bind the same object: _get_settle_lock is a function; separate acquire/release calls risk
+        # different instances (tests sometimes patch it to return fresh locks).
+        settle_lock = _get_settle_lock(lanlan_name)
+        if not await _acquire_within_deadline(settle_lock, deadline):
+            return await _fail_release("timed out acquiring the settle lock", 503)
+        try:
+            if not await _acquire_within_deadline(_reload_lock, deadline):
+                return await _fail_release("timed out acquiring the reload lock", 503)
+            try:
+                # Only a rename needs the process-local recent batch on disk. Main takes its
+                # snapshot after this response and cannot see Memory Server's pending registry.
+                if flush_recent_pending and review.is_character_derived_task_claim_active(
+                    lanlan_name, derived_task_claim_token,
+                ):
+                    if recent_history_manager is None or asyncio.get_running_loop().time() >= deadline:
+                        return await _fail_release("cannot flush pending recent history", 503)
+                    try:
+                        await recent_history_manager.flush_pending_for_rename(
+                            lanlan_name, deadline=deadline,
+                        )
+                    except asyncio.CancelledError:
+                        await _fail_release("cancelled flushing pending recent history", 503)
+                        raise
+                    except TimeoutError:
+                        return await _fail_release("timed out flushing pending recent history", 503)
+                    except Exception as exc:
+                        return await _fail_release(
+                            f"failed to persist pending recent history ({type(exc).__name__})", 503,
+                        )
+                    if asyncio.get_running_loop().time() >= deadline:
+                        return await _fail_release("timed out flushing pending recent history", 503)
+                # Drain/lock waits may exceed caller timeout, after main-process compensation releases
+                # this claim and reopens admission; do not secretly dispose afterward.
+                if not review.is_character_derived_task_claim_active(
+                    lanlan_name, derived_task_claim_token,
+                ):
+                    if holding_publication:
+                        outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
+                    logger.warning(
+                        "[MemoryServer] 角色 %s 的释放声明已被撤回，跳过 dispose",
                         lanlan_name,
-                        derived_task_claim_token,
                     )
-                logger.warning("[MemoryServer] 释放角色 %s 的 SQLite 引擎失败: %s", lanlan_name, exc)
-                return JSONResponse(
-                    {"status": "error", "character_name": lanlan_name, "message": str(exc)},
-                    status_code=500,
-                )
+                    return JSONResponse(
+                        {
+                            "status": "cancelled",
+                            "character_name": lanlan_name,
+                            "message": "release claim was withdrawn while draining",
+                        },
+                        status_code=409,
+                    )
+                try:
+                    scanned_managers, released_managers = (
+                        _dispose_character_engines_across_generations(lanlan_name)
+                    )
+                    logger.info(
+                        "[MemoryServer] 已扫描角色 %s 的 %d 个 TimeIndexedMemory 实例，"
+                        "实际释放 %d 个 SQLite 引擎并排空 %d 个派生任务",
+                        lanlan_name,
+                        scanned_managers,
+                        released_managers,
+                        cancelled_tasks + cancelled_post_turn_tasks,
+                    )
+                    return {
+                        "status": "success",
+                        "character_name": lanlan_name,
+                        "cancelled_derived_tasks": cancelled_tasks,
+                        "derived_task_claim_token": derived_task_claim_token,
+                        **({"recent_pending_flushed": True} if flush_recent_pending else {}),
+                    }
+                except Exception as exc:
+                    return await _fail_release(str(exc), 500)
+            finally:
+                _reload_lock.release()
         finally:
-            _reload_lock.release()
-    finally:
-        settle_lock.release()
+            settle_lock.release()
 
 
 # Global controlling server shutdown.
@@ -834,101 +909,9 @@ shutdown_event = asyncio.Event()
 enable_shutdown = False
 
 
-# Per-character settlement locks block /new_dialog during initial summaries, ensuring fresh data after hot switching.
+# Per-character settlement locks serialize recent/timeindex writes and /new_dialog reads.
+# Summary LLM calls always run in the background worker outside this lock.
 _settle_locks: dict[str, asyncio.Lock] = {}
-
-# Foreground callers that a conversation is waiting on, and the summary LLM calls for that
-# character they preempt (#3601): starting a session (or an Offline VLM handoff) cannot proceed
-# before /new_dialog returns, and the main server first waits for its own queued memory writes,
-# which may sit behind a /renew, /settle or /process summary taking minutes with retries.
-# Preempted summaries go to the existing background compression.
-# - waiters: cold-start /new_dialog requests in flight (they also wait for the settle lock);
-# - windows: loop-time deadlines opened by POST /preempt_summary, covering the main server's
-#   wait for its queued writes before it sends that /new_dialog.
-_summary_preemption_waiters: dict[str, int] = {}
-_summary_preemption_windows: dict[str, float] = {}
-_preemptible_summaries: dict[str, set[asyncio.Future]] = {}
-
-
-def _summary_preemption_active(lanlan_name: str) -> bool:
-    if _summary_preemption_waiters.get(lanlan_name, 0) > 0:
-        return True
-    deadline = _summary_preemption_windows.get(lanlan_name)
-    if deadline is None:
-        return False
-    if asyncio.get_running_loop().time() < deadline:
-        return True
-    _summary_preemption_windows.pop(lanlan_name, None)
-    return False
-
-
-def _preempt_running_summaries(lanlan_name: str) -> None:
-    for future in _preemptible_summaries.get(lanlan_name, ()):
-        if not future.done():
-            future.set_result(None)
-
-
-def _open_summary_preemption_window(lanlan_name: str, seconds: float) -> None:
-    """Preempt ``lanlan_name``'s summaries now and any starting in the next ``seconds``.
-
-    The cold-start /new_dialog that follows closes the window when it finishes.
-    """
-    loop = asyncio.get_running_loop()
-    _summary_preemption_windows[lanlan_name] = max(
-        _summary_preemption_windows.get(lanlan_name, 0.0), loop.time() + seconds,
-    )
-    _preempt_running_summaries(lanlan_name)
-
-
-class _preempting_summaries:
-    """Mark a cold-start /new_dialog for ``lanlan_name`` for the duration of the block.
-
-    Entering preempts the character's running summaries; summaries starting before the block
-    exits start out preempted. Exit is synchronous, so it runs before the next settle-lock
-    holder resumes, and the last such exit closes any preemption window.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-
-    def __enter__(self) -> None:
-        _summary_preemption_waiters[self._name] = _summary_preemption_waiters.get(self._name, 0) + 1
-        _preempt_running_summaries(self._name)
-
-    def __exit__(self, *exc_info) -> None:
-        remaining = _summary_preemption_waiters.get(self._name, 0) - 1
-        if remaining > 0:
-            _summary_preemption_waiters[self._name] = remaining
-        else:
-            _summary_preemption_waiters.pop(self._name, None)
-            _summary_preemption_windows.pop(self._name, None)
-
-
-class _summary_preemption:
-    """Yield a future that resolves when a foreground caller preempts ``lanlan_name``'s summaries.
-
-    Wrap a summary-producing ``update_history`` call (/renew, /settle, /process) and pass the
-    future as ``update_history(preempted=...)``.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-        self._future: asyncio.Future | None = None
-
-    def __enter__(self) -> asyncio.Future:
-        future = asyncio.get_running_loop().create_future()
-        if _summary_preemption_active(self._name):
-            future.set_result(None)
-        _preemptible_summaries.setdefault(self._name, set()).add(future)
-        self._future = future
-        return future
-
-    def __exit__(self, *exc_info) -> None:
-        sections = _preemptible_summaries.get(self._name)
-        if sections is not None:
-            sections.discard(self._future)
-            if not sections:
-                _preemptible_summaries.pop(self._name, None)
 
 
 # Strong-reference registry prevents fire-and-forget task garbage collection.
@@ -938,7 +921,7 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 async def _reset_confirmed_at_for_all_characters() -> int:
     """On→off migration: reset the confirmed_at anchor of every character's confirmed reflections.
 
-    Called by update_powerful_memory_config in main_routers/memory_router.py — only
+    Called by update_powerful_memory_config in main_routers/memory_router/settings.py — only
     runs on the prev=True, new=False transition. Lets the time-driven fallback run
     the full 14-day clock, avoiding the jarring "old confirmed entries get bulk
     promoted immediately after switching off" experience.
@@ -1023,25 +1006,19 @@ def _spawn_background_task(coro) -> asyncio.Task:
     fire-and-forget task outlives the request and is not waited for, so keeping
     the lease would let it reopen the engine after disposal.
     """
-    context_token = _admitted_character_context.set(frozenset())
-    try:
-        task = asyncio.create_task(coro)
-    finally:
-        _admitted_character_context.reset(context_token)
-    _BACKGROUND_TASKS.add(task)
+    return lifecycle_gate.spawn_detached_task(coro)
 
-    def _on_done(t: asyncio.Task):
-        _BACKGROUND_TASKS.discard(t)
-        if not t.cancelled():
-            exc = t.exception()
-            if exc:
-                logger.warning(f"[MemoryServer] 后台任务异常: {exc}")
 
-    task.add_done_callback(_on_done)
-    return task
+def _track_background_task(task: asyncio.Task) -> asyncio.Task:
+    """Keep detached work alive and report any failure on completion."""
+    return lifecycle_gate.track_background_task(task)
 
 
 @app.post("/shutdown")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide server shutdown control endpoint",
+)
 async def shutdown_memory_server():
     """Receive the shutdown signal from main_server"""
     global enable_shutdown
@@ -1095,6 +1072,7 @@ async def _bootstrap_embedding_worker() -> None:
                 get_character_names=_current_catgirl_names,
                 warmup_delay_seconds=VECTORS_WARMUP_DELAY_SECONDS,
                 get_dedup_resolver=lambda: fact_dedup_resolver,
+                get_experience_store=lambda: experience_store,
                 # The same barrier brackets reload and scoped forget. A sweep
                 # that captured old managers must finish saving before either
                 # operation can erase through replacement instances.
@@ -1128,7 +1106,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
 
     global recent_history_manager, settings_manager, time_manager, fact_store
     global persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler
-    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store
+    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     global _memory_runtime_init_completed, _memory_background_tasks_started, _recent_sync_wake_task
 
     if _memory_runtime_init_completed:
@@ -1159,12 +1137,16 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             logger.warning(f"[Memory] 目录迁移失败: {_e}")
 
         recent_history_manager = CompressedRecentHistoryManager()
+        from memory.experiences import ExperienceStore
+        experience_store = ExperienceStore(_config_manager)
+        recent_history_manager.experience_store = experience_store
         settings_manager = ImportantSettingsManager()
-        time_manager = TimeIndexedMemory(
-            recent_history_manager,
-            engine_admission_check=_is_character_engine_admitted,
+        time_manager = _construct_time_indexed_memory(recent_history_manager)
+        fact_store = _construct_with_shared_state(
+            FactStore,
+            time_indexed_memory=time_manager,
+            shared_state=_store_state_container.facts,
         )
-        fact_store = FactStore(time_indexed_memory=time_manager)
         # Queue erasure is part of the privacy runtime, not the optional
         # vector worker. Construct the lightweight resolver before ready so
         # scoped_forget remains available while embedding bootstrap is still
@@ -1174,17 +1156,38 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         # Reverse reference: FactStore Stage-2 near-duplicates enter this LLM arbitration queue.
         fact_store.attach_dedup_resolver(fact_dedup_resolver)
         event_log = EventLog()
-        persona_manager = PersonaManager(event_log=event_log)
-        reflection_engine = ReflectionEngine(fact_store, persona_manager, event_log=event_log)
+        persona_manager = _construct_with_shared_state(
+            PersonaManager,
+            event_log=event_log,
+            shared_state=_store_state_container.persona,
+        )
+        reflection_engine = _construct_with_shared_state(
+            ReflectionEngine,
+            fact_store,
+            persona_manager,
+            event_log=event_log,
+            shared_state=_store_state_container.reflection,
+        )
         from memory.pinned_facts import PinnedFactStore
         pinned_fact_store = PinnedFactStore(persona_manager=persona_manager)
         fact_store.attach_pinned_fact_store(pinned_fact_store)
+        try:
+            from memory.user_profile import UserProfileStore
+            user_profile_store = UserProfileStore(config_manager=_config_manager)
+        except Exception as e:
+            logger.warning(f"[MemoryServer] user_profile_store 初始化失败（降级跳过）: {e}")
+            user_profile_store = None
         cursor_store = CursorStore()
         outbox = Outbox()
         reconciler = Reconciler(event_log)
         _register_evidence_handlers(reconciler, persona_manager, reflection_engine)
         from .long_term_sync import register_replay
         register_replay(reconciler, persona_manager, fact_store)
+        from memory.analytics.snapshots import register_snapshot_restore_replay
+        register_snapshot_restore_replay(
+            reconciler, persona_manager=persona_manager, fact_store=fact_store,
+            reflection_engine=reflection_engine,
+        )
 
         try:
             from utils.token_tracker import TokenTracker, install_hooks
@@ -1215,7 +1218,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         # and deliberately not hung off the runtime globals, so
         # ``reload_memory_components()`` does not touch it and no
         # ``_share_trust_write_state`` shim is needed (contrast
-        # ``_share_fact_store_write_state``).
+        # ``_store_state_container`` for reload-rebuilt stores).
         from memory import trust_store
         await trust_store.aload_pool()
 
@@ -1224,11 +1227,43 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             character_data = await _config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
             if catgirl_names:
+                # A Memory Browser restore interrupted by a crash is finished,
+                # where it is still in effect, before the persona check below
+                # can rewrite persona.json
+                # (card sync, cold-copy drop); its replay handler would then
+                # see a third version and leave memories from two points in
+                # time. The full reconcile further down replays it again as a
+                # no-op and advances the sentinel.
+                from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+
+                async def _finish_pending_restore(n: str) -> bool:
+                    try:
+                        if await reconciler.arun_pending_ahead(n, EVT_MEMORY_SNAPSHOT_RESTORED):
+                            logger.info(f"[Memory] {n}: 已补完上次被打断的快照恢复")
+                        return True
+                    except Exception as e:
+                        logger.warning(
+                            f"[Memory] {n}: 补完被打断的快照恢复失败，本次启动不做 persona 检查，"
+                            f"留待下次启动续做: {e}"
+                        )
+                        return False
+
+                finished = await asyncio.gather(
+                    *(_finish_pending_restore(n) for n in catgirl_names),
+                )
+                # Best effort: a character whose restore raised skips this
+                # check, so it does not rewrite persona.json now. A False
+                # return is not a failure: no record was in effect (for
+                # instance a partly applied restore whose snapshot is gone,
+                # which is skipped rather than finished), and the check runs.
+                # Later steps (reconcile, migrations, card sync on first use)
+                # may still write it before the next start retries.
+                checked = [n for n, ok in zip(catgirl_names, finished) if ok]
                 results = await asyncio.gather(
-                    *(persona_manager.aensure_persona(n) for n in catgirl_names),
+                    *(persona_manager.aensure_persona(n) for n in checked),
                     return_exceptions=True,
                 )
-                for name, result in zip(catgirl_names, results):
+                for name, result in zip(checked, results):
                     if isinstance(result, Exception):
                         logger.warning(
                             f"[Memory] Persona 迁移检查失败: {name}: {result}",
@@ -1367,9 +1402,56 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         except Exception as e:
             logger.warning(f"[Memory] knowledge runtime 启动失败（不影响记忆）: {e}")
 
+        # Warm the default tiktoken encoder off-loop in memory_server's own process
+        # so multi-process deployments do not pay cold load inside budgeted queries.
+        try:
+            from utils.module_warmup import start_memory_server_warmup
+            start_memory_server_warmup()
+        except Exception as e:
+            logger.debug("[Memory] tokenize warmup skipped: %s", e)
+
         _memory_runtime_init_completed = True
         logger.info("[Memory] 运行态初始化完成 (reason=%s)", reason or "manual")
         return True
+
+
+def _log_startup_identity(stage: str = "startup") -> None:
+    """One info line identifying this build and where it reads memory from.
+
+    Logged at ``startup`` (before the storage gate, so limited mode has it
+    too) and again at ``continue`` when a limited-mode boot is released and
+    the runtime actually initializes, so the release moment is visible in
+    the log. ``_config_manager`` is a process-wide singleton, so both lines
+    carry the same paths.
+
+    The install dir (``sys.executable``'s folder) tells apart launches that
+    share the same version and data root, e.g. a Steam install versus a
+    standalone launcher. Paths only, no conversation content, so logger is ok.
+    Never raises: a diagnostics line must not block startup.
+    """
+    try:
+        import os
+        import sys
+
+        from config import APP_VERSION
+
+        # Same detection as launcher_core.bootstrap.IS_FROZEN (PyInstaller
+        # sets sys.frozen, Nuitka injects __compiled__).
+        frozen = bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
+        install_dir = (
+            os.path.dirname(os.path.abspath(sys.executable)) if sys.executable else "unknown"
+        )
+        logger.info(
+            "[Memory] N.E.K.O %s stage=%s frozen=%s install_dir=%s data_root=%s memory_dir=%s",
+            APP_VERSION,
+            stage,
+            frozen,
+            install_dir,
+            getattr(_config_manager, "app_docs_dir", None),
+            getattr(_config_manager, "memory_dir", None),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[Memory] startup identity log failed (stage=%s): %s", stage, exc)
 
 
 @app.on_event("startup")
@@ -1378,7 +1460,13 @@ async def startup_event_handler():
     # Same floor as the main server: Python's default (cpu + 4) leaves low-end machines
     # with a handful of workers shared by every to_thread read and lock wait.
     configure_default_executor(asyncio.get_running_loop(), logger=logger)
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    # This process is the directive store's writer; only the writer rewrites
+    # old directive files on disk (memory.user_directives schema-2 migration).
+    from memory.user_directives import enable_on_disk_migration
+    enable_on_disk_migration()
+    # Logged before the storage gate so limited-mode boots carry it too.
+    _log_startup_identity()
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         logger.info(
             "[Memory] 检测到存储启动阻断态，先保持 limited-mode，等待网页端放行: %s",
@@ -1390,9 +1478,13 @@ async def startup_event_handler():
 
 
 @app.post("/internal/storage/startup/continue")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide storage startup gate control endpoint",
+)
 async def continue_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         return JSONResponse(
             status_code=409,
@@ -1409,6 +1501,10 @@ async def continue_storage_startup(payload: ContinueStorageStartupRequest | None
             reason=str(getattr(payload, "reason", "") or "storage_selection_continue_current_session"),
         )
         _memory_storage_blocked_after_init = False
+        if initialized:
+            # Log the identity again when the limited-mode release actually
+            # initializes the runtime, to mark the release moment in the log.
+            _log_startup_identity(stage="continue")
         return {
             "ok": True,
             "initialized": bool(initialized),
@@ -1425,6 +1521,10 @@ async def continue_storage_startup(payload: ContinueStorageStartupRequest | None
 
 
 @app.post("/internal/storage/startup/block")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide storage startup gate control endpoint",
+)
 async def block_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
     reason = str(getattr(payload, "reason", "") or "").strip()
@@ -1438,11 +1538,15 @@ async def block_storage_startup(payload: ContinueStorageStartupRequest | None = 
 
 
 @app.post("/internal/memory/reset_confirmed_at")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global all-character config migration when disabling powerful memory",
+)
 async def internal_reset_confirmed_at():
     """Powerful-memory ON→OFF migration: reset the confirmed_at anchor of every
     character's confirmed reflections to now.
 
-    main_routers/memory_router.py triggers this endpoint over HTTP — the helper
+    main_routers/memory_router/settings.py triggers this endpoint over HTTP — the helper
     ``_reset_confirmed_at_for_all_characters`` depends on this process's
     ``reflection_engine`` global, and must run inside the memory_server process to
     get the correct instance (the main_server process can import the
@@ -1461,18 +1565,28 @@ async def internal_reset_confirmed_at():
 async def shutdown_event_handler():
     """Cleanup at application shutdown"""
     logger.info("Memory server正在关闭...")
+    save_wait_deadline = asyncio.get_running_loop().time() + _SHUTDOWN_SAVE_WAIT_DEADLINE_SECONDS
+    # Queue the final save before the first cleanup wait: it runs on the save
+    # worker while cleanup goes on, so a cleanup that stalls (a long-term memory
+    # file commit close() has to wait for, SQLite, embedding), is cancelled or
+    # is killed by the launcher cannot keep it from being queued.
+    token_save = None
+    try:
+        from utils.token_tracker import TokenTracker
+        token_save = TokenTracker.get_instance().submit_save(report_timeout=1.0)
+    except Exception:
+        pass  # Best-effort final flush; atexit retries any unpersisted deltas.
     from .long_term_sync import close as close_long_term_sync
     await close_long_term_sync()
     if _recent_sync_wake_task is not None:
         _recent_sync_wake_task.cancel()
         await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
-    try:
-        from utils.token_tracker import TokenTracker
-        TokenTracker.get_instance().save()
-    except Exception:
-        # Best-effort final flush — the shutdown path must never fail on
-        # tracker IO, and the periodic save loop already persisted recent data.
-        pass
+    if _pending_reload_reconcile_tasks:
+        pending_reconciles = list(_pending_reload_reconcile_tasks)
+        _pending_reload_reconcile_tasks.clear()
+        for t in pending_reconciles:
+            t.cancel()
+        await asyncio.gather(*pending_reconciles, return_exceptions=True)
     # P2 vector worker: kick off stop() as a task before we touch the
     # reload lock so its bounded 2s wait overlaps with manager cleanup
     # below instead of serializing in front of it.
@@ -1484,13 +1598,8 @@ async def shutdown_event_handler():
     from . import knowledge_routes
     knowledge_stop_task = asyncio.create_task(knowledge_routes.stop_knowledge_runtime())
 
-    managers_to_cleanup: list[TimeIndexedMemory] = []
     async with _reload_lock:
-        managers_to_cleanup.extend(_deferred_time_managers)
-        _deferred_time_managers.clear()
-        # time_manager is instantiated in startup; shutdown during startup may still see None.
-        if time_manager is not None and all(existing is not time_manager for existing in managers_to_cleanup):
-            managers_to_cleanup.append(time_manager)
+        managers_to_cleanup = lifecycle_gate.drain_time_managers_for_shutdown()
 
     async def _cleanup_one(m: TimeIndexedMemory) -> None:
         try:
@@ -1524,10 +1633,52 @@ async def shutdown_event_handler():
         await release_embedding_service()
     except Exception as e:
         logger.warning("[Memory] embedding service release 失败: %s", e)
+    try:
+        from utils.http.pool_utils import is_loop_pool_cleanup_deferred
+
+        defer_pool_cleanup = is_loop_pool_cleanup_deferred()
+    except Exception:
+        defer_pool_cleanup = False
+    if not defer_pool_cleanup:
+        try:
+            from utils.llm_client.warm_pool import close_warm_chat_llms
+
+            async with asyncio.timeout(2.0):
+                await close_warm_chat_llms()
+        except Exception as e:
+            logger.debug("[Memory] llm_warm_pool 清理失败: %s", e)
+        try:
+            from utils.decision_client.adapters import aclose_decision_http_clients
+
+            async with asyncio.timeout(2.0):
+                await aclose_decision_http_clients()
+        except Exception as e:
+            logger.debug("[Memory] decision_http_client 清理失败: %s", e)
+    # Waited for only now, so persistence cannot delay worker stop or
+    # embedding/SQLite cleanup; it was queued before them (see above). The wait
+    # is bounded (a stuck fsync, or a periodic report queued ahead of it) and
+    # shielded: neither its deadline nor a cancellation cancels the save.
+    # ``timeout_at`` rather than ``wait_for``: on 3.11 ``wait_for`` can turn a
+    # caller's cancellation that races the result into a normal return. Done
+    # is read off the thread's own future, which the event loop learns of only
+    # a turn later.
+    if token_save is not None and not token_save.done():
+        try:
+            async with asyncio.timeout_at(save_wait_deadline):
+                await asyncio.shield(asyncio.wrap_future(token_save))
+        except TimeoutError:
+            if not token_save.done():
+                logger.warning("[Memory] 最终统计保存未在关闭期限内完成，不再等待（保存线程继续执行）")
+        except Exception:
+            pass  # Best-effort final flush; atexit retries any unpersisted deltas.
     logger.info("Memory server已关闭")
 
 
 @app.post("/reload")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide component reload control endpoint",
+)
 async def reload_config(request: Request):
     """Reload the memory server config (used after a new character is created)"""
     try:
@@ -1572,10 +1723,12 @@ async def reload_config(request: Request):
                 and isinstance(tokens, list)
             )
         } if isinstance(raw_claim_releases, dict) else {}
+        replay_released_outbox = isinstance(payload, dict) and payload.get("replay_released_outbox") is True
         success = await reload_memory_components(
             resume_derived_task_names=resume_names,
             resume_derived_task_generations=resume_generations,
             release_derived_task_claims=claim_releases,
+            replay_released_outbox=replay_released_outbox,
         )
         if success:
             return {"status": "success", "message": "配置已重新加载"}
@@ -1584,3 +1737,14 @@ async def reload_config(request: Request):
     except Exception as e:
         logger.error(f"重新加载配置时出错: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+
+@app.post("/replay_character_outbox/{lanlan_name}")
+@character_write_policy(CharacterWriteMode.PATH)
+async def replay_character_outbox(lanlan_name: str):
+    """Schedule pending work after the caller commits or rolls back a character change."""
+    from . import outbox_infra
+
+    name = validate_lanlan_name(lanlan_name)
+    outbox_infra._schedule_resumed_outbox_replay(name)
+    return {"status": "success"}

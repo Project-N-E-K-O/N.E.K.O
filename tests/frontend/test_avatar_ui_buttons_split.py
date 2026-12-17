@@ -7,6 +7,8 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect
 
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AVATAR_UI_BUTTONS_DIR = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
@@ -53,19 +55,20 @@ def _non_background_bbox(page: Page, background: tuple[int, int, int]) -> tuple[
     return box
 
 
-AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
+LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/index.html",
+)
+SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/card_maker.html",
     PROJECT_ROOT / "templates/character_card_manager.html",
     PROJECT_ROOT / "templates/drawing_guess.html",
     PROJECT_ROOT / "templates/live2d_parameter_editor.html",
     PROJECT_ROOT / "templates/model_manager.html",
     PROJECT_ROOT / "templates/soccer_demo.html",
-    PROJECT_ROOT / "templates/viewer.html",
 )
 
 
-@pytest.mark.parametrize("template_path", AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+@pytest.mark.parametrize("template_path", LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
 def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     template = template_path.read_text(encoding="utf-8")
     script_positions = [
@@ -75,35 +78,51 @@ def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     assert script_positions == sorted(script_positions)
 
 
-@pytest.mark.parametrize("viewport", VIEWPORTS)
-@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
-def test_avatar_button_parts_smoke_each_backend_and_layout(
+@pytest.mark.parametrize("template_path", SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+def test_subpage_avatar_buttons_base_bundle_loads_before_domain_init(template_path: Path):
+    template = template_path.read_text(encoding="utf-8")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        assert f"/static/avatar/avatar-ui-buttons/{part_name}" not in template
+    bundle_pos = template.index("/static/dist/app-shell/neko-avatar-buttons-base.iife.js")
+    init_pos = template.index('data-init-domain="avatar-ui-buttons-base"')
+    assert bundle_pos < init_pos
+    assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in template
+
+
+def _run_avatar_buttons_smoke_click_and_layout(
     page: Page,
     viewport: dict[str, int],
     prefix: str,
     manager_name: str,
     backend_script: Path,
-):
+    *,
+    loader: str,
+) -> None:
+    """Exercise toolbar layout, scaled icon geometry, and return-button clicks."""
     page.set_viewport_size(viewport)
     page.set_content("<main id='smoke-root'></main>")
     page.evaluate(
         """
-        () => {
-            window.APP_VERSION = 'split-smoke';
+        (version) => {
+            window.APP_VERSION = version;
             window.t = (key) => key;
             window.__NEKO_MULTI_WINDOW__ = true;
         }
-        """
+        """,
+        "base-bundle-smoke" if loader == "bundle" else "split-smoke",
     )
     page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
 
-    part_paths = tuple(AVATAR_UI_BUTTONS_DIR / name for name in AVATAR_UI_BUTTON_PART_NAMES)
-    assert all(path.is_file() for path in part_paths)
-    for part_path in part_paths:
-        page.add_script_tag(path=str(part_path))
+    if loader == "bundle":
+        add_migrated_domain_bundle(page, "avatar-ui-buttons-base")
+    else:
+        part_paths = tuple(AVATAR_UI_BUTTONS_DIR / name for name in AVATAR_UI_BUTTON_PART_NAMES)
+        assert all(path.is_file() for path in part_paths)
+        for part_path in part_paths:
+            page.add_script_tag(path=str(part_path))
     page.add_script_tag(path=str(backend_script))
 
-    page.evaluate(
+    setup_result = page.evaluate(
         """
         ({ prefix, managerName }) => {
             const Manager = window[managerName];
@@ -128,10 +147,23 @@ def test_avatar_button_parts_smoke_each_backend_and_layout(
             window.addEventListener(`${prefix}-return-click`, () => {
                 window.__avatarReturnClicks += 1;
             });
+            return {
+                hasRegistry: Boolean(window.NekoCatResourceRegistry),
+                hasMixin: typeof AvatarButtonMixin !== 'undefined' && Boolean(AvatarButtonMixin),
+                hasWinMixin: Boolean(window.AvatarButtonMixin),
+                toolbarId: toolbar.id,
+                returnId: returnContainer.id,
+            };
         }
         """,
         {"prefix": prefix, "managerName": manager_name},
     )
+    assert setup_result["hasRegistry"] is True
+    assert setup_result["hasMixin"] is True
+    if loader == "bundle":
+        assert setup_result["hasWinMixin"] is True
+    assert setup_result["toolbarId"] == f"{prefix}-floating-buttons"
+    assert setup_result["returnId"] == f"{prefix}-return-button-container"
 
     toolbar = page.locator(f"#{prefix}-floating-buttons")
     main_button = page.locator(f"#{prefix}-btn-mic")
@@ -184,6 +216,44 @@ def test_avatar_button_parts_smoke_each_backend_and_layout(
         prefix,
     )
     expect(toolbar).to_be_hidden()
+
+
+@pytest.mark.parametrize("viewport", VIEWPORTS)
+@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
+def test_avatar_buttons_base_bundle_smoke_each_backend(
+    page: Page,
+    viewport: dict[str, int],
+    prefix: str,
+    manager_name: str,
+    backend_script: Path,
+):
+    _run_avatar_buttons_smoke_click_and_layout(
+        page,
+        viewport,
+        prefix,
+        manager_name,
+        backend_script,
+        loader="bundle",
+    )
+
+
+@pytest.mark.parametrize("viewport", VIEWPORTS)
+@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
+def test_avatar_button_parts_smoke_each_backend_and_layout(
+    page: Page,
+    viewport: dict[str, int],
+    prefix: str,
+    manager_name: str,
+    backend_script: Path,
+):
+    _run_avatar_buttons_smoke_click_and_layout(
+        page,
+        viewport,
+        prefix,
+        manager_name,
+        backend_script,
+        loader="legacy",
+    )
 
 
 def test_non_square_visual_actions_keep_return_surfaces_pixel_anchor(page: Page):
@@ -438,9 +508,944 @@ def test_cat_right_click_routes_cat1_weighted_pool_and_sleep_tiers_to_scared_dem
     assert page.evaluate("window.__avatarReturnClicks") == 1
 
 
+@pytest.mark.parametrize(
+    ("tier", "roll", "finish", "action", "catnip_roll"),
+    [
+        ("cat1", 0.99, "pop-end", "mouse", None),
+        ("cat1", 0.5, "early-end", "eat", None),
+        ("cat1", 0.5, "pop-end", "eat", None),
+        ("cat1", 0.1, "pop-end", "catnip1", 0.499999),
+        ("cat1", 0.1, "early-end", "catnip2", 0.5),
+        ("cat1", 0.1, "blocked", None, 0.5),
+        ("cat1", 0.1, "cancelled", None, 0.5),
+        ("cat1", 0.5, "blocked", None, None),  # Compact chat drag takes priority at pop end.
+        ("cat1", 0.99, "cancelled", None, None),
+        ("cat1", 0.5, "cleared", None, None),
+        ("cat2", 0.99, "pop-end", None, None),  # Toy mouse in a nap bubble.
+        ("cat2", 0.1, "early-end", None, None),  # Nap ZZZ must play the entire pop.
+        ("cat3", 0.5, "pop-end", None, None),  # ZZZ hides the selected fish cookie.
+        ("cat3", 0.99, "pop-end", None, None),  # Toy mouse in a deep sleep bubble.
+    ],
+)
+def test_thought_bubble_pop_shares_audio_and_animation_deadline(page: Page, tier, roll, finish, action, catnip_roll):
+    prefix, manager_name, backend_script = BACKENDS[0]
+    if catnip_roll is not None:
+        def serve_static(route):
+            relative = route.request.url.split("http://neko.test/", 1)[1].split("?", 1)[0]
+            asset = PROJECT_ROOT / relative
+            if asset.is_file():
+                route.fulfill(path=str(asset))
+            else:
+                route.abort()
+
+        page.route("http://neko.test/static/**", serve_static)
+        page.route("http://neko.test/", lambda route: route.fulfill(
+            content_type="text/html", body="<main></main>",
+        ))
+        page.goto("http://neko.test/")
+        page.add_style_tag(url="http://neko.test/static/css/index.css")
+    else:
+        page.set_content("<main></main>")
+        page.add_style_tag(path=str(PROJECT_ROOT / "static/css/index.css"))
+    page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(backend_script))
+    page.clock.install()
+
+    page.evaluate(
+        """
+        ({ managerName, prefix, tier, roll }) => {
+            const Manager = window[managerName];
+            window.nekoAutoGoodbye = { getState: () => ({ visualTier: tier }) };
+            const container = new Manager().createReturnButton();
+            Object.assign(container.style, {
+                left: '120px', top: '160px', width: '96px', height: '96px', display: 'block',
+            });
+            const button = document.getElementById(`${prefix}-btn-return`);
+            container.setAttribute('data-neko-idle-tier', tier);
+            button.setAttribute('data-neko-idle-tier', tier);
+
+            window.__bubbleCheck = { pops: 0, returns: 0, results: [] };
+            window.addEventListener('neko:thought-bubble-pop', () => window.__bubbleCheck.pops++);
+            window.addEventListener(`${prefix}-return-click`, () => window.__bubbleCheck.returns++);
+            window.addEventListener('neko:cat-mind:action-result', event => {
+                window.__bubbleCheck.results.push([event.detail.actionId, event.detail.result]);
+            });
+            window.Audio = class extends EventTarget {
+                constructor(src) {
+                    super(); this.src = src;
+                    this.duration = src.includes('cat1-voice-eat.mp3') ? 0.936 : 7.18;
+                    this.currentTime = 0;
+                    this.ended = false; this.paused = false;
+                }
+                play() { return Promise.resolve(); }
+                pause() { this.paused = true; }
+            };
+            Math.random = () => roll;
+            if (tier === 'cat1') {
+                _nekoIdleCat1AmbientSoundState.active = true;
+                if (!_playNekoIdleCat1AmbientSound(_nekoIdleCat1AmbientSoundState.token)) {
+                    throw new Error('Could not start the ambient response');
+                }
+                window.__bubbleAudio = _nekoIdleCat1AmbientSoundState.audio;
+            } else {
+                _nekoIdleSleepSoundState.tier = tier;
+                if (!_playNekoIdleSleepSound(tier, _nekoIdleSleepSoundState.token)) {
+                    throw new Error('Could not start the sleep response');
+                }
+                window.__bubbleAudio = _nekoIdleSleepSoundState.audio;
+            }
+            window.__bubbleCheck.initialVolume = window.__bubbleAudio.volume;
+        }
+        """,
+        {"managerName": manager_name, "prefix": prefix, "tier": tier, "roll": roll},
+    )
+
+    button = page.locator(f"#{prefix}-btn-return")
+    bubble = button.locator(".neko-idle-thought-bubble")
+    if catnip_roll is not None:
+        assert "catnip-pouch.png" in bubble.locator(".neko-idle-thought-bubble-item").get_attribute("src")
+        page.evaluate("roll => { Math.random = () => roll; }", catnip_roll)
+    bubble.click()
+    assert button.evaluate("button => button.classList.contains('is-thought-bubble-popping')")
+    expect(bubble).to_be_visible()
+    bubble.dispatch_event("click")
+    assert page.evaluate("window.__bubbleCheck.pops") == 1
+    assert page.evaluate("window.__bubbleCheck.returns") == 0
+    assert button.get_attribute("data-neko-cat1-visual-action") is None
+    assert not button.evaluate("button => button.__nekoIdleCat1EatActionState?.active")
+    assert page.evaluate("window.__bubbleCheck.results") == []
+
+    page.clock.run_for(230)
+    assert button.evaluate("button => button.classList.contains('is-thought-bubble-active')")
+    assert page.evaluate("0 < window.__bubbleAudio.volume && window.__bubbleAudio.volume < window.__bubbleCheck.initialVolume")
+    assert not page.evaluate("window.__bubbleAudio.paused")
+    if finish == "early-end":
+        page.evaluate("window.__bubbleAudio.ended = true; window.__bubbleAudio.dispatchEvent(new Event('ended'))")
+        assert button.evaluate("button => button.classList.contains('is-thought-bubble-active')")
+        assert button.get_attribute("data-neko-cat1-visual-action") is None
+        assert not button.evaluate("button => button.__nekoIdleCat1EatActionState?.active")
+    elif finish == "blocked":
+        page.evaluate("_nekoIdleCompactSurfaceDragging = true")
+    elif finish == "cancelled":
+        page.evaluate("_stopNekoIdleCat1AmbientSound({ reason: 'tier-change' })")
+    elif finish == "cleared":
+        button.evaluate("button => _clearNekoIdleThoughtBubble(button)")
+
+    page.clock.run_for(320)
+    assert not button.evaluate("button => button.classList.contains('is-thought-bubble-active')")
+    if finish in {"pop-end", "blocked"}:
+        assert page.evaluate("window.__bubbleAudio.paused && window.__bubbleAudio.volume === 0")
+    elif finish == "cleared":
+        assert page.evaluate("!window.__bubbleAudio.paused && window.__bubbleAudio.volume === window.__bubbleCheck.initialVolume")
+
+    if action in {"mouse", "catnip1", "catnip2"}:
+        expect(button).to_have_attribute("data-neko-cat1-visual-action", action)
+    else:
+        assert button.get_attribute("data-neko-cat1-visual-action") is None
+    if action in {"catnip1", "catnip2"}:
+        page.wait_for_function(
+            "(id) => Boolean(document.getElementById(id).__nekoIdleCat1VisualActionState?.timer)",
+            arg=f"{prefix}-btn-return",
+            timeout=3000,
+        )
+    if action == "eat":
+        assert button.evaluate("button => button.__nekoIdleCat1EatActionState.assetUrl.split('?')[0]").endswith(
+            "/cat-idle-cat1-eat-2.webp"
+        )
+        assert button.evaluate("button => button.__nekoIdleCat1EatActionState.audio.src.split('?')[0]").endswith(
+            "/cat1-voice-eat.mp3"
+        )
+    else:
+        assert not button.evaluate("button => button.__nekoIdleCat1EatActionState?.active")
+
+    if action == "eat":
+        page.clock.run_for(5200)
+        assert not button.evaluate("button => button.__nekoIdleCat1EatActionState.active")
+    action_id = {"cat1": "cat1_social_ping", "cat2": "cat2_nap_feedback", "cat3": "cat3_sleep_feedback"}[tier]
+    result = {"early-end": "done", "cancelled": "interrupted"}.get(finish, "cancelled")
+    results = [] if finish == "cleared" else [[action_id, result]]
+    assert page.evaluate("window.__bubbleCheck.results") == results
+
+
+def test_cat1_enter_is_available_to_keyboard_controls(page: Page):
+    prefix, manager_name, backend_script = BACKENDS[0]
+    page.route("http://neko.test/", lambda route: route.fulfill(
+        content_type="text/html", body='<main><form><input aria-label="Chat"></form></main>',
+    ))
+    page.clock.install()
+    page.goto("http://neko.test/")
+    page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(backend_script))
+    page.evaluate(
+        """
+        ({ managerName, prefix }) => {
+            const Manager = window[managerName];
+            const container = new Manager().createReturnButton();
+            const button = document.getElementById(`${prefix}-btn-return`);
+            container.style.display = 'block';
+            window.nekoAutoGoodbye = { getState: () => ({ visualTier: 'cat1' }) };
+            container.setAttribute('data-neko-idle-tier', 'cat1');
+            button.setAttribute('data-neko-idle-tier', 'cat1');
+            window.popCount = 0;
+            window.submitCount = 0;
+            window.addEventListener('neko:thought-bubble-pop', () => window.popCount++);
+            document.querySelector('form').addEventListener('submit', event => {
+                event.preventDefault();
+                window.submitCount++;
+            });
+            setNekoIdleCatAudioEnabled(false);
+        }
+        """,
+        {"managerName": manager_name, "prefix": prefix},
+    )
+    button = page.locator(f"#{prefix}-btn-return")
+    page.keyboard.press("Enter")
+    assert button.get_attribute("data-neko-cat1-visual-action") is None
+
+    page.get_by_role("textbox", name="Chat").press("Enter")
+    assert page.evaluate("window.submitCount") == 1
+    assert button.get_attribute("data-neko-cat1-visual-action") is None
+
+    page.evaluate("_showNekoIdleThoughtBubbleForSound('cat1')")
+    bubble = button.locator(".neko-idle-thought-bubble")
+    bubble.press("Enter")
+    assert page.evaluate("window.popCount") == 1
+    assert button.get_attribute("data-neko-cat1-visual-action") is None
+
+
+def test_cat1_mouse_hover_selects_three_animations_and_restores_after_their_cycle(page: Page):
+    prefix, manager_name, backend_script = BACKENDS[0]
+    host = "http://neko.test/"
+
+    def serve_static(route):
+        relative = route.request.url.removeprefix(host).split("?", 1)[0]
+        asset = PROJECT_ROOT / relative
+        route.fulfill(path=str(asset)) if asset.is_file() else route.abort()
+
+    page.route(host, lambda route: route.fulfill(content_type="text/html", body="<main></main>"))
+    page.route(f"{host}static/**", serve_static)
+    page.goto(host)
+    page.add_style_tag(url=f"{host}static/css/index.css")
+    page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(backend_script))
+    page.clock.install()
+    page.evaluate(
+        """managerName => {
+            window.nekoAutoGoodbye = { getState: () => ({ visualTier: 'cat1' }) };
+            const Manager = window[managerName];
+            const container = new Manager().createReturnButton();
+            Object.assign(container.style, {display: 'block', left: '120px', top: '120px', width: '96px', height: '96px'});
+        }""",
+        manager_name,
+    )
+    page.clock.pause_at(page.evaluate("Date.now() + 100"))
+    button = page.locator(f"#{prefix}-btn-return")
+    art = button.locator(".neko-idle-return-art")
+    expected_idle = art.get_attribute("src")
+    rect = button.bounding_box()
+    assert rect is not None
+    for roll, filename, duration in (
+        (0, "cat-idle-cat1-click.webp", 2430),
+        (1 / 3, "cat-idle-cat1-wag-1.webp", 5040),
+        (2 / 3, "cat-idle-cat1-wag-2.webp", 5040),
+    ):
+        page.evaluate("roll => { Math.random = () => roll; }", roll)
+        page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+        src = art.get_attribute("src")
+        assert src.split("?", 1)[0].endswith(filename)
+        art.evaluate("img => img.decode()")
+        assert button.evaluate("button => _nekoIdleCat1QuestionMarkKeyboardState.button === button")
+        assert button.get_attribute("data-neko-cat1-visual-action") is None
+        page.mouse.move(0, 0)
+        elapsed = 0
+        if filename == "cat-idle-cat1-wag-1.webp":
+            started_at = art.evaluate("img => img.__nekoIdleHoverStartedAt")
+            elapsed = 3000
+            page.clock.fast_forward(elapsed)
+            page.evaluate("() => { Math.random = () => 0.99; }")
+            page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+            assert art.get_attribute("src") == src
+            art.evaluate("img => _playNekoIdleHoverArt(img, 'cat1')")
+            assert art.get_attribute("src") == src
+            assert art.evaluate("img => img.__nekoIdleHoverStartedAt") == started_at
+            page.mouse.move(0, 0)
+        page.clock.fast_forward(duration - elapsed - 1)
+        assert art.get_attribute("src") == src
+        page.clock.fast_forward(1)
+        assert art.get_attribute("src") == expected_idle
+
+    for roll, duration in ((1 / 3, 5040), (0, 2430)):
+        page.evaluate("roll => { Math.random = () => roll; }", roll)
+        page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+        page.clock.fast_forward(duration + 250)
+        button.evaluate("""button => {
+            _getNekoIdleCat1Journey(button).targetKind = _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE;
+            _playNekoIdleCat1SoundReaction();
+        }""")
+        src = art.get_attribute("src")
+        assert src.split("?", 1)[0].endswith("cat-idle-cat1-click.webp")
+        assert art.evaluate("img => img.__nekoIdleHoverStartedAt === Date.now()")
+        page.clock.fast_forward(2429)
+        assert art.get_attribute("src") == src
+        page.clock.fast_forward(1)
+        assert art.get_attribute("src") == expected_idle
+        page.mouse.move(0, 0)
+
+
+def test_playground_preserves_physics_and_dragging_across_idle_tiers(page: Page):
+    host = "http://neko.test/"
+    page.route(host, lambda route: route.fulfill(content_type="text/html", body="<main></main>"))
+
+    def serve_static(route):
+        asset = PROJECT_ROOT / route.request.url.removeprefix(host).split("?", 1)[0]
+        route.fulfill(path=str(asset)) if asset.is_file() else route.abort()
+
+    page.route(f"{host}static/**", serve_static)
+    page.goto(host)
+    page.add_style_tag(url=f"{host}static/css/index.css")
+    page.add_script_tag(content="class Live2DManager {}; window.Live2DManager = Live2DManager;")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(BACKENDS[0][2]))
+    page.evaluate("""() => {
+        window.testTier = 'cat1';
+        window.nekoAutoGoodbye = { getState: () => ({ visualTier: testTier }) };
+        const container = new Live2DManager().createReturnButton();
+        Object.assign(container.style, {display: 'block', left: '120px', top: '120px', width: '96px', height: '96px'});
+        window.cat = container.querySelector('.neko-idle-return-btn');
+        setNekoIdleCatAudioEnabled(false);
+        if (!_startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: true})) throw new Error('entry failed');
+        window.session = cat.__nekoIdleCat1PlaygroundDropState;
+        window.catBody = session.bodies.get('cat');
+        window.token = session.token;
+    }""")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    for tier in ("cat2", "cat3", "cat1"):
+        page.evaluate("""tier => {
+            window.testTier = tier;
+            _applyNekoIdleReturnPresentation(cat, tier);
+        }""", tier)
+        page.wait_for_function("session.frame === 0")
+        assert page.evaluate("session.active && !session.released && session.token === token && session.bodies.get('cat') === catBody")
+        assert page.locator(".neko-idle-return-art").get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{tier}.webp")
+        assert page.evaluate("catBody.grounded && Math.abs(catBody.y - catBody.floorY) < 0.5")
+        rect = page.locator("#live2d-btn-return").bounding_box()
+        page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(rect["x"] + rect["width"] / 2 + 40, rect["y"] + rect["height"] / 2 - 80, steps=3)
+        assert page.evaluate("session.draggingBodyId === 'cat'")
+        if tier != "cat1":
+            assert page.evaluate("""() => {
+                const src = cat.querySelector('.neko-idle-return-art').getAttribute('src').split('?')[0];
+                return _getNekoCatAppearanceUrls('drag.' + testTier).includes(src);
+            }""")
+        page.mouse.up()
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+        assert page.locator(".neko-idle-return-art").get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{tier}.webp")
+    page.evaluate("_releaseNekoIdleCat1PlaygroundDropLifecycle(cat, 'test-cleanup')")
+    assert page.evaluate("session.released && !session.active && session.frame === 0 && session.bodies.size === 0 && session.pointerHandlers.length === 0")
+
+
+def _settle_playground_cat_with_clock(page: Page, max_steps: int = 80) -> None:
+    for _ in range(max_steps):
+        if page.evaluate("catBody.grounded && session.frame === 0"):
+            return
+        page.clock.run_for(200)
+    assert page.evaluate("catBody.grounded && session.frame === 0")
+
+
+@pytest.mark.parametrize(
+    "initial_tier,pending_tier,active_tier",
+    (("cat1", "cat2", "cat3"), ("cat2", "cat3", "cat1"), ("cat3", "cat1", "cat2")),
+)
+def test_playground_keeps_held_pointer_and_released_motion_across_idle_tiers(
+    page: Page, initial_tier: str, pending_tier: str, active_tier: str
+):
+    host = "http://neko.test/"
+    page.route(host, lambda route: route.fulfill(content_type="text/html", body="<main></main>"))
+
+    def serve_static(route):
+        asset = PROJECT_ROOT / route.request.url.removeprefix(host).split("?", 1)[0]
+        route.fulfill(path=str(asset)) if asset.is_file() else route.abort()
+
+    page.route(f"{host}static/**", serve_static)
+    page.goto(host)
+    page.add_style_tag(url=f"{host}static/css/index.css")
+    page.add_script_tag(content="class Live2DManager {}; window.Live2DManager = Live2DManager;")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(BACKENDS[0][2]))
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1"))
+    page.evaluate("""() => {
+        window.testTier = 'cat1';
+        window.nekoAutoGoodbye = { getState: () => ({ visualTier: testTier }) };
+        const container = new Live2DManager().createReturnButton();
+        Object.assign(container.style, {display: 'block', left: '120px', top: '120px', width: '96px', height: '96px'});
+        window.cat = container.querySelector('.neko-idle-return-btn');
+        window.returnClicks = 0;
+        window.addEventListener('live2d-return-click', () => { window.returnClicks += 1; });
+        setNekoIdleCatAudioEnabled(false);
+        if (!_startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: true})) throw new Error('entry failed');
+        window.session = cat.__nekoIdleCat1PlaygroundDropState;
+        window.catBody = session.bodies.get('cat');
+        window.token = session.token;
+    }""")
+    _settle_playground_cat_with_clock(page)
+    page.evaluate("""tier => {
+        window.testTier = tier;
+        _applyNekoIdleReturnPresentation(cat, tier);
+    }""", initial_tier)
+    _settle_playground_cat_with_clock(page)
+
+    rect = page.locator("#live2d-btn-return").bounding_box()
+    assert rect is not None
+    pointer_x = rect["x"] + rect["width"] / 2
+    pointer_y = rect["y"] + rect["height"] / 2
+    page.mouse.move(pointer_x, pointer_y)
+    page.mouse.down()
+    assert page.evaluate("""() => {
+        window.heldPointer = {
+            id: session.pointerId, samples: session.pointerSampleSession,
+            handlers: session.pointerHandlers,
+            x: catBody.x, y: catBody.y, vx: catBody.vx, vy: catBody.vy
+        };
+        return session.pointerBodyId === 'cat' && !session.draggingBodyId && catBody.dragging
+            && catBody.element.hasPointerCapture(heldPointer.id);
+    }""")
+    page.evaluate("""tier => {
+        window.testTier = tier;
+        _applyNekoIdleReturnPresentation(cat, tier);
+    }""", pending_tier)
+    assert page.evaluate("""() => {
+        return cat.__nekoIdleCat1PlaygroundDropState === session
+            && session.active && !session.released && session.token === token
+            && session.bodies.get('cat') === catBody
+            && session.pointerId === heldPointer.id && session.pointerBodyId === 'cat'
+            && !session.draggingBodyId && catBody.dragging
+            && session.pointerSampleSession === heldPointer.samples
+            && session.pointerHandlers === heldPointer.handlers
+            && catBody.element.hasPointerCapture(heldPointer.id)
+            && catBody.x === heldPointer.x && catBody.y === heldPointer.y
+            && catBody.vx === heldPointer.vx && catBody.vy === heldPointer.vy;
+    }""")
+    art = page.locator(".neko-idle-return-art")
+    assert art.get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{pending_tier}.webp")
+
+    for step in range(1, 5):
+        page.clock.fast_forward(16)
+        page.mouse.move(pointer_x + 60 * step / 4, pointer_y - 120 * step / 4)
+    assert page.evaluate("session.draggingBodyId === 'cat' && catBody.dragging")
+    page.evaluate("""tier => {
+        window.activeMotion = {x: catBody.x, y: catBody.y, vx: catBody.vx, vy: catBody.vy};
+        window.testTier = tier;
+        _applyNekoIdleReturnPresentation(cat, tier);
+    }""", active_tier)
+    assert page.evaluate("""() => {
+        const src = cat.querySelector('.neko-idle-return-art').getAttribute('src').split('?')[0];
+        return cat.__nekoIdleCat1PlaygroundDropState === session
+            && session.active && !session.released && session.token === token
+            && session.bodies.get('cat') === catBody
+            && session.pointerId === heldPointer.id && session.pointerBodyId === 'cat'
+            && session.draggingBodyId === 'cat' && catBody.dragging
+            && session.pointerSampleSession === heldPointer.samples
+            && session.pointerHandlers === heldPointer.handlers
+            && catBody.element.hasPointerCapture(heldPointer.id)
+            && catBody.x === activeMotion.x && catBody.y === activeMotion.y
+            && catBody.vx === activeMotion.vx && catBody.vy === activeMotion.vy
+            && _getNekoCatAppearanceUrls('drag.' + testTier).includes(src);
+    }""")
+
+    page.mouse.up()
+    assert page.evaluate("""() => {
+        return !catBody.dragging && !session.pointerBodyId && !session.draggingBodyId
+            && session.pointerId === null && !catBody.element.hasPointerCapture(heldPointer.id)
+            && !catBody.grounded && catBody.y < catBody.floorY - 30;
+    }""")
+    assert page.evaluate("""tier => {
+        const velocity = {vx: catBody.vx, vy: catBody.vy};
+        window.testTier = tier;
+        _applyNekoIdleReturnPresentation(cat, tier);
+        return session.active && !session.released && session.token === token
+            && cat.__nekoIdleCat1PlaygroundDropState === session
+            && session.bodies.get('cat') === catBody
+            && velocity.vx !== 0 && velocity.vy !== 0
+            && catBody.vx === velocity.vx && catBody.vy === velocity.vy;
+    }""", initial_tier)
+    _settle_playground_cat_with_clock(page)
+    assert art.get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{initial_tier}.webp")
+    assert page.evaluate("""() => session.active && !session.released && session.token === token
+        && session.bodies.get('cat') === catBody
+        && Math.abs(catBody.y - catBody.floorY) < 0.5 && returnClicks === 0""")
+    page.evaluate("_releaseNekoIdleCat1PlaygroundDropLifecycle(cat, 'test-cleanup')")
+    assert page.evaluate("session.released && !session.active && session.frame === 0 && session.bodies.size === 0")
+
+
+@pytest.fixture
+def playground_lifecycle_page(page: Page, request: pytest.FixtureRequest):
+    _install_playground_manual_listener_capture(page)
+    host = getattr(request, "param", "http://neko.test/")
+    page.route(host, lambda route: route.fulfill(content_type="text/html", body="<main></main>"))
+
+    def serve_static(route):
+        asset = PROJECT_ROOT / route.request.url.removeprefix(host).split("?", 1)[0]
+        route.fulfill(path=str(asset)) if asset.is_file() else route.abort()
+
+    page.route(f"{host}static/**", serve_static)
+    page.goto(host)
+    page.add_style_tag(url=f"{host}static/css/index.css")
+    page.add_script_tag(content="class Live2DManager {}; window.Live2DManager = Live2DManager;")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
+    page.add_script_tag(path=str(BACKENDS[0][2]))
+    page.evaluate("""() => {
+        window.testTier = 'cat1';
+        window.nekoAutoGoodbye = { getState: () => ({ visualTier: testTier }) };
+        window.manager = new Live2DManager();
+        window.container = manager.createReturnButton();
+        Object.assign(container.style, {display: 'block', left: '120px', top: '120px', width: '96px', height: '96px'});
+        window.cat = container.querySelector('.neko-idle-return-btn');
+        window.art = cat.querySelector('.neko-idle-return-art');
+        window.returnClicks = 0;
+        window.lifecycleEvents = [];
+        window.addEventListener('live2d-return-click', () => { window.returnClicks += 1; });
+        window.addEventListener('neko:idle-cat1-playground-state', event => lifecycleEvents.push(event.detail.active));
+        setNekoIdleCatAudioEnabled(false);
+        window.enterPlayground = () => {
+            const started = _startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: true});
+            window.session = cat.__nekoIdleCat1PlaygroundDropState;
+            window.catBody = session.bodies.get('cat');
+            return started;
+        };
+        window.changeTestTier = tier => {
+            window.testTier = tier;
+            _applyNekoIdleReturnPresentation(cat, tier);
+        };
+        window.readPlaygroundLifecycle = () => ({
+            active: session.active, released: session.released, frame: session.frame,
+            bodies: session.bodies.size, handlers: session.pointerHandlers.length,
+            pointerId: session.pointerId, pointerBody: session.pointerBodyId,
+            draggingBody: session.draggingBodyId, returnClicks
+        });
+    }""")
+    return page
+
+
+def test_playground_failed_entry_restores_ordinary_art_and_ambient_eligibility(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    result = page.evaluate("""() => {
+        setNekoIdleCatAudioEnabled(true);
+        const ambientBefore = _nekoIdleCat1AmbientSoundState.active;
+        const register = _registerNekoIdleCat1PlaygroundPhysicsBodies;
+        let started;
+        try {
+            _registerNekoIdleCat1PlaygroundPhysicsBodies = () => false;
+            started = enterPlayground();
+        } finally {
+            _registerNekoIdleCat1PlaygroundPhysicsBodies = register;
+        }
+        return {started, ambientBefore, ambientAfter: _nekoIdleCat1AmbientSoundState.active,
+            idle: _getNekoIdleReturnAssetUrl('cat1'), ...readPlaygroundLifecycle()};
+    }""")
+    assert result["ambientBefore"] is True
+    assert result["started"] is False
+    assert result["ambientAfter"] is True
+    assert result["active"] is False and result["released"] is True
+    assert result["bodies"] == result["handlers"] == result["frame"] == 0
+    page.wait_for_function("idle => art.getAttribute('src') === idle", arg=result["idle"], timeout=3000)
+    assert page.evaluate("lifecycleEvents") == [True, False]
+    assert page.evaluate("enterPlayground()") is True
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.evaluate("_releaseNekoIdleCat1PlaygroundDropLifecycle(cat, 'test-cleanup')")
+
+
+@pytest.mark.parametrize("tier", ("cat1", "cat2", "cat3"))
+def test_playground_reentry_is_idempotent_and_disabling_restores_current_tier(
+    playground_lifecycle_page: Page, tier: str
+):
+    page = playground_lifecycle_page
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1"))
+    page.evaluate("setNekoIdleCatAudioEnabled(true)")
+    assert page.evaluate("enterPlayground()") is True
+    page.evaluate("window.nekoIdleCat1Playground.setGravityCatEnabled(true)")
+    _settle_playground_cat_with_clock(page)
+    page.evaluate("changeTestTier", tier)
+    _settle_playground_cat_with_clock(page)
+    assert page.evaluate("""() => {
+        const token = session.token, bodies = session.bodies, handlers = session.pointerHandlers;
+        const started = _startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: true});
+        return started && cat.__nekoIdleCat1PlaygroundDropState === session
+            && session.token === token && session.bodies === bodies
+            && session.bodies.get('cat') === catBody && session.pointerHandlers === handlers;
+    }""")
+    assert page.evaluate("lifecycleEvents") == [True]
+    rect = page.locator("#live2d-btn-return").bounding_box()
+    assert rect is not None
+    page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(rect["x"] + rect["width"] / 2 + 40, rect["y"] - 100, steps=3)
+    page.mouse.up()
+    assert page.evaluate("!catBody.grounded && !catBody.dragging")
+    result = page.evaluate("""() => {
+        window.nekoIdleCat1Playground.setGravityCatEnabled(false);
+        return {...readPlaygroundLifecycle(), enabled: window.nekoIdleCat1Playground.isGravityCatEnabled(),
+            tier: cat.getAttribute('data-neko-idle-tier'), idle: _getNekoIdleReturnAssetUrl(testTier),
+            ambient: _nekoIdleCat1AmbientSoundState.active, sleepTier: _nekoIdleSleepSoundState.tier};
+    }""")
+    assert result["enabled"] is False
+    assert result["active"] is False and result["released"] is True
+    assert result["bodies"] == result["handlers"] == result["frame"] == 0
+    assert result["tier"] == tier
+    assert result["ambient"] is (tier == "cat1")
+    assert result["sleepTier"] == ("none" if tier == "cat1" else tier)
+    page.clock.run_for(page.evaluate("_NEKO_IDLE_RETURN_TRANSITION_MS"))
+    assert page.evaluate("idle => art.getAttribute('src') === idle", result["idle"])
+    assert page.evaluate("lifecycleEvents") == [True, False]
+
+
+@pytest.mark.parametrize("cleanup", ("element", "manager"))
+@pytest.mark.parametrize("gesture", ("settled", "pending", "active"))
+def test_playground_container_cleanup_releases_session_and_pointer(
+    playground_lifecycle_page: Page, cleanup: str, gesture: str
+):
+    page = playground_lifecycle_page
+    assert page.evaluate("enterPlayground()") is True
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    if gesture != "settled":
+        rect = page.locator("#live2d-btn-return").bounding_box()
+        assert rect is not None
+        page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+        page.mouse.down()
+        assert page.evaluate("session.pointerBodyId === 'cat' && !session.draggingBodyId")
+        if gesture == "active":
+            page.mouse.move(rect["x"] + rect["width"] / 2 + 60, rect["y"] - 100, steps=3)
+            assert page.evaluate("session.draggingBodyId === 'cat' && session.frame !== 0")
+    page.evaluate("""cleanup => {
+        window.removedPointerId = session.pointerId;
+        if (cleanup === 'element') _removeFloatingButtonsElement(container);
+        else manager.cleanupFloatingButtons();
+    }""", cleanup)
+    assert page.evaluate("container.isConnected") is False
+    assert page.evaluate("readPlaygroundLifecycle()") == {
+        "active": False, "released": True, "frame": 0, "bodies": 0, "handlers": 0,
+        "pointerId": None, "pointerBody": "", "draggingBody": "", "returnClicks": 0,
+    }
+    assert page.evaluate("removedPointerId === null || !catBody.element.hasPointerCapture(removedPointerId)")
+    if gesture != "settled":
+        page.mouse.up()
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    assert page.evaluate("session.released && !session.active && session.frame === 0 && session.bodies.size === 0")
+    assert page.evaluate("lifecycleEvents") == [True, False]
+
+
+def _install_playground_manual_listener_capture(page: Page):
+    page.add_init_script("""(() => {
+        const add = window.addEventListener.bind(window);
+        window.gestureManualListeners = [];
+        window.addEventListener = function(type, listener, options) {
+            if (type === 'neko:return-ball-manual-move') gestureManualListeners.push({listener, options});
+            return add(type, listener, options);
+        };
+        window.rebindGestureManualListeners = controllerFirst => {
+            // Reorder the actual closures, including the event recorder and
+            // desktop bridge. The consumer implementations remain unchanged.
+            const bindings = gestureManualListeners.slice();
+            const controller = bindings.find(binding => binding.listener.toString().includes('handleReturnBallDragEnd'));
+            if (!controller) throw Error('Missing real stage consumer');
+            bindings.forEach(binding => window.removeEventListener('neko:return-ball-manual-move', binding.listener, binding.options));
+            const remaining = bindings.filter(binding => binding !== controller);
+            const ordered = controllerFirst ? [controller, ...remaining] : [...remaining, controller];
+            ordered.forEach(binding => add('neko:return-ball-manual-move', binding.listener, binding.options));
+        };
+    })();""")
+
+
+@pytest.fixture
+def ordered_playground_gesture_page(playground_gesture_page: Page):
+    return playground_gesture_page
+
+
+@pytest.fixture
+def playground_gesture_page(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.evaluate("""() => {
+        window.live2dManager = manager;
+        manager._goodbyeClicked = true;
+        window.manualFacts = [];
+        window.desktopBridgeFacts = [];
+        window.desktopChannelFacts = [];
+        window.addEventListener('neko:return-ball-manual-move', event => {
+            const {container: ignored, ...fact} = event.detail;
+            manualFacts.push(fact);
+        });
+        window.addEventListener('neko:idle-return-ball-state', event => desktopBridgeFacts.push(event.detail));
+        window.appInterpage = {nekoBroadcastChannel: {postMessage: fact => desktopChannelFacts.push(fact)}};
+        window.appState = window.appState || { dom: {} };
+        container.setAttribute('data-neko-return-visible', 'true');
+    }""")
+    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
+    page.wait_for_function("window.nekoAutoGoodbye.getState().started")
+    page.evaluate("""() => {
+        nekoAutoGoodbye.clearTimers('gesture-test-controlled-clock');
+        window.changeGestureTier = tier => {
+            window.testTier = tier;
+            nekoAutoGoodbye.setVisualTier(tier, {source: 'gesture-test'});
+        };
+    }""")
+    add_js_parts(page, PROJECT_ROOT / "static/app/app-ui")
+    yield page
+    assert errors == []
+
+
+def _point_at_return_cat(page: Page) -> tuple[float, float]:
+    rect = page.locator("#live2d-btn-return").bounding_box()
+    assert rect is not None
+    x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+    page.mouse.move(x, y)
+    return x, y
+
+
+def test_window_top_cat_can_retry_drag_after_a_cancelled_press(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
+    page.evaluate("""() => {
+        window.edgePeekLockEnabled = true;
+        container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        cat.classList.add('is-cat1-desktop-window-top-edge-active');
+        window.NekoEdgePeekController.begin({button: cat, container, mode: 'top-edge', phase: 'peeking', edge: 'top'});
+    }""")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    assert page.evaluate("container.getAttribute('data-dragging')") == "pending"
+    page.evaluate("window.dispatchEvent(new Event('blur'))")
+    page.mouse.up()
+
+    assert page.evaluate("container.getAttribute('data-dragging')") == "false"
+    page.mouse.down()
+    page.mouse.move(x + 24, y + 14)
+    assert page.evaluate("container.getAttribute('data-dragging')") == "true"
+    page.mouse.up()
+
+
+@pytest.mark.parametrize("tier", ("cat1", "cat2", "cat3"))
+def test_playground_cat_gesture_uses_axis_threshold_and_shared_semantics(
+    playground_gesture_page: Page, tier: str
+):
+    page = playground_gesture_page
+    assert page.evaluate("enterPlayground()")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.evaluate("changeGestureTier", tier)
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    assert page.evaluate("manualFacts.map(fact => fact.reason)") == ["return-ball-drag-start"]
+    assert page.evaluate("container.classList.contains(_NEKO_IDLE_RETURN_DRAG_PENDING_CLASS)")
+    for dx, dy in ((4, -4), (5, -5)):
+        page.mouse.move(x + dx, y + dy)
+        assert page.evaluate("!session.draggingBodyId && !_isNekoIdleReturnDragActionActive(cat)")
+        assert page.evaluate("manualFacts.length") == 1
+    page.mouse.move(x + 6, y - 5)
+    assert page.evaluate("session.draggingBodyId === 'cat' && _isNekoIdleReturnDragActionActive(cat)")
+    assert page.evaluate("""() => {
+        const src = art.getAttribute('src').split('?')[0];
+        return _getNekoCatAppearanceUrls('drag.' + cat.getAttribute('data-neko-idle-tier')).includes(src);
+    }""")
+    page.mouse.move(x + 40, y - 65, steps=3)
+    page.mouse.up()
+    page.mouse.up()
+    facts = page.evaluate("manualFacts")
+    reasons = [fact["reason"] for fact in facts]
+    assert reasons.count("return-ball-drag-start") == reasons.count("return-ball-drag-active") == 1
+    assert reasons.count("return-ball-drag-end") == 1
+    assert "return-ball-drag-cancel" not in reasons
+    assert reasons.index("return-ball-drag-active") < reasons.index("return-ball-drag-motion")
+    activity_id = facts[0]["activityId"]
+    assert activity_id and all(fact["activityId"] == activity_id for fact in facts)
+    assert all(fact["source"] == "cat1-playground" for fact in facts)
+    terminal = facts[-1]
+    assert terminal["pathDistancePx"] >= terminal["displacementPx"] > 0
+    assert terminal["durationMs"] >= 0 and terminal.get("dragCancelled") is not True
+    assert page.evaluate("!_isNekoIdleReturnDragActionActive(cat) && !session.pointerBodyId")
+    expected_tier = "cat1" if tier == "cat2" else tier
+    assert page.evaluate("nekoAutoGoodbye.getState().visualTier") == expected_tier
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    assert page.evaluate("session.active && !session.released && returnClicks === 0")
+    assert page.evaluate("desktopBridgeFacts.length === 0 && desktopChannelFacts.length === 0")
+
+
+def test_playground_two_real_cat3_drags_demote_once_and_keep_physics(playground_gesture_page: Page):
+    page = playground_gesture_page
+    assert page.evaluate("enterPlayground()")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.evaluate("changeGestureTier", "cat3")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    for expected_tier in ("cat3", "cat2"):
+        x, y = _point_at_return_cat(page)
+        page.mouse.down()
+        page.mouse.move(x + 45, y - 70, steps=3)
+        page.mouse.up()
+        assert page.evaluate("nekoAutoGoodbye.getState().visualTier") == expected_tier
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+        assert page.evaluate("session.active && session.bodies.get('cat') === catBody && returnClicks === 0")
+    ids = page.evaluate("manualFacts.filter(fact => fact.reason === 'return-ball-drag-end').map(fact => fact.activityId)")
+    assert len(ids) == len(set(ids)) == 2
+    assert page.evaluate("desktopBridgeFacts.length === 0 && desktopChannelFacts.length === 0")
+
+
+@pytest.mark.parametrize("controller_first", (False, True), ids=("presentation-first", "controller-first"))
+def test_playground_drag_demotion_keeps_ambient_closed_in_either_listener_order(
+    ordered_playground_gesture_page: Page, controller_first: bool
+):
+    page = ordered_playground_gesture_page
+    page.evaluate("rebindGestureManualListeners", controller_first)
+    page.evaluate("setNekoIdleCatAudioEnabled(true)")
+    assert page.evaluate("_nekoIdleCat1AmbientSoundState.active")
+    assert page.evaluate("enterPlayground()")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.evaluate("changeGestureTier", "cat2")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    assert page.evaluate("!_nekoIdleCat1AmbientSoundState.active")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    page.mouse.move(x + 50, y - 80, steps=3)
+    page.mouse.up()
+    assert page.evaluate("nekoAutoGoodbye.getState().visualTier") == "cat1"
+    assert page.evaluate("session.active && !session.released && !_isNekoIdleReturnDragActionActive(cat)")
+    assert page.evaluate("!_nekoIdleCat1AmbientSoundState.active")
+    assert page.evaluate("_playNekoIdleCat1AmbientSound(_nekoIdleCat1AmbientSoundState.token)") is False
+    assert page.evaluate("desktopBridgeFacts.length === 0 && desktopChannelFacts.length === 0")
+    page.evaluate("window.nekoIdleCat1Playground.setGravityCatEnabled(false)")
+    assert page.evaluate("session.released && _nekoIdleCat1AmbientSoundState.active")
+
+
+@pytest.mark.parametrize("active", (False, True), ids=("pending", "active"))
+@pytest.mark.parametrize("terminal", ("pointercancel", "setting-off", "container-remove"))
+def test_playground_cancel_has_one_terminal_without_success_demotion(
+    playground_gesture_page: Page, active: bool, terminal: str
+):
+    page = playground_gesture_page
+    assert page.evaluate("enterPlayground()")
+    page.evaluate("window.nekoIdleCat1Playground.setGravityCatEnabled(true)")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.evaluate("changeGestureTier", "cat2")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    if active:
+        page.mouse.move(x + 55, y - 80, steps=3)
+    assert page.evaluate("_isNekoIdleReturnDragActionActive(cat)") is active
+    page.evaluate("""terminal => {
+        window.cancelPointerId = session.pointerId;
+        if (terminal === 'pointercancel') {
+            catBody.element.dispatchEvent(new PointerEvent('pointercancel', {
+                pointerId: session.pointerId, bubbles: true
+            }));
+        } else if (terminal === 'setting-off') {
+            window.nekoIdleCat1Playground.setGravityCatEnabled(false);
+        } else {
+            _removeFloatingButtonsElement(container);
+        }
+    }""", terminal)
+    page.evaluate("""() => document.dispatchEvent(new PointerEvent('pointerup', {
+        pointerId: cancelPointerId, bubbles: true
+    }))""")
+    # A synthetic pointercancel does not cancel Chromium's physical mouse
+    # button. Release it away from the cat so this check cannot synthesize an
+    # unrelated compatibility click after the gesture has already terminated.
+    page.mouse.move(0, 0)
+    page.mouse.up()
+    page.mouse.up()
+    facts = page.evaluate("manualFacts")
+    terminals = [fact for fact in facts if fact["reason"] in ("return-ball-drag-end", "return-ball-drag-cancel")]
+    assert len(terminals) == 1
+    assert terminals[0]["reason"] == "return-ball-drag-cancel" and terminals[0]["dragCancelled"] is True
+    assert terminals[0]["activityId"] == facts[0]["activityId"]
+    assert (terminals[0]["pathDistancePx"] > 0) is active
+    assert page.evaluate("nekoAutoGoodbye.getState().visualTier") == "cat2"
+    assert page.evaluate("!_isNekoIdleReturnDragActionActive(cat) && !session.pointerBodyId && !session.draggingBodyId")
+    assert page.evaluate("!container.classList.contains(_NEKO_IDLE_RETURN_DRAG_PENDING_CLASS)")
+    if terminal == "pointercancel":
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+        assert page.evaluate("session.active && returnClicks === 0")
+    else:
+        assert page.evaluate("session.released && !session.active && session.frame === 0 && session.bodies.size === 0")
+
+
+def test_playground_prop_keeps_radial_threshold_and_never_emits_cat_gesture(playground_gesture_page: Page):
+    page = playground_gesture_page
+    assert page.evaluate("""() => {
+        cat.__nekoIdleCat1PlaygroundQuestionBlockClone = _createNekoIdleCat1PlaygroundQuestionBlockClone(
+            {left: 350, top: 120, width: 48, height: 48}, cat
+        );
+        const started = _startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: false});
+        window.session = cat.__nekoIdleCat1PlaygroundDropState;
+        window.catBody = session.bodies.get('cat');
+        window.propBody = session.bodies.get('question-block');
+        return started && !!propBody;
+    }""")
+    page.wait_for_function("Array.from(session.bodies.values()).every(body => body.grounded) && session.frame === 0")
+    page.evaluate("changeGestureTier", "cat2")
+    rect = page.locator(".neko-idle-cat1-playground-question-block").bounding_box()
+    assert rect is not None
+    x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 4, y - 4)
+    assert page.evaluate("session.draggingBodyId") == "question-block"
+    page.mouse.move(x + 30, y - 50)
+    page.mouse.up()
+    assert page.evaluate("manualFacts") == []
+    assert page.evaluate("nekoAutoGoodbye.getState().visualTier") == "cat2"
+    assert page.evaluate("!_isNekoIdleReturnDragActionActive(cat) && returnClicks === 0")
+
+
+@pytest.mark.parametrize("presentation", ("hover", "visual"))
+def test_ordinary_drag_pending_preserves_response_and_active_interrupts(
+    playground_gesture_page: Page, presentation: str
+):
+    page = playground_gesture_page
+    x, y = _point_at_return_cat(page)
+    if presentation == "visual":
+        assert page.evaluate("_playNekoIdleCat1VisualAction(cat, 'happy')")
+        page.wait_for_function("_isNekoIdleCat1VisualActionActive(cat) && cat.__nekoIdleCat1VisualActionState.timer !== 0")
+    assert page.evaluate("""presentation => {
+        window.preservedPresentation = presentation === 'hover'
+            ? {token: art.__nekoIdleHoverToken, started: art.__nekoIdleHoverStartedAt, src: art.__nekoIdleHoverSrc}
+            : {token: cat.__nekoIdleCat1VisualActionState.token, timer: cat.__nekoIdleCat1VisualActionState.timer};
+        return presentation === 'hover' ? !!preservedPresentation.src : _isNekoIdleCat1VisualActionActive(cat);
+    }""", presentation)
+    page.mouse.down()
+    assert page.evaluate("""presentation => presentation === 'hover'
+        ? art.__nekoIdleHoverToken === preservedPresentation.token
+            && art.__nekoIdleHoverStartedAt === preservedPresentation.started
+            && art.__nekoIdleHoverSrc === preservedPresentation.src
+        : _isNekoIdleCat1VisualActionActive(cat)
+            && cat.__nekoIdleCat1VisualActionState.token === preservedPresentation.token
+            && cat.__nekoIdleCat1VisualActionState.timer === preservedPresentation.timer
+    """, presentation)
+    page.mouse.move(x + 40, y - 40, steps=3)
+    assert page.evaluate("_isNekoIdleReturnDragActionActive(cat)")
+    assert page.evaluate("!art.__nekoIdleHoverSrc && !_isNekoIdleCat1VisualActionActive(cat)")
+    page.mouse.up()
+    page.wait_for_function("!_isNekoIdleReturnDragActionActive(cat)")
+    assert page.evaluate("returnClicks") == 0
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    assert page.evaluate("desktopBridgeFacts.some(fact => fact.reason.startsWith('return-ball-drag-'))")
+    assert page.evaluate("desktopChannelFacts.some(fact => fact.action === 'idle_return_ball_state')")
+
+
 def test_animated_webp_appearance_assets_decode_and_advance_in_chromium(page: Page):
     assets = tuple(sorted(APPEARANCE_ROOT.rglob("*.webp")))
-    assert len(assets) == 29
+    assert len(assets) == 48
 
     def serve_asset(route):
         relative = route.request.url.split("/appearance/", 1)[-1].split("?", 1)[0]
@@ -458,7 +1463,9 @@ def test_animated_webp_appearance_assets_decode_and_advance_in_chromium(page: Pa
     for asset in assets:
         relative = asset.relative_to(APPEARANCE_ROOT).as_posix()
         width, height = (214, 122) if asset.name in {
+            "cat-idle-cat1-banana.webp",
             "cat-idle-cat1-mouse.webp",
+            "cat-idle-cat1-ninjutsu.webp",
             "cat-idle-cat-play-1.webp",
         } else ((122, 168) if asset.name == "cat-idle-cat1-lion_dance.webp" else (122, 122))
         page.evaluate(
@@ -481,3 +1488,486 @@ def test_animated_webp_appearance_assets_decode_and_advance_in_chromium(page: Pa
                 advanced = True
                 break
         assert advanced, f"animated WebP did not advance in Chromium: {relative}"
+
+
+def _install_cat_mind_for_harassment(page: Page, audio: bool):
+    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-cat-mind.js"))
+    page.evaluate("""audio => {
+        window.audioPlays = [];
+        window.Audio = class extends EventTarget {
+            constructor(src) { super(); this.src = src; this.paused = true; this.volume = 1; this.duration = 1; }
+            play() { this.paused = false; audioPlays.push(this.src); return Promise.resolve(); }
+            pause() { this.paused = true; }
+        };
+        setNekoIdleCatAudioEnabled(audio);
+        window.hissStarts = 0;
+        window.mindRequests = [];
+        window.addEventListener('neko:cat-mind:action-request', event => mindRequests.push(event.detail.actionId));
+        new MutationObserver(records => {
+            for (const record of records) {
+                if (record.oldValue !== 'hiss' && cat.getAttribute('data-neko-cat1-visual-action') === 'hiss') {
+                    hissStarts++;
+                    break;
+                }
+            }
+        }).observe(cat, {attributes: true, attributeOldValue: true, attributeFilter: ['data-neko-cat1-visual-action']});
+        window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
+            detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
+        }));
+    }""", audio)
+
+
+def _cat_center(page: Page):
+    rect = page.locator("#live2d-btn-return").bounding_box()
+    assert rect is not None
+    return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+
+
+def _drag_cat_back_and_forth(page: Page):
+    x, y = _cat_center(page)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 60, y + 10, steps=6)
+    page.mouse.move(x, y, steps=6)
+    page.mouse.up()
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+@pytest.mark.parametrize("audio", (True, False))
+def test_repeated_right_click_pokes_make_cat1_hiss_on_the_actual_page(
+    playground_lifecycle_page: Page, audio: bool, gravity: bool
+):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _install_cat_mind_for_harassment(page, audio)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    for _ in range(5):
+        page.mouse.click(*_cat_center(page), button="right")
+        page.wait_for_timeout(120)
+    assert page.evaluate("hissStarts") == 0, "five quick pokes stay under the threshold"
+    assert page.evaluate("cat.__nekoIdleCat1VisualActionState?.contextMenu === true")
+    page.mouse.click(*_cat_center(page), button="right")
+    assert page.evaluate("cat.getAttribute('data-neko-cat1-visual-action')") == "hiss"
+    assert page.evaluate("cat.__nekoIdleCat1VisualActionState.contextMenu") is False
+    assert page.evaluate("hissStarts") == 1
+    assert page.evaluate("art.getAttribute('src')").split("?", 1)[0].endswith("/action/cat-idle-cat1-hiss.webp")
+    page.wait_for_timeout(200)
+    hiss_plays = page.evaluate("audioPlays.filter(src => src.includes('cat1-voice-chat-angry')).length")
+    assert hiss_plays == (1 if audio else 0)
+    assert page.evaluate("mindRequests") == []
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    assert errors == []
+
+
+def test_repeated_drags_make_cat1_hiss_and_a_drag_interrupts_it_on_the_actual_page(
+    playground_lifecycle_page: Page
+):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _install_cat_mind_for_harassment(page, True)
+    for _ in range(5):
+        _drag_cat_back_and_forth(page)
+        page.wait_for_timeout(150)
+    page.wait_for_timeout(600)
+    assert page.evaluate("hissStarts") == 0, "five drags stay under the threshold"
+    _drag_cat_back_and_forth(page)
+    page.wait_for_function("cat.getAttribute('data-neko-cat1-visual-action') === 'hiss'", timeout=3000)
+    assert page.evaluate("hissStarts") == 1
+
+    x, y = _cat_center(page)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 80, y, steps=8)
+    assert page.evaluate("mindRequests") == []
+    assert page.evaluate("cat.getAttribute('data-neko-cat1-visual-action')") is None
+    page.mouse.up()
+    page.wait_for_timeout(800)
+    assert page.evaluate("art.getAttribute('src')").split("?", 1)[0].endswith("/idle/cat-idle-cat1.webp")
+    assert page.evaluate("nekoCatMind.getState().activeAction") is None
+    assert page.evaluate("hissStarts") == 1, "the cooldown keeps the interrupting drag from re-hissing"
+    assert errors == []
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+def test_long_rapid_drag_keeps_one_activity_through_release(playground_lifecycle_page: Page, gravity: bool):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    page.evaluate("Object.assign(container.style, {left:'500px', top:'300px'})")
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    page.evaluate("""() => {
+        window.dragFacts = [];
+        window.addEventListener('neko:return-ball-manual-move', ({detail}) => {
+            if (detail.reason.startsWith('return-ball-drag-')) dragFacts.push(detail.activityId);
+        });
+    }""")
+    x, y = _point_at_return_cat(page)
+    page.mouse.down()
+    for i in range(12):
+        page.mouse.move(x + (75 if i % 2 == 0 else -75), y - 10)
+        page.clock.run_for(65)
+    assert page.evaluate("nekoCatMind.getRecentEvents().filter(e => e.type === 'rapid_drag').length") == 1
+    page.clock.fast_forward(10500)
+    page.mouse.up()
+    page.clock.run_for(100)
+    assert page.evaluate("nekoCatMind.getState().emotions.angry") > 13
+    assert page.evaluate("dragFacts.length > 3 && !!dragFacts[0] && new Set(dragFacts).size === 1")
+    assert page.evaluate("nekoCatMind.getState().fields.satiety") == 74
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+def test_mixed_sixth_right_click_during_release_guard_can_hiss(playground_lifecycle_page: Page, gravity: bool):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    # Use the same right-click action on every run.
+    page.evaluate("() => { Math.random = () => 0.25; }")
+    x, y = _point_at_return_cat(page)
+    for _ in range(4):
+        page.mouse.click(x, y, button="right")
+        page.clock.run_for(80)
+    if gravity:
+        # Use move-2 for both the drag and the airborne pose, then release on
+        # the floor. A different hull can cause a bounce beyond the guard.
+        page.evaluate("() => { Math.random = () => 0.75; }")
+    page.mouse.down()
+    page.mouse.move(x + 60, y + (16 if gravity else 0), steps=5)
+    if gravity:
+        page.clock.run_for(280)  # Release at rest, without a throw.
+    page.mouse.up()
+    if gravity:
+        # The release starts a ballistic frame even with zero throw velocity.
+        # Advance until supported, inside the 80 ms click guard.
+        for _ in range(7):
+            page.clock.run_for(11)
+            if page.evaluate("catBody.grounded && !catBody.vx && !catBody.vy"):
+                break
+        assert page.evaluate("catBody.grounded && !catBody.vx && !catBody.vy")
+        guard = "session.suppressClickBodyId === 'cat'"
+    else:
+        page.clock.run_for(40)
+        assert page.evaluate("container.getAttribute('data-dragging')") == "false"
+        guard = "container.getAttribute('data-neko-return-click-suppressed') === 'true'"
+    assert page.evaluate(guard)
+    page.evaluate("""() => {
+        window.presentationCalls = [];
+        const api = window.NekoCatIdlePresentation;
+        window.NekoCatIdlePresentation = Object.fromEntries(Object.entries(api).map(([name, request]) =>
+            [name, options => {
+                presentationCalls.push([name, options?.interaction, options?.button === cat]);
+                return request(options);
+            }]
+        ));
+    }""")
+    page.mouse.click(*_cat_center(page), button="right")
+    assert page.evaluate("presentationCalls") == [["requestCat1Hiss", "contextmenu", True]]
+    assert page.evaluate("hissStarts") == 1
+    assert page.evaluate("returnClicks") == 0
+    assert page.evaluate(guard)
+
+
+def test_gravity_hiss_waits_for_landing_after_five_pokes_and_one_drag(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _install_cat_mind_for_harassment(page, True)
+    assert page.evaluate("enterPlayground()")
+    page.wait_for_function("catBody.grounded && session.frame === 0")
+    x, y = _point_at_return_cat(page)
+    for _ in range(5):
+        page.mouse.click(x, y, button="right")
+    assert page.evaluate("hissStarts") == 0
+    page.mouse.down()
+    page.mouse.move(x + 60, y - 170, steps=8)
+    page.wait_for_timeout(160)
+    page.mouse.up()
+    assert page.evaluate("!catBody.grounded && hissStarts === 0")
+    page.wait_for_function("hissStarts === 1", timeout=5000)
+    assert page.evaluate("catBody.grounded && session.active && !cat.__nekoCatReaction")
+    assert page.evaluate("cat.getAttribute('data-neko-cat1-visual-action')") == "hiss"
+    assert page.evaluate("mindRequests") == []
+    assert errors == []
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+@pytest.mark.parametrize("mood", ["sad", "angry"])
+@pytest.mark.parametrize("missing_hover", [False, True])
+def test_cat1_mood_idle_hover_and_natural_recovery(
+    playground_lifecycle_page: Page, gravity: bool, mood: str, missing_hover: bool
+):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+        page.evaluate("window.originalHull = catBody.visibleInsetRatios")
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    page.evaluate("Math.random = () => 0.99")
+
+    def check_art(filename):
+        assert page.evaluate("art.getAttribute('src').split('?')[0]").endswith("/" + filename)
+        page.evaluate("art.decode()")
+        assert page.evaluate("art.naturalWidth === 256 && art.naturalHeight === 256")
+
+    if mood == "sad":
+        page.evaluate("nekoCatMind.recordCatImpact(2400)")
+    else:
+        page.evaluate("for (let i = 0; i < 2; i++) nekoCatMind.recordYarnInteraction(true, Date.now())")
+    if gravity:
+        page.evaluate("_startNekoIdleCat1PlaygroundPhysics(cat)")
+    page.clock.run_for(100)
+    assert page.evaluate("!!cat.__nekoCatReaction") == (mood == "sad")
+    page.clock.run_for(4400)
+    assert page.evaluate("!cat.__nekoCatReaction")
+    idle = f"idle/cat-idle-cat1-{mood}.webp"
+    check_art(idle)
+    if gravity:
+        assert page.evaluate("catBody.grounded && catBody.visibleInsetRatios === originalHull")
+
+    def visible_bottom():
+        return page.evaluate("""() => {
+            const rect = art.getBoundingClientRect();
+            const bounds = NekoCatResourceRegistry.getAppearanceVisibleInsets(art.getAttribute('src'));
+            return rect.bottom - rect.height * bounds.bottom;
+        }""")
+
+    bottom = visible_bottom()
+    if missing_hover:
+        # Block the first load so no previously decoded frame can satisfy the request.
+        page.route(f"**/cat-idle-cat1-click-{mood}.webp*", lambda route: route.abort())
+        with page.expect_event("requestfailed", predicate=lambda req: f"click-{mood}.webp" in req.url):
+            _point_at_return_cat(page)
+        page.clock.run_for(100)
+        check_art("action/cat-idle-cat1-wag-2.webp")
+        assert page.evaluate("nekoCatMind.getState().recentCatInteractionTimes.length") == 1
+        if gravity:
+            assert page.evaluate("""catBody.grounded && catBody.visibleInsetRatios ===
+                NekoCatResourceRegistry.getAppearanceVisibleInsets(art.getAttribute('src'))""")
+        page.mouse.move(0, 0)
+        page.clock.run_for(5100)
+        check_art(idle)
+        assert visible_bottom() == pytest.approx(bottom, abs=0.1)
+        return
+
+    hover = f"click/cat-idle-cat1-click-{mood}.webp"
+    # No happy draw behind a mood image. The original wag hull moved the cat up.
+    assert page.evaluate("""() => {
+        let draws = 0;
+        const random = Math.random;
+        Math.random = () => { draws++; return 0.99; };
+        try { _getNekoIdleReturnClickAssetUrl('cat1', {userInitiated: true}); }
+        finally { Math.random = random; }
+        return draws;
+    }""") == 0
+    _point_at_return_cat(page)
+    page.clock.run_for(60)
+    check_art(hover)
+    assert visible_bottom() == pytest.approx(bottom, abs=0.1)
+    assert page.evaluate("hissStarts") == 0
+    if gravity:
+        assert page.evaluate("""catBody.grounded && catBody.visibleInsetRatios ===
+            NekoCatResourceRegistry.getAppearanceVisibleInsets(art.getAttribute('src'))""")
+    started = page.evaluate("art.__nekoIdleHoverStartedAt")
+    page.mouse.move(0, 0)
+    page.clock.run_for(600)
+    _point_at_return_cat(page)
+    page.evaluate("_playNekoIdleHoverArt(art, 'cat1')")
+    assert page.evaluate("art.__nekoIdleHoverStartedAt") == started
+    assert page.evaluate("nekoCatMind.getState().recentCatInteractionTimes.length") == 1
+    page.mouse.move(0, 0)
+    page.clock.run_for(4300)
+    check_art(hover)
+    page.clock.run_for(140)
+    check_art(idle)
+    assert visible_bottom() == pytest.approx(bottom, abs=0.1)
+
+    page.clock.fast_forward(95000)
+    page.clock.run_for(100)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    check_art("idle/cat-idle-cat1.webp")
+    if gravity:
+        assert page.evaluate("catBody.grounded && catBody.visibleInsetRatios === originalHull")
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+def test_cat1_failed_mood_idle_skips_retry_until_mood_changes(playground_lifecycle_page: Page, gravity: bool):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    # Keep random independent actions from replacing the idle pose during the clock jump.
+    page.evaluate("Math.random = () => 0.99")
+    failed = []
+
+    def fail_idle(route):
+        failed.append(route.request.url)
+        route.abort()
+
+    pattern = "**/cat-idle-cat1-angry.webp*"
+    page.route(pattern, fail_idle)
+
+    def provoke():
+        page.evaluate("for (let i = 0; i < 2; i++) nekoCatMind.recordYarnInteraction(true, Date.now())")
+        if gravity:
+            page.evaluate("_startNekoIdleCat1PlaygroundPhysics(cat)")
+        page.clock.run_for(100)
+
+    with page.expect_event("requestfailed", predicate=lambda req: "cat1-angry.webp" in req.url):
+        provoke()
+    page.wait_for_function("art.src.includes('/idle/cat-idle-cat1.webp') && art.naturalWidth > 0")
+    _point_at_return_cat(page)
+    page.clock.run_for(100)
+    assert page.evaluate("art.src.includes('click-angry.webp')")
+    page.mouse.move(0, 0)
+    page.clock.run_for(5200)
+    assert page.evaluate("art.src.includes('/idle/cat-idle-cat1.webp')")
+    assert len(failed) == 1
+    page.unroute(pattern, fail_idle)
+    page.clock.fast_forward(95000)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    provoke()
+    page.evaluate("art.decode()")
+    assert page.evaluate("art.src.includes('/idle/cat-idle-cat1-angry.webp')")
+
+
+def test_mood_expiring_during_cat2_to_cat1_transition_restores_happy_idle(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    page.clock.install()
+    _install_cat_mind_for_harassment(page, False)
+    page.clock.pause_at((page.evaluate("Date.now()") + 250) / 1000)
+    page.evaluate("""() => {
+        Math.random = () => 0.99;
+        changeTestTier('cat2');
+        nekoCatMind.observe({type: 'tier_changed', tier: 'cat2'});
+        nekoCatMind.recordCatImpact(2400);
+    }""")
+    page.clock.fast_forward(89700)
+    page.evaluate("""() => {
+        nekoCatMind.observe({type: 'tier_changed', tier: 'cat1'});
+        changeTestTier('cat1');
+    }""")
+    assert page.evaluate("art.__nekoIdleTransitionTo.includes('cat1-sad.webp')")
+    page.clock.run_for(900)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "happy"
+    assert page.evaluate("!art.__nekoIdleTransitionTo && art.src.includes('/idle/cat-idle-cat1.webp')")
+
+
+@pytest.mark.parametrize("gravity", [False, True])
+@pytest.mark.parametrize("playground_lifecycle_page", ["https://neko.test/"], indirect=True)
+def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecycle_page: Page, gravity: bool):
+    page = playground_lifecycle_page
+    _install_cat_mind_for_harassment(page, False)
+    if gravity:
+        assert page.evaluate("enterPlayground()")
+        page.evaluate("""() => {
+            _applyNekoIdleCat1PlaygroundWorkArea({bottom: innerHeight - 100});
+            _reclampActiveNekoIdleCat1PlaygroundBodies();
+        }""")
+        page.wait_for_function("catBody.grounded && session.frame === 0")
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
+    page.evaluate("""() => {
+        container.setAttribute('data-neko-return-visible', 'true');
+        container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        window.layer = cat.querySelector('.neko-idle-return-hit-area');
+        NekoCatArtInput.attach(cat, layer);
+    }""")
+    page.wait_for_function("art.hasAttribute('data-neko-cat-frame-rendered')")
+    idle_top, baseline = page.evaluate("""() => {
+        const idle = art.getBoundingClientRect();
+        const hull = NekoCatResourceRegistry.getAppearanceVisibleInsets(art.src);
+        return [idle.top, idle.bottom - idle.height * hull.bottom];
+    }""")
+    assert page.evaluate("NekoCatIdlePresentation.requestCat1Hiss()")
+    page.wait_for_function("art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered')")
+    # Sample the decoded image, independently of its registered collision bounds.
+    page.evaluate("""() => {
+        window.hissSample = () => {
+            const canvas = layer.querySelector('canvas');
+            const path = layer.querySelector('path');
+            if (!canvas || !path || !art.src.includes('cat1-hiss.webp')) return null;
+            const {width, height} = canvas;
+            const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+            let i = pixels.length - 1;
+            while (i > 0 && !pixels[i]) i -= 4;
+            const bottom = 1 + Math.floor(i / (width * 4));
+            const box = canvas.getBoundingClientRect();
+            return [bottom, box.top + box.height * bottom / height, path.getBoundingClientRect().bottom,
+                art.getBoundingClientRect().top];
+        };
+    }""")
+    for raw_bottom in (245, 231, 245):
+        sample = page.wait_for_function(
+            "y => { const v = hissSample(); return v?.[0] === y && v; }", arg=raw_bottom, timeout=6000
+        ).json_value()
+        assert sample[1:] == pytest.approx([baseline, baseline, idle_top], abs=0.1)
+        if gravity:
+            assert page.evaluate("catBody.grounded")
+    page.wait_for_function("!cat.__nekoIdleCat1VisualActionState?.active")
+    assert page.evaluate("art.getBoundingClientRect().top") == pytest.approx(idle_top, abs=0.1)
+
+
+# Chromium exposes ImageDecoder only in a secure context.
+@pytest.mark.parametrize("playground_lifecycle_page", ["https://neko.test/"], indirect=True)
+def test_cat_pixel_hit_area_tracks_reaction_and_hiss(playground_lifecycle_page: Page):
+    page = playground_lifecycle_page
+    _install_cat_mind_for_harassment(page, False)
+    # Match Windows hosts without a registered WebP MIME type.
+    def serve_webp(route):
+        asset = PROJECT_ROOT / route.request.url.removeprefix("https://neko.test/").split("?", 1)[0]
+        route.fulfill(path=str(asset), content_type="application/octet-stream")
+
+    page.route("https://neko.test/static/assets/cat-resources/**/*.webp*", serve_webp)
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
+    page.evaluate("""() => {
+        container.setAttribute('data-neko-return-visible', 'true');
+        container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        window.layer = cat.querySelector('.neko-idle-return-hit-area');
+        NekoCatArtInput.attach(cat, layer);
+        window.hasCatHit = () => {
+            const rect = cat.getBoundingClientRect();
+            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+            return cat.contains(document.elementFromPoint(x, y)) &&
+                NekoCatArtInput.nativeRects(layer).some(r => x >= r.x && y >= r.y && x < r.x+r.width && y < r.y+r.height);
+        };
+    }""")
+    page.wait_for_function("hasCatHit()", timeout=2000)
+    page.evaluate("nekoCatMind.recordCatImpact(2400)")
+    page.wait_for_function("cat.querySelector('.neko-cat-reaction[data-neko-cat-frame-rendered]') && hasCatHit()", timeout=3000)
+    # Move onto the cat first so hover can replace the reaction before the press.
+    _point_at_return_cat(page)
+    page.wait_for_function("!cat.__nekoCatReaction && hasCatHit()", timeout=2000)
+    for _ in range(6):
+        page.wait_for_function("hasCatHit()", timeout=1200)
+        page.mouse.click(*_cat_center(page), button="right")
+        page.wait_for_timeout(80)
+    # The first HTML image paint also sets frame-rendered. Check a second decoded silhouette.
+    page.wait_for_function("""() => {
+        if (hissStarts !== 1 || cat.__nekoCatReaction || !art.complete ||
+            !art.currentSrc.includes('cat1-hiss.webp') || art.currentSrc !== art.src ||
+            !art.hasAttribute('data-neko-cat-frame-rendered') || !NekoCatArtInput.hasMask(layer)) return false;
+        const canvas = layer.querySelector('canvas');
+        const path = layer.querySelector('path')?.getAttribute('d');
+        if (!canvas || !path || !hasCatHit()) return false;
+        if (window.hissCanvas !== canvas) {
+            window.hissCanvas = canvas;
+            window.firstHissPath = path;
+        }
+        return path !== window.firstHissPath;
+    }""", timeout=4000)
+    assert page.evaluate("nekoCatMind.getAppearanceState().name") == "sad"
+    assert page.evaluate("mindRequests") == []

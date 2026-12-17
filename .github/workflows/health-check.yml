@@ -2,14 +2,17 @@ name: Server Health Check
 
 on:
   schedule:
-    # 每 5 分钟运行一次
-    - cron: "*/5 * * * *"
+    # 每 15 分钟运行一次（原 5 分钟一次，一天 288 次，长期占 Actions 并发名额）
+    - cron: "*/15 * * * *"
   workflow_dispatch: # 允许手动触发
+
+permissions: {}
 
 jobs:
   health-check:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # ── 检查 www.lanlan.app (US) ──
       - name: Check www.lanlan.app

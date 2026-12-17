@@ -157,6 +157,20 @@ def test_starvation_key_empty_when_all_facts():
     assert MemoryRefineEngine._cluster_starvation_key(cluster) == ''
 
 
+@pytest.mark.parametrize('scoped', [False, True], ids=['private', 'scoped'])
+@pytest.mark.parametrize('stamp', [1700000000, ['legacy'], {'at': 1}])
+def test_non_string_refine_stamp_counts_as_unstamped(stamp, scoped):
+    from memory.refine import MemoryRefineEngine
+    from memory.scoped_refine import ScopedLiteRefineEngine
+
+    cluster = [
+        _persona('p1', last_refine_at='2026-01-15T00:00:00'),
+        _persona('p2', last_refine_at=stamp),
+    ]
+    engine = ScopedLiteRefineEngine if scoped else MemoryRefineEngine
+    assert engine._cluster_starvation_key(cluster) == ''
+
+
 # ── _render_cluster ──────────────────────────────────────────────────
 
 
@@ -232,6 +246,29 @@ async def test_refine_pass_noop_when_embedding_disabled():
 
 
 @pytest.mark.asyncio
+async def test_refine_pass_prioritizes_invalid_stamp_across_clusters(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from memory.refine import MemoryRefineEngine
+
+    with patch('memory.refine.get_embedding_service') as service:
+        service.return_value.is_disabled.return_value = False
+        engine = MemoryRefineEngine(MagicMock())
+
+    stamped = [_refl('r1', last_refine_at='2026-01-15T00:00:00'), _fact('f1')]
+    legacy = [_refl('r2', last_refine_at=1700000000), _fact('f2')]
+    monkeypatch.setattr(engine, '_compute_clusters', lambda entries: [stamped, legacy])
+    resolve = AsyncMock(return_value=True)
+    monkeypatch.setattr(engine, '_resolve_cluster', resolve)
+
+    result = await engine.refine_pass(
+        {'master': stamped + legacy}, apply_fn=AsyncMock(), scope_label='test', max_clusters=1,
+    )
+
+    assert result['clusters_resolved'] == 1
+    assert resolve.await_args.args[1] == legacy
+
+
+@pytest.mark.asyncio
 async def test_refine_pass_honors_explicit_cluster_budget(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -259,3 +296,40 @@ async def test_refine_pass_honors_explicit_cluster_budget(monkeypatch):
 
     assert result["clusters_resolved"] == 1
     assert engine._resolve_cluster.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_resolve_cluster_json_error_does_not_log_raw_memory_text(caplog, monkeypatch):
+    """Malformed LLM JSON must emit only non-PII diagnostics without raw memory content."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from memory import thinking_llm
+    from memory.refine import MemoryRefineEngine
+
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={"model": "m", "api_key": "k", "base_url": "https://x"})
+    engine = MemoryRefineEngine(cm)
+
+    secret_payload = "not-json SENSITIVE_PERSONA_SECRET_TEXT"
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(SimpleNamespace(content=secret_payload), None)),
+    )
+
+    cluster = [_refl("r1", text="mem one"), _refl("r2", text="mem two")]
+    with caplog.at_level(logging.WARNING):
+        ok = await engine._resolve_cluster(
+            "master",
+            cluster,
+            cluster_hash="abc123",
+            apply_fn=AsyncMock(),
+        )
+
+    assert ok is False
+    assert "SENSITIVE_PERSONA_SECRET_TEXT" not in caplog.text
+    assert "cluster_hash=abc123" in caplog.text
+    assert "JSONDecodeError" in caplog.text
+    assert f"len={len(secret_payload)}" in caplog.text
+    assert "sha1=" in caplog.text

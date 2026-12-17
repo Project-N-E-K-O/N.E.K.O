@@ -1,0 +1,27 @@
+{
+  "_note": "完整的 18 个模拟日，作息用默认值（一周七天各一套，听日历的）。第 1 天必须是周一。走免费版国内线路和中文区内容；第 12 天出差整天关着，中途有一次被强制结束。主动搭话每次停留的上限用默认的 40 次（只是保险，碰到会记一条事件）。",
+  "name": "eighteen_days",
+  "start": "2027-03-01T07:30:00",
+  "days": 18,
+  "seed": 7,
+  "persona": "xiaoman",
+  "greeting": true,
+  "simuser": {
+    "provider": "openai",
+    "key_source": {"file_section": "openai"},
+    "timeout": 90
+  },
+  "neko": {
+    "core_api": "free",
+    "assist_api": "free",
+    "character_name": "奈奈",
+    "language": "zh-CN",
+    "free_route": "mainland",
+    "content_region": "china"
+  },
+  "app_closed": {
+    "_note": "夜里关机、合盖、出门上班带走笔记本、临时重启、退出软件都照默认的作息和概率；另外第 12 天出差整天关着，有一个晚上会被强制结束一次。",
+    "away_days": [12],
+    "crashes": 1
+  }
+}

@@ -10,9 +10,13 @@ Covers the two defects the lock was introduced for:
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
+import logging
 import os
 import re
+import sys
 import threading
 import time
 import subprocess
@@ -116,7 +120,7 @@ def test_recent_lock_rejects_untrusted_directory_without_holding_thread_lock(tmp
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
                 return info
             monkeypatch.setattr(recent_file.os, 'lstat', foreign_owner)
-    with pytest.raises(PermissionError, match='unsafe recent lock directory'):
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory'):
         with lock:
             pytest.fail('unsafe directory was used')
     assert not lock.locked()
@@ -128,11 +132,198 @@ def test_recent_lock_rejects_untrusted_directory_without_holding_thread_lock(tmp
 def test_recent_lock_supports_platform_without_getuid(tmp_path, monkeypatch):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    if sys.platform != 'win32':  # No token to read the SID from here.
+        monkeypatch.setattr(recent_file, '_current_token_sid', lambda: 'S-1-5-21-1000-2000-3000-1001')
     lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
-    assert Path(lock._file.lock_file).parent.name == 'neko-recent-locks-user'
+    name = Path(lock._file.lock_file).parent.name
+    assert re.fullmatch(r'neko-recent-locks-[0-9a-f]{16}', name), name
     with lock:
         assert lock.locked()
     assert not lock.locked()
+
+
+def _windows_lock_directory_name(tmp_path, monkeypatch, account):
+    """The lock directory name a Windows account resolves, its SID lookup answering ``account``."""
+    monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: account)
+    recent_file._LOCKS.clear()
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    with lock:  # Usable, not only named.
+        assert lock.locked()
+    return Path(lock._file.lock_file).parent.name
+
+
+def test_recent_lock_directory_is_separated_by_windows_account(tmp_path, monkeypatch):
+    """Accounts sharing one TEMP (a sandbox account inherits the user's) never share a lock directory."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    first = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1001')
+    second = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1002')
+    again = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1001')
+    assert first != second
+    # Every process of one account must land in the same directory, or they stop excluding each other.
+    assert first == again
+    # The name every Windows account used to share.
+    assert 'neko-recent-locks-user' not in {first, second}
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows account SID')
+def test_windows_lock_directory_follows_the_token_not_the_environment(monkeypatch):
+    output = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True, check=True).stdout
+    expected = output.strip().rsplit(b',', 1)[1].strip(b'"').decode('ascii')
+    # A sandbox account started with the user's environment still runs under its own token.
+    monkeypatch.setenv('USERNAME', 'someone-else')
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    assert recent_file._current_token_sid() == expected
+    assert recent_file._lock_account() == expected
+    assert recent_file._lock_account_tag() == hashlib.sha256(expected.encode()).hexdigest()[:16]
+
+
+def test_windows_lock_refuses_without_a_sid(tmp_path, monkeypatch):
+    """No fallback lock: a process without its SID would lock apart from the rest of its account."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: None)
+    path = tmp_path / 'Role/recent.json'
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='Cannot read the account SID') as caught:
+        with recent_file.recent_file_access(path):
+            pytest.fail('entered the critical section without the account lock')
+    assert isinstance(caught.value, PermissionError)
+    # No lock directory of any other name, and no half-registered lock.
+    assert list(tmp_path.iterdir()) == []
+    assert recent_file._LOCKS == {}
+    # A failed lookup is not cached: the next call reads the SID again.
+    assert recent_file._WINDOWS_ACCOUNT is None
+    sid = 'S-1-5-21-1000-2000-3000-1001'
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: sid)
+    with recent_file.recent_file_access(path):
+        pass
+    assert [entry.name for entry in tmp_path.iterdir()] == [
+        'neko-recent-locks-' + hashlib.sha256(sid.encode()).hexdigest()[:16]
+    ]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows ACLs')
+def test_windows_lock_directory_inherits_the_temp_acl(tmp_path, monkeypatch):
+    """Not mode=0o700: its owner-only DACL locks normal launches out after one run as administrator.
+
+    A process run as administrator makes the Administrators group the owner of what it
+    creates, and a normal launch of the same account holds that group deny-only.
+    """
+    import win32security  # pywin32, a Windows dependency of the project.
+
+    se_dacl_protected, inherited_ace = 0x1000, 0x10
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    with lock:
+        directory = os.path.dirname(lock._file.lock_file)
+    # GetNamedSecurityInfo, not GetFileSecurity: the latter drops the INHERITED_ACE flag.
+    descriptor = win32security.GetNamedSecurityInfo(
+        directory, win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION,
+    )
+    control, _ = descriptor.GetSecurityDescriptorControl()
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    ace_flags = [dacl.GetAce(index)[0][1] for index in range(dacl.GetAceCount())]
+    # Not protected, so it takes rules from TEMP: mode=0o700 sets a protected SYSTEM/
+    # Administrators/OWNER RIGHTS DACL instead (Python 3.11.10+; earlier ones ignore the
+    # mode on Windows). Which rules TEMP hands down, and whether all of them come out
+    # flagged as inherited, differs from machine to machine.
+    assert not control & se_dacl_protected
+    assert any(flags & inherited_ace for flags in ace_flags), ace_flags
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows junctions')
+def test_recent_lock_rejects_a_junction_in_place_of_its_directory(tmp_path, monkeypatch):
+    """A junction passes S_ISDIR, and one re-pointed mid-lock would split the lock in two."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = Path(lock._file.lock_file).parent
+    target = tmp_path / 'elsewhere'
+    target.mkdir()
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(directory), str(target)], capture_output=True, check=True)
+    try:
+        with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory'):
+            with lock:
+                pytest.fail('lock taken through a junction')
+        assert not lock.locked() and lock._holder is None
+        assert list(target.iterdir()) == []
+    finally:
+        os.rmdir(directory)  # Removes the junction only, never what it points to.
+
+
+def test_recent_lock_names_a_file_in_place_of_its_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = Path(lock._file.lock_file).parent
+    directory.write_bytes(b'not a directory')
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory') as caught:
+        with lock:
+            pytest.fail('lock taken without its directory')
+    assert str(directory) in str(caught.value)
+    assert isinstance(caught.value.__cause__, (FileExistsError, NotADirectoryError))
+    assert not lock.locked() and lock._holder is None
+    assert directory.read_bytes() == b'not a directory'
+
+
+@pytest.mark.parametrize('stage', ['directory', 'lock file'])
+def test_recent_lock_names_an_inaccessible_directory(tmp_path, monkeypatch, stage):
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = os.path.dirname(lock._file.lock_file)
+    denied = PermissionError(errno.EACCES, 'Access is denied', lock._file.lock_file)
+
+    def deny(*args, **kwargs):
+        raise denied
+
+    with monkeypatch.context() as patch:
+        if stage == 'directory':
+            patch.setattr(recent_file.os, 'makedirs', deny)
+        else:
+            patch.setattr(lock, '_acquire_file', deny)
+        with pytest.raises(recent_file.RecentLockDirectoryError) as caught:
+            with lock:
+                pytest.fail('lock taken without a usable directory')
+    message = str(caught.value)
+    where = 'a lock file in the recent lock directory' if stage == 'lock file' else 'the recent lock directory'
+    assert f'Permission denied on {where} {directory} ' in message
+    assert f'(account {recent_file._lock_account()})' in message
+    assert 'Access is denied' in message
+    assert isinstance(caught.value, PermissionError)
+    assert caught.value.errno == errno.EACCES
+    assert caught.value.__cause__ is denied
+    assert not lock.locked() and lock._holder is None
+    with lock:  # Nothing was left half-held.
+        assert lock.locked()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows ACLs')
+def test_recent_lock_names_a_directory_this_account_cannot_create_files_in(tmp_path, monkeypatch):
+    """The failure seen in production: filelock's bare ``[WinError 5]`` on the lock file."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = os.path.dirname(lock._file.lock_file)
+    os.makedirs(directory)
+    sid = recent_file._current_token_sid()
+    assert sid
+    icacls = shutil.which('icacls') or 'icacls'
+    subprocess.run([icacls, directory, '/deny', f'*{sid}:(WD)'], capture_output=True, check=True)
+    try:
+        with pytest.raises(recent_file.RecentLockDirectoryError) as caught:
+            with lock:
+                pytest.fail('lock taken in a directory that refuses new files')
+    finally:
+        subprocess.run([icacls, directory, '/remove:d', f'*{sid}'], capture_output=True, check=True)
+    message = str(caught.value)
+    assert f'recent lock directory {directory} ' in message
+    # The original error keeps the lock file it was refused on.
+    assert 'Original error: PermissionError: [WinError 5] ' in message
+    assert os.path.basename(lock._file.lock_file) in message
+    assert getattr(caught.value.__cause__, 'winerror', None) == 5
+    assert not lock.locked()
+    with lock:
+        assert lock.locked()
 
 
 # ─────────────── fixtures / helpers ───────────────
@@ -270,6 +461,25 @@ def _widen_write_window(monkeypatch, seconds: float = 0.02):
     monkeypatch.setattr(recent_file, "atomic_write_json", _slow)
 
 
+def _run_on_private_loop(coro, executor: ThreadPoolExecutor | None = None):
+    """Run *coro* on a throwaway event loop, optionally with its own default executor.
+
+    tests/conftest.py applies nest_asyncio, whose ``asyncio.run()`` reuses the
+    process-wide loop instead of creating one. A default executor installed on
+    that loop would outlive the test, and once shut down it makes every later
+    ``run_in_executor``/``to_thread`` in the same worker fail with "cannot
+    schedule new futures after shutdown". The runner's teardown cancels
+    leftover tasks, closes async generators and waits for the executor's
+    threads before closing the loop, so nothing keeps running after the test.
+    ``loop_factory`` keeps the runner from replacing (and later clearing) the
+    thread's current event loop.
+    """
+    with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+        if executor is not None:
+            runner.get_loop().set_default_executor(executor)
+        return runner.run(coro)
+
+
 def _run_with_wide_pool(coro_factory, workers: int = 8):
     """Run a coroutine with a default executor big enough for real concurrency.
 
@@ -277,12 +487,7 @@ def _run_with_wide_pool(coro_factory, workers: int = 8):
     runner that is 6 workers, and queueing would hide the very interleaving
     these tests are about.
     """
-    async def _main():
-        loop = asyncio.get_running_loop()
-        loop.set_default_executor(ThreadPoolExecutor(max_workers=workers))
-        return await coro_factory()
-
-    return asyncio.run(_main())
+    return _run_on_private_loop(coro_factory(), ThreadPoolExecutor(max_workers=workers))
 
 
 # ─────────────── T1: concurrent update_history keeps every batch ───────────────
@@ -752,19 +957,35 @@ def test_compression_splice_keeps_messages_appended_during_compression(tmp_path)
     setattr(mgr_a, "compress_history", _blocking_compress)
 
     async def _go():
-        task = asyncio.create_task(
-            mgr_a.update_history([HumanMessage(content="trigger")], name, compress=True)
-        )
-        # update_history passes two real asyncio.to_thread calls (cloud-save fence +
-        # CS-1 persistence) before compress_history, measured at about 3000 event-loop ticks.
-        # sleep(0) yields one tick and provides no handshake: thread-pool scheduling determines
-        # which write wins. Under load after all tests/unit, mgr_b may win,
-        # placing trigger after Z and intermittently failing the final assertion.
-        await asyncio.wait_for(compressing.wait(), timeout=5)
-        await mgr_b.update_history([HumanMessage(content="Z")], name, compress=False)
-        assert [m.content for m in _read_disk(path)][-1] == "Z"
-        gate.set()
-        await asyncio.wait_for(task, timeout=5)
+        captured = []
+
+        async def _background_worker(ln, snapshot, ok, detailed, admission_generation):
+            assert ok is False
+            result = await mgr_a.compress_history(snapshot, ln, detailed)
+            assert result is not None
+            status = await mgr_a.merge_backup_memo(
+                ln, snapshot, result[0], expected_generation=admission_generation,
+            )
+            captured.append(status)
+
+        async def _run_deferred():
+            background_tasks = []
+
+            async def _on_done(*args):
+                background_tasks.append(asyncio.create_task(_background_worker(*args)))
+
+            await mgr_a.update_history(
+                [HumanMessage(content="trigger")], name, compress=True, on_compress_done=_on_done,
+            )
+            assert len(background_tasks) == 1
+            await asyncio.wait_for(compressing.wait(), timeout=5)
+            await mgr_b.update_history([HumanMessage(content="Z")], name, compress=False)
+            assert [m.content for m in _read_disk(path)][-1] == "Z"
+            gate.set()
+            await asyncio.wait_for(background_tasks[0], timeout=5)
+
+        await _run_deferred()
+        assert captured == ["merged"]
 
     asyncio.run(_go())
 
@@ -775,6 +996,649 @@ def test_compression_splice_keeps_messages_appended_during_compression(tmp_path)
 
 
 # ─────────────── T4: an unreadable file is never overwritten ───────────────
+
+
+@pytest.mark.parametrize("invalid", ["{broken", "  ", "{}"])
+def test_strict_history_preserves_invalid_disk_for_boundary_retry(tmp_path, monkeypatch, invalid):
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_text(invalid, encoding="utf-8")
+    resets = []
+
+    def denied(*args, **kwargs):
+        resets.append(args)
+        raise PermissionError("cannot replace recent history")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", denied)
+        with pytest.raises(OSError, match="Cannot verify recent history"):
+            asyncio.run(mgr.aget_recent_history(name, require_readable=True))
+    # A retry must not reset the malformed file even if the write would now succeed.
+    with pytest.raises(OSError, match="could not be read for settlement"):
+        asyncio.run(mgr.update_history([], name, defer_summary=True, resume_boundary_id="saved"))
+    assert not resets and name not in mgr.user_histories
+    assert Path(path).read_text(encoding="utf-8") == invalid
+
+    # Ordinary reads retain their recovery policy. A readable empty list is conclusive.
+    assert asyncio.run(mgr.aget_recent_history(name)) == []
+    assert json.loads(Path(path).read_text(encoding="utf-8")) == []
+    assert asyncio.run(mgr.aget_recent_history(name, require_readable=True)) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [b"{broken\r\n", b"", b"  ", b"{}", b"[null]", b"[\xff]\r\n"])
+@pytest.mark.parametrize("empty", [True, False])
+async def test_pending_boundary_recovers_only_on_repeated_corrupt_appends(tmp_path, damage, empty):
+    from memory.recent import RecentHistoryPendingError, RecentSummaryBoundaryLostError
+
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_bytes(damage)
+    initial = [] if empty else [HumanMessage("accepted")]
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history(initial, name, compress=False, defer_summary=True, boundary_id="old")
+    for index in range(2):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(index))], name, compress=False, defer_summary=True)
+        # Neither a read nor a hot retry is permission to recover the file.
+        await mgr.aget_recent_history(name)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([], name, defer_summary=True, resume_boundary_id="old")
+        assert Path(path).read_bytes() == damage
+        assert not list(tmp_path.glob("recent.json.corrupt.*"))
+
+    await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == damage
+    saved = _read_disk(path)
+    assert [m.content for m in saved] == [m.content for m in initial] + ["0", "1", "2"]
+    marked = [m.content for m in saved if m.metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == "old"]
+    assert marked == ([] if empty else ["accepted"])
+    pending = mgr._pending_batches(name)
+    assert not pending and not pending.replaces_boundary
+    if empty:
+        with pytest.raises(RecentSummaryBoundaryLostError):
+            await mgr.update_history([], name, defer_summary=True, resume_boundary_id="old")
+    else:
+        await mgr.update_history([], name, defer_summary=True, resume_boundary_id="old")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "io", "changed", "backup", "replace"])
+async def test_full_queue_keeps_corruption_progress_without_accepting_overflow(tmp_path, monkeypatch, failure):
+    from memory.recent import RECENT_PENDING_MAX_ITEMS, RecentHistoryCapacityError, RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    damage = b"[null]"
+    Path(path).write_bytes(damage)
+    accepted = [str(i) for i in range(RECENT_PENDING_MAX_ITEMS)]
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([HumanMessage(s) for s in accepted], name, compress=False, defer_summary=True)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, compress=False, defer_summary=True, boundary_id="old")
+
+    async def rejected():
+        with pytest.raises(RecentHistoryCapacityError):
+            await mgr.update_history([HumanMessage("retry")], name, compress=False, defer_summary=True)
+        queued = mgr._pending_batches(name)
+        assert [m.content for m in queued] == accepted
+        assert queued[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+        assert Path(path).read_bytes() == damage
+
+    def unavailable(*args, **kwargs):
+        raise PermissionError("busy")
+
+    await rejected()
+    await rejected()
+    if failure == "changed":
+        damage = b"[true]"
+        Path(path).write_bytes(damage)
+    if failure == "io":
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "read_recent_text_unlocked", unavailable)
+            await rejected()
+    if failure in {"changed", "io"}:
+        # A different file or an actual I/O failure restarts the count.
+        await rejected()
+        await rejected()
+    assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    if failure in {"backup", "replace"}:
+        with monkeypatch.context() as fault:
+            if failure == "backup":
+                fault.setattr("utils.file_utils.atomic_write_bytes", unavailable)
+            else:
+                fault.setattr(recent_file, "write_recent_payload_unlocked", unavailable)
+            await rejected()
+
+    await mgr.update_history([HumanMessage("retry")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == damage
+    saved = _read_disk(path)
+    assert [m.content for m in saved] == [*accepted, "retry"]
+    assert [m.content for m in saved if m.metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY)] == [accepted[-1]]
+    assert not mgr._pending_batches(name)
+
+
+def test_authoritative_clear_removes_only_own_recovery_copies(tmp_path, monkeypatch):
+    path = tmp_path / "recent.json"
+    other = tmp_path / "Other" / "recent.json"
+    other.parent.mkdir()
+    for target, raw in [(path, b"{broken"), (path, b"\xff"), (other, b"{broken")]:
+        target.write_bytes(raw)
+        with recent_file.recent_file_access(target) as locked:
+            assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+    backups = list(tmp_path.glob("recent.json.corrupt.*.bak"))
+    assert len(backups) == 2
+    [neighbor] = other.parent.glob("recent.json.corrupt.*.bak")
+    unrelated = [tmp_path / name for name in (
+        "recent.json.corrupt.0000000000000000.bak", "recent.json.corrupt.manual.bak",
+        "recent.json.bak", "startup.json.corrupt.1234567890abcdef.bak",
+    )]
+    for file in unrelated:
+        file.write_bytes(b"unrelated")
+    if os.name != "nt":
+        link = tmp_path / f"recent.json.corrupt.{hashlib.sha256(b'unrelated').hexdigest()[:16]}.bak"
+        link.symlink_to(unrelated[0])
+
+    # Normal writes, internal resets, and a stale clear cannot erase the backups.
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.write_recent_payload_unlocked(locked, [])
+    recent_file.write_recent_payload(path, [{"content": "current"}])
+    generation = recent_file.capture_recent_generation(path)
+    recent_file.activate_recent_paths([path])
+    with pytest.raises(recent_file.RecentFileDeletedError):
+        recent_file.write_recent_payload(path, [], expected_generation=generation)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", denied)
+        with pytest.raises(PermissionError):
+            recent_file.write_recent_payload(path, [])
+    assert all(file.exists() for file in backups)
+    recent_file.write_recent_payload(path, [])
+    assert not any(file.exists() for file in backups)
+    assert neighbor.read_bytes() == b"{broken"
+    assert all(file.read_bytes() == b"unrelated" for file in unrelated)
+    if os.name != "nt":
+        assert link.is_symlink()
+
+
+def test_repeated_clear_requires_directory_sync_even_when_backup_is_already_gone(tmp_path, monkeypatch):
+    from utils import file_utils
+
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"{broken")
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, b"{broken")
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+
+    def fail_sync(directory):
+        raise OSError(errno.EIO, "directory sync failed")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(file_utils, "_fsync_directory", fail_sync)
+        for _ in range(2):
+            with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
+                recent_file.write_recent_payload(path, [])
+            assert failed.value.errno == errno.EIO
+            assert not backup.exists()
+            assert json.loads(path.read_bytes()) == []
+    recent_file.write_recent_payload(path, [])
+
+
+def test_clear_reports_backup_unlink_failure_without_replaying_cleared_pending(tmp_path, monkeypatch):
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"{broken")
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, b"{broken")
+        recent_file.set_recent_pending_unlocked(locked, [HumanMessage("pending")])
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+    unlink = os.unlink
+
+    def deny_backup(filename, *args, **kwargs):
+        if Path(filename) == backup:
+            raise PermissionError("busy")
+        return unlink(filename, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "unlink", deny_backup)
+        with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
+            recent_file.write_recent_payload(path, [])
+        assert isinstance(failed.value.__cause__, PermissionError)
+    assert json.loads(path.read_bytes()) == []
+    assert not recent_file.get_recent_pending(path)
+    assert backup.exists()
+    recent_file.write_recent_payload(path, [])
+    assert not backup.exists()
+
+
+def _refuse_recent_io(*args, **kwargs):
+    raise PermissionError("history busy")
+
+
+async def _clear_persona_in_other_process(path, cutoff):
+    from tests.process_isolation import child_process_env
+
+    await asyncio.to_thread(subprocess.run, [
+        sys.executable, "-c",
+        "import sys\nfrom utils.recent_file import write_recent_payload\n"
+        "write_recent_payload(sys.argv[1], [], retire_context=sys.argv[2])",
+        path, cutoff,
+    ], check=True, timeout=15, env=child_process_env(Path(path).parent))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read", "write"])
+async def test_persona_clear_retires_split_server_disk_only_settlement(tmp_path, monkeypatch, failure):
+    """A repeated greeting in the next persona must not inherit the old settlement."""
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    await mgr.update_history([HumanMessage("hello")], name, compress=False, recent_context=old)
+
+    with monkeypatch.context() as fault:
+        operation = "read_recent_text_unlocked" if failure == "read" else "write_recent_payload_unlocked"
+        fault.setattr(recent_file, operation, _refuse_recent_io)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([], name, defer_summary=True, boundary_id="old", recent_context=old)
+    pending = recent_file.get_recent_pending(path)
+    assert not pending and pending.disk_boundary_id == "old"
+    assert pending.disk_boundary_anchor.startswith("file:" if failure == "read" else "row:")
+
+    await _clear_persona_in_other_process(path, cutoff)
+    await mgr.update_history([HumanMessage("hello")], name, compress=False, recent_context=live)
+    await mgr.update_history([AIMessage("live")], name, compress=False, recent_context=live)
+    assert json.loads(Path(path).read_bytes()) == messages_to_dict([HumanMessage("hello"), AIMessage("live")])
+    assert not recent_file.get_recent_pending(path).replaces_boundary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [True, False])
+async def test_failed_persona_clear_filters_disk_boundary_separately_from_tail(tmp_path, monkeypatch, retired):
+    """The cutoff can commit before a clear fails to replace the file."""
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    _write_disk(path, [HumanMessage("hello")])
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    context = old if retired else recent_file.next_recent_context()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", _refuse_recent_io)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([], name, defer_summary=True, boundary_id="mark", recent_context=context)
+        await mgr.update_history([AIMessage("separate")], name, compress=False)
+        with pytest.raises(PermissionError):
+            await asyncio.to_thread(recent_file.write_recent_payload, path, [], retire_context=cutoff)
+
+    pending = recent_file.get_recent_pending(path)
+    assert [row.content for row in pending] == ["separate"]
+    assert pending.disk_boundary_id == (None if retired else "mark")
+    assert (pending.disk_boundary_anchor is None) == retired
+    assert pending.disk_boundary_context == (None if retired else context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cache", "renew", "settle"])
+async def test_persona_clear_retires_split_server_pending_without_dropping_new_rows(tmp_path, monkeypatch, action):
+    """The legacy memory server owns pending rows in another process."""
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    _write_disk(path, [])
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", _refuse_recent_io)
+        await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
+        if action != "cache":
+            tail = [AIMessage("old reply")] if action == "renew" else []
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history(tail, name, defer_summary=True, boundary_id="old", recent_context=old)
+            pending = recent_file.get_recent_pending(path)
+            assert pending[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+            assert old not in json.dumps(messages_to_dict(pending))
+        await mgr.update_history([HumanMessage("separate")], name, compress=False)
+        before = ["old", "old reply", "separate"] if action == "renew" else ["old", "separate"]
+        assert [row.content for row in recent_file.get_recent_pending(path)] == before
+
+    await _clear_persona_in_other_process(path, cutoff)
+    assert [row.content for row in recent_file.get_recent_pending(path)] == ["separate"]
+    await mgr.update_history([HumanMessage("live")], name, compress=False, recent_context=live)
+    expected = messages_to_dict([HumanMessage("separate"), HumanMessage("live")])
+    # An empty settlement belonging to the retired lane cannot stamp the live tail.
+    await mgr.update_history([], name, boundary_id="stale", defer_summary=True, recent_context=old)
+    await mgr.update_history([HumanMessage("old")], name, compress=False, recent_context=old)
+    assert json.loads(Path(path).read_bytes()) == expected
+    assert not recent_file.get_recent_pending(path)
+    # A fresh main server and another character have independent write orders.
+    with recent_file.recent_file_access(path) as locked:
+        assert not recent_file.is_retired_recent_context_unlocked(locked, "a" * 32 + ":0")
+    with recent_file.recent_file_access(tmp_path / "other.json") as locked:
+        assert not recent_file.is_retired_recent_context_unlocked(locked, old)
+
+
+@pytest.mark.parametrize("damage", ["bytes", "receipt"])
+def test_persona_clear_does_not_require_readable_history_or_optional_receipts(tmp_path, damage):
+    path = tmp_path / "recent.json"
+    path.write_bytes(b"\xff" if damage == "bytes" else b"[]")
+    if damage == "receipt":
+        (tmp_path / ".recent.json.write-receipts.json").write_bytes(b"{broken")
+    old = recent_file.next_recent_context()
+    recent_file.write_recent_payload(path, [], retire_context=old)
+    assert json.loads(path.read_bytes()) == []
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.is_retired_recent_context_unlocked(locked, old)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_retry_preserves_backup_reused_by_later_recovery(tmp_path, monkeypatch):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    damage = b"{broken"
+    for raw in (damage, b"{other"):
+        Path(path).write_bytes(raw)
+        with recent_file.recent_file_access(path) as locked:
+            assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+    copies = {p.read_bytes(): p for p in tmp_path.glob("recent.json.corrupt.*.bak")}
+    unlink = os.unlink
+
+    def busy(target, *args, **kwargs):
+        if Path(target) in copies.values():
+            raise PermissionError("backup busy")
+        return unlink(target, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "unlink", busy)
+        with pytest.raises(recent_file.RecentBackupCleanupError) as failed:
+            recent_file.write_recent_payload(path, [])
+    scope = failed.value.scope
+    assert scope is not None and set(scope) == {p.name for p in copies.values()}
+
+    # Identical damage later reuses a verified copy without allocating another.
+    Path(path).write_bytes(damage)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="later")
+    for i in range(2):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    assert [m.content for m in _read_disk(path)] == ["0", "1", "2"]
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.clear_recovery_backups_unlocked(locked, retry_scope=scope)
+    assert not copies[b"{other"].exists()
+    assert copies[damage].read_bytes() == damage
+    recent_file.write_recent_payload(path, [])
+    assert not copies[damage].exists()
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_backup_reuse_requires_a_distinct_revision_even_on_coarse_storage(tmp_path, monkeypatch, frozen):
+    from tests.fake_clock import patch_module_clock
+
+    path = tmp_path / "recent.json"
+    raw = b"{broken"
+    path.write_bytes(raw)
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, raw)
+        [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+        tick = 2_000_000_000
+        base = backup.stat().st_mtime_ns // tick * tick
+        os.utime(backup, ns=(base, base))
+        original = backup.stat()
+        utime = os.utime
+
+        def coarse_clock(target, *args, **kwargs):
+            if isinstance(target, str) and Path(target) == backup:
+                if frozen:
+                    return
+                atime, mtime = kwargs["ns"]
+                kwargs["ns"] = atime, mtime // tick * tick
+            utime(target, *args, **kwargs)
+
+        patch_module_clock(monkeypatch, recent_file, time_ns=lambda: base)
+        monkeypatch.setattr(os, "utime", coarse_clock)
+        assert recent_file.backup_corrupt_recent_unlocked(locked, raw) is not frozen
+        assert (backup.stat().st_mtime_ns > original.st_mtime_ns) is not frozen
+        assert path.read_bytes() == backup.read_bytes() == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync_failure", [None, "file", "directory"])
+async def test_retry_syncs_existing_corrupt_backup_without_another_copy(tmp_path, monkeypatch, sync_failure):
+    from memory.recent import RecentHistoryPendingError
+    from utils import file_utils
+
+    mgr, name, path = _make_manager(tmp_path)
+    raw = b"{broken" * 4096
+    Path(path).write_bytes(raw)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="old")
+
+    def no_space(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "no space")
+
+    # The backup was published but the first attempt to replace recent.json failed.
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", no_space)
+        for i in range(3):
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*.bak")
+    identity = backup.stat()
+    assert backup.read_bytes() == raw
+    synced = []
+    fsync, sync_directory = os.fsync, file_utils._fsync_directory
+
+    def sync_file(fd):
+        if os.path.samestat(os.fstat(fd), identity):
+            synced.append("file")
+            if sync_failure == "file":
+                raise OSError(errno.EIO, "file sync failed")
+        fsync(fd)
+
+    def sync_parent(directory):
+        if Path(directory) == tmp_path:
+            synced.append("directory")
+            if sync_failure == "directory":
+                raise OSError(errno.EIO, "directory sync failed")
+        sync_directory(directory)
+
+    monkeypatch.setattr(file_utils, "atomic_write_bytes", no_space)
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", sync_file)
+        fault.setattr(file_utils, "_fsync_directory", sync_parent)
+        if sync_failure:
+            with pytest.raises(RecentHistoryPendingError):
+                await mgr.update_history([HumanMessage("3")], name, compress=False, defer_summary=True)
+            assert Path(path).read_bytes() == raw
+            assert [m.content for m in mgr._pending_batches(name)] == list("0123")
+        else:
+            await mgr.update_history([HumanMessage("3")], name, compress=False, defer_summary=True)
+    assert synced[:2] == (["file"] if sync_failure == "file" else ["file", "directory"])
+    if sync_failure:
+        await mgr.update_history([HumanMessage("4")], name, compress=False, defer_summary=True)
+    assert [m.content for m in _read_disk(path)] == list("01234" if sync_failure else "0123")
+    assert not mgr._pending_batches(name)
+    assert backup.read_bytes() == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["backup", "write", "fence", "io", "changed", "late-fence", "collision"])
+async def test_corrupt_boundary_recovery_preserves_original_and_queue_on_failure(tmp_path, monkeypatch, fault):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    original = b"{broken"
+    Path(path).write_bytes(original)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, compress=False, defer_summary=True, boundary_id="old")
+    for i in range(2):
+        await mgr.update_history([HumanMessage(str(i))], name, compress=False)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as change:
+        if fault == "backup":
+            change.setattr("utils.file_utils.atomic_write_bytes", denied)
+        elif fault == "write":
+            change.setattr(recent_file, "write_recent_payload_unlocked", denied)
+        elif fault == "fence":
+            change.setattr("utils.character_memory.is_character_write_fenced", lambda _: True)
+        elif fault == "io":
+            change.setattr(recent_file, "read_recent_text_unlocked", denied)
+        elif fault == "late-fence":
+            def check_fence(*args, **kwargs):
+                if list(tmp_path.glob("recent.json.corrupt.*")):
+                    raise MaintenanceModeError("maintenance_readonly", operation="save")
+
+            change.setattr("memory.recent.assert_cloudsave_writable", check_fence)
+        elif fault == "collision":
+            backup = Path(f"{path}.corrupt.{hashlib.sha256(original).hexdigest()[:16]}.bak")
+            backup.write_bytes(b"unrelated")
+        else:
+            original = b"{changed"
+            Path(path).write_bytes(original)
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    assert Path(path).read_bytes() == original
+    assert mgr._pending_batches(name).disk_boundary_id == "old"
+    assert [m.content for m in mgr._pending_batches(name)] == ["0", "1", "2"]
+    backups = list(tmp_path.glob("recent.json.corrupt.*"))
+    if fault == "collision":
+        assert backup.read_bytes() == b"unrelated"
+        backup.unlink()
+    else:
+        assert [b.read_bytes() for b in backups] == ([original] if fault in {"write", "late-fence"} else [])
+    for i in range(3, 6):
+        await mgr.update_history([HumanMessage(str(i))], name, compress=False)
+        if i == 3 and fault in {"io", "changed"}:
+            assert Path(path).read_bytes() == original
+    assert [m.content for m in _read_disk(path)] == list("012345")
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [b"{broken", b"  ", b"{}", b"[null]", b"[\xff]\r\n"])
+async def test_strict_read_distinguishes_corruption_from_io_failure(tmp_path, monkeypatch, damage):
+    from memory.recent import RecentHistoryCorruptError
+
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_bytes(damage)
+    with pytest.raises(RecentHistoryCorruptError, match="Cannot verify recent history on disk"):
+        await mgr.aget_recent_history(name, require_readable=True)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(recent_file, "read_recent_text_unlocked", denied)
+    with pytest.raises(OSError, match="Cannot verify recent history on disk") as exc:
+        await mgr.aget_recent_history(name, require_readable=True)
+    assert not isinstance(exc.value, RecentHistoryCorruptError)
+    assert Path(path).read_bytes() == damage
+    assert not list(tmp_path.glob("recent.json.corrupt.*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["syntax", "permission"])
+async def test_strict_history_read_diagnostics_exclude_private_text(tmp_path, monkeypatch, caplog, failure):
+    from memory import recent
+
+    mgr, name, path = _make_manager(tmp_path)
+    monkeypatch.setattr(recent, "logger", logging.getLogger(__name__))
+    if failure == "syntax":
+        Path(path).write_bytes(b'["private-dialogue",\n  ]')
+        expected = "line=2 column=3"
+        error = recent.RecentHistoryCorruptError
+    else:
+        def denied(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "private-dialogue", "private-filename")
+
+        monkeypatch.setattr(recent_file, "read_recent_text_unlocked", denied)
+        expected = f"errno={errno.EACCES}"
+        error = OSError
+
+    with caplog.at_level(logging.DEBUG, logger=__name__), pytest.raises(error):
+        await mgr.aget_recent_history(name, require_readable=True)
+    assert expected in caplog.text
+    assert "private-" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records if r.name == __name__)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["depth", "integer"])
+async def test_json_decoder_limits_preserve_bytes_until_boundary_recovery(tmp_path, limit):
+    from memory.recent import RecentHistoryCorruptError, RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    if limit == "depth":
+        levels = sys.getrecursionlimit() + 1
+        raw = b"[" * levels + b"]" * levels
+    else:
+        digits = sys.get_int_max_str_digits()
+        if not digits:
+            pytest.skip("Interpreter has no decimal digit limit")
+        raw = b"[" + b"7" * (digits + 1) + b"]"
+    Path(path).write_bytes(raw)
+
+    # Valid JSON beyond local decoder limits must not be reset on an ordinary read.
+    assert await mgr.aget_recent_history(name) == []
+    assert Path(path).read_bytes() == raw
+    with pytest.raises(RecentHistoryCorruptError):
+        await mgr.aget_recent_history(name, require_readable=True)
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([HumanMessage("accepted")], name, defer_summary=True, boundary_id="old")
+    for i in range(2):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert Path(path).read_bytes() == raw
+        assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    await mgr.update_history([HumanMessage("2")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == raw
+    assert [m.content for m in _read_disk(path)] == ["accepted", "0", "1", "2"]
+    assert not mgr._pending_batches(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [b"[null]", b"[\xff]\r\n"])
+async def test_pending_recovery_requires_a_boundary_and_same_bytes(tmp_path, damage):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    original = Path(path)
+    original.write_bytes(damage)
+    for i in range(3):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert original.read_bytes() == damage
+    with pytest.raises(RecentHistoryPendingError):
+        await mgr.update_history([], name, defer_summary=True, boundary_id="old")
+    for i in range(3, 5):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+    # Keep the same inode, size and timestamps while changing the bytes.
+    before = original.stat()
+    changed = damage.replace(b"null", b"true").replace(b"\xff", b"\xfe")
+    original.write_bytes(changed)
+    os.utime(original, ns=(before.st_atime_ns, before.st_mtime_ns))
+    for i in range(5, 7):
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage(str(i))], name, compress=False, defer_summary=True)
+        assert original.read_bytes() == changed
+        assert not list(tmp_path.glob("recent.json.corrupt.*"))
+    await mgr.update_history([HumanMessage("7")], name, compress=False, defer_summary=True)
+    [backup] = tmp_path.glob("recent.json.corrupt.*")
+    assert backup.read_bytes() == changed
+    assert [m.content for m in _read_disk(path)] == list("01234567")
 
 
 def test_unreadable_file_never_writes_and_never_wipes(tmp_path, monkeypatch):
@@ -832,13 +1696,47 @@ def test_unreadable_reads_keep_process_pending_visible_without_duplicates(tmp_pa
 # ─────────────── T5: the invariant the no-dedup design rests on ───────────────
 
 
-def test_atomic_write_failure_leaves_target_byte_identical(tmp_path, monkeypatch):
-    """``atomic_write_json`` raising ⟹ the target file was NOT replaced.
+def test_directory_sync_failure_does_not_requeue_visible_messages(tmp_path, monkeypatch):
+    from utils import file_utils
 
-    The whole "just re-append the pending batch, no dedup needed" design rests
-    on this, so it is pinned explicitly even though the code under test is
-    utils.file_utils rather than this PR's code.
-    """
+    mgr, name, path = _make_manager(tmp_path)
+    _write_disk(path, [HumanMessage(content="A")])
+    with recent_file.recent_file_access(path) as locked:
+        before = recent_file.get_recent_content_version_unlocked(locked)
+
+    def fail_sync(directory):
+        raise OSError("injected directory sync failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_utils, "_fsync_directory", fail_sync)
+        asyncio.run(mgr.update_history([HumanMessage(content="B")], name, compress=False))
+
+    assert [m.content for m in _read_disk(path)] == ["A", "B"]
+    assert mgr._pending_batches(name) == []
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.get_recent_content_version_unlocked(locked) == before + 1
+    asyncio.run(mgr.update_history([HumanMessage(content="C")], name, compress=False))
+    assert [m.content for m in _read_disk(path)] == ["A", "B", "C"]
+
+
+def test_receipt_sidecar_sync_failure_leaves_history_untouched(tmp_path, monkeypatch):
+    from utils import file_utils
+
+    path = tmp_path / "recent.json"
+    path.write_text("[]")
+
+    def fail_sync(directory):
+        raise OSError("injected directory sync failure")
+
+    monkeypatch.setattr(file_utils, "_fsync_directory", fail_sync)
+    with recent_file.recent_file_access(path) as locked:
+        with pytest.raises(file_utils.PublishedFileSyncError):
+            recent_file.write_recent_payload_unlocked(locked, [{"new": True}], receipt=("consumer", "1"))
+    assert path.read_text() == "[]"
+
+
+def test_atomic_write_failure_leaves_target_byte_identical(tmp_path, monkeypatch):
+    """A failed replacement leaves the original history available for replay."""
     target = tmp_path / "recent.json"
     target.write_text(json.dumps([{"keep": "me"}]), encoding="utf-8")
     before = target.read_bytes()
@@ -1079,6 +1977,89 @@ def test_character_rename_moves_pending_to_new_recent_path(tmp_path):
     mgr, name, _ = _make_manager(tmp_path, "New", path=str(new_path))
     asyncio.run(mgr.update_history([HumanMessage(content="next")], name, compress=False))
     assert [m.content for m in _read_disk(str(new_path))] == ["disk", "New说：pending", "next"]
+
+
+@pytest.mark.parametrize("owner", ["Old", "New"])
+def test_character_rename_preserves_pending_disk_boundary(tmp_path, monkeypatch, owner):
+    """An empty settlement still belongs on the disk dialogue after a rename."""
+    from memory.recent import RecentHistoryPendingError
+    from utils.character_memory import rename_character_memory_storage
+
+    class _RenameConfig:
+        memory_dir = project_memory_dir = tmp_path
+
+    disk = tmp_path / owner / "recent.json"
+    disk.parent.mkdir()
+    manager, _, _ = _make_manager(tmp_path, owner, path=str(disk))
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    context = recent_file.next_recent_context()
+    _write_disk(str(disk), [HumanMessage("Old说：disk", metadata={key: "previous"})])
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk busy")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", fail_write)
+        with pytest.raises(RecentHistoryPendingError):
+            asyncio.run(manager.update_history(
+                [], owner, defer_summary=True, boundary_id="settled", recent_context=context,
+            ))
+    pending = recent_file.get_recent_pending(disk)
+    assert pending == [] and pending.disk_boundary_id == "settled"
+
+    rename_character_memory_storage(_RenameConfig(), "Old", "New")
+    target = tmp_path / "New" / "recent.json"
+    assert recent_file.get_recent_pending(target).disk_boundary_context == context
+    fresh, name, _ = _make_manager(tmp_path, "New", path=str(target))
+    asyncio.run(fresh.update_history([AIMessage("next")], name, compress=False))
+    history = _read_disk(str(target))
+    assert [(m.content, m.metadata.get(key)) for m in history] == [
+        ("New说：disk", "settled"), ("next", None),
+    ]
+
+
+@pytest.mark.parametrize("source_boundary", [None, "disk", "message"])
+def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_path, source_boundary):
+    from utils.character_memory import rename_character_memory_storage, rollback_character_recent_rename
+
+    class _RenameConfig:
+        memory_dir = project_memory_dir = tmp_path
+
+    old = tmp_path / "Old" / "recent.json"
+    new = tmp_path / "New" / "recent.json"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    target = recent_file.RecentPending()
+    target.disk_boundary_id = "previous"
+    target.disk_boundary_context = recent_file.next_recent_context()
+    source = recent_file.RecentPending()
+    if source_boundary == "disk":
+        source.disk_boundary_id = "current"
+        source.disk_boundary_context = recent_file.next_recent_context()
+    else:
+        source.append(HumanMessage("Old说：pending", metadata={key: "current"} if source_boundary else {}))
+    with recent_file.recent_file_locks([old, new]):
+        recent_file.set_recent_pending_unlocked(new, target)
+        recent_file.set_recent_pending_unlocked(old, source)
+
+    result = rename_character_memory_storage(_RenameConfig(), "Old", "New", keep_recent_locks=True)
+    try:
+        merged = recent_file.get_recent_pending_unlocked(new)
+        expected = {None: "previous", "disk": "current", "message": None}
+        assert merged.disk_boundary_id == expected[source_boundary]
+        assert merged.disk_boundary_context == (source if source_boundary else target).disk_boundary_context
+        if source_boundary != "disk":
+            assert [message.content for message in merged] == ["New说：pending"]
+        if source_boundary == "message":
+            assert merged[0].metadata[key] == "current"
+    finally:
+        rollback_character_recent_rename(result)
+
+    assert recent_file.get_recent_pending(new).disk_boundary_id == "previous"
+    assert recent_file.get_recent_pending(new).disk_boundary_context == target.disk_boundary_context
+    restored = recent_file.get_recent_pending(old)
+    assert restored.disk_boundary_id == source.disk_boundary_id
+    assert restored.disk_boundary_context == source.disk_boundary_context
+    assert restored == source
 
 
 def test_character_rename_pending_snapshot_restores_on_rollback(tmp_path):
@@ -1858,8 +2839,6 @@ def test_main_server_recent_writers_share_the_memory_server_lock(tmp_path, monke
             errors.append(exc)
 
     async def _go():
-        loop = asyncio.get_running_loop()
-        loop.set_default_executor(ThreadPoolExecutor(max_workers=16))
         await asyncio.gather(
             mgr.update_history([HumanMessage(content="w0")], name, compress=False),
             mgr.update_history([HumanMessage(content="w1")], name, compress=False),
@@ -1867,7 +2846,7 @@ def test_main_server_recent_writers_share_the_memory_server_lock(tmp_path, monke
             asyncio.to_thread(_hammer_read),
         )
 
-    asyncio.run(_go())
+    _run_on_private_loop(_go(), ThreadPoolExecutor(max_workers=16))
 
     assert errors == [], f"并发路径不得抛异常，实际 {errors}"
     contents = [m.content for m in _read_disk(path)]
@@ -2062,7 +3041,7 @@ def test_enforce_hard_cap_tokenizes_outside_the_lock(tmp_path, monkeypatch):
     assert len(_read_disk(path)) < len(history), "裁剪结果必须落盘"
 
 
-def test_compression_splice_repeated_anchor_keeps_uncompressed_tail(tmp_path):
+def test_compression_merge_repeated_anchor_keeps_uncompressed_tail(tmp_path):
     """A repeated K-message anchor must not redirect CS-2 into appended data."""
     mgr, name, path = _make_manager(tmp_path)
     snapshot = [HumanMessage(content="same") for _ in range(3)]
@@ -2070,7 +3049,7 @@ def test_compression_splice_repeated_anchor_keeps_uncompressed_tail(tmp_path):
     appended = [HumanMessage(content="same") for _ in range(3)]
     _write_disk(path, snapshot + uncompressed_tail + appended)
 
-    status = mgr._splice_compressed_locked(
+    status, _, _ = mgr._merge_backup_memo_locked(
         path, name, snapshot, SystemMessage(content="memo"),
     )
 
@@ -2099,16 +3078,15 @@ def test_review_anchor_rejects_same_prefix_with_different_full_content():
     assert _compute_review_capacity(snapshot, current) == (0, None)
 
 
-def test_splice_write_failure_notifies_compression_failure(tmp_path, monkeypatch):
-    """A failed CS-2 commit must not clear backup-compression backoff as success."""
+def test_update_history_notifies_deferred_compression_without_foreground_splice(tmp_path, monkeypatch):
+    """update_history never runs foreground compression or splice; it hands off with ok=False."""
     mgr, name, path = _make_manager(tmp_path)
     _write_disk(path, [HumanMessage(content=f"m{i}") for i in range(7)])
 
-    async def _compress(*args, **kwargs):
-        return (SystemMessage(content="memo"), "memo")
+    async def _forbid_compress(*_args, **_kwargs):
+        raise AssertionError("foreground compress_history must not run")
 
-    setattr(mgr, "compress_history", _compress)
-    monkeypatch.setattr(mgr, "_splice_compressed_locked", lambda *args: "failed")
+    setattr(mgr, "compress_history", _forbid_compress)
     observed = []
 
     async def _callback(_name, _snapshot, ok, _detailed, _admission_generation):
@@ -2225,7 +3203,8 @@ def test_hard_cap_commits_disk_plus_pending_and_clears_pending(tmp_path, monkeyp
         recent_file.set_recent_pending_unlocked(path, pending)
     monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 20)
 
-    asyncio.run(mgr.enforce_hard_cap(name))
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "committed"
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "skipped"
 
     persisted = _read_disk(path)
     assert [message.content for message in persisted[-2:]] == [
@@ -2252,7 +3231,7 @@ def test_hard_cap_write_failure_preserves_pending(tmp_path, monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("simulated failure")),
     )
 
-    asyncio.run(mgr.enforce_hard_cap(name))
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "failed"
 
     assert [message.content for message in _read_disk(path)] == [
         message.content for message in disk
@@ -2317,6 +3296,31 @@ def test_hard_cap_rejects_stale_caller_token_before_read(tmp_path, monkeypatch):
     assert [message.content for message in _read_disk(path)] == [
         message.content for message in history
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [b"  ", b"{}"])
+async def test_fenced_reset_keeps_ordinary_reads_and_accepted_pending_tail(tmp_path, monkeypatch, invalid):
+    from memory.recent import RecentHistoryPendingError
+
+    mgr, name, path = _make_manager(tmp_path)
+    Path(path).write_bytes(invalid)
+
+    def fence(*args, **kwargs):
+        if kwargs["operation"] == "reset":
+            raise MaintenanceModeError("maintenance_readonly", operation="reset")
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr("memory.recent.assert_cloudsave_writable", fence)
+        assert await mgr.aget_recent_history(name) == []
+        with pytest.raises(RecentHistoryPendingError):
+            await mgr.update_history([HumanMessage("pending")], name, compress=False, defer_summary=True)
+        assert Path(path).read_bytes() == invalid
+        assert [m.content for m in await mgr.aget_recent_history(name)] == ["pending"]
+
+    await mgr.update_history([HumanMessage("next")], name, compress=False)
+    assert [m.content for m in _read_disk(path)] == ["pending", "next"]
+    assert not mgr._pending_batches(name)
 
 
 def test_reset_maintenance_error_still_reaches_update_caller(tmp_path, monkeypatch):
@@ -2586,18 +3590,16 @@ def test_recent_browser_stale_save_preserves_new_pending_batch(tmp_path):
             resolved_path, [HumanMessage(content="arrived-after-read")],
         )
 
-    saved, current_fingerprint, _current_identity = (
-        memory_router._write_recent_browser_payload(
+    result = memory_router._write_recent_browser_payload(
         recent_path,
         [{"type": "human", "data": {"content": "stale-editor"}}],
         expected_fingerprint=loaded_fingerprint,
         expected_identity_token=loaded_identity,
         expected_generation=generation,
-        )
     )
 
-    assert saved is False
-    assert current_fingerprint != loaded_fingerprint
+    assert result.saved is False
+    assert result.fingerprint != loaded_fingerprint
     assert json.loads(recent_path.read_text(encoding="utf-8"))[0]["data"]["content"] == "disk"
     with recent_file.recent_file_access(recent_path) as resolved_path:
         pending = recent_file.get_recent_pending_unlocked(resolved_path)

@@ -10,10 +10,18 @@ Complete i18n (internationalization) toolkit for projects using i18next.
 ## Architecture
 
 - **i18n library**: i18next
-- **Locale files**: `static/locales/` (zh-CN, zh-TW, en, ja, ko, ru, es, pt)
+- **Locale files**:
+  - Main frontend & React chat: `static/locales/` (zh-CN, zh-TW, en, ja, ko, ru, es, pt)
+  - Plugin manager: `frontend/plugin-manager/src/i18n/locales/*.ts` and per-module split bundles under `frontend/plugin-manager/src/i18n/<module>/*.ts` (e.g. `power/`, `authoring/`)
 - **HTML attributes**: `data-i18n`, `data-i18n-placeholder`, `data-i18n-title`, `data-i18n-alt`
 - **JS function**: `window.t()` or `i18next.t()`
 - **Progress file**: `.claude/i18n-progress.json`
+
+## Frontend vs. Backend Ownership Boundary
+
+All user-facing UI strings (button labels, form field/group labels, option labels, card titles/hints, Toast/HUD notices, user-facing API error/validation text) MUST live in frontend locale bundles — **never** put frontend UI copy into backend Python modules or `config/prompts/prompts_*.py`. Backend endpoints should return stable structured keys (`error_code` / `key` / `choice` / `reason`) + interpolation params (and an optional single-language English fallback).
+
+Before changing backend localized tables or designing API notice/error payloads, read `.agent/skills/i18n-pitfalls/SKILL.md` and `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`.
 
 ## Three Main Commands
 

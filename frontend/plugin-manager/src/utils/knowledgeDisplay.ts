@@ -1,6 +1,8 @@
+import dayjs from 'dayjs'
 import {
   isActiveKnowledgeJob,
   type KnowledgeDiagnosticQuery,
+  type KnowledgeEntry,
   type KnowledgePackJob,
   type KnowledgeVectorState,
 } from '@/api/knowledge'
@@ -36,18 +38,17 @@ export function visibleDiagnosticQueries(
   return showMisses ? [...queries] : queries.filter((query) => query.result !== 'miss')
 }
 
-export function vectorStateTagType(state: KnowledgeVectorState | string): KnowledgeTagType {
-  switch (state) {
-    case 'complete':
-      return 'success'
-    case 'building':
-      return 'primary'
-    case 'partial':
-      return 'warning'
-    default:
-      // none, waiting, paused, off
-      return 'info'
-  }
+export const embeddingIssues = {
+  model_missing: { label: 'knowledge.embeddingMissing', hint: 'knowledge.embeddingMissingHint' },
+  disabled: { label: 'knowledge.embeddingDisabled', hint: 'knowledge.embeddingDisabledHint' },
+  unavailable: { label: 'knowledge.embeddingUnavailable', hint: 'knowledge.embeddingUnavailableHint' },
+}
+
+// A pack marked "unavailable" needs repair. A model issue only affects its vectors.
+export function vectorModelIssue(state?: KnowledgeVectorState) {
+  if (state === 'model_missing') return embeddingIssues.model_missing
+  if (state === 'model_disabled') return embeddingIssues.disabled
+  if (state === 'model_unavailable') return embeddingIssues.unavailable
 }
 
 export function vectorProgressPercent(ready: unknown, total: unknown): number {
@@ -107,4 +108,22 @@ export function nextKnowledgePollDelay(options: {
   if (options.serviceStarting) return KNOWLEDGE_STARTING_POLL_MS
   if (options.backgroundProgress && options.showsVectorProgress) return KNOWLEDGE_VECTOR_POLL_MS
   return null
+}
+
+/** One tuple identity for catalog rows and pending writes; titles may contain delimiters. */
+export function knowledgeEntryKey(row: Pick<KnowledgeEntry, 'pack_id' | 'title'>): string {
+  return JSON.stringify([row.pack_id, row.title])
+}
+
+/** A stored time, to the minute or the second; a dash when there is none. */
+export function formatKnowledgeTime(value: string, seconds = false): string {
+  const date = value ? dayjs(value) : null
+  return date?.isValid() ? date.format(seconds ? 'YYYY-MM-DD HH:mm:ss' : 'YYYY-MM-DD HH:mm') : '—'
+}
+
+export function formatKnowledgeSize(bytes: number, locale: string): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  const unit = bytes >= 1024 * 1024 ? 'MiB' : bytes >= 1024 ? 'KiB' : 'B'
+  const size = unit === 'MiB' ? bytes / (1024 * 1024) : unit === 'KiB' ? bytes / 1024 : bytes
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(size)} ${unit}`
 }

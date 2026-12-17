@@ -70,7 +70,6 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
       getState: () => ({ lastInteractionAt: options.autoLastInteractionAt }),
     };
   }
-  let sadAllowed = options.sadAllowed === true;
   let semanticAllowed = options.deferSemanticProvider !== true;
   win.NekoCatMindActionProviders = {
     getRuntimeGateSnapshot() {
@@ -94,8 +93,7 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
       const allowed = actionId === 'cat1_idle_random' ||
         actionId === 'cat2_idle_random' ||
         actionId === 'cat3_idle_random' ||
-        (actionId === semanticActionId && semanticAllowed) ||
-        (actionId === 'cat1_inactive_sad' && sadAllowed);
+        (actionId === semanticActionId && semanticAllowed);
       return { allowed, reason: allowed ? 'allowed' : 'test_disabled' };
     },
   };
@@ -153,7 +151,6 @@ function createRuntime(randomValues = [], semanticActionId = '', options = {}) {
     randomCalls: () => randomCalls,
     now: () => now,
     advance(ms) { now += ms; flush(); },
-    setSadAllowed(value) { sadAllowed = value === true; },
     setSemanticAllowed(value) { semanticAllowed = value === true; },
     setTier(tier) {
       now += 1;
@@ -216,8 +213,8 @@ test('idle random policy owns 20% of an eligible CAT1 clock tick before semantic
 
   assert.equal(runtime.requests.length, 1);
   assert.equal(runtime.requests[0].actionId, 'cat1_idle_random');
-  assert.deepEqual(runtime.providerCalls, ['cat1_inactive_sad', 'cat1_idle_random'],
-    'after the deterministic inactivity action is unavailable, a successful 20% roll owns the slot before semantic dry-runs');
+  assert.deepEqual(runtime.providerCalls, ['cat1_idle_random'],
+    'a successful 20% roll owns the slot before semantic dry-runs');
   assert.equal(runtime.randomCalls(), 1);
 });
 
@@ -227,8 +224,7 @@ test('20% boundary miss leaves the same clock tick to existing Cat Mind candidat
 
   assert.equal(runtime.requests.length, 1);
   assert.equal(runtime.requests[0].actionId, 'cat1_social_ping');
-  assert.equal(runtime.providerCalls[0], 'cat1_inactive_sad');
-  assert.equal(runtime.providerCalls[1], 'cat1_idle_random');
+  assert.equal(runtime.providerCalls[0], 'cat1_idle_random');
   assert.ok(runtime.providerCalls.includes('cat1_social_ping'));
   assert.equal(runtime.randomCalls(), 1);
 });
@@ -346,87 +342,22 @@ test('public contract exposes the exact random policy', () => {
   assert.equal(runtime.win.NekoCatMindContract.CAT1_IDLE_RANDOM_POLICY.cooldownMs, 5 * 60 * 1000);
   assert.equal(runtime.win.NekoCatMindContract.IDLE_RANDOM_POLICY_BY_TIER.cat2.cooldownMs, 60 * 1000);
   assert.equal(runtime.win.NekoCatMindContract.IDLE_RANDOM_POLICY_BY_TIER.cat3.cooldownMs, 5 * 60 * 1000);
-  assert.equal(runtime.win.NekoCatMindContract.ACTION_IDS.CAT1_INACTIVE_SAD, 'cat1_inactive_sad');
-  assert.equal(runtime.win.NekoCatMindContract.CAT1_INACTIVE_SAD_POLICY.inactivityMs, 13 * 60 * 1000);
+  assert.equal(runtime.win.NekoCatMindContract.ACTION_IDS.CAT1_INACTIVE_SAD, undefined);
 });
 
-test('inactive sad uses the global idle anchor, owns the 13-minute CAT1 tick, and resets on standard activity', () => {
-  const baseline = 1000;
-  const runtime = createRuntime([], '', {
-    autoLastInteractionAt: baseline,
-    entryDelayMs: 10 * 60 * 1000,
-    sadAllowed: true,
-  });
-
-  assert.equal(runtime.win.nekoCatMind.getState().clock.lastUserInteractionAt, baseline,
-    'automatic CAT1 keeps the original global inactivity anchor');
-  runtime.tick(3 * 60 * 1000);
-  assert.equal(runtime.requests.length, 1);
-  assert.equal(runtime.requests[0].actionId, 'cat1_inactive_sad');
-  assert.deepEqual(runtime.providerCalls, ['cat1_inactive_sad']);
-  assert.equal(runtime.randomCalls(), 0, 'the deterministic sad action does not consume the random-library roll');
-
-  const request = runtime.requests[0];
-  assert.equal(runtime.win.nekoCatMind.acknowledgeActionRequest({
-    requestId: request.requestId,
-    actionId: request.actionId,
-    status: 'accepted',
-    runId: 'inactive-sad-run-1',
-    timestamp: runtime.now(),
-  }), true);
-  assert.equal(runtime.win.nekoCatMind.getState().cat1InactiveSadStartedForIdleEpisode, false,
-    'accepted is not proof that the animation started');
-  assert.equal(runtime.win.nekoCatMind.acknowledgeActionRequest({
-    requestId: request.requestId,
-    actionId: request.actionId,
-    status: 'started',
-    runId: 'inactive-sad-run-1',
-    timestamp: runtime.now(),
-  }), true);
-  assert.equal(runtime.win.nekoCatMind.getState().cat1InactiveSadStartedForIdleEpisode, true);
-
-  runtime.globalActivity('keydown');
-  const state = runtime.win.nekoCatMind.getState();
-  assert.equal(state.cat1InactiveSadStartedForIdleEpisode, false);
-  assert.equal(state.clock.lastUserInteractionAt, runtime.now());
-  assert.equal(runtime.requests.length, 1, 'activity resets the policy without creating another action request');
-});
-
-test('stale interaction observations cannot rewind or rearm the inactive-sad episode', () => {
-  const baseline = 1000;
-  const runtime = createRuntime([], '', {
-    autoLastInteractionAt: baseline,
-    entryDelayMs: 10 * 60 * 1000,
-    sadAllowed: true,
-  });
-  runtime.tick(3 * 60 * 1000);
-  const request = runtime.requests[0];
-  startRequest(runtime, request, 'inactive-sad-stale-observation-run');
-
-  runtime.observeAt('cat_hover_reaction', baseline - 1, {}, 'stale-hover');
-  runtime.observeAt('cat_hover_reaction', baseline, {}, 'equal-hover');
-  let state = runtime.win.nekoCatMind.getState();
-  assert.equal(state.clock.lastUserInteractionAt, baseline);
-  assert.equal(state.cat1InactiveSadStartedForIdleEpisode, true);
-
-  runtime.observeAt('cat_hover_reaction', runtime.now() + 1, {}, 'fresh-hover');
-  state = runtime.win.nekoCatMind.getState();
-  assert.equal(state.clock.lastUserInteractionAt, runtime.now() + 1);
-  assert.equal(state.cat1InactiveSadStartedForIdleEpisode, false);
-});
-
-test('inactive sad retries after provider rejection and only becomes one-shot after started', () => {
-  const runtime = createRuntime([], '', {
-    autoLastInteractionAt: 1000,
-    entryDelayMs: 10 * 60 * 1000,
-  });
-  runtime.tick(3 * 60 * 1000);
-  assert.equal(runtime.requests.length, 0);
-  assert.equal(runtime.providerCalls.includes('cat1_inactive_sad'), true);
-  assert.equal(runtime.win.nekoCatMind.getState().cat1InactiveSadStartedForIdleEpisode, false);
-
-  runtime.setSadAllowed(true);
-  runtime.tick();
-  assert.equal(runtime.requests.length, 1);
-  assert.equal(runtime.requests[0].actionId, 'cat1_inactive_sad');
+test('inactivity alone never creates sadness or takes the random slot', () => {
+  const runtime = createRuntime([0.1], '', { autoLastInteractionAt: 1000, entryDelayMs: 600000 });
+  assert.equal(runtime.win.nekoCatMind.getState().clock.lastUserInteractionAt, 1000);
+  runtime.tick(180000);
+  assert.deepEqual(runtime.providerCalls, ['cat1_idle_random']);
+  assert.equal(runtime.requests[0].actionId, 'cat1_idle_random');
+  const mind = runtime.win.nekoCatMind;
+  assert.equal(mind.getState().emotions.sad, 0);
+  runtime.win.dispatchEvent(new CustomEventLike('neko:cat-mind:action-result', {
+    detail: { actionId: 'cat1_inactive_sad', result: 'done', detail: { runId: 'legacy' } }
+  }));
+  assert.equal(mind.getState().pendingActionRequest.actionId, 'cat1_idle_random');
+  runtime.globalActivity();
+  assert.equal(mind.getState().clock.lastUserInteractionAt, runtime.now());
+  assert.equal(mind.getState().emotions.sad, 0);
 });

@@ -1,9 +1,8 @@
-import { usePluginConsentState } from '@/stores/pluginConsentState'
 /**
  * 插件状态管理
  */
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 import type { AxiosError } from 'axios'
 import { readErrorCode } from '@/utils/request'
 import {
@@ -76,14 +75,37 @@ export const usePluginStore = defineStore('plugin', () => {
   // registry/list request fails after the installation itself succeeded.
   const registryRevision = ref(0)
   let statusReadSequence = 0
+  let lifecycleMutationSeq = 0
+  const activeStartOrReloadSeqs = new Map<string, Set<number>>()
+  const latestConfirmedStartOrReloadSeq = new Map<string, number>()
+  const deferredStopInvalidation = new Map<string, { stopSeq: number; metadataTicket: number }>()
   const runtimeStatusTickets = new Map<string, number>()
+  // Request ticket of the latest running status per plugin. Metadata and
+  // status requests share one sequence, so one rule covers every arrival
+  // order: a dependencies_pending entry requested before a running status
+  // was requested is over (the dependencies got installed and it started),
+  // even if it arrives later or a metadata refresh failed; one requested
+  // after it still shows.
+  // Reactive: a late running that only records its ticket must still recompute the list.
+  const lastRunningTicket = reactive(new Map<string, number>())
+  function noteRuntimeStatus(pluginId: string, data: PluginStatusData | undefined, statusTicket: number) {
+    if (runtimeStatus(data) === 'running') {
+      lastRunningTicket.set(pluginId, Math.max(statusTicket, lastRunningTicket.get(pluginId) ?? 0))
+    }
+  }
   const metadataStatuses = ref<Record<string, { status: string; ticket: number }>>({})
   
   // 防止请求堆积：正在进行的请求
   let pendingFetchStatus: Promise<PluginStatusRefreshResult> | null = null
   let latestStatusRefresh = { ticket: 0, applied: false }
+  type SummaryRefreshState =
+    | { seq: number; status: 'pending'; promise: Promise<void> }
+    | { seq: number; status: 'applied' }
+    | { seq: number; status: 'failed'; error: unknown }
+
   let pendingFetchSummaries: Promise<void> | null = null
   let pendingFetchSummariesLocale: string | null = null
+  let latestSummariesRefresh: SummaryRefreshState = { seq: 0, status: 'applied' }
   const pendingFetchDetails = new Map<string, Promise<void>>()
   let pendingPluginListRegistrySync: Promise<RegistrySyncResult> | null = null
   const pluginListRegistrySynced = ref(false)
@@ -122,13 +144,19 @@ export const usePluginStore = defineStore('plugin', () => {
     // Only the server's synthetic snapshot is based on the host's liveness.
     if (data?.source !== 'main_process_synthetic') return
     const status = reportedStatus(data)
-    return status === 'running' || status === 'stopped' || status === 'crashed' ? status : undefined
+    return status === 'running' || status === 'stopped' || status === 'crashed' || status === 'standby'
+      ? status
+      : undefined
   }
 
   function recordMetadataStatus(plugin: PluginListSummary, ticket: number) {
     if (typeof plugin.status !== 'string' || !plugin.status) return
     if (ticket < (metadataStatuses.value[plugin.id]?.ticket ?? 0)) return
     metadataStatuses.value[plugin.id] = { status: plugin.status, ticket }
+    const deferred = deferredStopInvalidation.get(plugin.id)
+    if (deferred && ticket > deferred.metadataTicket) {
+      deferredStopInvalidation.delete(plugin.id)
+    }
   }
 
   function displayStatus(plugin: PluginListSummary): string {
@@ -138,11 +166,30 @@ export const usePluginStore = defineStore('plugin', () => {
     // without a host it can synthesize "stopped". Only new metadata clears them.
     if (status === 'load_failed' || status === 'source_missing') return status
     const runtime = runtimeStatus(pluginStatuses.value[plugin.id])
-    return runtime && (runtimeStatusTickets.get(plugin.id) ?? 0) >= (metadata?.ticket ?? 0)
-      ? runtime : status
+    const runtimeIsNewer = runtime && (runtimeStatusTickets.get(plugin.id) ?? 0) >= (metadata?.ticket ?? 0)
+    // Pending dependencies hold over a synthesized stop until a newer runtime
+    // status says it runs: installing them and starting it ends the state for
+    // that metadata entry, even if the metadata refresh afterwards failed.
+    if (status === 'dependencies_pending') {
+      if ((lastRunningTicket.get(plugin.id) ?? -1) >= (metadata?.ticket ?? 0)) {
+        return runtimeIsNewer ? runtime : StatusEnum.STOPPED
+      }
+      return status
+    }
+    // Standby plugins intentionally have no live host process, so older or
+    // synthetic /plugin/status snapshots may report "stopped". Keep metadata
+    // "standby" until runtime reports running/crashed or fresh metadata clears it.
+    if (status === 'standby') {
+      if ((lastRunningTicket.get(plugin.id) ?? -1) >= (metadata?.ticket ?? 0)) {
+        return runtimeIsNewer ? runtime : StatusEnum.STOPPED
+      }
+      if (runtime === 'stopped') {
+        return status
+      }
+    }
+    return runtimeIsNewer ? runtime : status
   }
 
-  const consentState = usePluginConsentState()
 
   function withDisplayState<P extends PluginListSummary>(plugin: P) {
     return {
@@ -170,6 +217,18 @@ export const usePluginStore = defineStore('plugin', () => {
 
   const pluginSummariesWithStatus = computed(() => pluginSummaries.value.map(withDisplayState))
 
+  async function settleSupersededSummary(seq: number, selfPromise: Promise<void>): Promise<void> {
+    const latest = latestSummariesRefresh
+    if (latest.seq <= seq) return
+    if (latest.status === 'pending' && latest.promise !== selfPromise) {
+      await latest.promise
+      return
+    }
+    if (latest.status === 'failed') {
+      throw latest.error ?? new Error('Plugin summaries refresh failed')
+    }
+  }
+
   async function fetchPluginSummaries(force = false, options: RegistrySyncOptions = {}) {
     const requestLocale = getLocale()
     if (!force && pendingFetchSummaries && pendingFetchSummariesLocale === requestLocale) {
@@ -177,36 +236,55 @@ export const usePluginStore = defineStore('plugin', () => {
     }
     const seq = ++fetchSummariesSeq
     const statusTicket = ++statusReadSequence
-    const consentTicket = consentState.nextRequestTicket()
     const savesBefore = autoStartSaveSeq
     pendingFetchSummariesLocale = requestLocale
-    pendingFetchSummaries = (async () => {
+    let settled = false
+    let request!: Promise<void>
+    request = (async () => {
+      let superseded = false
       try {
         const response = await getPluginSummaries(requestLocale, options.preserveMessagesOn404
           ? { preserveMessagesOn404: true }
           : undefined)
-        if (seq !== fetchSummariesSeq) return
-        const nextSummaries = (response.plugins || []).map((plugin) => {
-          const saved = confirmedAutoStart.get(plugin.id)
-          return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
-        })
-        // Removal also fences reads issued while this summary was in flight.
-        // Live plugins still use the original read ticket below.
-        prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
-        nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
-        consentState.seedSummaries(nextSummaries, consentTicket)
-        pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
-        pluginSummarySnapshotLoaded.value = true
-        pluginSummaryFetchedAt.value = Date.now()
-        pluginSummaryFetchedLocale.value = requestLocale
+        if (seq !== fetchSummariesSeq) {
+          superseded = true
+        } else {
+          const nextSummaries = (response.plugins || []).map((plugin) => {
+            const saved = confirmedAutoStart.get(plugin.id)
+            return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
+          })
+          // Removal also fences reads issued while this summary was in flight.
+          // Live plugins still use the original read ticket below.
+          prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
+          nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
+          pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
+          pluginSummarySnapshotLoaded.value = true
+          pluginSummaryFetchedAt.value = Date.now()
+          pluginSummaryFetchedLocale.value = requestLocale
+          latestSummariesRefresh = { seq, status: 'applied' }
+        }
+      } catch (err) {
+        if (seq === fetchSummariesSeq) {
+          latestSummariesRefresh = { seq, status: 'failed', error: err }
+          throw err
+        }
+        superseded = true
       } finally {
+        settled = true
         if (seq === fetchSummariesSeq) {
           pendingFetchSummaries = null
           pendingFetchSummariesLocale = null
         }
       }
+      if (superseded) {
+        await settleSupersededSummary(seq, request)
+      }
     })()
-    return pendingFetchSummaries
+    if (!settled && seq === fetchSummariesSeq) {
+      pendingFetchSummaries = request
+      latestSummariesRefresh = { seq, status: 'pending', promise: request }
+    }
+    return request
   }
 
   async function ensurePluginSummaries(maxAgeMs = PLUGIN_SNAPSHOT_MAX_AGE) {
@@ -225,7 +303,6 @@ export const usePluginStore = defineStore('plugin', () => {
     const savesBefore = autoStartSaveSeq
     const seq = (fetchDetailSeq.get(pluginId) || 0) + 1
     const statusTicket = ++statusReadSequence
-    const consentTicket = consentState.nextRequestTicket()
     fetchDetailSeq.set(pluginId, seq)
     let request!: Promise<void>
     // A locale switch or a summary that dropped this plugin bumps the fence.
@@ -237,7 +314,6 @@ export const usePluginStore = defineStore('plugin', () => {
         if (!stillCurrent()) return
         recordMetadataStatus(detail, statusTicket)
         const saved = confirmedAutoStart.get(pluginId)
-        consentState.seedSummaries([detail], consentTicket)
         pluginDetails.value = { ...pluginDetails.value, [pluginId]: saved && saved.seq > savesBefore
           ? withConfirmedAutoStart(detail, saved.value) : detail }
       } catch (error: any) {
@@ -251,7 +327,6 @@ export const usePluginStore = defineStore('plugin', () => {
         if (detail) {
           recordMetadataStatus(detail, statusTicket)
           const saved = confirmedAutoStart.get(pluginId)
-          consentState.seedSummaries([detail], consentTicket)
           pluginDetails.value = { ...pluginDetails.value, [pluginId]: saved && saved.seq > savesBefore
             ? withConfirmedAutoStart(detail, saved.value) : detail }
         } else if (pluginId in pluginDetails.value) {
@@ -357,15 +432,31 @@ export const usePluginStore = defineStore('plugin', () => {
       ...Object.keys(pluginDetails.value), ...pendingFetchDetails.keys(),
     ])
     // Reads started before this reconciliation describe the previous install.
-    fetchSummariesSeq += 1
+    const syncSeq = ++fetchSummariesSeq
     pendingFetchSummaries = null
     pendingFetchSummariesLocale = null
     for (const id of loadedDetailIds) {
       invalidateDetail(id)
     }
     let summariesUpdated = false
+    const syncTask = refreshRegistrySummaries(options)
+    const syncCompletion = syncTask.then(
+      () => undefined,
+      (err) => {
+        if (fetchSummariesSeq === syncSeq) {
+          latestSummariesRefresh = { seq: syncSeq, status: 'failed', error: err }
+        }
+        throw err
+      },
+    )
+    // Prevent unhandled rejection on the derived promise when no superseded
+    // caller awaits it; callers that do await syncCompletion still observe errors.
+    syncCompletion.catch(() => {})
+    if (fetchSummariesSeq === syncSeq) {
+      latestSummariesRefresh = { seq: syncSeq, status: 'pending', promise: syncCompletion }
+    }
     try {
-      const result = await refreshRegistrySummaries(options)
+      const result = await syncTask
       summariesUpdated = true
       return result
     } finally {
@@ -462,9 +553,11 @@ export const usePluginStore = defineStore('plugin', () => {
     // 设置超时自动清理（仅对全量请求）
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     let finishTimeout: ((result: PluginStatusRefreshResult) => void) | null = null
+    let expired = false
     const seq = !pluginId ? ++fetchStatusSeq : 0
     if (!pluginId) {
       timeoutId = setTimeout(() => {
+        expired = true
         const superseded = seq !== fetchStatusSeq
         if (seq === fetchStatusSeq && pendingFetchStatus) {
           console.warn('[Plugin Store] fetchPluginStatus timeout, clearing pending request')
@@ -480,17 +573,24 @@ export const usePluginStore = defineStore('plugin', () => {
     const doFetch = async (): Promise<PluginStatusRefreshResult> => {
       try {
         const response = await getPluginStatus(pluginId)
-        // 忽略过期响应（仅对全量请求）
-        if (!pluginId && seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+        if (expired) return supersededStatusResult(statusTicket)
         if (pluginId) {
+          // Before the staleness check: a running that lost the race to a newer
+          // stop still ends older pending metadata (it only records a ticket).
+          noteRuntimeStatus(pluginId, response as PluginStatusData, statusTicket)
           if (statusTicket < (runtimeStatusTickets.get(pluginId) ?? 0)) return supersededStatusResult(statusTicket)
           if (reportedStatus(response)) {
             runtimeStatusTickets.set(pluginId, statusTicket)
             pluginStatuses.value = { ...pluginStatuses.value, [pluginId]: response as PluginStatusData }
           }
         } else {
-          const statuses = response as { plugins: Record<string, PluginStatusData> }
-          const incoming = statuses.plugins || {}
+          const incoming = (response as { plugins: Record<string, PluginStatusData> }).plugins || {}
+          // Record running observations even when a newer status request owns the snapshot.
+          for (const [id, status] of Object.entries(incoming)) {
+            noteRuntimeStatus(id, status, statusTicket)
+          }
+          if (seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+
           const next = { ...pluginStatuses.value }
           for (const id of new Set([...Object.keys(next), ...Object.keys(incoming)])) {
             if (statusTicket < (runtimeStatusTickets.get(id) ?? 0)) continue
@@ -595,9 +695,82 @@ export const usePluginStore = defineStore('plugin', () => {
     return true
   }
 
+  function hasInFlightStartAfter(pluginId: string, stopSeq: number): boolean {
+    const inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (!inFlight) return false
+    for (const seq of inFlight) {
+      if (seq > stopSeq) return true
+    }
+    return false
+  }
+
+  function hasPendingOrConfirmedStartAfter(pluginId: string, stopSeq: number): boolean {
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > stopSeq) return true
+    return hasInFlightStartAfter(pluginId, stopSeq)
+  }
+
+  function clearStaleStandbyMetadata(pluginId: string): void {
+    const currentMetaStatus =
+      metadataStatuses.value[pluginId]?.status
+      || pluginDetails.value[pluginId]?.status
+      || pluginSummaries.value.find(item => item.id === pluginId)?.status
+    if (currentMetaStatus === 'standby') {
+      const stopTicket = ++statusReadSequence
+      metadataStatuses.value = {
+        ...metadataStatuses.value,
+        [pluginId]: { status: StatusEnum.STOPPED, ticket: stopTicket },
+      }
+    }
+  }
+
+  function trackStartOrReload(pluginId: string): number {
+    const seq = ++lifecycleMutationSeq
+    let inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (!inFlight) {
+      inFlight = new Set<number>()
+      activeStartOrReloadSeqs.set(pluginId, inFlight)
+    }
+    inFlight.add(seq)
+    return seq
+  }
+
+  function finishStartOrReload(pluginId: string, seq: number, succeeded: boolean): void {
+    const inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (inFlight) {
+      inFlight.delete(seq)
+      if (inFlight.size === 0) activeStartOrReloadSeqs.delete(pluginId)
+    }
+    if (succeeded) {
+      latestConfirmedStartOrReloadSeq.set(
+        pluginId,
+        Math.max(seq, latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0),
+      )
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && seq > deferred.stopSeq) {
+        deferredStopInvalidation.delete(pluginId)
+      }
+    } else {
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && !hasPendingOrConfirmedStartAfter(pluginId, deferred.stopSeq)) {
+        deferredStopInvalidation.delete(pluginId)
+        if ((metadataStatuses.value[pluginId]?.ticket ?? 0) <= deferred.metadataTicket) {
+          clearStaleStandbyMetadata(pluginId)
+        }
+      }
+    }
+  }
+
   async function start(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = trackStartOrReload(pluginId)
     const pendingRevision = pendingReloadRevision(pluginId)
-    const result = await startPlugin(pluginId)
+    let result: Awaited<ReturnType<typeof startPlugin>>
+    try {
+      result = await startPlugin(pluginId)
+    } catch (err) {
+      finishStartOrReload(pluginId, mutationSeq, false)
+      throw err
+    }
+    finishStartOrReload(pluginId, mutationSeq, true)
     // The server knows which effective config the host actually loaded. Keep the
     // in-memory flag only as a compatibility fallback for older servers.
     await syncPluginApplicationState(
@@ -609,8 +782,28 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function stop(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = ++lifecycleMutationSeq
     const pendingRevision = pendingReloadRevision(pluginId)
     await stopPlugin(pluginId)
+    // Invalidate stale standby metadata immediately after stop succeeds so a
+    // failed follow-up metadata refresh cannot leave the UI showing "standby"
+    // or counting it as running. If a newer start/reload is still in flight,
+    // arm a one-shot deferred invalidation bounded to the current metadata ticket;
+    // any newer confirmed start/reload or fresher metadata refresh clears it.
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > mutationSeq) {
+      // A newer start/reload already succeeded; do not clobber or defer.
+    } else if (hasInFlightStartAfter(pluginId, mutationSeq)) {
+      const prev = deferredStopInvalidation.get(pluginId)
+      if (!prev || mutationSeq >= prev.stopSeq) {
+        deferredStopInvalidation.set(pluginId, {
+          stopSeq: mutationSeq,
+          metadataTicket: metadataStatuses.value[pluginId]?.ticket ?? 0,
+        })
+      }
+    } else {
+      deferredStopInvalidation.delete(pluginId)
+      clearStaleStandbyMetadata(pluginId)
+    }
     await syncPluginApplicationState(pluginId, pendingRevision)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }
@@ -641,8 +834,16 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function reload(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = trackStartOrReload(pluginId)
     const pendingRevision = pendingReloadRevision(pluginId)
-    const result = await reloadPlugin(pluginId)
+    let result: Awaited<ReturnType<typeof reloadPlugin>>
+    try {
+      result = await reloadPlugin(pluginId)
+    } catch (err) {
+      finishStartOrReload(pluginId, mutationSeq, false)
+      throw err
+    }
+    finishStartOrReload(pluginId, mutationSeq, true)
     await syncPluginApplicationState(pluginId, pendingRevision, result.success === true)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }
@@ -700,6 +901,7 @@ export const usePluginStore = defineStore('plugin', () => {
     getPluginById,
     pluginListRegistrySynced,
     registryRevision,
+    pluginSummarySnapshotLoaded,
     pluginStatusSnapshotLoaded,
     // 操作
     fetchPluginSummaries,

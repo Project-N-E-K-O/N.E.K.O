@@ -52,6 +52,7 @@ class _DailyHarness(FactStore):
     async def _allm_extract_facts(
         self, lanlan_name, messages, *, treat_malformed_as_failure=False,
         parse_max_retries: int = 3, failure_info=None, before_attempt=None,
+        per_message_max_tokens=None, conversation_max_tokens=None,
     ):
         if before_attempt is not None:
             await before_attempt()

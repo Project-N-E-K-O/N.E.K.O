@@ -1,690 +1,899 @@
-/**
- * 触摸配置管理器样式 - 参考情感配置页面设计
- */
-
-:root {
-    --color-n-main: #40C5F1;
-    --color-n-deep: #22b3ff;
-    --color-n-light: #e3f4ff;
-    --color-n-border: #b3e5fc;
-
-    --color-success: #2ecc71;
-    --color-error: #ff5252;
-    --color-warning: #f39c12;
-
-    --color-text-main: #40C5F1;
-    --color-text-dark: #222222;
-    --color-text-muted: #666666;
-
-    --radius-capsule: 50px;
-    --radius-card: 20px;
-    --radius-item: 8px;
-    --spacing-sm: 8px;
-    --spacing-md: 12px;
-    --spacing-lg: 16px;
-    --spacing-xl: 24px;
-}
-
-.touch-config-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    z-index: 10000;
-}
-
-.touch-config-window {
-    background: white;
-    max-width: 700px;
-    width: 90%;
-    max-height: 85vh;
-    border-radius: var(--radius-card);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-    font-family: 'Source Han Sans CN', 'Noto Sans SC', '微软雅黑', 'Segoe UI', Arial, sans-serif;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-}
-
-.touch-config-header {
-    background: var(--color-n-main);
-    padding: var(--spacing-lg) var(--spacing-xl);
-    border-radius: var(--radius-card) var(--radius-card) 0 0;
-    position: relative;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    min-height: 60px;
-}
-
-.touch-config-header h3 {
-    position: relative;
-    color: transparent;
-    font-size: 20px;
-    font-weight: bold;
-    margin: 0;
-    --button-text-stroke-color: var(--color-n-deep);
-    flex: 1;
-}
-
-.touch-config-header h3::before {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    -webkit-text-stroke: 1px var(--button-text-stroke-color);
-    text-shadow:
-        2px 0 0 var(--button-text-stroke-color), -2px 0 0 var(--button-text-stroke-color),
-        0 2px 0 var(--button-text-stroke-color), 0 -2px 0 var(--button-text-stroke-color),
-        1px 1px 0 var(--button-text-stroke-color), -1px -1px 0 var(--button-text-stroke-color),
-        1px -1px 0 var(--button-text-stroke-color), -1px 1px 0 var(--button-text-stroke-color),
-        2px 2px 0 var(--button-text-stroke-color), -2px -2px 0 var(--button-text-stroke-color),
-        2px -2px 0 var(--button-text-stroke-color), -2px 2px 0 var(--button-text-stroke-color);
-    z-index: -1;
-}
-
-.touch-config-header h3::after {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    z-index: 10;
-}
-
-.touch-config-close {
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 4px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: transform 0.2s ease, opacity 0.2s ease;
-    opacity: 0.9;
-    -webkit-app-region: no-drag;
-}
-
-.touch-config-close:hover {
-    transform: scale(1.1);
-    opacity: 1;
-}
-
-.touch-config-close:active {
-    transform: scale(0.95);
-}
-
-.touch-config-close img {
-    width: 32px;
-    height: 32px;
-    object-fit: contain;
-    -webkit-user-drag: none;
-}
-
-.touch-config-content {
-    padding: var(--spacing-xl);
-    overflow-y: auto;
-    flex: 1;
-    scrollbar-width: thin;
-    scrollbar-color: #96e8ff #f0f8ff;
-}
-
-.touch-config-content::-webkit-scrollbar {
-    width: 8px;
-}
-
-.touch-config-content::-webkit-scrollbar-track {
-    background: #f0f8ff;
-    border-radius: 4px;
-}
-
-.touch-config-content::-webkit-scrollbar-thumb {
-    background: #96e8ff;
-    border-radius: 4px;
-}
-
-.touch-config-content::-webkit-scrollbar-thumb:hover {
-    background: #7dd3ff;
-}
-
-.hitarea-config {
-    max-height: none;
-    overflow-y: visible;
-}
-
-.touch-config-toolbar {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: var(--spacing-lg);
-}
-
-.hitarea-item {
-    margin-bottom: var(--spacing-xl);
-    padding: var(--spacing-lg);
-    background: var(--color-n-light);
-    border-radius: var(--radius-card);
-    border: 2px solid var(--color-n-border);
-    position: relative;
-    padding-left: calc(var(--spacing-lg) + 12px);
-}
-
-.hitarea-item::before {
-    content: '';
-    position: absolute;
-    left: 8px;
-    top: 16px;
-    height: 24px;
-    width: 4px;
-    background: var(--color-n-main);
-    border-radius: 2px;
-}
-
-.hitarea-title-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-md);
-    margin-bottom: var(--spacing-md);
-}
-
-.hitarea-title {
-    font-weight: 600;
-    color: var(--color-text-dark);
-    margin-bottom: 0;
-    font-size: 15px;
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    min-width: 0;
-    word-break: break-word;
-}
-
-.hitarea-title::before {
-    display: none;
-}
-
-.hitarea-custom-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    flex-shrink: 0;
-}
-
-.hitarea-icon-btn {
-    border: 1px solid var(--color-n-border);
-    background: white;
-    color: var(--color-n-deep);
-    border-radius: var(--radius-item);
-    padding: 6px 10px;
-    font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
-    transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
-}
-
-.hitarea-icon-btn:hover {
-    background: var(--color-n-light);
-    border-color: var(--color-n-main);
-    transform: translateY(-1px);
-}
-
-.hitarea-icon-btn-danger {
-    color: var(--color-error);
-}
-
-.hitarea-section {
-    margin-bottom: var(--spacing-lg);
-}
-
-.hitarea-section:last-child {
-    margin-bottom: 0;
-}
-
-.hitarea-label {
-    display: block;
-    font-size: 13px;
-    color: var(--color-text-muted);
-    margin-bottom: var(--spacing-sm);
-}
-
-.custom-multiselect {
-    position: relative;
-    width: 100%;
-    max-width: 100%;
-}
-
-.multiselect-header {
-    width: 100%;
-    max-width: 100%;
-    padding: 12px 16px;
-    background: white;
-    border: 2px solid var(--color-n-border);
-    border-radius: var(--radius-capsule);
-    color: var(--color-text-main);
-    font-size: 14px;
-    cursor: pointer;
-    transition: all 0.2s ease;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    min-height: 46px;
-    user-select: none;
-    box-sizing: border-box;
-}
-
-.multiselect-header:hover {
-    border-color: var(--color-n-main);
-    transform: translateY(-1px);
-}
-
-.multiselect-header::after {
-    content: '';
-    width: 12px;
-    height: 12px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2340C5F1' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: center;
-    transition: transform 0.2s ease;
-}
-
-.custom-multiselect.active .multiselect-header::after {
-    transform: rotate(180deg);
-}
-
-.multiselect-options {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
-    right: 0;
-    width: auto;
-    max-width: 100%;
-    background: white;
-    border: 2px solid var(--color-n-border);
-    border-radius: var(--radius-card);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-    z-index: 100;
-    max-height: 250px;
-    overflow-y: auto;
-    display: none;
-    padding: var(--spacing-sm);
-    scrollbar-width: thin;
-    scrollbar-color: #96e8ff #f0f8ff;
-    box-sizing: border-box;
-}
-
-.multiselect-options.has-scrollbar {
-    border-radius: var(--radius-card) 0 0 var(--radius-card);
-}
-
-.multiselect-options.has-scrollbar.open-up {
-    border-radius: var(--radius-card) 0 0 var(--radius-card);
-}
-
-.multiselect-options::-webkit-scrollbar {
-    width: 8px;
-}
-
-.multiselect-options::-webkit-scrollbar-track {
-    background: #f0f8ff;
-    border-radius: 4px;
-}
-
-.multiselect-options::-webkit-scrollbar-thumb {
-    background: #96e8ff;
-    border-radius: 4px;
-}
-
-.multiselect-options::-webkit-scrollbar-thumb:hover {
-    background: #7dd3ff;
-}
-
-.custom-multiselect.active .multiselect-options {
-    display: block;
-}
-
-.custom-multiselect.active.open-up .multiselect-options {
-    top: auto;
-    bottom: calc(100% + 8px);
-}
-
-.custom-multiselect.active.open-up .multiselect-header::after {
-    transform: rotate(180deg);
-}
-
-.multiselect-item {
-    padding: 10px 12px;
-    border-radius: var(--spacing-sm);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    transition: background 0.2s ease;
-    font-size: 13px;
-    color: var(--color-text-dark);
-}
-
-.multiselect-item:hover {
-    background: var(--color-n-light);
-}
-
-.multiselect-item input[type="checkbox"] {
-    width: 16px;
-    height: 16px;
-    cursor: pointer;
-    accent-color: var(--color-n-main);
-}
-
-.multiselect-item span {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.multiselect-header .selected-text {
-    flex: 1;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    overflow: hidden;
-    max-height: 70px;
-}
-
-.selected-tag {
-    background: var(--color-n-light);
-    color: var(--color-n-deep);
-    padding: 2px 8px;
-    border-radius: 12px;
-    font-size: 11px;
-    border: 1px solid var(--color-n-border);
-    white-space: nowrap;
-    max-width: 120px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.multiselect-header .selected-count {
-    background: var(--color-n-main);
-    color: white;
-    padding: 2px 8px;
-    border-radius: 10px;
-    font-size: 12px;
-    margin-left: 8px;
-    flex-shrink: 0;
-}
-
-.hitarea-buttons {
-    display: flex;
-    gap: var(--spacing-md);
-    margin-top: var(--spacing-xl);
-}
-
-.hitarea-btn {
-    flex: 1;
-    padding: 12px 20px;
-    border: none;
-    border-radius: var(--radius-capsule);
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s ease;
-}
-
-.hitarea-btn-primary {
-    background: var(--color-n-main);
-    color: white;
-}
-
-.hitarea-btn-primary:hover {
-    background: var(--color-n-deep);
-    transform: translateY(-1px);
-}
-
-.hitarea-btn-secondary {
-    background: white;
-    color: var(--color-n-main);
-    border: 2px solid var(--color-n-main);
-}
-
-.hitarea-btn-secondary:hover {
-    background: var(--color-n-light);
-}
-
-.hitarea-btn-danger {
-    background: var(--color-error);
-    color: white;
-}
-
-.hitarea-btn-danger:hover {
-    background: #e04444;
-    transform: translateY(-1px);
-}
-
-.touch-confirm-window {
-    max-width: 460px;
-}
-
-.touch-confirm-message {
-    margin: 0;
-    color: var(--color-text-dark);
-    font-size: 14px;
-    line-height: 1.7;
-    word-break: break-word;
-}
-
-.touch-confirm-buttons {
-    margin-top: var(--spacing-xl);
-}
-
-.touch-custom-window {
-    max-width: 760px;
-    width: 94%;
-    max-height: 96vh;
-    overflow: hidden;
-}
-
-.touch-custom-window .touch-config-content {
-    overflow-y: auto;
-}
-
-.touch-custom-name-row {
-    margin-bottom: var(--spacing-lg);
-}
-
-.touch-custom-name-input {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px 14px;
-    border: 2px solid var(--color-n-border);
-    border-radius: var(--radius-item);
-    color: var(--color-text-dark);
-    font-size: 14px;
-    outline: none;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.touch-custom-name-input:focus {
-    border-color: var(--color-n-main);
-    box-shadow: 0 0 0 3px rgba(64, 197, 241, 0.16);
-}
-
-.touch-custom-preview-wrap {
-    position: relative;
-    width: 100%;
-    height: min(58vh, 560px);
-    min-height: 420px;
-    overflow: hidden;
-    border: 2px solid var(--color-n-border);
-    border-radius: var(--radius-item);
-    background-color: #eef8fb;
-    background-image:
-        linear-gradient(rgba(26, 120, 162, 0.24) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(26, 120, 162, 0.24) 1px, transparent 1px),
-        linear-gradient(rgba(26, 120, 162, 0.11) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(26, 120, 162, 0.11) 1px, transparent 1px);
-    background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
-    background-position: 0 0;
-    cursor: crosshair;
-    user-select: none;
-    touch-action: none;
-}
-
-.touch-custom-live2d-canvas,
-.touch-custom-preview-canvas {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-}
-
-.touch-custom-live2d-canvas {
-    z-index: 1;
-    opacity: 0;
-}
-
-.touch-custom-live2d-canvas.is-ready {
-    opacity: 1;
-}
-
-.touch-custom-preview-canvas {
-    z-index: 2;
-}
-
-.touch-custom-model-bounds {
-    position: absolute;
-    display: none;
-    z-index: 3;
-    border: 1px dashed rgba(64, 197, 241, 0.65);
-    pointer-events: none;
-    box-sizing: border-box;
-}
-
-.touch-custom-selection {
-    position: absolute;
-    display: none;
-    z-index: 4;
-    border: 2px solid var(--color-n-main);
-    background: rgba(64, 197, 241, 0.07);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7) inset;
-    pointer-events: none;
-    box-sizing: border-box;
-}
-
-.touch-custom-selection.is-editing {
-    background: rgba(64, 197, 241, 0.11);
-}
-
-.touch-custom-hover-label {
-    position: absolute;
-    left: 0;
-    top: 0;
-    z-index: 6;
-    max-width: min(220px, calc(100% - 24px));
-    padding: 6px 10px;
-    border: 1px solid rgba(34, 179, 255, 0.55);
-    border-radius: var(--radius-item);
-    background: rgba(255, 255, 255, 0.94);
-    color: var(--color-text-dark);
-    font-size: 12px;
-    line-height: 1.35;
-    box-shadow: 0 6px 18px rgba(34, 179, 255, 0.18);
-    opacity: 0;
-    pointer-events: none;
-    transform: translate3d(0, 0, 0);
-    transition: opacity 0.12s ease;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    will-change: transform, opacity;
-}
-
-.touch-custom-hover-label.is-visible {
-    opacity: 1;
-}
-
-.touch-custom-resize-handle {
-    position: absolute;
-    width: 10px;
-    height: 10px;
-    background: white;
-    border: 2px solid var(--color-n-main);
-    border-radius: 50%;
-    box-sizing: border-box;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-}
-
-.touch-custom-resize-nw {
-    left: -6px;
-    top: -6px;
-}
-
-.touch-custom-resize-n {
-    left: calc(50% - 5px);
-    top: -6px;
-}
-
-.touch-custom-resize-ne {
-    right: -6px;
-    top: -6px;
-}
-
-.touch-custom-resize-e {
-    right: -6px;
-    top: calc(50% - 5px);
-}
-
-.touch-custom-resize-se {
-    right: -6px;
-    bottom: -6px;
-}
-
-.touch-custom-resize-s {
-    left: calc(50% - 5px);
-    bottom: -6px;
-}
-
-.touch-custom-resize-sw {
-    left: -6px;
-    bottom: -6px;
-}
-
-.touch-custom-resize-w {
-    left: -6px;
-    top: calc(50% - 5px);
-}
-
-.touch-custom-status {
-    min-height: 20px;
-    margin-top: var(--spacing-sm);
-    color: var(--color-error);
-    font-size: 13px;
-}
-
-.touch-custom-buttons {
-    margin-top: var(--spacing-md);
-}
-
+/* =====================================================================
+   触摸动画与自定义区域配置弹窗 — 晴窗与星辉 + 紧凑表格式工具面板
+   ---------------------------------------------------------------------
+   - 同时服务 index.html（加载 neko-ui.css）与 model_manager.html（仅加载
+     dark-mode.css）：颜色变量按 --nts-* -> --nk-* -> --neko-* -> 中性灰白
+     逐级回退，零硬编码彩色、零 [data-theme="dark"] 覆写。
+   - 全部核心选择器以 :root .touch-config-overlay 开头以稳定覆盖
+     dark-mode.css 中针对旧 .touch-config-* 的全局暗色覆写。
+   - 紧凑表格式布局（max-width: 532px）：彻底告别 350px 巨宽空心大长条下拉管；
+     标题栏右置「+ 自定义区域」次要小胶囊钮；内容区收敛为单张 .nk-groupcard，
+     顶部单行轻列头（绑定动作 / 绑定表情），每条触发区域单行三列紧致排布：
+     左列区域名（自定义区配 26px 精致次要/柔红编辑删除图标钮）+ 右列两枚
+     152px 紧凑短选框，字号七档、字重 <= 500。
+   ===================================================================== */
+
+.touch-config-overlay,
 #touch-set-save-indicator {
-    position: fixed;
-    top: 20px;
-    right: 20px;
-    background: var(--color-success);
-    color: white;
-    padding: 10px 20px;
-    border-radius: var(--radius-capsule);
-    font-size: 14px;
-    font-weight: 500;
-    z-index: 10001;
-    opacity: 0;
-    transition: opacity 0.3s ease;
-    box-shadow: 0 4px 12px rgba(46, 204, 113, 0.3);
+  --tc-font: var(--nk-font, "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", system-ui, sans-serif);
+  --tc-font-display: var(--nk-font-display, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif);
+
+  --tc-scrim: var(--nts-overlay-bg, var(--nk-scrim, rgb(18 20 26 / .52)));
+  --tc-surface-window: var(--nts-modal-bg, var(--nk-glass-ice, var(--neko-screen-placeholder-bg, #ffffff)));
+  --tc-surface-header: var(--nk-glass-sky, var(--neko-hud-subtle-bg, #f4f4f6));
+  --tc-surface-card: var(--nk-card, var(--neko-hud-subtle-bg, rgb(255 255 255 / .88)));
+  --tc-surface-solid: var(--nk-surface-solid, var(--neko-screen-placeholder-bg, #ffffff));
+  --tc-surface-2: var(--nk-surface-2, var(--neko-hud-subtle-bg, #f4f4f6));
+  --tc-surface-sunken: var(--nk-surface-sunken, var(--neko-hud-subtle-bg, rgb(0 0 0 / .045)));
+
+  --tc-ink: var(--nts-modal-text, var(--nk-ink, var(--neko-popup-text, #222222)));
+  --tc-ink-2: var(--nk-ink-2, var(--neko-popup-text-sub, #525252));
+  --tc-ink-3: var(--nk-ink-3, var(--neko-popup-text-sub, #6b6b6b));
+
+  --tc-primary: var(--nk-primary, var(--neko-popup-accent, #525252));
+  --tc-primary-ink: var(--nk-primary-ink-base, var(--nk-primary-ink, var(--neko-popup-accent, #333333)));
+  --tc-primary-soft: var(--nk-primary-soft, var(--neko-popup-accent-bg, rgb(0 0 0 / .08)));
+  --tc-lit: var(--nk-lit, var(--neko-popup-accent, #333333));
+  --tc-on-lit: var(--nk-on-lit, #ffffff);
+
+  --tc-line: var(--nk-line, var(--neko-popup-separator, rgb(0 0 0 / .11)));
+  --tc-line-strong: var(--nk-line-strong, var(--neko-popup-border-color, rgb(0 0 0 / .20)));
+  --tc-edge: var(--nk-edge, var(--neko-popup-border-color, rgb(0 0 0 / .28)));
+  --tc-card-edge: var(--nk-card-edge, var(--neko-popup-border-color, rgb(0 0 0 / .09)));
+
+  --tc-shadow-1: var(--nk-shadow-1, 0 4px 12px rgb(0 0 0 / .10));
+  --tc-shadow-2: var(--nk-shadow-2, var(--neko-popup-shadow, 0 18px 42px rgb(0 0 0 / .20)));
+  --tc-lit-shadow: var(--nk-lit-shadow, 0 6px 14px rgb(0 0 0 / .16));
+  --tc-lit-glow: var(--nk-lit-glow, 0 0 0 0 transparent);
+
+  --tc-ok: var(--nk-ok, var(--neko-popup-success, #333333));
+  --tc-ok-soft: var(--nk-ok-soft, var(--neko-popup-success-bg, rgb(0 0 0 / .08)));
+  --tc-danger: var(--nk-danger, var(--neko-popup-error, #444444));
+  --tc-danger-soft: var(--nk-danger-soft, var(--neko-popup-error-bg, rgb(0 0 0 / .08)));
+
+  --tc-r-panel: var(--nts-modal-radius, var(--nk-r-panel, 36px));
+  --tc-r-card: var(--nk-r-card, 22px);
+  --tc-r-ctl: var(--nk-r-ctl, 14px);
+  --tc-r-row: var(--nk-r-row, 10px);
+  --tc-r-pill: var(--nk-r-pill, 999px);
+  --tc-r-mark: var(--nk-r-mark, 6px);
+  --tc-stroke: var(--nk-stroke, 1.5px);
+
+  --tc-t-fast: var(--nk-t-fast, 160ms);
+  --tc-t-base: var(--nk-t-base, 300ms);
+  --tc-ease: var(--nk-ease, cubic-bezier(.45, .05, .25, 1));
+
+  --tc-caret-mask: var(--nk-caret-mask, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"));
+  --tc-paw-mask: var(--nk-paw-mask, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1' fill='%23000'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1' fill='%23000'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2' fill='%23000'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2' fill='%23000'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1' fill='%23000'/%3E%3C/svg%3E"));
+}
+
+/* ---------- 遮罩层与紧凑工具弹窗主壳 ---------- */
+:root .touch-config-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: var(--tc-scrim);
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  pointer-events: auto;
+  font-family: var(--tc-font);
+  color: var(--tc-ink);
+  animation: touch-config-scrim-in var(--tc-t-base) var(--tc-ease) both;
+}
+
+:root .touch-config-overlay.is-leaving {
+  animation: touch-config-scrim-out var(--tc-t-fast) ease-in both;
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-config-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(536px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: min(82vh, 640px);
+  box-sizing: border-box;
+  border-radius: var(--tc-r-panel);
+  border: var(--tc-stroke) solid var(--tc-line-strong);
+  background: var(--tc-surface-window);
+  color: var(--tc-ink);
+  box-shadow: var(--tc-shadow-2);
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+:root .touch-config-overlay .touch-config-window.touch-custom-window {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(88vh, 760px);
+}
+
+:root .touch-config-overlay .touch-config-window.touch-confirm-window {
+  width: min(440px, calc(100vw - 32px));
+}
+
+/* ---------- 标题栏（晴空/夜空玻璃，右置操作 + 关闭钮） ---------- */
+:root .touch-config-overlay .touch-config-header {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+  height: auto;
+  padding: 10px 16px 10px 22px;
+  border-bottom: 1px solid var(--tc-line);
+  background: var(--tc-surface-header);
+  color: var(--nk-ink, var(--tc-ink));
+  -webkit-app-region: no-drag;
+}
+
+:root .touch-config-overlay .touch-config-header button {
+  -webkit-app-region: no-drag;
+}
+
+:root .touch-config-overlay .touch-config-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+:root .touch-config-overlay .touch-config-header-title > .nk-star {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+:root .touch-config-overlay .touch-config-header h3 {
+  margin: 0;
+  color: var(--nk-ink, var(--tc-ink));
+  font: var(--nk-type-card, 500 17px/1.25 var(--tc-font-display));
+  letter-spacing: var(--nk-type-card-track, .14em);
+  text-box: trim-both cap alphabetic;
+  text-shadow: none;
+}
+
+:root .touch-config-overlay .touch-config-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+:root .touch-config-overlay .touch-custom-area-btn {
+  gap: 5px;
+}
+
+:root .touch-config-overlay .touch-custom-area-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+}
+
+:root .touch-config-overlay .touch-config-close {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-2, var(--tc-ink-2));
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background-color var(--tc-t-fast) ease, color var(--tc-t-fast) ease,
+    transform var(--tc-t-fast) var(--tc-ease);
+}
+
+:root .touch-config-overlay .touch-config-close svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-config-close:hover {
+  background: var(--tc-danger-soft);
+  color: var(--tc-danger);
+}
+
+:root .touch-config-overlay .touch-config-close:active {
+  transform: scale(var(--nk-press-sm, .92));
+}
+
+:root .touch-config-overlay .touch-config-close:focus-visible {
+  outline: 2px solid var(--tc-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* ---------- 内容滚动区：单卡表格式紧凑行 ---------- */
+:root .touch-config-overlay .touch-config-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tc-line-strong) transparent;
+}
+
+:root .touch-config-overlay .hitarea-config {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 4px 16px 6px;
+  border-radius: var(--tc-r-card);
+  background: var(--tc-surface-card);
+  box-shadow: 0 0 0 .75px var(--tc-card-edge), var(--nk-card-shadow, var(--tc-shadow-1));
+  color: var(--tc-ink);
+}
+
+/* 顶部统一轻列头：避免每行重复「绑定动作 / 绑定表情」标签 */
+:root .touch-config-overlay .hitarea-table-head {
+  display: grid;
+  grid-template-columns: minmax(128px, 1fr) 150px 150px;
+  column-gap: 10px;
+  align-items: center;
+  padding: 8px 0 8px;
+  border-bottom: 1px solid var(--tc-line);
+}
+
+:root .touch-config-overlay .hitarea-col-head {
+  color: var(--tc-ink-3);
+  font: var(--nk-type-note, 400 12px/1.25 var(--tc-font));
+  letter-spacing: var(--nk-type-note-track, .06em);
+  padding-left: 2px;
+}
+
+/* 每行单行三列紧致排布：左侧区域名 + 右侧两枚 150px 紧凑短选框 */
+:root .touch-config-overlay .hitarea-item {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(128px, 1fr) 310px;
+  column-gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 11px 0;
+  border: 0;
+  border-top: 1px solid var(--tc-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--tc-ink);
+}
+
+:root .touch-config-overlay .hitarea-table-head + .hitarea-item,
+:root .touch-config-overlay .hitarea-item:first-child {
+  border-top: 0;
+}
+
+:root .touch-config-overlay .hitarea-item:has(.custom-multiselect.active) {
+  z-index: 40;
+}
+
+:root .touch-config-overlay .hitarea-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+:root .touch-config-overlay .hitarea-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  color: var(--tc-ink);
+  font: var(--nk-type-row, 500 15px/1.3 var(--tc-font));
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  text-box: trim-both cap alphabetic;
+  overflow-wrap: anywhere;
+}
+
+:root .touch-config-overlay .hitarea-custom-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* 自定义区域紧凑 26×26 图标按钮（遵循 §4.2 次要/危险分级，压制 dark-mode.css 旧硬编码） */
+:root .touch-config-overlay .hitarea-icon-btn.nk-btn--secondary {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--tc-r-pill);
+  border-color: var(--tc-edge);
+  background: var(--tc-surface-2);
+  color: var(--tc-primary-ink);
+}
+
+:root .touch-config-overlay .hitarea-icon-btn.nk-btn--secondary:hover {
+  border-color: var(--tc-edge);
+  background: var(--tc-surface-2);
+  color: var(--tc-primary-ink);
+}
+
+:root .touch-config-overlay .hitarea-icon-btn-danger.nk-btn--danger {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--tc-r-pill);
+  border-color: transparent;
+  background: var(--tc-danger-soft);
+  color: var(--tc-danger);
+}
+
+:root .touch-config-overlay .hitarea-icon-btn-danger.nk-btn--danger:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--tc-danger) 18%, transparent);
+  color: var(--tc-danger);
+}
+
+:root .touch-config-overlay .hitarea-icon-btn svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+  flex: none;
+  pointer-events: none;
+}
+
+/* 右侧双列短选框组：各 150px 宽，彻底消除 350px 空心长管 */
+:root .touch-config-overlay .hitarea-sections-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 150px);
+  gap: 10px;
+  align-items: center;
+}
+
+:root .touch-config-overlay .hitarea-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+
+/* 桌面端列头已展示「绑定动作 / 绑定表情」，行内隐藏避免重复；窄屏回显 */
+:root .touch-config-overlay .hitarea-section > .hitarea-label {
+  display: none;
+  margin: 0 0 0 2px;
+  color: var(--tc-ink-3);
+  font: var(--nk-type-note, 400 12px/1.3 var(--tc-font));
+  letter-spacing: var(--nk-type-note-track, .06em);
+}
+
+/* ---------- 紧凑短选框控件（高 34px、宽 150px + .nk-pawmark 猫爪印） ---------- */
+:root .touch-config-overlay .custom-multiselect {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+:root .touch-config-overlay .custom-multiselect.active {
+  z-index: 50;
+}
+
+:root .touch-config-overlay .multiselect-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 9px;
+  border-radius: var(--tc-r-row);
+  border: 1px solid var(--tc-line);
+  background: var(--tc-surface-sunken);
+  color: var(--tc-ink);
+  font: var(--nk-fw-text, 400) var(--nk-fs-sm, 13px)/1.35 var(--tc-font);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--tc-t-base) ease, box-shadow var(--tc-t-base) ease,
+    background-color var(--tc-t-base) ease;
+}
+
+:root .touch-config-overlay .multiselect-header::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  opacity: .55;
+  -webkit-mask: var(--tc-caret-mask) center / contain no-repeat;
+          mask: var(--tc-caret-mask) center / contain no-repeat;
+  transition: transform var(--tc-t-base) var(--tc-ease), opacity var(--tc-t-fast) ease;
+}
+
+:root .touch-config-overlay .custom-multiselect.active .multiselect-header::after {
+  transform: rotate(180deg);
+  opacity: .95;
+}
+
+:root .touch-config-overlay .multiselect-header:hover,
+:root .touch-config-overlay .custom-multiselect.active .multiselect-header {
+  border-color: var(--tc-primary);
+  box-shadow: 0 0 0 3px var(--tc-primary-soft);
+  background: var(--tc-surface-solid);
+}
+
+:root .touch-config-overlay .multiselect-header:focus-visible {
+  outline: 2px solid var(--tc-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .touch-config-overlay .selected-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 70px;
+  overflow-y: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--tc-ink-3);
+  font-size: var(--nk-fs-sm, 13px);
+  font-weight: 400;
+}
+
+:root .touch-config-overlay .selected-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--tc-r-pill);
+  background: var(--tc-primary-soft);
+  color: var(--tc-primary-ink);
+  font: 500 var(--nk-fs-xs, 12px)/1 var(--tc-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .03em);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root .touch-config-overlay .multiselect-options {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  box-sizing: border-box;
+  max-height: 210px;
+  padding: 5px;
+  border-radius: var(--tc-r-ctl);
+  border: 1px solid var(--tc-line-strong);
+  background: var(--tc-surface-solid);
+  box-shadow: var(--tc-shadow-2);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tc-line-strong) transparent;
+}
+
+:root .touch-config-overlay .custom-multiselect.active .multiselect-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: nk-dropdown-in var(--tc-t-base) var(--tc-ease) both;
+}
+
+:root .touch-config-overlay .custom-multiselect.open-up .multiselect-options {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+:root .touch-config-overlay .custom-multiselect.active.open-up .multiselect-options {
+  animation: nk-rise var(--tc-t-base) var(--tc-ease) both;
+}
+
+:root .touch-config-overlay .multiselect-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--tc-r-row);
+  color: var(--tc-ink-2);
+  font: var(--nk-fw-text, 400) var(--nk-fs-sm, 13px)/1.35 var(--tc-font);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--tc-t-fast) ease, color var(--tc-t-fast) ease;
+}
+
+:root .touch-config-overlay .multiselect-item:hover {
+  background: var(--tc-primary-soft);
+  color: var(--tc-ink);
+}
+
+:root .touch-config-overlay .multiselect-item:has(> input:checked) {
+  color: var(--tc-ink);
+}
+
+:root .touch-config-overlay .multiselect-item > input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+:root .touch-config-overlay .multiselect-item > input[type="checkbox"]:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+
+:root .touch-config-overlay .multiselect-item:has(> input[type="checkbox"]:focus-visible) {
+  outline: 2px solid var(--tc-primary-ink);
+  outline-offset: -2px;
+}
+
+/* 旧宿主页未加载 neko-ui.css 时的猫爪勾选框零权重兜底 */
+:where(.touch-config-overlay .multiselect-item > .nk-pawmark) {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--tc-r-mark);
+  border: 1.5px solid var(--tc-edge);
+  background: var(--tc-surface-solid);
+}
+
+:where(.touch-config-overlay .multiselect-item > input:checked ~ .nk-pawmark) {
+  border-color: transparent;
+  background: var(--tc-lit);
+}
+
+:where(.touch-config-overlay .multiselect-item > input:checked ~ .nk-pawmark::after) {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--tc-on-lit);
+  -webkit-mask: var(--tc-paw-mask) center / contain no-repeat;
+          mask: var(--tc-paw-mask) center / contain no-repeat;
+}
+
+:root .touch-config-overlay .multiselect-item > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 自定义区域预览编辑器 ---------- */
+:root .touch-config-overlay .touch-custom-name-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+:root .touch-config-overlay .touch-custom-name-row .hitarea-label {
+  display: block;
+  flex: none;
+  margin: 0;
+  color: var(--tc-ink-2);
+  font: var(--nk-type-hint, 400 13px/1.35 var(--tc-font));
+}
+
+:root .touch-config-overlay .touch-custom-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 280px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: var(--tc-r-row);
+  border: 1px solid var(--tc-line-strong);
+  background: var(--tc-surface-sunken);
+  color: var(--tc-ink);
+  font: var(--nk-fw-text, 400) var(--nk-fs-sm, 13px)/1.4 var(--tc-font);
+  outline: 0;
+  transition: border-color var(--tc-t-base) ease, box-shadow var(--tc-t-base) ease,
+    background-color var(--tc-t-base) ease;
+}
+
+:root .touch-config-overlay .touch-custom-name-input:hover,
+:root .touch-config-overlay .touch-custom-name-input:focus {
+  border-color: var(--tc-primary);
+  box-shadow: 0 0 0 3px var(--tc-primary-soft);
+  background: var(--tc-surface-solid);
+  outline: 0;
+}
+
+:root .touch-config-overlay .touch-custom-preview-wrap {
+  position: relative;
+  width: 100%;
+  height: 360px;
+  box-sizing: border-box;
+  border-radius: var(--tc-r-card);
+  border: 1px solid var(--tc-line);
+  background-color: var(--tc-surface-card);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--tc-line-strong) 55%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+:root .touch-config-overlay .touch-custom-live2d-canvas,
+:root .touch-config-overlay .touch-custom-preview-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-custom-live2d-canvas {
+  opacity: 0;
+  transition: opacity var(--tc-t-base) ease;
+}
+
+:root .touch-config-overlay .touch-custom-live2d-canvas.is-ready {
+  opacity: 1;
+}
+
+:root .touch-config-overlay .touch-custom-model-bounds {
+  position: absolute;
+  display: none;
+  box-sizing: border-box;
+  border: 1px dashed var(--tc-line-strong);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-custom-selection {
+  position: absolute;
+  display: none;
+  box-sizing: border-box;
+  border: 2px solid var(--tc-primary);
+  background: var(--tc-primary-soft);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-custom-selection.is-editing {
+  box-shadow: 0 0 0 3px var(--tc-primary-soft), var(--tc-lit-glow);
+}
+
+:root .touch-config-overlay .touch-custom-resize-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--tc-primary);
+  background: var(--tc-surface-solid);
+  box-shadow: var(--tc-shadow-1);
+  pointer-events: none;
+}
+
+:root .touch-config-overlay .touch-custom-resize-nw { top: -5px; left: -5px; }
+:root .touch-config-overlay .touch-custom-resize-n  { top: -5px; left: calc(50% - 5px); }
+:root .touch-config-overlay .touch-custom-resize-ne { top: -5px; right: -5px; }
+:root .touch-config-overlay .touch-custom-resize-e  { top: calc(50% - 5px); right: -5px; }
+:root .touch-config-overlay .touch-custom-resize-se { bottom: -5px; right: -5px; }
+:root .touch-config-overlay .touch-custom-resize-s  { bottom: -5px; left: calc(50% - 5px); }
+:root .touch-config-overlay .touch-custom-resize-sw { bottom: -5px; left: -5px; }
+:root .touch-config-overlay .touch-custom-resize-w  { top: calc(50% - 5px); left: -5px; }
+
+:root .touch-config-overlay .touch-custom-hover-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 12;
+  padding: 4px 10px;
+  border-radius: var(--tc-r-row);
+  border: 1px solid var(--tc-line-strong);
+  background: var(--tc-surface-solid);
+  color: var(--tc-ink);
+  box-shadow: var(--tc-shadow-1);
+  font: 500 var(--nk-fs-xs, 12px)/1.35 var(--tc-font);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--tc-t-fast) ease;
+}
+
+:root .touch-config-overlay .touch-custom-hover-label.is-visible {
+  opacity: 1;
+}
+
+:root .touch-config-overlay .touch-custom-status {
+  min-height: 20px;
+  margin-top: 10px;
+  color: var(--tc-danger);
+  font: var(--nk-type-note, 400 12px/1.5 var(--tc-font));
+}
+
+:root .touch-config-overlay .touch-confirm-message {
+  margin: 0 0 18px;
+  color: var(--tc-ink-2);
+  font: var(--nk-fw-text, 400) var(--nk-fs-md, 15px)/1.65 var(--tc-font);
+}
+
+/* ---------- 底部操作按钮行与旧宿主兜底 ---------- */
+:root .touch-config-overlay .hitarea-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 8px 10px 2px 0;
+  overflow: visible;
+}
+
+/* 旧宿主页（如 model_manager.html）未加载 neko-ui.css 时的零权重按钮兜底 */
+:where(.touch-config-overlay .hitarea-btn, .touch-config-overlay .hitarea-icon-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--tc-r-pill);
+  border: var(--tc-stroke) solid var(--tc-edge);
+  background: var(--tc-surface-2);
+  color: var(--tc-primary-ink);
+  font: 500 13px/1 var(--tc-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter var(--tc-t-fast) ease, background-color var(--tc-t-fast) ease,
+    transform var(--tc-t-fast) var(--tc-ease);
+}
+
+:where(.touch-config-overlay .hitarea-icon-btn) {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 12px;
+}
+
+:where(.touch-config-overlay .hitarea-btn-primary) {
+  border-color: transparent;
+  background: var(--tc-lit);
+  color: var(--tc-on-lit);
+  box-shadow: var(--tc-lit-shadow), var(--tc-lit-glow);
+}
+
+:where(.touch-config-overlay .hitarea-btn-danger, .touch-config-overlay .hitarea-icon-btn-danger) {
+  border-color: transparent;
+  background: var(--tc-danger-soft);
+  color: var(--tc-danger);
+}
+
+:where(.touch-config-overlay .nk-btn--ghost) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--tc-ink-2);
+}
+
+:root .touch-config-overlay .nk-btn:focus-visible {
+  outline: 2px solid var(--tc-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .touch-config-overlay .nk-btn--primary:focus-visible {
+  box-shadow: var(--tc-lit-shadow), var(--tc-lit-glow);
+}
+
+/* ---------- 自动保存浮标（对齐 .nk-toast--ok） ---------- */
+:root #touch-set-save-indicator {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 10050;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 16px 6px 12px;
+  border-radius: var(--tc-r-pill);
+  border: var(--tc-stroke) solid var(--tc-line-strong);
+  background: var(--tc-surface-solid);
+  color: var(--tc-ok);
+  box-shadow: var(--tc-shadow-2);
+  font: 500 var(--nk-fs-sm, 13px)/1 var(--tc-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--tc-t-base) var(--tc-ease);
+}
+
+:root #touch-set-save-indicator::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tc-ok);
+  box-shadow: 0 0 0 2.5px var(--tc-ok-soft);
+}
+
+@keyframes touch-config-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes touch-config-scrim-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@media (max-width: 540px) {
+  :root .touch-config-overlay {
+    padding: 12px;
+  }
+
+  :root .touch-config-overlay .touch-config-header {
+    padding: 10px 14px 10px 16px;
+  }
+
+  :root .touch-config-overlay .touch-config-content {
+    padding: 12px 12px 16px;
+  }
+
+  :root .touch-config-overlay .hitarea-config {
+    padding: 2px 14px 6px;
+  }
+
+  :root .touch-config-overlay .hitarea-table-head {
+    display: none;
+  }
+
+  :root .touch-config-overlay .hitarea-item {
+    grid-template-columns: 1fr;
+    row-gap: 8px;
+    padding: 12px 0;
+  }
+
+  :root .touch-config-overlay .hitarea-sections-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :root .touch-config-overlay .hitarea-section > .hitarea-label {
+    display: block;
+  }
+
+  :root .touch-config-overlay .touch-custom-preview-wrap {
+    height: 300px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .touch-config-overlay,
+  :root .touch-config-overlay.is-leaving,
+  :root .touch-config-overlay .custom-multiselect.active .multiselect-options {
+    animation-duration: 0.01ms !important;
+  }
 }

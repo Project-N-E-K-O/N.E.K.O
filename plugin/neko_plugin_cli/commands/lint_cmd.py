@@ -1,8 +1,14 @@
 """neko-plugin lint — run the pinned repository ruff check on a plugin.
 
 The pinned version and flags live in ``core.lint``; the Market CI workflows
-run the same command text (a unit test keeps both token-identical), and
-``precheck`` invokes it as its first gate.
+run its default command text (a unit test keeps both token-identical), to
+which ``lint`` adds two import-sorting overrides, and ``precheck`` invokes it
+as its first gate.
+
+Imports are sorted as Market CI sorts them whichever directory the command
+runs from and wherever the plugin sits (``sort_imports_as_market_ci``):
+``precheck`` runs it from the repository root, and a plugin under
+``plugin/plugins`` sits inside the ``plugin`` package.
 """
 
 from __future__ import annotations
@@ -42,7 +48,7 @@ def handle(args: argparse.Namespace) -> int:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
     try:
-        completed = subprocess.run(ruff_command(plugin_dir), text=True)
+        completed = subprocess.run(ruff_command(plugin_dir, sort_imports_as_market_ci=True), text=True)
     except OSError as exc:
         print(f"[FAIL] ruff could not run: {exc}", file=sys.stderr)
         return 1

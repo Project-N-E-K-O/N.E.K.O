@@ -49,11 +49,11 @@ if not result["submitted"]:
 
 ### 2 つの軸
 
-**`visibility`** — プラグインの parts をそのままユーザーに表示する先（**AI とは無関係**）。`["chat", "hud"]` のように複数指定できます：
+**`visibility`** — プラグインの parts をユーザーに表示する先（**AI とは無関係**）。`["chat", "hud"]` のように複数指定できます：
 
 | 値 | 意味 |
 |---|---|
-| `"chat"` | parts をチャット欄に**そのまま**吹き出しとして表示 |
+| `"chat"` | プラグインを送信元として示し、parts をチャット欄の吹き出しに表示 |
 | `"hud"`  | parts を agent UI / HUD 通知パネルに表示 |
 | `[]`（既定） | ユーザーは parts を**直接は**見ません。`ai_behavior="respond"` なら AI の返信が見えます |
 
@@ -98,6 +98,9 @@ inline の `data: bytes` は SDK が base64 エンコードして送ります。
 - `audio` / `video` には現在 realtime 注入経路がなく（`stream_audio` はライブ PCM マイク専用、video の API は存在しない）、どちらも warn-drop されます。当面は `ai_behavior="blind"` + `ui_action` でフロントエンドだけで表示する用途に限ってください。Hosted UI パネル内で再生することもできます。
 
 ### サイズ制限
+
+キャラクターに渡すプッシュ通知のテキストは、コールバックごとに 1,000 モデルトークンまでです。一度にまとめるコールバックの指示は合計 3,000 トークンまでです。HUD のプレビューは別枠で 200 トークンまで表示します。チャットとカードには元の parts を使います。
+
 
 inline part は message plane 経由で ZMQ を通り、payload 全体の上限は `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288（512 **KiB** = 512×1024。十進の 512 KB ではありません）です。これは出荷時の既定値で、環境変数 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` で上書きできます。以下の数値はすべて既定値を前提にしています。計測対象は**パック後**の envelope で、元画像のバイト数ではありません。inline 画像は `parts[].binary_base64` に base64 で入り、元のバイト数の 4/3（+33%）になります。したがって inline 画像 1 枚の元バイト上限は 512 KiB × 3/4 ≈ **384 KiB** で、そこから数百バイトの envelope と同じメッセージ内の text part を引いた値です。実測では、256 KiB の画像と短い文をパックすると 341.8 KiB で、上限まで約 170 KiB の余裕があります。524288 バイトの上限ちょうどに収まる元画像サイズは約 383.6 KiB です。ローカルチェック（下記）はさらに 227 バイトの余裕を確保するため、同じ形のメッセージが実際に止められる位置は約 0.2 KiB 低くなります。小数点以下まで詰めず、およそ 383 KiB を目安にしてください。
 
@@ -301,11 +304,19 @@ return await self.finish(
 
 優先順位は「実行時 `meta.agent` > entry の静的 `metadata` > 既定の `task_result`」です。`expires_in_s` は `event` 結果にだけ効き、期限切れの応答はメイン AI に届きません。ホストが `event` への格下げを許すのは成功した `user_plugin task_result` だけで、`proactive_message` をタスク完了に見せかけることはできません。`result_kind` は `visibility` / `ai_behavior` / `delivery` と直交し、外側プロンプトの文面だけを決めます。
 
+## キャラクターの返答とプラグインの表示
+
+`finish(data={"summary": ..., "detail": ...})` や `push_message(ai_behavior="respond", ...)` で、事実や場面、気持ち、台詞を伝えられます。キャラクターは場面に合う台詞をそのまま話し、自分の口調で演じることもできます。ユーザーに直接見せたい情報は、プラグインのチャット、HUD 通知、カードに載せられます。[キャラクター向けのツール説明とプッシュ通知](./character-dialogue.md)に例があります。
+
+ユーザーに詳しい内容を見せたい場合は、`visibility=["chat", "hud"]` と `ai_behavior="blind"` を指定してください。キャラクターの返答も必要なら、`visibility=[]` と `ai_behavior="respond"` を指定して、要点を事実として別に送ってください。
+
+`ai_behavior` の値にかかわらず、対応する名前が設定されていると、`push_message()` でチャットや HUD のトーストに表示するテキストでは `{MASTER_NAME}` と `{LANLAN_NAME}` が展開されます。`finish()` の結果から作られるタスク HUD の要約やカードのハイライトには、プレースホルダーがそのまま表示されることがあります。SDK にはこの二つを文字どおり表示するためのエスケープ方法がありません。チャットメッセージでは Markdown が解釈され、連続する空白が折り畳まれることがあります。HUD には結合・正規化されたテキストが表示されます。空白を保つには、HTML エスケープしたテキストを HTML カードの `<pre><code>…</code></pre>` に入れてください。HTML は `<pre>` の開始タグ直後の改行を取り除くので、先頭の改行を保つにはテキストを `<code>` で囲みます。
+
 ## ロールを意識したテキスト：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
-プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて文字列を会話の LLM コンテキストに入れます（`direct_reply` では TTS / チャット吹き出しに直接入ります）。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
+プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて会話モデルに事実を伝えます。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
 
-- **口調が不自然**：AI は「ユーザーに報告…」をそのまま読み上げ、実際の `master_name` を使いません。
+- **セッションごとの呼び名**：プレースホルダーを使うと、ホストが現在のセッションで設定された呼び名を挿入します。
 - **複数キャラクターでの破綻**：各 `LLMSessionManager` は自分の `lanlan_name` を持ちます。プラグインが複数のキャラクターに送ると、ハードコードした文面では全員が同じ言い回しになります。
 
 | プレースホルダー | 置換先 |
@@ -318,7 +329,7 @@ return await self.finish(
 ```python
 # ✅ 推奨：ホストに session ごとに展開させる
 await self.finish(data={
-    "summary": "最新の画面をもとに、さっき起きたことを {MASTER_NAME} にすぐ説明する",
+    "summary": "{MASTER_NAME} の画面録画が終わり、動画が 2 本保存されました。",
 })
 
 self.push_message(parts=[{
@@ -327,7 +338,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ 非推奨：ハードコード。口調が一般化し、複数キャラクターで破綻する
-await self.finish(data={"summary": "すぐにユーザーに説明する..."})
+await self.finish(data={"summary": "ユーザーの画面録画が終わり、動画が 2 本保存されました。"})
 ```
 
 実装の詳細：
@@ -342,7 +353,6 @@ await self.finish(data={"summary": "すぐにユーザーに説明する..."})
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` の LLM コンテキスト入り | ✅ |
-| `task_result` + `direct_reply=True`（LLM を経由せず直接 TTS） | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` で直接チャット吹き出しへ | ✅ |
 | `push_message(visibility=["hud"])` の HUD トースト | ✅ |
 | 静的な説明フィールド（`plugin.toml` の `description`、entry の `name` など） | ❌ 展開されない（開発者 / UI 向けで、会話経路に入らない） |

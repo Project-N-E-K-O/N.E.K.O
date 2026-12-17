@@ -195,6 +195,7 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
         style: {},
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
+        querySelector() { return null; },
         querySelectorAll() { return []; }
     };
 
@@ -208,9 +209,10 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
 });
 
 test('all social opening paths contain the shared unlock guard', () => {
-    const controlsSource = fs.readFileSync(
-        path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'),
-        'utf8'
+    const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+    const controlsSource = readMigratedPartSource(
+        'static/app/app-ui/surface-floating-controls.js',
+        { repoRoot: PROJECT_ROOT }
     );
     assert.match(controlsSource, /nekoSocialUnlock\.isLocked\(\)/);
     assert.match(METHODS_SOURCE, /stopImmediatePropagation\(\)/);
@@ -260,6 +262,7 @@ test('refreshButtons updates registered buttons after the unlock date', () => {
         style: {},
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
+        querySelector() { return null; },
         querySelectorAll() { return []; }
     };
 

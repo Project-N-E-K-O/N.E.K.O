@@ -173,6 +173,7 @@
     nekoVoiceInFlight: false,
     nekoVoiceController: null,
     voiceRouteActive: false,
+    voiceRouteStarting: false,
     voiceControlPending: false,
     voiceControlRequestSequence: 0,
     lastVoiceTranscriptRequestId: '',
@@ -233,6 +234,7 @@
     modelViewSettings: [],
     modelDrag: null,
     sideSplitRatio: 0.64,
+    sideSplitShown: 0,
     sideResize: null,
     avatarController: null,
     avatarMountPromise: null,
@@ -390,6 +392,9 @@
   var SIDE_MODEL_MIN_HEIGHT = 220;
   var SIDE_CHAT_MIN_HEIGHT = 280;
   var SIDE_RESIZER_HEIGHT = 12;
+  // 窗口矮、两块按上面的数放不下时（和 drawing_guess.html 里那条 max-height 的样式是同一件事）
+  var SIDE_MODEL_LOW_MIN_HEIGHT = 96;
+  var SIDE_CHAT_LOW_MIN_HEIGHT = 180;
 
   function clampNumber(value, min, max, fallback) {
     var number = Number(value);
@@ -471,7 +476,9 @@
         normalizeSideSplitRatio,
         function () { return normalizeSideSplitRatio(state.sideSplitRatio); },
         function (value, stale) {
-          if (!stale) applySideSplitRatio(value, false);
+          if (stale) return;
+          state.sideSplitRatio = normalizeSideSplitRatio(value);
+          loadSideSplitRatio();
         }
       ),
       colorHistory: createSdkPreferenceChannel(
@@ -685,20 +692,31 @@
     return clampNumber(value, 0.25, 0.82, SIDE_SPLIT_DEFAULT_RATIO);
   }
 
-  function applySideSplitRatio(ratio, shouldSave) {
+  // 两块各自最矮多高。放得下就是平时的数；放不下时两块都收到矮窗口的数，输入框不会被挤出窗口
+  function sideMinHeights(available) {
+    if (available >= SIDE_MODEL_MIN_HEIGHT + SIDE_CHAT_MIN_HEIGHT) {
+      return { model: SIDE_MODEL_MIN_HEIGHT, chat: SIDE_CHAT_MIN_HEIGHT };
+    }
+    return { model: SIDE_MODEL_LOW_MIN_HEIGHT, chat: SIDE_CHAT_LOW_MIN_HEIGHT };
+  }
+
+  // keepWanted：窗口变矮被夹住时只改显示，记着的还是用户要的比例，窗口变高就恢复
+  function applySideSplitRatio(ratio, shouldSave, keepWanted) {
     if (!els.sidePane) return;
     var rect = els.sidePane.getBoundingClientRect();
     var divider = els.sideResizer ? Math.max(8, Math.round(els.sideResizer.getBoundingClientRect().height || SIDE_RESIZER_HEIGHT)) : SIDE_RESIZER_HEIGHT;
     var available = Math.max(1, Math.round((rect.height || 1) - divider));
-    var minModelRatio = Math.min(1, SIDE_MODEL_MIN_HEIGHT / available);
-    var maxModelRatio = Math.max(minModelRatio, (available - SIDE_CHAT_MIN_HEIGHT) / available);
+    var mins = sideMinHeights(available);
+    var minModelRatio = Math.min(1, mins.model / available);
+    var maxModelRatio = Math.max(minModelRatio, (available - mins.chat) / available);
     var normalized = clampNumber(ratio, minModelRatio, maxModelRatio, SIDE_SPLIT_DEFAULT_RATIO);
-    state.sideSplitRatio = normalized;
-    var minModelHeight = Math.min(SIDE_MODEL_MIN_HEIGHT, available);
-    var maxModelHeight = Math.max(minModelHeight, available - SIDE_CHAT_MIN_HEIGHT);
+    if (!keepWanted) state.sideSplitRatio = normalized;
+    state.sideSplitShown = normalized;
+    var minModelHeight = Math.min(mins.model, available);
+    var maxModelHeight = Math.max(minModelHeight, available - mins.chat);
     var modelHeight = Math.round(available * normalized);
     modelHeight = clampNumber(modelHeight, minModelHeight, maxModelHeight, minModelHeight);
-    els.sidePane.style.gridTemplateRows = modelHeight + 'px ' + divider + 'px minmax(' + SIDE_CHAT_MIN_HEIGHT + 'px, 1fr)';
+    els.sidePane.style.gridTemplateRows = modelHeight + 'px ' + divider + 'px minmax(' + Math.min(mins.chat, available - modelHeight) + 'px, 1fr)';
     if (els.sideResizer) {
       els.sideResizer.setAttribute('aria-valuemin', String(Math.round(minModelRatio * 100)));
       els.sideResizer.setAttribute('aria-valuemax', String(Math.round(maxModelRatio * 100)));
@@ -711,7 +729,7 @@
   }
 
   function loadSideSplitRatio() {
-    applySideSplitRatio(state.sideSplitRatio, false);
+    applySideSplitRatio(state.sideSplitRatio, false, true);
   }
 
   function beginSideResize(event) {
@@ -732,6 +750,7 @@
   function moveSideResize(event) {
     if (!state.sideResize || state.sideResize.pointerId !== event.pointerId) return;
     event.preventDefault();
+    state.sideResize.moved = true;
     var modelHeight = event.clientY - state.sideResize.top;
     applySideSplitRatio(modelHeight / state.sideResize.available, false);
   }
@@ -739,10 +758,11 @@
   function endSideResize(event) {
     if (!state.sideResize || state.sideResize.pointerId !== event.pointerId) return;
     event.preventDefault();
+    var moved = state.sideResize.moved === true;
     state.sideResize = null;
     if (els.sidePane) els.sidePane.classList.remove('is-resizing');
     try { els.sideResizer.releasePointerCapture(event.pointerId); } catch (_) {}
-    applySideSplitRatio(state.sideSplitRatio, true);
+    applySideSplitRatio(state.sideSplitRatio, moved, !moved);
   }
 
   function handleSideResizeKey(event) {
@@ -751,7 +771,7 @@
     if (event.key === 'ArrowDown') delta = 0.03;
     if (!delta) return;
     event.preventDefault();
-    applySideSplitRatio(state.sideSplitRatio + delta, true);
+    applySideSplitRatio((state.sideSplitShown || state.sideSplitRatio) + delta, true);
   }
 
   function handleModelWheel(event) {
@@ -976,7 +996,10 @@
   function syncVoiceRouteButton() {
     if (!els.voiceRouteButton) return;
     var active = !!state.voiceRouteActive;
-    var pending = !!state.voiceControlPending;
+    // The host may still be starting after a command reply (start_pending):
+    // a click then would toggle it off mid-start, so hold the button like a
+    // pending command until the state stream settles. Soccer does the same.
+    var pending = !!state.voiceControlPending || !!state.voiceRouteStarting;
     var available = hasVoiceInputCapability();
     els.voiceRouteButton.disabled = !state.routeActive || state.routeEnding || pending || !available;
     els.voiceRouteButton.classList.toggle('is-active', active);
@@ -1644,6 +1667,7 @@
     stopThinkingEventMessage();
     clearNekoVoiceQueue();
     state.voiceRouteActive = false;
+    state.voiceRouteStarting = false;
     state.voiceControlPending = false;
     state.voiceControlRequestSequence += 1;
     state.lastVoiceTranscriptRequestId = '';
@@ -1708,8 +1732,14 @@
 
   function handleSdkVoiceState(voiceState) {
     var detail = voiceState && typeof voiceState === 'object' ? voiceState : {};
-    if (detail.route_active === false) state.voiceRouteActive = false;
+    if (detail.route_active === false) {
+      state.voiceRouteActive = false;
+      state.voiceRouteStarting = false;
+    }
     if (typeof detail.active === 'boolean') state.voiceRouteActive = detail.active;
+    if (typeof detail.starting === 'boolean') {
+      state.voiceRouteStarting = detail.route_active !== false && detail.starting;
+    }
     updateControls();
   }
 
@@ -1751,6 +1781,7 @@
     var observedRequestSequence = state.voiceControlRequestSequence;
     if (!client || !client.capabilities.has('voice-input') || !isSdkRouteRunning(client)) {
       state.voiceRouteActive = false;
+      state.voiceRouteStarting = false;
       updateControls();
       return Promise.resolve(false);
     }
@@ -1761,6 +1792,7 @@
     }).catch(function () {
       if (observedRequestSequence !== state.voiceControlRequestSequence) return false;
       state.voiceRouteActive = false;
+      state.voiceRouteStarting = false;
       updateControls();
       return false;
     });
@@ -1769,6 +1801,8 @@
   function stopSdkVoiceBestEffort(client) {
     if (!client || !client.capabilities.has('voice-input')) return Promise.resolve(false);
     if (['running', 'degraded'].indexOf(client.runtime.state) < 0) return Promise.resolve(false);
+    // Like toggle / query: a late stop reply must not touch a newer round.
+    var observedRequestSequence = state.voiceControlRequestSequence;
     var stopRequest;
     try {
       stopRequest = client.voice.stop({ timeoutMs: 6500 });
@@ -1776,10 +1810,13 @@
       stopRequest = Promise.reject(error);
     }
     return Promise.resolve(stopRequest).then(function (voiceState) {
+      if (observedRequestSequence !== state.voiceControlRequestSequence) return false;
       handleSdkVoiceState(voiceState);
       return !!voiceState && voiceState.ok !== false;
     }).catch(function () {
+      if (observedRequestSequence !== state.voiceControlRequestSequence) return false;
       state.voiceRouteActive = false;
+      state.voiceRouteStarting = false;
       state.voiceControlPending = false;
       updateControls();
       return false;
@@ -2580,9 +2617,166 @@
     });
   }
 
+  var AI_SVG_NS = 'http://www.w3.org/2000/svg';
+  var AI_SVG_ALLOWED_TAGS = {
+    svg: true,
+    g: true,
+    path: true,
+    line: true,
+    polyline: true,
+    polygon: true,
+    rect: true,
+    circle: true,
+    ellipse: true
+  };
+  var AI_SVG_PRESENTATION_ATTRS = {
+    fill: 'fill',
+    stroke: 'stroke',
+    'stroke-width': 'stroke-width',
+    'stroke-linecap': 'stroke-linecap',
+    'stroke-linejoin': 'stroke-linejoin',
+    'stroke-opacity': 'stroke-opacity',
+    'fill-opacity': 'fill-opacity',
+    opacity: 'opacity',
+    transform: 'transform',
+    'stroke-dasharray': 'stroke-dasharray',
+    'stroke-dashoffset': 'stroke-dashoffset',
+    'fill-rule': 'fill-rule',
+    'clip-rule': 'clip-rule'
+  };
+  var AI_SVG_TAG_ATTRS = {
+    svg: {
+      viewbox: 'viewBox',
+      role: 'role',
+      'aria-hidden': 'aria-hidden',
+      preserveaspectratio: 'preserveAspectRatio',
+      focusable: 'focusable',
+      width: 'width',
+      height: 'height',
+      xmlns: 'xmlns'
+    },
+    g: {},
+    path: { d: 'd' },
+    line: { x1: 'x1', y1: 'y1', x2: 'x2', y2: 'y2' },
+    polyline: { points: 'points' },
+    polygon: { points: 'points' },
+    rect: { x: 'x', y: 'y', width: 'width', height: 'height', rx: 'rx', ry: 'ry' },
+    circle: { cx: 'cx', cy: 'cy', r: 'r' },
+    ellipse: { cx: 'cx', cy: 'cy', rx: 'rx', ry: 'ry' }
+  };
+
+  var AI_SVG_NUMBER_PATTERN = '[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?';
+  var AI_SVG_ARG_SEP_PATTERN = '(?:\\s+(?:,\\s*)?|,\\s*)';
+  var AI_SVG_TRANSFORM_ITEM_PATTERN =
+    '(?:translate|scale|rotate|skewX|skewY|matrix)\\(\\s*' +
+    AI_SVG_NUMBER_PATTERN +
+    '(?:' + AI_SVG_ARG_SEP_PATTERN + AI_SVG_NUMBER_PATTERN + ')*' +
+    '\\s*\\)';
+  var AI_SVG_TRANSFORM_LIST_RE = new RegExp(
+    '^' +
+    AI_SVG_TRANSFORM_ITEM_PATTERN +
+    '(?:(?:\\s*,\\s*|\\s*)' + AI_SVG_TRANSFORM_ITEM_PATTERN + ')*$'
+  );
+
+  function isSafeAiSvgAttributeValue(attrName, rawValue) {
+    if (rawValue === null || rawValue === undefined) return false;
+    var value = String(rawValue).trim();
+    if (!value || value.length > 16384) return false;
+    if (/[\u0000-\u001f\u007f<>]/.test(value)) return false;
+    var lowered = value.toLowerCase();
+    if (/(?:url\s*\(|expression\s*\(|javascript:|vbscript:|data:|http:|https:)/.test(lowered)) {
+      return false;
+    }
+    if (attrName === 'xmlns') return value === AI_SVG_NS;
+    if (attrName === 'viewBox') return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[\s,]+-?(?:\d+(?:\.\d+)?|\.\d+)){3}$/.test(value);
+    if (attrName === 'preserveAspectRatio') return /^(?:none|(?:x(?:Min|Mid|Max)Y(?:Min|Mid|Max))(?:\s+(?:meet|slice))?)$/.test(value);
+    if (attrName === 'aria-hidden' || attrName === 'focusable') return value === 'true' || value === 'false';
+    if (attrName === 'role') return /^[a-zA-Z-]{1,32}$/.test(value);
+    if (attrName === 'd') return /^[MmZzLlHhVvCcSsQqTtAaEe0-9.,+\-\s]+$/.test(value);
+    if (attrName === 'points') return /^[0-9.,+\-eE\s]+$/.test(value);
+    if (attrName === 'transform') return AI_SVG_TRANSFORM_LIST_RE.test(value);
+    if (attrName === 'stroke-linecap') return /^(?:butt|round|square)$/.test(value);
+    if (attrName === 'stroke-linejoin') return /^(?:miter|round|bevel)$/.test(value);
+    if (attrName === 'fill-rule' || attrName === 'clip-rule') return /^(?:nonzero|evenodd)$/.test(value);
+    if (attrName === 'fill' || attrName === 'stroke') {
+      return /^(?:none|transparent|currentColor|#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-+\d.,%\s]+\)|[a-zA-Z]{1,32})$/.test(value);
+    }
+    if (attrName === 'stroke-dasharray') return /^(?:none|[-+\d.,\s]+)$/.test(value);
+    return /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px)?$/.test(value);
+  }
+
+  function sanitizeAiDrawingSvgElement(svgMarkup) {
+    if (typeof svgMarkup !== 'string' || !svgMarkup.trim()) return null;
+    if (typeof DOMParser !== 'function') return null;
+    var doc;
+    try {
+      doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+    } catch (_) {
+      return null;
+    }
+    if (!doc || !doc.documentElement) return null;
+    if (typeof doc.getElementsByTagName === 'function' && doc.getElementsByTagName('parsererror').length > 0) {
+      return null;
+    }
+    var rootTag = String(doc.documentElement.localName || doc.documentElement.tagName || '').toLowerCase();
+    if (rootTag !== 'svg') return null;
+
+    var elementCount = 0;
+    var maxElements = 500;
+    var maxDepth = 16;
+
+    function cloneSafeNode(sourceNode, depth) {
+      if (!sourceNode || depth > maxDepth || elementCount >= maxElements) return null;
+      if (sourceNode.nodeType !== 1) return null;
+      var tag = String(sourceNode.localName || sourceNode.tagName || '').toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(AI_SVG_ALLOWED_TAGS, tag)) return null;
+      if (depth > 0 && tag === 'svg') return null;
+      elementCount += 1;
+      var cleanEl = document.createElementNS(AI_SVG_NS, tag);
+      var tagAttrs = AI_SVG_TAG_ATTRS[tag] || {};
+      var attrs = sourceNode.attributes || [];
+      for (var i = 0; i < attrs.length; i += 1) {
+        var attr = attrs[i];
+        if (!attr || typeof attr.name !== 'string') continue;
+        var lowerAttr = attr.name.toLowerCase();
+        if (lowerAttr.indexOf('on') === 0 || lowerAttr === 'style' || lowerAttr === 'href' || lowerAttr === 'xlink:href' || lowerAttr === 'src') {
+          continue;
+        }
+        var canonicalName = Object.prototype.hasOwnProperty.call(tagAttrs, lowerAttr)
+          ? tagAttrs[lowerAttr]
+          : (Object.prototype.hasOwnProperty.call(AI_SVG_PRESENTATION_ATTRS, lowerAttr) ? AI_SVG_PRESENTATION_ATTRS[lowerAttr] : null);
+        if (!canonicalName) continue;
+        if (isSafeAiSvgAttributeValue(canonicalName, attr.value)) {
+          cleanEl.setAttribute(canonicalName, String(attr.value).trim());
+        }
+      }
+      var children = sourceNode.childNodes || [];
+      for (var j = 0; j < children.length; j += 1) {
+        var safeChild = cloneSafeNode(children[j], depth + 1);
+        if (safeChild) cleanEl.appendChild(safeChild);
+      }
+      return cleanEl;
+    }
+
+    return cloneSafeNode(doc.documentElement, 0);
+  }
+
+  function sanitizeAiDrawingSvgMarkup(svgMarkup) {
+    var safeSvg = sanitizeAiDrawingSvgElement(svgMarkup);
+    if (!safeSvg) return '';
+    if (typeof XMLSerializer === 'function') {
+      return new XMLSerializer().serializeToString(safeSvg);
+    }
+    return safeSvg.outerHTML || '';
+  }
+
   function showAiDrawing(svgMarkup) {
     hideAllStageViews();
-    els.aiDrawing.innerHTML = svgMarkup || '';
+    els.aiDrawing.innerHTML = '';
+    var safeSvg = sanitizeAiDrawingSvgElement(svgMarkup);
+    if (safeSvg) {
+      els.aiDrawing.appendChild(safeSvg);
+    }
     var svg = els.aiDrawing.querySelector('svg');
     normalizeAiDrawingSvg(svg);
     els.aiDrawing.style.visibility = 'hidden';
@@ -2908,6 +3102,7 @@
       }
       state.routeActive = true;
       state.voiceRouteActive = false;
+      state.voiceRouteStarting = false;
       state.voiceControlPending = false;
       state.lastVoiceTranscriptRequestId = '';
       state.sessionId = client.runtime.session.id || state.sessionId;
@@ -3850,7 +4045,11 @@
     list.forEach(function (summary, index) {
       var aiArt = els.summary.querySelector('[data-summary-ai-art="' + index + '"]');
       if (aiArt) {
-        aiArt.innerHTML = summary.aiSvg || '';
+        aiArt.innerHTML = '';
+        var safeSummarySvg = sanitizeAiDrawingSvgElement(summary.aiSvg);
+        if (safeSummarySvg) {
+          aiArt.appendChild(safeSummarySvg);
+        }
         normalizeAiDrawingSvg(aiArt.querySelector('svg'));
       }
     });
@@ -3929,8 +4128,9 @@
   }
 
   function saveAiSvgFile(svgMarkup, filename) {
-    if (!svgMarkup) return;
-    downloadBlob(filename, svgMarkup, 'image/svg+xml;charset=utf-8');
+    var safeMarkup = sanitizeAiDrawingSvgMarkup(svgMarkup);
+    if (!safeMarkup) return;
+    downloadBlob(filename, safeMarkup, 'image/svg+xml;charset=utf-8');
   }
 
   function saveAiPngFile(svgMarkup, filename) {
@@ -3941,13 +4141,8 @@
 
   function svgMarkupToPngBlob(svgMarkup) {
     return new Promise(function (resolve, reject) {
-      if (!svgMarkup) {
-        resolve(null);
-        return;
-      }
-      var doc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
-      var svg = doc.documentElement;
-      if (!svg || String(svg.tagName || '').toLowerCase() !== 'svg') {
+      var svg = sanitizeAiDrawingSvgElement(svgMarkup);
+      if (!svg) {
         resolve(null);
         return;
       }
@@ -5132,9 +5327,16 @@
     state.voiceControlRequestSequence = requestSequence;
     state.voiceControlPending = true;
     updateControls();
-    client.voice.toggle({ timeoutMs: 12000 }).then(function (voiceState) {
+    client.voice.toggle({ timeoutMs: 15000 }).then(function (voiceState) {
       if (requestSequence !== state.voiceControlRequestSequence) return;
+      // A reply for a route that ended while the command ran describes that
+      // route, not this one, and ok:false there does not mean the host
+      // microphone is off. The state stream carries the current route's truth.
+      if (voiceState && voiceState.reason === 'route_superseded') return;
       handleSdkVoiceState(voiceState);
+      // The host was still starting when its wait ran out: unknown, not a
+      // failure. The state stream reports the outcome when it lands.
+      if (voiceState && voiceState.reason === 'start_pending') return;
       if (voiceState && voiceState.ok === false) {
         addEventMessage('drawingGuess.voice.controlFailed', 'Voice operation failed: {{reason}}', {
           reason: String(voiceState.reason || 'request_failed')
@@ -5151,6 +5353,9 @@
       );
     }).catch(function (error) {
       if (requestSequence !== state.voiceControlRequestSequence) return;
+      // No reply arrived (timeout, bridge gone): nothing will tell us the host
+      // is still starting, so do not keep the button held on a stale flag.
+      state.voiceRouteStarting = false;
       addEventMessage('drawingGuess.voice.controlFailed', 'Voice operation failed: {{reason}}', {
         reason: sdkErrorReason(error)
       });
@@ -5259,7 +5464,7 @@
     });
     window.addEventListener('resize', function () {
       requestAnimationFrame(function () {
-        applySideSplitRatio(state.sideSplitRatio, false);
+        applySideSplitRatio(state.sideSplitRatio, false, true);
       });
     });
     window.addEventListener('pageshow', function (event) {

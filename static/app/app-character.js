@@ -11,6 +11,32 @@
 
     const mod = {};
     const S = window.appState;
+
+    const notifySettledSwitch = () => {
+        // A queued replay starts in an earlier microtask. If it did not take
+        // ownership, tell interested boot code the renderer is now stable.
+        Promise.resolve().then(() => {
+            if (!S.isSwitchingCatgirl) window.dispatchEvent(new Event('neko-character-switch-settled'));
+        });
+    };
+    function waitForSwitchSettlement() {
+        if (!S.isSwitchingCatgirl) return Promise.resolve(true);
+        return new Promise(resolve => {
+            const finish = result => {
+                window.removeEventListener('neko-character-switch-settled', onSettled);
+                window.removeEventListener('pagehide', onPageHide);
+                resolve(result);
+            };
+            const onSettled = () => {
+                if (!S.isSwitchingCatgirl) finish(true);
+            };
+            const onPageHide = event => {
+                if (!event.persisted) finish(false);
+            };
+            window.addEventListener('neko-character-switch-settled', onSettled);
+            window.addEventListener('pagehide', onPageHide);
+        });
+    }
     // const C = window.appConst;  // available if needed
 
     // ======================================================================
@@ -88,10 +114,8 @@
         return true;
     }
 
-    function restoreChatComposerUnlessModelManagerHidden(chatContainer, textInputArea) {
+    function restoreChatComposerUnlessModelManagerHidden() {
         if (isMainUIHiddenByModelManager()) return;
-        if (chatContainer) chatContainer.classList.remove('minimized');
-        if (textInputArea) textInputArea.classList.remove('hidden');
         if (typeof window.syncVoiceChatComposerHidden === 'function') {
             window.syncVoiceChatComposerHidden(false);
         }
@@ -270,6 +294,227 @@
         return !/^\/chat(?:_full)?(?:\/|$)/.test(window.location.pathname || '');
     }
 
+    // Rollback restores config, not necessarily its renderer. Keep weak evidence of the
+    // original mounted object: a timed-out attempt may have already mounted a different mesh.
+    let rolledBackRenderer = null;
+    const abandonedColdRenderers = new WeakSet();
+    const retiredColdVrmLoads = new WeakMap();
+    let rolledBackPngtuberName = null;
+    let committedRenderer = null;
+    // Post-connection model failure keeps the new character active (roll-forward)
+    // and records that its local model still needs recovery across all 4 renderers.
+    const MODEL_RECOVERY_SOURCE_ID = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    let failedModelRecovery = null;
+    let _recoveryBroadcastChannel = null;
+    let _pagehideRecoveryListenerBound = false;
+
+    function _onPageHideClearRecovery(event) {
+        if (event?.persisted || !failedModelRecovery) return;
+        const closing = failedModelRecovery;
+        _setFailedModelRecovery(null);
+        publishModelRecoveryState(closing.name, false, closing.switchRevision || 0, 'pagehide');
+    }
+
+    function _setFailedModelRecovery(next) {
+        failedModelRecovery = next;
+        if (typeof window.addEventListener !== 'function' || typeof window.removeEventListener !== 'function') return;
+        if (next && !_pagehideRecoveryListenerBound) {
+            window.addEventListener('pagehide', _onPageHideClearRecovery);
+            _pagehideRecoveryListenerBound = true;
+        } else if (!next && _pagehideRecoveryListenerBound) {
+            window.removeEventListener('pagehide', _onPageHideClearRecovery);
+            _pagehideRecoveryListenerBound = false;
+        }
+    }
+
+    function publishModelRecoveryState(name, needsRecovery, revision = 0, reason = '', retryId = '') {
+        if (!name || typeof BroadcastChannel === 'undefined') return;
+        try {
+            const channel = window.appInterpage?.nekoBroadcastChannel
+                || (_recoveryBroadcastChannel || (_recoveryBroadcastChannel = new BroadcastChannel('neko_page_channel')));
+            if (!channel || typeof channel.postMessage !== 'function') return;
+            const payload = {
+                action: 'catgirl_switch_recovery_state',
+                source_id: MODEL_RECOVERY_SOURCE_ID,
+                catgirl_name: name,
+                needs_recovery: !!needsRecovery,
+                switch_revision: Number.isSafeInteger(revision) && revision > 0
+                    ? revision
+                    : (window.lanlan_config?.switch_revision || 0),
+                timestamp: Date.now(),
+            };
+            if (reason) payload.reason = reason;
+            if (retryId) payload.retry_id = retryId;
+            channel.postMessage(payload);
+        } catch (err) {
+            console.warn('[猫娘切换] 广播模型恢复状态失败:', err);
+        }
+    }
+
+    function publishModelRecoveryRetrySuperseded(name, latestRevision, retryId) {
+        if (!name || !retryId || typeof BroadcastChannel === 'undefined') return;
+        try {
+            const channel = window.appInterpage?.nekoBroadcastChannel
+                || (_recoveryBroadcastChannel || (_recoveryBroadcastChannel = new BroadcastChannel('neko_page_channel')));
+            if (!channel || typeof channel.postMessage !== 'function') return;
+            channel.postMessage({
+                action: 'catgirl_switch_recovery_retry_superseded',
+                source_id: MODEL_RECOVERY_SOURCE_ID,
+                catgirl_name: name,
+                switch_revision: Number.isSafeInteger(latestRevision) && latestRevision > 0
+                    ? latestRevision
+                    : (window.lanlan_config?.switch_revision || 0),
+                retry_id: retryId,
+                timestamp: Date.now(),
+            });
+        } catch (err) {
+            console.warn('[猫娘切换] 广播重试已过期失败:', err);
+        }
+    }
+
+    function publishCurrentModelRecoveryState() {
+        if (!ownsLocalRenderer()) return;
+        const currentName = window.lanlan_config?.lanlan_name || '';
+        if (!currentName) return;
+        const needsRecovery = failedModelRecovery?.name === currentName;
+        publishModelRecoveryState(
+            currentName,
+            needsRecovery,
+            needsRecovery ? (failedModelRecovery.switchRevision || 0) : (window.lanlan_config?.switch_revision || 0),
+            'snapshot'
+        );
+    }
+    function getMountedRenderer(type) {
+        if (type === 'vrm') return window.vrmManager?.currentModel?.vrm;
+        if (type === 'mmd') return window.mmdManager?.currentModel?.mesh;
+        if (type === 'live2d') return window.live2dManager?.getCurrentModel?.() || window.live2dManager?.currentModel;
+        return null;
+    }
+
+    function recordCommittedRendererRefresh(name, type, { attempt, manager, token, previous, mounted }) {
+        const owner = committedRenderer;
+        const config = window.lanlan_config;
+        if (!owner || owner.attemptId !== attempt || owner.name !== name || owner.type !== type
+            || !owner.objects.has(previous)
+            || !manager || window[type + 'Manager'] !== manager || manager._isDisposed
+            || token == null || manager._activeLoadToken !== token
+            || !mounted || mounted === previous || mounted.destroyed || getMountedRenderer(type) !== mounted) return;
+        if (S.isSwitchingCatgirl) {
+            // The load may finish stabilizing an already-mounted model during a switch.
+            // Recheck the original proof after settlement, without blocking either renderer.
+            waitForSwitchSettlement().then(settled => {
+                if (settled) recordCommittedRendererRefresh(name, type, { attempt, manager, token, previous, mounted });
+            });
+            return;
+        }
+        if (config?.lanlan_name !== name || configuredRenderer(config) !== type || !ownsLocalRenderer()) return;
+        // This is the same committed switch, not another revision or attempt.
+        owner.objects.add(mounted);
+    }
+
+    function configuredRenderer(config) {
+        const type = String(config?.model_type || '').trim().toLowerCase();
+        return type === 'live3d' ? String(config.live3d_sub_type || '').trim().toLowerCase() : type;
+    }
+    function ownsLocalRenderer() {
+        return supportsLocalModelRuntime() && !window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.();
+    }
+
+    function rolledBackRendererNeedsRecovery(name) {
+        const mounted = getMountedRenderer(configuredRenderer(window.lanlan_config));
+        if (abandonedColdRenderers.has(mounted)) return true;
+        return rolledBackRenderer?.name === name ? !rolledBackRenderer.original.has(mounted) : null;
+    }
+
+    function confirmRestoredRenderer(name, type, mounted) {
+        const config = window.lanlan_config;
+        if (!S.isSwitchingCatgirl && config?.lanlan_name === name
+            && configuredRenderer(config) === type && mounted && getMountedRenderer(type) === mounted) {
+            if (rolledBackRenderer?.name === name) {
+                rolledBackRenderer = null;
+            }
+            if (failedModelRecovery?.name === name) {
+                const clearedRevision = failedModelRecovery.switchRevision || 0;
+                _setFailedModelRecovery(null);
+                publishModelRecoveryState(name, false, clearedRevision, 'recovered');
+            }
+        }
+    }
+
+    function needsCurrentCharacterRecovery(name, { fromSnapshot = false, switchRevision = 0 } = {}) {
+        const config = window.lanlan_config;
+        if (!name || config?.lanlan_name !== name) return false;
+        // connectWebSocket owns /ws/<encoded character>. A failed late model load can roll
+        // back the name without rolling back that connection. Ignore absent/closing sockets
+        // and other transports whose URL does not prove a character mismatch.
+        const socket = S.socket;
+        if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+            const route = /^wss?:\/\/[^/]+\/ws\/([^/?#]*)(?:[?#].*)?$/i.exec(socket.url || '');
+            if (route) {
+                try { if (decodeURIComponent(route[1]) !== name) return true; } catch (_) { /* unknown owner */ }
+            }
+        }
+        if (!ownsLocalRenderer()) return false;
+        const bootstrap = window.__nekoPageModelConfigPending;
+        const failedBootstrap = window.__nekoPageModelConfigFailed;
+        // The current identity may be known while full desktop model config
+        // failed. Let a real receipt recover it through the normal attempt even
+        // after the pending bootstrap gate has been released.
+        if (!fromSnapshot && (
+            (bootstrap?.failed && bootstrap.name === name
+                && (!bootstrap.revision || switchRevision >= bootstrap.revision))
+            || (failedBootstrap?.name === name
+                && (!failedBootstrap.revision || switchRevision >= failedBootstrap.revision))
+        )) return true;
+        const renderer = configuredRenderer(config);
+        if (failedModelRecovery?.name === name) return true;
+        const mounted = getMountedRenderer(renderer);
+        if (renderer === 'pngtuber' && rolledBackPngtuberName === name) return true;
+        const rolledBackNeedsRecovery = rolledBackRendererNeedsRecovery(name);
+        if (rolledBackNeedsRecovery !== null) return rolledBackNeedsRecovery;
+        // A cold snapshot supplies the original boot's path. Only a previously
+        // committed VRM that has genuinely gone missing needs the switch loader
+        // for a same-name HTTP snapshot after that original boot was superseded.
+        const hadCommittedVrm = committedRenderer?.name === name && committedRenderer.type === 'vrm';
+        return (!fromSnapshot || hadCommittedVrm) && renderer === 'vrm' && !mounted
+            && !window.vrmManager?._isLoadingModel && !window.isVRMStartupFor?.(name);
+    }
+
+    function hasOtherCommittedPageModel(name) {
+        const owner = committedRenderer;
+        if (!owner || owner.name === name || !ownsLocalRenderer()) return false;
+        const mounted = getMountedRenderer(owner.type);
+        return !!mounted && !mounted.destroyed && owner.objects.has(mounted);
+    }
+
+    function hasCommittedPageModel(name, revision, {
+        olderThan = false, pinnedPreview = false, allowPositivePreviewOwner = false,
+    } = {}) {
+        const config = window.lanlan_config;
+        const committedRevision = committedRenderer?.revision || 0;
+        const projectedZero = pinnedPreview && revision === 0;
+        // An accepted named snapshot may project zero while the model is
+        // still owned by a successful positive-revision switch for that role.
+        const projectedPositiveOwner = projectedZero && allowPositivePreviewOwner
+            && revision === config?.switch_revision && committedRevision > 0;
+        const revisionMatches = olderThan
+            ? committedRevision > 0 && committedRevision < revision
+            : projectedPositiveOwner
+                || (committedRevision === revision && (projectedZero || config?.switch_revision === revision));
+        if ((!revision && !projectedZero) || !revisionMatches
+            || config?.lanlan_name !== name || committedRenderer?.name !== name
+            || (S.isSwitchingCatgirl && S._currentSwitchAttemptId !== committedRenderer.attemptId)) return false;
+        const type = configuredRenderer(config);
+        const mounted = getMountedRenderer(type);
+        return type === committedRenderer.type && !!mounted && !mounted.destroyed
+            && committedRenderer.objects.has(mounted)
+            && !needsCurrentCharacterRecovery(name, { fromSnapshot: true });
+    }
+
+    function weakRendererSet(model) {
+        return new WeakSet(model && typeof model === 'object' ? [model] : []);
+    }
+
     function emitAssistantSpeechCancel(source) {
         // 文本可能已进入下一回合；角色切换先取消实际仍在播放的语音。
         var turnId = S.assistantSpeechActiveTurnId || S.assistantTurnId || null;
@@ -319,14 +564,34 @@
     // handleCatgirlSwitch — main character switching logic
     // ======================================================================
 
+    // The avatar temporarily clears its identity while loading. Keep only the
+    // verified target of this attempt; successors use the existing switch queue.
+    let activeRename = null;
+
     /**
      * Handle character (猫娘) switching triggered via WebSocket push.
      * Supports VRM and Live2D dual-model hot-switching.
      *
      * @param {string} newCatgirl - Name of the new character
      * @param {string} oldCatgirl - Name of the previous character
+     * @returns {Promise<boolean>} Whether this target was applied (not merely queued).
      */
-    async function handleCatgirlSwitch(newCatgirl, oldCatgirl) {
+    async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
+        // Filter another window's target before recording its revision or replacing the chat.
+        const role = window.nekoWindowRole;
+        const predecessor = S._pendingCatgirlSwitch?.rename || activeRename;
+        const rename = options.rename ? { name: newCatgirl, uid: options.rename.character_uid } : null;
+        const applyRename = rename && role?.prepareRename?.(oldCatgirl, newCatgirl, rename.uid, predecessor);
+        if (rename ? !applyRename : predecessor || (role && !role.accepts(newCatgirl))) return false;
+        const forceReload = !!options.forceReload;
+        const recoveryRetry = !!options.recoveryRetry;
+        const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';
+        const switchRevision = Number.isSafeInteger(options.switchRevision) && options.switchRevision > 0
+            ? options.switchRevision
+            : 0;
+        if (recoveryRetry && !ownsLocalRenderer()) {
+            return true;
+        }
         console.log('[猫娘切换] ========== 开始切换 ==========');
         console.log('[猫娘切换] 从', oldCatgirl, '切换到', newCatgirl);
         console.log('[猫娘切换] isSwitchingCatgirl:', S.isSwitchingCatgirl);
@@ -369,6 +634,47 @@
             // 旧实例继续作为 active mmdManager；不再 commit 时 dispose。
             _mmdDeferredDispose = null;
         };
+        // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
+        // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
+        const _restoreDeferredVrmUi = (options = {}) => {
+            if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
+            if (mgr._goodbyeClicked || mgr._isInReturnState) return;
+            try {
+                const vrmContainer = document.getElementById('vrm-container');
+                if (vrmContainer) {
+                    vrmContainer.classList.remove('hidden');
+                    vrmContainer.style.display = 'block';
+                }
+                if (mgr.renderer && mgr.renderer.domElement && mgr.renderer.domElement.style?.display === 'none') {
+                    mgr.renderer.domElement.style.display = 'block';
+                }
+                if (!options.skipResume && !mgr._animationFrameId) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    } else if (typeof mgr.startAnimation === 'function') {
+                        mgr.startAnimation();
+                    }
+                }
+                if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                    window._restorePausedVrmIdleRotation(mgr);
+                }
+                if (typeof mgr.setupFloatingButtons === 'function'
+                    && !document.getElementById('vrm-floating-buttons')
+                    && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                    mgr.setupFloatingButtons();
+                }
+                if (window.AvatarRuntimeHost
+                    && typeof window.AvatarRuntimeHost.markActive === 'function'
+                    && (window.AvatarRuntimeHost.getActiveKind?.() !== 'vrm'
+                        || window.AvatarRuntimeHost.getLatestRequestedKind?.() !== 'vrm')) {
+                    window.AvatarRuntimeHost.markActive('vrm', { source: 'catgirl-switch-rollback' });
+                }
+            } catch (recoveryErr) {
+                console.warn('[猫娘切换] VRM UI 恢复出错:', recoveryErr);
+            }
+        };
         // dispose 延后保留的旧 MMD 实例，commit / finally 兜底 / watchdog 错配三个路径
         // 都用这个 helper（避免 dispose 调用 + window.mmdManager null 化 + 引用清空的
         // 三步散在多处出现数字后缀的代码重复）。
@@ -385,33 +691,148 @@
             _mmdDeferredDispose = null;
         };
 
+        const isChatFollower = !supportsLocalModelRuntime();
+        let advancedPageRevision = false;
+        // forceReload bypasses same-name dedupe, never backend commit order.
+        if (switchRevision) {
+            const observed = window.getPageSwitchRevision?.() ?? window.lanlan_config?.switch_revision;
+            const pageRevision = Number.isSafeInteger(observed) && observed > 0 ? observed : 0;
+            const stateRevision = Number.isSafeInteger(S._latestCatgirlSwitchRevision)
+                ? S._latestCatgirlSwitchRevision
+                : 0;
+            if (pageRevision > stateRevision) {
+                S._latestCatgirlSwitchRevision = pageRevision;
+            }
+            const latestRevision = Math.max(pageRevision, stateRevision);
+            if (switchRevision < latestRevision) {
+                console.log('[character switch] stale revision ignored:', switchRevision, latestRevision, newCatgirl);
+                if (retryId && ownsLocalRenderer()) {
+                    publishModelRecoveryRetrySuperseded(newCatgirl, latestRevision, retryId);
+                    publishCurrentModelRecoveryState();
+                }
+                return false;
+            }
+            if (isChatFollower && S._committedChatScopeRevision === undefined) {
+                S._committedChatScopeRevision = pageRevision;
+            }
+            if (switchRevision > latestRevision || (isChatFollower && switchRevision > pageRevision)) {
+                S._latestCatgirlSwitchRevision = switchRevision;
+                if (window.lanlan_config) {
+                    advancedPageRevision = switchRevision > pageRevision;
+                    window.lanlan_config.switch_revision = switchRevision;
+                }
+            }
+        }
+
         if (S.isSwitchingCatgirl) {
-            console.log('[猫娘切换] 正在切换中，忽略本次请求');
-            return;
+            const queuedSwitch = S._pendingCatgirlSwitch;
+            if (rename) {
+                // A verified rename follows its predecessor even after the role
+                // stops being the default and no longer has a global revision.
+                S._pendingCatgirlSwitch = {
+                    newCatgirl,
+                    oldCatgirl: queuedSwitch?.rename ? queuedSwitch.oldCatgirl : oldCatgirl,
+                    switchRevision,
+                    rename,
+                };
+                return false;
+            }
+            if (newCatgirl) {
+                if (!switchRevision && queuedSwitch?.switchRevision > 0) {
+                    console.log('[猫娘切换] 保留已排队的带版本目标，忽略无版本回执:', newCatgirl);
+                    return false;
+                }
+                // 快速 A→B→A 时，旧逻辑会把第二次请求直接丢掉；而第一轮已经开始清理
+                // A 的模型，最终就可能出现“后端已回到 A、前端模型为空”。这里只保留最新
+                // 目标（last intent wins），等当前 attempt 收尾后强制重放一次。
+                const requiresReload = forceReload
+                    || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.forceReload);
+                const queuedRetryId = retryId
+                    || (queuedSwitch?.newCatgirl === newCatgirl ? (queuedSwitch.retryId || '') : '');
+                const queuedRecoveryRetry = recoveryRetry
+                    || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.recoveryRetry);
+                S._pendingCatgirlSwitch = {
+                    newCatgirl,
+                    oldCatgirl,
+                    switchRevision,
+                    forceReload: requiresReload,
+                    recoveryRetry: queuedRecoveryRetry,
+                    retryId: queuedRetryId,
+                };
+                console.log('[猫娘切换] 正在切换中，记录最新待切换目标:', newCatgirl);
+            } else {
+                console.log('[猫娘切换] 正在切换中且 newCatgirl 为空，忽略');
+            }
+            return false;
         }
-        if (!newCatgirl) {
-            console.log('[猫娘切换] newCatgirl为空，返回');
-            return;
+        if (!newCatgirl) return false;
+
+        const currentConfig = window.lanlan_config;
+        // Same-character model recovery retries intentionally run the full handleCatgirlSwitch
+        // lifecycle so watchdog/stale isolation, renderer cleanup, socket health, and avatar scope
+        // tracking stay in one path (and P5 voice-session lines reserved for issue 4474 stay intact).
+        if (!forceReload && currentConfig?.lanlan_name === newCatgirl && !needsCurrentCharacterRecovery(newCatgirl, { switchRevision })) {
+            const bootstrap = window.__nekoPageModelConfigPending;
+            if (switchRevision && bootstrap?.name === newCatgirl && !bootstrap.failed && ownsLocalRenderer()) {
+                // A healthy read still owns boot. Remember only the confirmed
+                // identity stamp in case that single read later proves stalled.
+                bootstrap.receipt = { oldCatgirl, switchRevision };
+            }
+            // A newer stamped receipt can invalidate the follower's old portrait without reloading the model.
+            if (switchRevision) {
+                if (isChatFollower) S._committedChatScopeRevision = switchRevision;
+                const queuedModelRecovery = options.refreshFollowerModel === true;
+                const refreshFollowerTypeOnly = isChatFollower && advancedPageRevision && !queuedModelRecovery;
+                // Only replay recovery can re-enter the full switch. An idle
+                // follower has no renderer to reload when revalidating its avatar.
+                const attemptAtRequest = S._switchAttemptCounter;
+                const reloadOnTypeChange = queuedModelRecovery ? (currentRevision) => {
+                    // Even an unstamped switch to another role can have taken over.
+                    if (S._switchAttemptCounter !== attemptAtRequest) return;
+                    return handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                        forceReload: true, switchRevision: currentRevision
+                    });
+                } : undefined;
+                window.appChatAvatar?.onCharacterScopeCommitted?.(
+                    newCatgirl, switchRevision, queuedModelRecovery || refreshFollowerTypeOnly,
+                    undefined, reloadOnTypeChange, refreshFollowerTypeOnly
+                );
+            }
+            if (retryId && ownsLocalRenderer()) {
+                publishModelRecoveryState(
+                    newCatgirl,
+                    false,
+                    switchRevision || currentConfig?.switch_revision || 0,
+                    'recovered',
+                    retryId
+                );
+            }
+            console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件');
+            return true;
         }
-        if (newCatgirl === oldCatgirl) {
-            console.log('[猫娘切换] 新旧角色相同，跳过切换');
-            return;
-        }
-        // 已是当前角色：BroadcastChannel 兜底 + WebSocket 后端通知会让同一次切换在两条
-        // 通道各到一份。BC 先到的话 handleCatgirlSwitch 跑完 lanlan_name 已是 newCatgirl，
-        // 接踵而至的 WS 事件参数还是 (newCatgirl, 上一次的 oldCatgirl)，原本只 newCatgirl
-        // !== oldCatgirl 的 dedupe 拦不住，会重新清 chat / 关 socket / 重连 / 重加载模型。
-        // app-interpage 的 BC handler 已加同样守护作为外层防御，这里在源头再加一道，
-        // 让所有调用方（不光 BC/WS handler）自动受益。
-        if (window.lanlan_config && window.lanlan_config.lanlan_name === newCatgirl) {
-            console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件（BC + WS 双通道收到同一切换）');
-            return;
-        }
-        // 确认切换到不同角色后，清空上一任的搜歌任务
-        window.invalidatePendingMusicSearch();
-        S.isSwitchingCatgirl = true;
-        _switchOldSocket = S.socket;
-        _switchOldHeartbeat = S.heartbeatInterval;
+        // 若 VRM→PNGTuber 热切换仍处于未提交暂存阶段，校验接力记录身份与令牌，
+        // 避免角色切换把临时的 pngtuber 记成切换前配置（失败回滚时导致 VRM 工具栏守卫误拦截）。
+        const pendingHotVrmRelay = (() => {
+            const relay = window._nekoPendingHotSwitchVrm || null;
+            if (!relay || !relay.prevVrmConfig) return null;
+            if (String(currentConfig?.model_type || '').trim().toLowerCase() !== 'pngtuber') return null;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return null;
+            if (relay.manager !== mgr || relay.model !== mgr.currentModel) return null;
+            if ((mgr._activeLoadToken ?? null) !== relay.expectedVrmToken) return null;
+            const host = window.AvatarRuntimeHost || null;
+            const hostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+            if (relay.expectedHostToken !== null && hostToken !== null && relay.expectedHostToken !== hostToken) {
+                return null;
+            }
+            const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+            const hostLatestKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+            if ((hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+                || (hostLatestKind && hostLatestKind !== 'vrm' && hostLatestKind !== 'pngtuber')) {
+                return null;
+            }
+            return relay;
+        })();
         // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
         // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
         // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
@@ -419,17 +840,81 @@
         //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
         //     后续分支走偏（preload 穿透逻辑读这两个字段）
         const previousLanlanConfig = {
-            lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
-            model_type: (window.lanlan_config && window.lanlan_config.model_type) || '',
-            live3d_sub_type: (window.lanlan_config && window.lanlan_config.live3d_sub_type) || '',
+            lanlan_name: (currentConfig && currentConfig.lanlan_name) || '',
+            model_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.modelType || 'vrm')
+                : ((currentConfig && currentConfig.model_type) || ''),
+            live3d_sub_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.live3dSubType || '')
+                : ((currentConfig && currentConfig.live3d_sub_type) || ''),
+            vrm_model: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.vrmModel || pendingHotVrmRelay.model?.url || '')
+                : '',
         };
+        const renderer = configuredRenderer(previousLanlanConfig);
+        const localModelPage = ownsLocalRenderer();
+        let coldTarget = null;
+        let coldVrmLoad = null;
+        let pngtuberHiddenByAttempt = false;
+        let previousRenderer = rolledBackRenderer?.name === currentConfig?.lanlan_name ? rolledBackRenderer : null;
+        // The backend's old and new names can match even if our last attempt rolled back.
+        // 确认切换到不同角色后，清空上一任的搜歌任务
+        window.invalidatePendingMusicSearch();
+        activeRename = rename;
+        S.isSwitchingCatgirl = true;
+        _switchOldSocket = S.socket;
+        _switchOldHeartbeat = S.heartbeatInterval;
         const restorePreviousLanlanConfig = () => {
+            rolledBackRenderer = previousRenderer;
+            if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
+                const clearedRecovery = failedModelRecovery;
+                _setFailedModelRecovery(null);
+                publishModelRecoveryState(clearedRecovery.name, false, clearedRecovery.switchRevision || 0, 'recovered');
+            } else if (localModelPage && (retryId || recoveryRetry) && previousLanlanConfig.lanlan_name === newCatgirl) {
+                publishModelRecoveryState(
+                    newCatgirl,
+                    true,
+                    failedModelRecovery?.switchRevision || switchRevision,
+                    'retry_failed',
+                    retryId
+                );
+            }
+            // A cold switch may time out before VRM has a mounted object to mark.
+            if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
+                && coldVrmLoad.manager._isLoadingModel && coldVrmLoad.manager._activeLoadToken === coldVrmLoad.token) {
+                retiredColdVrmLoads.set(coldVrmLoad.manager, coldVrmLoad.token);
+            }
+            if (coldTarget) {
+                const occupant = getMountedRenderer(coldTarget.type);
+                if (!occupant || coldTarget.before.has(occupant)) rolledBackRenderer = null;
+                else if (!previousRenderer) abandonedColdRenderers.add(occupant);
+            }
             if (window.lanlan_config) {
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                if (previousLanlanConfig.vrm_model && !window.vrmModel) {
+                    window.vrmModel = previousLanlanConfig.vrm_model;
+                }
+                if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (pendingHotVrmRelay?.provisionalShown
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_e) { /* ignore */ }
+                }
+                // Roll back the avatar identity, not the high-water mark of observed receipts.
+                if (isChatFollower && S._committedChatScopeRevision !== undefined) {
+                    window.lanlan_config.switch_revision = S._committedChatScopeRevision;
+                }
+            }
+            if (pngtuberHiddenByAttempt && configuredRenderer(previousLanlanConfig) === 'pngtuber') {
+                rolledBackPngtuberName = previousLanlanConfig.lanlan_name;
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
+            if (isChatFollower) window.appChatAvatar?.resumeRestoredFollowerAvatar?.();
+            else window.appChatAvatar?.resumeRestoredOwnerAvatar?.();
         };
         // 给延迟 UI 回调用的角色归属守护：handleCatgirlSwitch 完成后挂着的 setTimeout
         // (line 964/1187/1357 那些 300ms ensure-visible 回调）触发时如果用户已切到别的角色，
@@ -445,6 +930,37 @@
             S._currentSwitchAttemptId === myAttemptId
             && !!(window.lanlan_config && window.lanlan_config.lanlan_name === newCatgirl);
         console.log('[猫娘切换] 设置 isSwitchingCatgirl = true');
+
+        const drainPendingCatgirlSwitch = (pending, didCommit, queuedReason) => {
+            activeRename = null;
+            if (!pending?.newCatgirl) return;
+            const sameCommittedTarget = didCommit && pending.newCatgirl === newCatgirl
+                && (!isChatFollower || (window.lanlan_config?.lanlan_name === newCatgirl && !pending.forceReload));
+            if (sameCommittedTarget && (pending.switchRevision || 0) <= switchRevision) {
+                if (pending.retryId && localModelPage) {
+                    publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', pending.retryId);
+                }
+                console.log('[character switch] queued target already satisfied:', newCatgirl, queuedReason);
+                return;
+            }
+            // A newer same-name receipt uses the normal path to advance avatar scope without
+            // resetting chat. That path can still reload a missing model; failed or forced
+            // attempts keep the full replay even if lanlan_name already matches.
+            Promise.resolve().then(() => handleCatgirlSwitch(
+                pending.newCatgirl,
+                pending.oldCatgirl || '',
+                {
+                    forceReload: !isChatFollower || !sameCommittedTarget,
+                    queuedReason,
+                    switchRevision: pending.switchRevision || 0,
+                    ...(pending.rename ? { rename: { character_uid: pending.rename.uid } } : {}),
+                    recoveryRetry: !!pending.recoveryRetry,
+                    retryId: pending.retryId || '',
+                    // The first lookup may already have resolved a different model path.
+                    refreshFollowerModel: isChatFollower && sameCommittedTarget
+                }
+            )).catch(err => console.error('[character switch] pending replay failed:', queuedReason, err));
+        };
 
         // Watchdog: 切换路径上有大量没有 timeout 兜底的 await（rAF 循环、wasm reset、模型加载、
         // fetch /api/characters 等）。任何一处永挂都会让 finally 永不执行、isSwitchingCatgirl
@@ -465,6 +981,202 @@
         // 才 set true（这点说明模型/socket/UI/lanlan_config 都到位、只剩 unlockAchievement
         // 等末尾副作用 await），watchdog 检测这个 flag 精准。
         let switchHasCommitted = false;
+        let switchedConnectionToTarget = false;
+        const hasSwitchedToNewSocket = () => !!(
+            switchedConnectionToTarget
+            && S.socket
+            && S.socket !== _switchOldSocket
+        );
+        let targetCharacterUid = '';
+        let chatUiClearedForSwitch = false;
+        let previousReactMessages = null;
+        let previousReactSwitchSnapshot = null;
+        let previousDocumentTitle = document.title;
+        let previousChatTurnState = null;
+        let previousAssistantTurnLifecycle = null;
+
+        const restorePreviousChatUi = () => {
+            if (switchHasCommitted) return;
+            const wsClosed = typeof WebSocket !== 'undefined' ? WebSocket.CLOSED : 3;
+            const wsClosing = typeof WebSocket !== 'undefined' ? WebSocket.CLOSING : 2;
+            const oldSocketStillUsable = !!(
+                _switchOldSocket
+                && _switchOldSocket.readyState !== wsClosed
+                && _switchOldSocket.readyState !== wsClosing
+            );
+            const noNewSocketTookOver = !S.socket || S.socket === _switchOldSocket;
+            const socketStillBelongsToOldSession = oldSocketStillUsable && noNewSocketTookOver;
+            if (!chatUiClearedForSwitch) {
+                // Early failure before chat UI clear: emitAssistantSpeechCancel already
+                // cleared S.assistantTurnId / pending server ID / awaiting flag at try entry.
+                // Restore them when the original socket still owns the session and no newer
+                // turn has taken over.
+                if (previousAssistantTurnLifecycle
+                        && socketStillBelongsToOldSession
+                        && !S.assistantTurnId
+                        && !S.assistantPendingTurnServerId
+                        && !S.assistantTurnAwaitingBubble) {
+                    const pipelineNow = window.AssistantTurnPipeline;
+                    const pipeSnap = (pipelineNow && typeof pipelineNow.getSnapshot === 'function')
+                        ? pipelineNow.getSnapshot()
+                        : null;
+                    const activePipeTurnId = (pipeSnap && pipeSnap.turnId)
+                        ? String(pipeSnap.turnId)
+                        : '';
+                    const pipeEndSealed = !!(pipeSnap && pipeSnap.endSealed === true);
+                    const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                        ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                        : '';
+                    const oldSocketTurnTerminated = Boolean(
+                        _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                    );
+                    const prevTurnAlreadyCompleted = !!(
+                        prevLifecycleTurnId
+                        && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                            || S.assistantTurnSettledId === prevLifecycleTurnId)
+                    );
+                    if (!oldSocketTurnTerminated
+                            && !pipeEndSealed
+                            && !prevTurnAlreadyCompleted
+                            && (!activePipeTurnId
+                                || !prevLifecycleTurnId
+                                || activePipeTurnId === prevLifecycleTurnId)) {
+                        if (prevLifecycleTurnId) {
+                            S.assistantTurnId = prevLifecycleTurnId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                            S.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                            S.assistantTurnAwaitingBubble = true;
+                        }
+                        if (!S.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                            S.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                        }
+                    }
+                }
+                return;
+            }
+            chatUiClearedForSwitch = false;
+
+            try {
+                if (typeof previousDocumentTitle === 'string') {
+                    document.title = previousDocumentTitle;
+                }
+                const pipeline = window.AssistantTurnPipeline;
+                const hasNewTurnState = !!(
+                    pipeline
+                    && typeof pipeline.hasActiveTurnState === 'function'
+                    && pipeline.hasActiveTurnState()
+                );
+                const oldSocketDroppedTurnTerminal = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
+                const prevSnapTurnId = (previousChatTurnState
+                    && (previousChatTurnState.turnId || previousChatTurnState.assistantTurnId))
+                    ? String(previousChatTurnState.turnId || previousChatTurnState.assistantTurnId)
+                    : '';
+                const prevSnapAlreadyCompleted = !!(
+                    prevSnapTurnId
+                    && (S.assistantTurnCompletedId === prevSnapTurnId
+                        || S.assistantTurnSettledId === prevSnapTurnId)
+                );
+                const previousTurnWasUnsealed = !!(
+                    previousChatTurnState
+                    && !previousChatTurnState.endSealed
+                    && (previousChatTurnState.turnId
+                        || previousChatTurnState.assistantTurnId
+                        || previousChatTurnState.assistantTurnAwaitingBubble)
+                );
+                const unsealedTurnInvalidated = previousTurnWasUnsealed
+                    && (prevSnapAlreadyCompleted || oldSocketDroppedTurnTerminal);
+                const canRestoreActiveTurn = socketStillBelongsToOldSession
+                    && !hasNewTurnState
+                    && !unsealedTurnInvalidated;
+                const canRescheduleGalgame = canRestoreActiveTurn
+                    && !previousTurnWasUnsealed
+                    && !oldSocketDroppedTurnTerminal;
+                if (previousReactSwitchSnapshot
+                        && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
+                    window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot, {
+                        rescheduleGalgame: canRescheduleGalgame,
+                        restoreTurnLifecycle: canRestoreActiveTurn,
+                    });
+                } else if (Array.isArray(previousReactMessages) && window.reactChatWindowHost) {
+                    const currentReactState = (typeof window.reactChatWindowHost.getState === 'function')
+                        ? window.reactChatWindowHost.getState()
+                        : null;
+                    const liveReactMessages = (currentReactState && Array.isArray(currentReactState.messages))
+                        ? currentReactState.messages
+                        : [];
+                    const seenIds = new Set(
+                        previousReactMessages
+                            .map(msg => (msg && msg.id !== undefined && msg.id !== null && msg.id !== '' ? String(msg.id) : ''))
+                            .filter(Boolean)
+                    );
+                    const postClearReactMessages = liveReactMessages.filter(msg => {
+                        if (!msg) return false;
+                        const msgId = (msg.id !== undefined && msg.id !== null && msg.id !== '') ? String(msg.id) : '';
+                        if (!msgId) return true;
+                        if (seenIds.has(msgId)) return false;
+                        seenIds.add(msgId);
+                        return true;
+                    });
+                    const hasLivePostClearReactMessages = postClearReactMessages.some(
+                        msg => Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'))
+                    );
+                    const settleFallbackStreaming = !canRestoreActiveTurn || hasLivePostClearReactMessages;
+                    const normalizedPreviousReactMessages = settleFallbackStreaming
+                        ? previousReactMessages.map(msg => (
+                            msg && msg.role === 'assistant' && msg.status === 'streaming'
+                                ? Object.assign({}, msg, { status: 'sent' })
+                                : msg
+                        ))
+                        : previousReactMessages;
+                    const mergedReactMessages = normalizedPreviousReactMessages.concat(postClearReactMessages);
+                    if (typeof window.reactChatWindowHost.setMessages === 'function') {
+                        window.reactChatWindowHost.setMessages(mergedReactMessages);
+                    } else if (typeof window.reactChatWindowHost.appendMessage === 'function') {
+                        mergedReactMessages.forEach(msg => {
+                            try { window.reactChatWindowHost.appendMessage(msg); } catch (_e) { /* ignore */ }
+                        });
+                    }
+                }
+                const droppedClosedGameSessionIds = (noNewSocketTookOver
+                    && _switchOldSocket
+                    && _switchOldSocket._nekoDroppedClosedGameSessionIds
+                    && typeof _switchOldSocket._nekoDroppedClosedGameSessionIds === 'object')
+                    ? Object.keys(_switchOldSocket._nekoDroppedClosedGameSessionIds)
+                    : [];
+                if (droppedClosedGameSessionIds.length > 0
+                        && pipeline
+                        && typeof pipeline.markClosedGameSession === 'function') {
+                    droppedClosedGameSessionIds.forEach(sessionId => {
+                        pipeline.markClosedGameSession(sessionId);
+                    });
+                }
+                const hasCompletedCaptionSnapshot = !!(
+                    previousChatTurnState
+                    && (previousChatTurnState.endSealed === true
+                        || (previousChatTurnState.compactCaption
+                            && previousChatTurnState.compactCaption.isTurnEnded === true))
+                );
+                if (previousChatTurnState
+                        && !hasNewTurnState
+                        && noNewSocketTookOver
+                        && pipeline
+                        && typeof pipeline.restoreSwitchSnapshot === 'function') {
+                    if (canRestoreActiveTurn) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState);
+                    } else if (hasCompletedCaptionSnapshot) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState, { captionOnly: true });
+                    }
+                }
+            } catch (chatRestoreErr) {
+                console.warn('[猫娘切换] 恢复聊天 UI 失败:', chatRestoreErr);
+            }
+        };
         // try 体里 line 486 / 489 / 493 那一段是关键全局副作用区段：S.socket.close()、
         // lanlan_config.lanlan_name = newCatgirl、connectWebSocket()。老 attempt 卡在
         // removeModel/clearAudioQueue 这类无 timeout 的 await 上苏醒后会接着跑这一段，
@@ -478,6 +1190,15 @@
                 throw err;
             }
         };
+        let settleSwitchResult = () => {};
+        const switchOutcomePromise = new Promise((resolveSwitch) => {
+            let outerSettled = false;
+            settleSwitchResult = (value) => {
+                if (outerSettled) return;
+                outerSettled = true;
+                resolveSwitch(value);
+            };
+        });
         const switchWatchdogId = setTimeout(() => {
             if (S._currentSwitchAttemptId !== myAttemptId) return;
             if (S.isSwitchingCatgirl) {
@@ -491,14 +1212,20 @@
                 // model load 等长 await 完成。switchHasCommitted 在 line ~1546 toast 之前才
                 // set true，那时模型/socket/UI 都已到位。
                 const switchAlreadyCompleted = switchHasCommitted;
+                let rolledForwardByWatchdog = false;
                 if (switchAlreadyCompleted) {
                     console.warn('[猫娘切换] watchdog 超时 45s，但切换已实际完成（卡在 unlockAchievement 等末尾副作用 await），跳过回滚仅清门闩');
+                } else if (hasSwitchedToNewSocket()) {
+                    console.error('[猫娘切换] watchdog 超时 45s，新连接已建立但模型加载未完成，保持新角色并标记待恢复');
+                    rolledForwardByWatchdog = true;
+                    rollForwardAfterConnectionSwitch('watchdog');
                 } else {
                     console.error('[猫娘切换] watchdog 超时 45s，强制重置 isSwitchingCatgirl；上一次切换很可能挂在某个无 timeout 的 await（如 _waitForModelVisualStability / oggOpusDecoder.reset / model load）');
                     // 整套回滚 lanlan_config（lanlan_name + model_type + live3d_sub_type），否则
                     // 用户重试同名角色被 dedupe 拦掉、且 model_type 跟实际仍跑的旧模型不一致让
                     // 后续分支走偏。
                     restorePreviousLanlanConfig();
+                    restorePreviousChatUi();
                     // socket 收尾：line 529 早期 retire 把 S.socket 置 null，卡死场景下 catch/finally
                     // 永远不到，_switchOldSocket 既不会被关也不会被恢复——orphan 连接到 server，
                     // 同时当前页 S.socket=null 是断联态。复用 catch+finally 的 socket 处理：
@@ -509,6 +1236,8 @@
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             if (S.socket === null) {
+                                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                                 S.socket = _switchOldSocket;
                                 console.log('[猫娘切换] watchdog 触发，恢复 S.socket 引用到旧连接');
                             } else if (S.socket !== _switchOldSocket) {
@@ -527,6 +1256,7 @@
                     // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
                     // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
                     if (_switchOldSocket && S.socket === _switchOldSocket) {
+                        _restoreDeferredVrmUi();
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -546,18 +1276,42 @@
                 }
                 S.isSwitchingCatgirl = false;
                 S._currentSwitchAttemptId = null;
+                const pendingSwitch = S._pendingCatgirlSwitch;
+                S._pendingCatgirlSwitch = null;
+                drainPendingCatgirlSwitch(pendingSwitch, switchAlreadyCompleted, 'watchdog');
+                notifySettledSwitch();
+                _ensureSocketReconnectIfDropped();
                 if (!switchAlreadyCompleted) {
                     try {
                         showStatusToast((window.t && window.t('app.switchCatgirlWatchdog')) || '上次切换似乎卡住了，请再点一次切换', 5000);
                     } catch (_e) { /* ignore toast failures */ }
+                }
+                if (switchAlreadyCompleted) {
+                    settleSwitchResult(
+                        window.lanlan_config?.lanlan_name === newCatgirl
+                        && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0))
+                    );
+                } else if (rolledForwardByWatchdog) {
+                    settleSwitchResult(false);
                 }
                 // 已完成路径下不弹"卡住了"toast——line 1481 已 emit 的"已切换到 newCatgirl"是
                 // 用户唯一应该看到的状态反馈。
             }
         }, 45000);
 
+        (async () => {
         try {
             window.appChatAvatarState?.beginCharacterSwitch(myAttemptId);
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
+            }
+            previousAssistantTurnLifecycle = {
+                assistantTurnId: S.assistantTurnId || null,
+                assistantPendingTurnServerId: S.assistantPendingTurnServerId || null,
+                assistantTurnAwaitingBubble: Boolean(S.assistantTurnAwaitingBubble),
+                assistantTurnRequestId: S.assistantTurnRequestId || null,
+            };
             emitAssistantSpeechCancel('character_switch');
             // VRM applyLighting retry ownership token：无论新角色是 VRM/Live2D/MMD 都先刷新。
             // 之前只在 VRM 分支刷的话，VRM→Live2D/MMD 时旧 VRM retry 仍持有相同 token →
@@ -592,7 +1346,10 @@
             throwIfStale();
             const catgirlConfig = charactersData['猫娘']?.[newCatgirl];
 
-            if (!catgirlConfig) {
+            // A later replacement can already own the renamed slot. Keep the old
+            // binding unless the fetched target is still the role that was renamed.
+            targetCharacterUid = catgirlConfig?._reserved?.character_uid || '';
+            if (!catgirlConfig || (rename && targetCharacterUid !== rename.uid)) {
                 throw new Error(`未找到角色 ${newCatgirl} 的配置`);
             }
 
@@ -660,6 +1417,16 @@
             }
 
             // 2. 清理旧模型资源（温和清理，保留基础设施）
+
+            // Capture at teardown: cold boot may have completed during the config read. If A is
+            // still cold, only remember a failed attempt that actually installed a different model.
+            if (!previousRenderer && localModelPage) {
+                const mounted = getMountedRenderer(renderer);
+                if (['live2d', 'mmd', 'vrm'].includes(renderer)) {
+                    previousRenderer = { name: previousLanlanConfig.lanlan_name, original: weakRendererSet(mounted) };
+                }
+                if (!mounted) coldTarget = { type: effectiveModelType, before: weakRendererSet(getMountedRenderer(effectiveModelType)) };
+            }
 
             // 清理 VRM 资源（参考 index.html 的清理逻辑）
             try {
@@ -866,6 +1633,9 @@
             }
 
             try {
+                if (renderer === 'pngtuber' && previousLanlanConfig.lanlan_name) {
+                    pngtuberHiddenByAttempt = true;
+                }
                 if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
                     window.pngtuberManager.hide();
                 }
@@ -885,34 +1655,75 @@
             showStatusToast(window.t ? window.t('app.switchingCatgirl', { name: newCatgirl }) : `正在切换到 ${newCatgirl}...`, 3000);
 
             // 先退役旧 socket，让它后续的 onmessage / onclose 在清空会话期间直接走 stale guard。
+            // 保留 _nekoDroppedTurnTerminal / _nekoDroppedClosedGameSessionIds，避免丢失配置等待期间已收到的终态事件。
             if (_switchOldSocket && S.socket === _switchOldSocket) {
                 S.socket = null;
             }
 
-            // 清空聊天记录和相关全局状态
-            const chatContainer = document.getElementById('chatContainer');
-            if (chatContainer) {
-                chatContainer.innerHTML = '';
+            // 先保存旧角色聊天 UI 与全局 turn 状态快照，以便未 commit 前失败回滚时恢复
+            previousReactSwitchSnapshot = (window.reactChatWindowHost && typeof window.reactChatWindowHost.captureSwitchSnapshot === 'function')
+                ? window.reactChatWindowHost.captureSwitchSnapshot()
+                : null;
+            const reactState = (window.reactChatWindowHost && typeof window.reactChatWindowHost.getState === 'function')
+                ? window.reactChatWindowHost.getState()
+                : null;
+            previousReactMessages = (reactState && Array.isArray(reactState.messages))
+                ? reactState.messages.slice()
+                : null;
+            const turnPipeline = window.AssistantTurnPipeline;
+            previousChatTurnState = (turnPipeline && typeof turnPipeline.captureSwitchSnapshot === 'function')
+                ? turnPipeline.captureSwitchSnapshot()
+                : null;
+            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {
+                const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                    ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                    : '';
+                const snapTurnId = previousChatTurnState.turnId
+                    ? String(previousChatTurnState.turnId)
+                    : '';
+                const oldSocketTurnTerminated = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
+                const prevTurnAlreadyCompleted = !!(
+                    prevLifecycleTurnId
+                    && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                        || S.assistantTurnSettledId === prevLifecycleTurnId)
+                );
+                if (!oldSocketTurnTerminated
+                        && !previousChatTurnState.endSealed
+                        && !prevTurnAlreadyCompleted
+                        && (!snapTurnId || !prevLifecycleTurnId || snapTurnId === prevLifecycleTurnId)) {
+                    if (!previousChatTurnState.assistantTurnId && prevLifecycleTurnId) {
+                        previousChatTurnState.assistantTurnId = prevLifecycleTurnId;
+                    }
+                    if (!previousChatTurnState.assistantPendingTurnServerId && previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                        previousChatTurnState.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                    }
+                    if (!previousChatTurnState.assistantTurnAwaitingBubble && previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                        previousChatTurnState.assistantTurnAwaitingBubble = true;
+                    }
+                    if (!previousChatTurnState.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                        previousChatTurnState.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                    }
+                }
             }
+            // Phase 1 终态标记已由上面的回填守卫消费完毕；此处紧接 S.socket = null 同步复位，
+            // 避免配置等待期间旧回合的终态标记泄漏至 Phase 2 回滚并误杀快照边界前已启动/结案的新回合。
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+            }
+            chatUiClearedForSwitch = true;
+
+            // 清空聊天记录和相关全局状态（流式状态统一走 AssistantTurnPipeline）
             if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
                 window.reactChatWindowHost.clearMessages();
             }
             if (typeof window._resetReactChatSwitchState === 'function') {
                 window._resetReactChatSwitchState();
+            } else if (turnPipeline && typeof turnPipeline.reset === 'function') {
+                turnPipeline.reset('character-switch');
             }
-            // 重置聊天相关的全局状态
-            window.currentGeminiMessage = null;
-            window._geminiTurnFullText = '';
-            window._geminiTurnEndSealed = false;
-            window.currentTurnGeminiBubbles = [];
-            window.currentTurnGeminiAttachments = [];
-            // 清空realistic synthesis队列和缓冲区，防止旧角色的语音继续播放
-            window._realisticGeminiQueue = [];
-            window._realisticGeminiBuffer = '';
-            window._pendingMusicCommand = '';
             window._realisticGeminiTimestamp = null;
-            window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-            window._isProcessingRealisticQueue = false;
             window.realisticGeminiCurrentTurnId = null;
             // 重置语音模式用户转录合并追踪
             S.lastVoiceUserMessage = null;
@@ -923,7 +1734,7 @@
             S.pendingAudioChunkMetaQueue = [];
 
             // 清理连接与状态
-            if (S.autoReconnectTimeoutId) clearTimeout(S.autoReconnectTimeoutId);
+            if (S.autoReconnectTimeoutId) { clearTimeout(S.autoReconnectTimeoutId); S.autoReconnectTimeoutId = null; }
             if (S.isRecording) {
                 stopRecording();
                 syncFloatingMicButtonState(false);
@@ -958,6 +1769,7 @@
             throwIfStale();
             S._pendingGreetingSwitch = true;  // 标记为切换连接，onopen 时发送 greeting_check
             connectWebSocket();
+            switchedConnectionToTarget = true;
             document.title = `${newCatgirl} Terminal - Project N.E.K.O.`;
 
             // 4. 根据模型类型加载相应的模型
@@ -989,13 +1801,16 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                await window.loadPNGTuberAvatar(pngtuberConfig);
+                await window.loadPNGTuberAvatar(pngtuberConfig, {
+                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId
+                });
                 throwIfStale();
                 // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
                 if (window.pngtuberManager) {
                     window.pngtuberManager._goodbyeClicked = false;
                 }
                 resetAvatarLockForCharacterSwitch('pngtuber');
+                restoreChatComposerUnlessModelManagerHidden();
             } else if (effectiveModelType === 'vrm') {
                 // 加载 VRM 模型（currentSwitchId 在 try 顶部已无条件刷过，VRM 分支直接复用）
                 console.log('[猫娘切换] 进入VRM加载分支');
@@ -1192,8 +2007,10 @@
                     modelUrl = '/static/vrm/sister1.0.vrm';
                 }
 
+                // Preserve HTTP(S) before treating a colon as a drive marker.
+                const remoteModelUrl = /^https?:\/\//i.test(modelUrl);
                 // 处理 Windows 路径：提取文件名并转换为 Web 路径
-                if (modelUrl.includes('\\') || modelUrl.includes(':')) {
+                if (!remoteModelUrl && (modelUrl.includes('\\') || modelUrl.includes(':'))) {
                     const filename = modelUrl.split(/[\\/]/).pop();
                     if (filename && filename !== 'undefined' && filename !== 'null' && !filename.includes('undefined')) {
                         modelUrl = `/user_vrm/${filename}`;
@@ -1201,7 +2018,7 @@
                         console.error('[猫娘切换] Windows 路径提取的文件名无效，使用默认模型:', filename);
                         modelUrl = '/static/vrm/sister1.0.vrm';
                     }
-                } else if (!modelUrl.startsWith('http') && !modelUrl.startsWith('/')) {
+                } else if (!remoteModelUrl && !modelUrl.startsWith('http') && !modelUrl.startsWith('/')) {
                     // 相对路径，添加 /user_vrm/ 前缀
                     // 再次验证 modelUrl 的有效性
                     if (modelUrl !== 'undefined' && modelUrl !== 'null' && !modelUrl.includes('undefined')) {
@@ -1210,15 +2027,14 @@
                         console.error('[猫娘切换] 相对路径无效，使用默认模型:', modelUrl);
                         modelUrl = '/static/vrm/sister1.0.vrm';
                     }
-                } else {
+                } else if (!remoteModelUrl) {
                     // 确保路径格式正确（统一使用正斜杠）
                     modelUrl = modelUrl.replace(/\\/g, '/');
                 }
 
                 // 最终验证：确保 modelUrl 不包含 "undefined" 或 "null"
                 if (typeof modelUrl !== 'string' ||
-                    modelUrl.includes('undefined') ||
-                    modelUrl.includes('null') ||
+                    (!remoteModelUrl && (modelUrl.includes('undefined') || modelUrl.includes('null'))) ||
                     modelUrl.trim() === '') {
                     console.error('[猫娘切换] 路径转换后仍包含无效值，使用默认模型:', modelUrl);
                     modelUrl = '/static/vrm/sister1.0.vrm';
@@ -1230,7 +2046,11 @@
                 }
                 // 加载 VRM 模型（vrm-core.js 内部已实现备用路径机制，会自动尝试 /user_vrm/ 和 /static/vrm/）
                 console.log('[猫娘切换] 开始加载VRM模型:', modelUrl);
-                await window.vrmManager.loadModel(modelUrl);
+                const manager = window.vrmManager;
+                const cold = coldTarget?.type === 'vrm' && !manager.currentModel?.vrm;
+                const loading = manager.loadModel(modelUrl);
+                if (cold) coldVrmLoad = { manager, token: manager._activeLoadToken };
+                await loading;
                 throwIfStale();
                 console.log('[猫娘切换] VRM模型加载完成');
                 resetAvatarLockForCharacterSwitch('vrm');
@@ -1391,11 +2211,7 @@
                     console.warn('[猫娘切换] VRM渲染器不存在或未初始化');
                 }
 
-                const chatContainerVrm = document.getElementById('chat-container');
-                const textInputArea = document.getElementById('text-input-area');
-                console.log('[猫娘切换] VRM - 恢复对话框 - chatContainer存在:', !!chatContainerVrm, '当前类:', chatContainerVrm ? chatContainerVrm.className : 'N/A');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerVrm, textInputArea);
-                console.log('[猫娘切换] VRM - 对话框已恢复，当前类:', chatContainerVrm ? chatContainerVrm.className : 'N/A');
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 确保 VRM 按钮和锁图标可见
                 setTimeout(() => {
@@ -1573,7 +2389,11 @@
                     // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
                     throwIfStale();
                     window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
-                    await window.mmdManager.loadModel(mmdModelUrl, { loadingSessionId: mmdLoadingSessionId });
+                    await window.mmdManager.loadModel(mmdModelUrl, {
+                        loadingSessionId: mmdLoadingSessionId,
+                        // Texture callbacks may finish after a successful switch has released its attempt.
+                        ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
+                    });
                     throwIfStale();
                     console.log('[猫娘切换] MMD 模型加载完成');
                     resetAvatarLockForCharacterSwitch('mmd');
@@ -1623,9 +2443,7 @@
                     window.LanLan1.currentModel = null;
                 }
 
-                const chatContainerMmd = document.getElementById('chat-container');
-                const textInputAreaMmd = document.getElementById('text-input-area');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerMmd, textInputAreaMmd);
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 延时显示 MMD 浮动按钮和锁图标
                 setTimeout(() => {
@@ -1828,9 +2646,7 @@
                     clearMMDCanvasLoadingSession(mmdCanvasL2d);
                 }
 
-                const chatContainerL2d = document.getElementById('chat-container');
-                const textInputAreaL2d = document.getElementById('text-input-area');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerL2d, textInputAreaL2d);
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 延时重启 Ticker 和显示按钮（双重保险）
                 setTimeout(() => {
@@ -1908,18 +2724,84 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            // A rollback before this point must keep the old pin and reopen URL.
+            if (applyRename) applyRename();
+            // IPC can publish the receipt high-water before this handler starts.
+            // Reflect the actual committed revision without lowering a newer receipt.
+            if (window.lanlan_config && switchRevision > (window.lanlan_config.switch_revision || 0)) {
+                window.lanlan_config.switch_revision = switchRevision;
+            }
+            rolledBackRenderer = null;
+            rolledBackPngtuberName = null;
+            const prevFailedRecovery = failedModelRecovery;
+            _setFailedModelRecovery(null);
+            if (prevFailedRecovery && prevFailedRecovery.name !== newCatgirl) {
+                publishModelRecoveryState(
+                    prevFailedRecovery.name,
+                    false,
+                    prevFailedRecovery.switchRevision || switchRevision,
+                    'recovered'
+                );
+            }
+            if ((prevFailedRecovery && prevFailedRecovery.name === newCatgirl) || (retryId && localModelPage)) {
+                publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', retryId);
+            }
+            const mountedType = configuredRenderer(window.lanlan_config);
+            if (localModelPage && mountedType !== 'vrm') {
+                try { window.vrmManager?.retireAfterNonVrmCommit?.(); }
+                catch (error) { console.warn('[猫娘切换] 收尾 VRM 加载失败:', error); }
+            }
+            const mounted = getMountedRenderer(mountedType);
+            // Publish the mounted path at the actual commit, never from a retired startup.
+            if (mountedType === 'mmd' && mounted && window.mmdManager.currentModel?.url) {
+                window.mmdModel = window.mmdManager.currentModel.url;
+            } else if (localModelPage && mountedType === 'vrm' && mounted && window.vrmManager.currentModel?.url) {
+                window.vrmModel = window.vrmManager.currentModel.url;
+            }
+            committedRenderer = mounted
+                ? { name: newCatgirl, revision: switchRevision || 0, attemptId: myAttemptId, type: mountedType, objects: weakRendererSet(mounted) }
+                : null;
+            const bootstrap = window.__nekoPageModelConfigPending;
+            const queued = S._pendingCatgirlSwitch;
+            // A mounted pinned preview has finished boot even if a different
+            // role is queued. Readiness waits separately for that successor.
+            const finishedPinnedPreview = !switchRevision && mounted && bootstrap?.pinned
+                && bootstrap.name === newCatgirl && queued?.newCatgirl !== newCatgirl;
+            const canRetireBoot = finishedPinnedPreview || !queued
+                || (queued.newCatgirl === newCatgirl && !(queued.switchRevision > switchRevision));
+            // A legacy unstamped switch can show this role without owning a
+            // fresher, unpinned configuration read that has not supplied its asset.
+            if (bootstrap && canRetireBoot
+                && (!bootstrap.revision || switchRevision >= bootstrap.revision || (!switchRevision && bootstrap.pinned))
+                && (bootstrap.name === newCatgirl || (!bootstrap.pinned && switchRevision))) {
+                window.__nekoPageModelConfigPending = null;
+                bootstrap.retire?.();
+            }
+            const failedBootstrap = window.__nekoPageModelConfigFailed;
+            if (failedBootstrap?.name === newCatgirl
+                && (!failedBootstrap.revision || !switchRevision || switchRevision >= failedBootstrap.revision)) {
+                window.__nekoPageModelConfigFailed = null;
+            }
+            window.reconcilePendingIpcAvatar?.(newCatgirl, switchRevision);
+            if (isChatFollower) {
+                S._committedChatScopeAttempt = myAttemptId;
+                if (switchRevision) S._committedChatScopeRevision = switchRevision;
+            }
             window.appChatAvatarState?.commitCharacterSwitch(myAttemptId, {
                 uid: catgirlConfig._reserved?.character_uid || '',
                 name: newCatgirl
             });
+            window.appChatAvatar?.onCharacterScopeCommitted?.(
+                newCatgirl, switchRevision, true, undefined, undefined, isChatFollower && !!switchRevision
+            );
             // commit 之后再 dispose 延后保留的旧 MMD 实例（MMD→非 MMD 路径）。
             // commit 前 dispose 会让中途失败的 rollback 没法恢复旧 MMD（容器没渲染 + 实例已销毁）。
             _disposeDeferredMmd();
             clearGoodbyeStateForCharacterSwitch();
-            // 角色卡切换后猫爪必须重新归零并拉取新快照，防止工具服务的旧全局状态污染新角色。
+            // 角色卡切换后喵能力必须重新归零并拉取新快照，防止工具服务的旧全局状态污染新角色。
             if (typeof window.resetAgentUiForCharacterSwitch === 'function') {
                 Promise.resolve(window.resetAgentUiForCharacterSwitch(newCatgirl))
-                    .catch(err => console.warn('[猫娘切换] 刷新猫爪状态失败:', err));
+                    .catch(err => console.warn('[猫娘切换] 刷新喵能力状态失败:', err));
             }
             rehideMainUIIfModelManagerOwnsVisibility('character-switch-commit');
             showStatusToast(window.t ? window.t('app.switchedCatgirl', { name: newCatgirl }) : `已切换到 ${newCatgirl}`, 3000);
@@ -1954,6 +2836,10 @@
             // 还要看 attempt ownership——某些路径上 await 真实 reject（如 network error）发生
             // 在 watchdog 超时/新 attempt 接管之后，error 没 stale 标记但 attempt 已 stale，
             // 走 else 分支会弹"切换失败"toast 给已被取代的 attempt，干扰新 attempt 的 UI。
+            // 注意：刻意不把 live2dManager.loadModel() 抛出的 LoadSuperseded 当成 isStaleAttempt——
+            // 若是新角色切换接管，S._currentSwitchAttemptId !== myAttemptId 已自然命中 stale；
+            // 若是直接调用（非切换）抢占了加载令牌，当前切换仍是唯一活跃 attempt，必须进入 else 回滚
+            // lanlan_config / 延迟保留的旧 VRM / socket，绝不能静默跳过回滚留下半切换态。
             const isStaleAttempt = !!error?.isStaleSwitchAttempt
                 || S._currentSwitchAttemptId !== myAttemptId;
             if (isStaleAttempt) {
@@ -1981,19 +2867,26 @@
                 // 等价，但显式列出避免与上面 stale 分支耦合），避免 stale attempt 苏醒走 else
                 // 分支后用自己看到的 snapshot 覆盖新 attempt 的成功状态。
                 if (S._currentSwitchAttemptId === myAttemptId && !switchHasCommitted) {
-                    restorePreviousLanlanConfig();
-                    console.log('[猫娘切换] 切换失败，已恢复切换前的 lanlan_config（', previousLanlanConfig.lanlan_name, '/', previousLanlanConfig.model_type, '/', previousLanlanConfig.live3d_sub_type, '），允许用户重试同一目标');
-                    // 恢复 S.socket 引用：line 530 早期 retire 把 S.socket 设成 null（让 stale
-                    // onmessage/onclose 在清空会话期间走 stale guard）。如果新 connectWebSocket
-                    // 还没替换 S.socket（即 S.socket 仍是 null），下面的 ticker/vrm rollback
-                    // 检查 S.socket === _switchOldSocket 永远 false → rollback 进不去，且 finally
-                    // 会把 _switchOldSocket 关掉 → "切换失败 + 旧角色掉线"。如果新 attempt 已建
-                    // 新 socket（S.socket 是别的对象），则它已接管，不动。
-                    if (_switchOldSocket && S.socket === null
-                        && _switchOldSocket.readyState !== WebSocket.CLOSED
-                        && _switchOldSocket.readyState !== WebSocket.CLOSING) {
-                        S.socket = _switchOldSocket;
-                        console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
+                    if (hasSwitchedToNewSocket()) {
+                        rollForwardAfterConnectionSwitch('error');
+                    } else {
+                        restorePreviousLanlanConfig();
+                        restorePreviousChatUi();
+                        console.log('[猫娘切换] 切换失败，已恢复切换前的 lanlan_config（', previousLanlanConfig.lanlan_name, '/', previousLanlanConfig.model_type, '/', previousLanlanConfig.live3d_sub_type, '），允许用户重试同一目标');
+                        // 恢复 S.socket 引用：line 530 早期 retire 把 S.socket 设成 null（让 stale
+                        // onmessage/onclose 在清空会话期间走 stale guard）。如果新 connectWebSocket
+                        // 还没替换 S.socket（即 S.socket 仍是 null），下面的 ticker/vrm rollback
+                        // 检查 S.socket === _switchOldSocket 永远 false → rollback 进不去，且 finally
+                        // 会把 _switchOldSocket 关掉 → "切换失败 + 旧角色掉线"。如果新 attempt 已建
+                        // 新 socket（S.socket 是别的对象），则它已接管，不动。
+                        if (_switchOldSocket && S.socket === null
+                            && _switchOldSocket.readyState !== WebSocket.CLOSED
+                            && _switchOldSocket.readyState !== WebSocket.CLOSING) {
+                            _switchOldSocket._nekoDroppedTurnTerminal = false;
+                            _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
+                            S.socket = _switchOldSocket;
+                            console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
+                        }
                     }
                 }
             }
@@ -2008,6 +2901,8 @@
             // 注：上面 restorePreviousLanlanConfig 那段也会把 S.socket 从 null 恢复成
             // _switchOldSocket，所以这里的 === _switchOldSocket 检查能命中。
             if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                 try {
                     const ticker = window.live2dManager?.pixi_app?.ticker;
                     if (ticker && !ticker.started) ticker.start();
@@ -2016,7 +2911,9 @@
                     // rollback 恢复：startAnimation 在 VRMManager 上不存在（历史
                     // 遗留 no-op），切换失败后旧 VRM 会被 pauseRendering 冻住——
                     // 改用真实的 resumeRendering() 恢复渲染循环
-                    if (window.vrmManager && !window.vrmManager._animationFrameId) {
+                    if (configuredRenderer(window.lanlan_config) === 'vrm'
+                        && window.vrmManager
+                        && !window.vrmManager._animationFrameId) {
                         if (typeof window.vrmManager.resumeRendering === 'function') {
                             window.vrmManager.resumeRendering();
                         } else if (typeof window.vrmManager.startAnimation === 'function') {
@@ -2024,6 +2921,9 @@
                         }
                     }
                 } catch (_e) { /* ignore */ }
+                // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
+                // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
+                _restoreDeferredVrmUi({ skipResume: true });
                 // MMD rollback 恢复：清理阶段为防 MMD→非 MMD 切换中途失败让模型区空白，
                 // 把旧 mmdManager.dispose 延后到了 commit 之后。这里 commit 没到，旧实例
                 // 还活着；helper 恢复 mmd-container + canvas 可见性 + 浮动按钮，让用户看到
@@ -2080,6 +2980,11 @@
             if (isCurrentAttempt) {
                 S.isSwitchingCatgirl = false;
                 S._currentSwitchAttemptId = null;
+                const pendingSwitch = S._pendingCatgirlSwitch;
+                S._pendingCatgirlSwitch = null;
+                drainPendingCatgirlSwitch(pendingSwitch, switchHasCommitted, 'finally');
+                notifySettledSwitch();
+                _ensureSocketReconnectIfDropped();
                 // window._currentCatgirlSwitchId 故意不清——它是 VRM applyLighting retry loop
                 // 的 ownership token（line 794-800 用 Symbol() 标识 attempt，retry 比对
                 // !== currentSwitchId 自我退出）。retry 是 setTimeout 链，可能跨 finally 还在跑；
@@ -2104,12 +3009,145 @@
                 window.pngtuberManager._goodbyeClicked = false;
             }
         }
+        settleSwitchResult(
+            switchHasCommitted && window.lanlan_config?.lanlan_name === newCatgirl
+            && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0))
+        );
+        })().catch((err) => {
+            console.error('[猫娘切换] 切换收尾发生未捕获异常:', err);
+            settleSwitchResult(false);
+        });
+
+        return await switchOutcomePromise;
+
+        // Hoisted helpers placed after the P8 commit block so static order checks
+        // scanning first occurrence of clearGoodbyeStateForCharacterSwitch keep matching P8.
+        function _ensureSocketReconnectIfDropped() {
+            if (S.isSwitchingCatgirl || S.autoReconnectTimeoutId) return;
+            const sock = S.socket;
+            const activeSocketDropped = !!sock && sock.readyState === WebSocket.CLOSED;
+            const oldSocketDroppedBeforeReplace = !sock && !!_switchOldSocket
+                && (_switchOldSocket.readyState === WebSocket.CLOSED
+                    || _switchOldSocket.readyState === WebSocket.CLOSING);
+            if (!activeSocketDropped && !oldSocketDroppedBeforeReplace) return;
+            if (typeof connectWebSocket !== 'function') return;
+            S.autoReconnectTimeoutId = setTimeout(() => {
+                S.autoReconnectTimeoutId = null;
+                if (S.isSwitchingCatgirl) return;
+                const currentSock = S.socket;
+                if (currentSock && currentSock.readyState !== WebSocket.CLOSED) return;
+                connectWebSocket();
+            }, 3000);
+        }
+
+        function rollForwardAfterConnectionSwitch(reason) {
+            console.warn('[猫娘切换] 已切换到新连接但后续加载未完成，保持新角色并标记待恢复:', newCatgirl, 'reason:', reason);
+            if (window.lanlan_config) {
+                window.lanlan_config.lanlan_name = newCatgirl;
+                if (switchRevision > (window.lanlan_config.switch_revision || 0)) {
+                    window.lanlan_config.switch_revision = switchRevision;
+                }
+            }
+            // The new role is retained even if the avatar still needs recovery.
+            if (applyRename) applyRename();
+            try {
+                document.title = `${newCatgirl} Terminal - Project N.E.K.O.`;
+            } catch (_e) { /* ignore */ }
+            rolledBackRenderer = null;
+            rolledBackPngtuberName = null;
+            committedRenderer = null;
+            if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
+                && coldVrmLoad.manager._isLoadingModel && coldVrmLoad.manager._activeLoadToken === coldVrmLoad.token) {
+                retiredColdVrmLoads.set(coldVrmLoad.manager, coldVrmLoad.token);
+            }
+            const targetRenderer = configuredRenderer(window.lanlan_config);
+            if (localModelPage && targetRenderer !== 'vrm') {
+                try { window.vrmManager?.retireAfterNonVrmCommit?.(); }
+                catch (retireErr) { console.warn('[猫娘切换] 前滚收尾 VRM 加载失败:', retireErr); }
+            }
+            const prevRecovery = failedModelRecovery;
+            if (localModelPage) {
+                _setFailedModelRecovery({
+                    name: newCatgirl,
+                    renderer: targetRenderer,
+                    switchRevision,
+                });
+            } else {
+                _setFailedModelRecovery(null);
+            }
+            if (prevRecovery && prevRecovery.name !== newCatgirl) {
+                publishModelRecoveryState(prevRecovery.name, false, prevRecovery.switchRevision || switchRevision, 'recovered');
+            }
+            if (failedModelRecovery) {
+                const failureReason = (retryId || recoveryRetry)
+                    ? 'retry_failed'
+                    : (reason === 'watchdog' ? 'watchdog' : 'roll_forward');
+                publishModelRecoveryState(newCatgirl, true, switchRevision, failureReason, retryId);
+            }
+            const bootstrap = window.__nekoPageModelConfigPending;
+            if (bootstrap && bootstrap.name !== newCatgirl && !bootstrap.pinned && switchRevision
+                && (!bootstrap.revision || switchRevision >= bootstrap.revision)) {
+                window.__nekoPageModelConfigPending = null;
+                bootstrap.retire?.();
+            }
+            try {
+                if (_switchOldSocket
+                    && S.socket !== _switchOldSocket
+                    && _switchOldSocket.readyState !== WebSocket.CLOSED
+                    && _switchOldSocket.readyState !== WebSocket.CLOSING) {
+                    _switchOldSocket.close();
+                }
+                if (_switchOldHeartbeat && S.heartbeatInterval !== _switchOldHeartbeat) {
+                    clearInterval(_switchOldHeartbeat);
+                }
+            } catch (_e) { /* ignore socket cleanup failures */ }
+            _disposeDeferredMmd();
+            try {
+                window.reconcilePendingIpcAvatar?.(newCatgirl, switchRevision);
+                if (isChatFollower) {
+                    S._committedChatScopeAttempt = myAttemptId;
+                    if (switchRevision) S._committedChatScopeRevision = switchRevision;
+                }
+                window.appChatAvatarState?.commitCharacterSwitch(myAttemptId, {
+                    uid: targetCharacterUid,
+                    name: newCatgirl
+                });
+                window.appChatAvatar?.onCharacterScopeCommitted?.(
+                    newCatgirl, switchRevision, true, undefined, undefined, isChatFollower && !!switchRevision
+                );
+            } catch (avatarErr) {
+                console.warn('[猫娘切换] 前滚提交头像范围失败:', avatarErr);
+            }
+            clearGoodbyeStateForCharacterSwitch();
+            restoreChatComposerUnlessModelManagerHidden();
+            if (typeof window.resetAgentUiForCharacterSwitch === 'function') {
+                Promise.resolve(window.resetAgentUiForCharacterSwitch(newCatgirl))
+                    .catch(err => console.warn('[猫娘切换] 前滚刷新喵能力状态失败:', err));
+            }
+            rehideMainUIIfModelManagerOwnsVisibility('character-switch-rollforward');
+        }
     }
 
     // ======================================================================
     // Public API
     // ======================================================================
     mod.handleCatgirlSwitch = handleCatgirlSwitch;
+    mod.needsCurrentCharacterRecovery = needsCurrentCharacterRecovery;
+    mod.rolledBackRendererNeedsRecovery = rolledBackRendererNeedsRecovery;
+    mod.waitForSwitchSettlement = waitForSwitchSettlement;
+    mod.confirmRestoredRenderer = confirmRestoredRenderer;
+    mod.needsRolledBackPageModelRecovery = name => !!name && name === window.lanlan_config?.lanlan_name
+        && ownsLocalRenderer() && rolledBackRendererNeedsRecovery(name) === true;
+    mod.isRetiredColdVrmLoad = (manager, token) => token != null && window.vrmManager === manager
+        && manager?._activeLoadToken === token && retiredColdVrmLoads.get(manager) === token;
+    mod.hasCommittedPageModel = hasCommittedPageModel;
+    mod.recordCommittedRendererRefresh = recordCommittedRendererRefresh;
+    mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
+    mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
+    mod.needsModelRecovery = name => !!name && ownsLocalRenderer()
+        && failedModelRecovery?.name === name && window.lanlan_config?.lanlan_name === name;
+    mod.getModelRecoverySourceId = () => MODEL_RECOVERY_SOURCE_ID;
+    mod.publishCurrentModelRecoveryState = publishCurrentModelRecoveryState;
 
     // Backward-compatible window global so app.js call-sites work unchanged
     window.handleCatgirlSwitch = handleCatgirlSwitch;
@@ -2122,28 +3160,16 @@
     window.addEventListener('neko-cloudsave-character-reloaded', function (event) {
         var character_name = (event.detail || {}).character_name || '';
 
-        var chatContainer = document.getElementById('chatContainer');
-        if (chatContainer) {
-            chatContainer.innerHTML = '';
-        }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
             window.reactChatWindowHost.clearMessages();
         }
         if (typeof window._resetReactChatSwitchState === 'function') {
             window._resetReactChatSwitchState();
+        } else if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.reset === 'function') {
+            window.AssistantTurnPipeline.reset('character-switch');
         }
 
-        window.currentGeminiMessage = null;
-        window._geminiTurnFullText = '';
-        window._geminiTurnEndSealed = false;
-        window.currentTurnGeminiBubbles = [];
-        window.currentTurnGeminiAttachments = [];
-        window._realisticGeminiQueue = [];
-        window._realisticGeminiBuffer = '';
-        window._pendingMusicCommand = '';
         window._realisticGeminiTimestamp = null;
-        window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-        window._isProcessingRealisticQueue = false;
         window.realisticGeminiCurrentTurnId = null;
 
         console.info('[cloudsave] 角色 ' + character_name + ' 数据已从云端重新加载，聊天 UI 已刷新');

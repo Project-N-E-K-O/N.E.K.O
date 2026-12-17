@@ -184,8 +184,8 @@ async def test_late_pcm_during_asr_close_does_not_request_another_start(monkeypa
     manager._asr_runtime._asr_runtime_close_task = None
     ending = asyncio.create_task(manager.end_session(by_server=True))
     try:
-        await asyncio.wait_for(close_entered.wait(), 1.0)
-        await asyncio.wait_for(manager._process_stream_data_internal({"input_type": "audio", "data": [0] * 480}), 0.1)
+        await asyncio.wait_for(close_entered.wait(), 2.0)
+        await asyncio.wait_for(manager._process_stream_data_internal({"input_type": "audio", "data": [0] * 480}), 2.0)
         assert created.empty()
         assert manager._starting_session_count == 0
     finally:

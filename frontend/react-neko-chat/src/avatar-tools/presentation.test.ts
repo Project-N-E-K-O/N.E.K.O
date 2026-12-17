@@ -219,6 +219,24 @@ describe('avatar tool sound lifecycle', () => {
     expect(audioInstances[0]?.load).toHaveBeenCalledTimes(1);
   });
 
+  it('scales a sound by the system sound-effect volume and stays silent while that is muted', () => {
+    vi.stubGlobal('Audio', AudioMock);
+    const disposer = createAvatarToolDisposer(5, generation => generation === 5);
+
+    vi.stubGlobal('getSfxGain', () => 0.5);
+    playAvatarToolSound('hammer', 'hammer-impact', disposer);
+    expect(audioInstances).toHaveLength(1);
+    expect(audioInstances[0]?.volume).toBeCloseTo(0.45);
+    expect(audioInstances[0]?.play).toHaveBeenCalledTimes(1);
+
+    // Muted (or turned down to zero): no audio element is created at all.
+    vi.stubGlobal('getSfxGain', () => 0);
+    playAvatarToolSound('hammer', 'hammer-impact', disposer);
+    expect(audioInstances).toHaveLength(1);
+
+    disposer.destroy();
+  });
+
   it('prewarms all sounds for the selected tool and releases them with the session', () => {
     window.__NEKO_REACT_CHAT_ASSET_VERSION__ = 'audio 1';
     vi.stubGlobal('Audio', AudioMock);

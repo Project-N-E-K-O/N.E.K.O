@@ -26,6 +26,11 @@ hero:
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: なぜ複雑なシステムを作るのか
+    details: ひと言で足は止まる。けれど、足がふたりの会話を最初から最後まで聞いている必要はありません。階段でのひとこまから、デジタル生命の設計を考えます。
+    link: /ja/guide/design-philosophy
+    linkText: 設計思想を読む
   - icon: 🎮
     title: Steamワークショップ & コミュニティ
     details: Steamで配信中。ワークショップでは、キャラクターカード、対応アバター素材、プレビュー、任意の参照音声を共有できます。

@@ -35,6 +35,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,113 @@ sys.path.insert(0, str(REPO_ROOT))
 from utils.config_manager import get_config_manager
 
 TTS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-tts-flash-realtime"
+_BEARER_PATTERN = re.compile(r"(Bearer\s+)(\S+)", re.IGNORECASE)
+
+
+def _redact_credential_text(text: str, token: str = "") -> str:
+    redacted = _BEARER_PATTERN.sub(r"\1<redacted>", text)
+    if token:
+        redacted = redacted.replace(token, "<redacted>")
+    return redacted
+
+
+class _BearerRedactionFilter(logging.Filter):
+    """Redact Bearer credentials and exact API tokens from log records."""
+
+    def __init__(self, token: str = "") -> None:
+        super().__init__()
+        self.token = token
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        redacted = _redact_credential_text(rendered, self.token)
+        if redacted != rendered:
+            record.msg = redacted
+            record.args = ()
+        if isinstance(record.exc_text, str):
+            record.exc_text = _redact_credential_text(record.exc_text, self.token)
+        return True
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Wrap a Formatter to redact Bearer credentials and tokens in formatted output."""
+
+    def __init__(self, inner: logging.Formatter, token: str = "") -> None:
+        super().__init__()
+        self.inner = inner
+        self.token = token
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = self.inner.format(record)
+        redacted = _redact_credential_text(formatted, self.token)
+        if isinstance(record.exc_text, str):
+            record.exc_text = _redact_credential_text(record.exc_text, self.token)
+        return redacted
+
+    def formatException(self, ei) -> str:
+        return _redact_credential_text(self.inner.formatException(ei), self.token)
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
+
+
+def _install_credential_redaction(token: str) -> None:
+    """Clamp websockets loggers to >= INFO and attach Bearer redaction filters and formatters."""
+    for logger_name in ("websockets", "websockets.client", "websockets.protocol"):
+        ws_logger = logging.getLogger(logger_name)
+        if ws_logger.level == logging.NOTSET or ws_logger.level < logging.INFO:
+            ws_logger.setLevel(logging.INFO)
+
+    loggers = [
+        logging.getLogger(),
+        logging.getLogger("probe"),
+        logging.getLogger("websockets"),
+        logging.getLogger("websockets.client"),
+        logging.getLogger("websockets.protocol"),
+    ]
+    seen_handlers: set[int] = set()
+    handlers: list[logging.Handler] = []
+    for lgr in loggers:
+        for handler in lgr.handlers:
+            if id(handler) not in seen_handlers:
+                seen_handlers.add(id(handler))
+                handlers.append(handler)
+
+    for handler in handlers:
+        if isinstance(handler.formatter, _RedactingFormatter):
+            handler.formatter.token = token
+        else:
+            base = handler.formatter if handler.formatter is not None else logging.Formatter()
+            handler.setFormatter(_RedactingFormatter(base, token))
+
+    targets: list[logging.Filterer] = [
+        logging.getLogger(),
+        logging.getLogger("probe"),
+        logging.getLogger("websockets"),
+        logging.getLogger("websockets.client"),
+        *handlers,
+    ]
+    for target in targets:
+        existing = [f for f in target.filters if isinstance(f, _BearerRedactionFilter)]
+        if existing:
+            for filt in existing:
+                filt.token = token
+        else:
+            target.addFilter(_BearerRedactionFilter(token))
+
+
+def _configure_logging(verbose: bool) -> logging.Logger:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    log = logging.getLogger("probe")
+    log.setLevel(logging.DEBUG if verbose else logging.INFO)
+    _install_credential_redaction("")
+    return log
 
 
 async def run(args: argparse.Namespace, log: logging.Logger) -> int:
@@ -55,6 +163,7 @@ async def run(args: argparse.Namespace, log: logging.Logger) -> int:
     if not token:
         log.error("ASSIST_API_KEY_QWEN not set in config")
         return 2
+    _install_credential_redaction(token)
 
     session_block = {
         "mode": "server_commit",
@@ -156,11 +265,7 @@ def main() -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    log = logging.getLogger("probe")
+    log = _configure_logging(args.verbose)
     return asyncio.run(run(args, log))
 
 

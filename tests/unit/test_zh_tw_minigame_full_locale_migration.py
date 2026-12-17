@@ -192,9 +192,10 @@ def test_short_locale_producers_are_gone_from_the_prompt_paths():
         f"these still call the SHORT resolver instead of _resolve_game_prompt_locale: {callers}"
     )
 
-    runtime_src = (GAME_ROUTER_DIR / "runtime.py").read_text(encoding="utf-8")
+    runtime_files = [GAME_ROUTER_DIR / "runtime.py", *sorted(GAME_ROUTER_DIR.glob("_runtime_*.py"))]
+    runtime_src = "\n".join(path.read_text(encoding="utf-8") for path in runtime_files)
     assert 'entry.get("user_language")' not in runtime_src, (
-        "runtime.py reads the entry's SHORT locale directly; use _entry_prompt_locale"
+        "game_router runtime reads the entry's SHORT locale directly; use _entry_prompt_locale"
     )
     assert "_extract_request_language_full(data) if _is_badminton" not in runtime_src, (
         "quick-lines computes the full locale for badminton only, so soccer's zh-TW "

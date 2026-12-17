@@ -604,7 +604,7 @@ async def voice_clone(
                     _config_manager.delete_voice_for_current_api(voice_id_ex)
                     logger.info(
                         f"vLLM-Omni 克隆音色 {voice_id_ex} ref_text 变更"
-                        f"（旧: {existing_ref_text!r} → 新: {vllm_ref_text!r}），已删除旧条目")
+                        f"（旧长度: {len(existing_ref_text)} → 新长度: {len(vllm_ref_text)}），已删除旧条目")
                 except Exception:
                     logger.warning(
                         "vLLM-Omni 旧条目 %s 删除失败，可能导致下次去重仍命中旧条目",

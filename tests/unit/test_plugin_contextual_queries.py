@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from config.prompts.prompts_nekoclaw_brain import TASK_BRAIN_COARSE_SCREEN_PROMPT
-from nekoclaw.host.decision import DecisionRequest, LexicalDecisionModel, Triage
-from nekoclaw.host.selection import routable_plugins
-from tests.unit.nekoclaw.host_fakes import FakeDecisionLLM, make_host, pick_plugin, wait_status
-from tests.unit.nekoclaw.plugin_server_fake import FakePluginServer, entry, finish, plugin
+from config.prompts.prompts_nekopower_brain import TASK_BRAIN_COARSE_SCREEN_PROMPT
+from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
+from nekopower.host.selection import routable_plugins
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host, pick_plugin, wait_status
+from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, finish, plugin
 
 pytestmark = pytest.mark.unit
 
@@ -112,9 +112,9 @@ async def test_coarse_screen_sends_the_task_and_user_words_only_once(lang):
         plugins=[reference_plugin()],
     )
 
-    selected = await LexicalDecisionModel(llm)._coarse_screen(request.match_text, request.plugins, lang)
+    selected, calls = await LexicalDecisionModel(llm)._coarse_screen(request.match_text, request.plugins, lang)
 
-    assert selected == ["reference_lookup"]
+    assert (selected, calls) == (["reference_lookup"], 1)
     messages = llm.last("coarse")
     assert [message["role"] for message in messages] == ["system", "user"]
     assert messages[1]["content"] == request.match_text
@@ -139,7 +139,7 @@ def visible_catalog():
 ])
 async def test_failed_screen_keeps_visible_catalog_and_is_not_paid_for_twice(monkeypatch, path, answer):
     monkeypatch.setattr("config.AGENT_PLUGIN_DESC_BM25_THRESHOLD", 1)
-    monkeypatch.setattr("nekoclaw.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr("nekopower.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
     catalog = visible_catalog()
     llm = CoarseAnswerLLM(answer, fine=[pick_plugin("reference_lookup", "search", {"query": QUERY})])
     model = LexicalDecisionModel(llm)
@@ -161,17 +161,44 @@ async def test_failed_screen_keeps_visible_catalog_and_is_not_paid_for_twice(mon
 
 async def test_coarse_screen_preserves_string_and_integer_ids():
     llm = CoarseAnswerLLM('[7, "reference_lookup"]')
-    selected = await LexicalDecisionModel(llm)._coarse_screen(
+    selected, calls = await LexicalDecisionModel(llm)._coarse_screen(
         TASK, [plugin("7", "Numeric identifier"), reference_plugin()], "en",
     )
-    assert selected == ["7", "reference_lookup"]
+    assert (selected, calls) == (["7", "reference_lookup"], 1)
+
+
+@pytest.mark.parametrize("path", ["probe", "select"])
+@pytest.mark.parametrize("answer", [TimeoutError("offline"), "invalid JSON", "[true]"])
+async def test_failed_screen_after_decision_miss_counts_both_requests(monkeypatch, path, answer):
+    class DecisionMissLLM(CoarseAnswerLLM):
+        async def decide(self, tier, site, *, state, questions, rehost):
+            return {}
+
+    monkeypatch.setattr("config.AGENT_PLUGIN_DESC_BM25_THRESHOLD", 1)
+    monkeypatch.setattr("nekopower.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
+    catalog = visible_catalog()
+    llm = DecisionMissLLM(answer, fine=[pick_plugin("reference_lookup", "search", {"query": QUERY})])
+    model = LexicalDecisionModel(llm)
+    request = DecisionRequest(dispatch_text=TASK, user_text="还没搜到吗", plugins=catalog)
+    triage = await model.probe(request) if path == "probe" else Triage(kind="new")
+    assert triage.kind == "new"
+    if path == "probe":
+        assert triage.model_calls == 2
+        assert triage.candidate_ids == triage.coarse_ids == [item["id"] for item in catalog]
+
+    selection = await model.select(request, triage)
+
+    assert selection.route == "plugin"
+    assert selection.shown_plugin_ids == [item["id"] for item in catalog]
+    assert triage.model_calls + selection.model_calls == 3
+    assert llm.tiers() == ["coarse", "fine"]
 
 
 @pytest.mark.parametrize("path", ["probe", "select"])
 @pytest.mark.parametrize("ids", [[], ["reference_lookup"]])
 async def test_valid_coarse_result_remains_distinct_from_failure(monkeypatch, path, ids):
     monkeypatch.setattr("config.AGENT_PLUGIN_DESC_BM25_THRESHOLD", 1)
-    monkeypatch.setattr("nekoclaw.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr("nekopower.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
     llm = CoarseAnswerLLM(json.dumps(ids), fine=[pick_plugin("reference_lookup", "search")])
     model = LexicalDecisionModel(llm)
     request = DecisionRequest(dispatch_text="qqqq", plugins=visible_catalog())
@@ -189,7 +216,7 @@ async def test_valid_coarse_result_remains_distinct_from_failure(monkeypatch, pa
 @pytest.mark.parametrize("path", ["probe", "select"])
 async def test_cancelled_screen_never_starts_fine_selection(monkeypatch, path):
     monkeypatch.setattr("config.AGENT_PLUGIN_DESC_BM25_THRESHOLD", 1)
-    monkeypatch.setattr("nekoclaw.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr("nekopower.host.decision.stage1_filter", lambda *args, **kwargs: ([], []))
     llm = CoarseAnswerLLM(asyncio.CancelledError())
     model = LexicalDecisionModel(llm)
     request = DecisionRequest(dispatch_text="qqqq", plugins=visible_catalog())
@@ -203,7 +230,7 @@ async def test_cancelled_screen_never_starts_fine_selection(monkeypatch, path):
 
 
 async def test_bounded_task_and_user_fields_never_splice_in_old_ledger_text(monkeypatch, tmp_path):
-    from config.nekoclaw_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+    from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
     from utils.tokenize import count_tokens, truncate_to_tokens
 
     monkeypatch.setattr("config.AGENT_PLUGIN_DESC_BM25_THRESHOLD", 1)
@@ -213,7 +240,7 @@ async def test_bounded_task_and_user_fields_never_splice_in_old_ledger_text(monk
         matched.append(text)
         return [plugins[0]], []
 
-    monkeypatch.setattr("nekoclaw.host.decision.stage1_filter", local_candidates)
+    monkeypatch.setattr("nekopower.host.decision.stage1_filter", local_candidates)
     server = FakePluginServer.install(monkeypatch)
     server.add_plugin(reference_plugin(), search=lambda args: _finished())
     llm = FakeDecisionLLM(
@@ -241,8 +268,10 @@ async def test_bounded_task_and_user_fields_never_splice_in_old_ledger_text(monk
         assert fine.split("\nACTIVE_TASKS:", 1)[0] == f"TASK: {expected_task}\nUSER_SAID: {expected_said}"
         assert old in fine.split("\nACTIVE_TASKS:", 1)[1]
         assert old not in coarse and all(old not in text for text in matched)
-        assert count_tokens(expected_task) <= DISPATCH_TEXT_MAX_TOKENS == 300
-        assert count_tokens(expected_said) <= DISPATCH_USER_TEXT_MAX_TOKENS == 300
+        assert count_tokens(expected_task) <= DISPATCH_TEXT_MAX_TOKENS
+        assert count_tokens(expected_said) <= DISPATCH_USER_TEXT_MAX_TOKENS
+        assert expected_task != task.strip()
+        assert expected_said != said.strip()
         assert "LATEST_USER_REQUEST" not in coarse
         assert server.run_requests[0]["args"]["_ctx"]["latest_user_request"] == expected_said
     finally:

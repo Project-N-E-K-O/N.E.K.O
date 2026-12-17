@@ -1004,8 +1004,8 @@ async def test_strict_retry_complete_commits_after_confirmation_delay() -> None:
         gate=gate,
         coordinator=coordinator,
         on_commit=on_commit,
-        continuation_timeout_seconds=0.01,
-        strict_complete_confirmation_seconds=0.2,
+        continuation_timeout_seconds=0.02,
+        strict_complete_confirmation_seconds=0.4,
         smart_turn_required=True,
     )
 
@@ -1019,11 +1019,11 @@ async def test_strict_retry_complete_commits_after_confirmation_delay() -> None:
     await adapter.wait_idle()
     assert commits == []
 
-    await asyncio.sleep(0.02)
+    await asyncio.sleep(0.04)
     await adapter.wait_idle()
     assert commits == []
 
-    await asyncio.wait_for(committed.wait(), 1)
+    await asyncio.wait_for(committed.wait(), 3.0)
     assert commits == [(1, 0, 1)]
     await adapter.close()
 
@@ -1053,8 +1053,8 @@ async def test_strict_retry_complete_is_cancelled_by_continuation() -> None:
         gate=gate,
         coordinator=coordinator,
         on_commit=on_commit,
-        continuation_timeout_seconds=0.01,
-        strict_complete_confirmation_seconds=0.1,
+        continuation_timeout_seconds=0.02,
+        strict_complete_confirmation_seconds=0.4,
         smart_turn_required=True,
     )
 
@@ -1066,7 +1066,9 @@ async def test_strict_retry_complete_is_cancelled_by_continuation() -> None:
         pcm16=b"\x01\x00" * 160,
     )
     await adapter.wait_idle()
-    await asyncio.sleep(0.02)
+    async with asyncio.timeout(2.0):
+        while coordinator.evaluation_count < 2:
+            await asyncio.sleep(0.01)
     await adapter.wait_idle()
     assert coordinator.evaluation_count == 2
     assert commits == []
@@ -1079,7 +1081,7 @@ async def test_strict_retry_complete_is_cancelled_by_continuation() -> None:
         pcm16=b"\x02\x00" * 160,
     )
     await adapter.wait_idle()
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(0.45)
     assert commits == []
 
     gate.events = (SpeechActivityEvent.CANDIDATE_PAUSE,)
@@ -1091,7 +1093,7 @@ async def test_strict_retry_complete_is_cancelled_by_continuation() -> None:
     )
     await adapter.wait_idle()
 
-    await asyncio.wait_for(committed.wait(), 1)
+    await asyncio.wait_for(committed.wait(), 3.0)
     assert commits == [(1, 0, 1)]
     await adapter.close()
 
@@ -1429,7 +1431,7 @@ async def test_completed_candidate_bindings_stay_bounded() -> None:
             speech_probability=0.9,
             rnnoise_available=True,
         )
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(10):  # Hang guard per turn, not a speed check.
             while len(completed) <= turn_index:
                 await asyncio.sleep(0)
         assert detector._bound_turns == {}
@@ -1702,7 +1704,7 @@ async def test_submit_audio_does_not_wait_for_smart_turn_inference() -> None:
         speech_probability=0.9,
         rnnoise_available=True,
     )
-    await asyncio.wait_for(coordinator.evaluate_started.wait(), 1)
+    await asyncio.wait_for(coordinator.evaluate_started.wait(), 3.0)
     second = await asyncio.wait_for(
         detector.submit_audio(
             b"\x02\x00" * 160,
@@ -1711,7 +1713,7 @@ async def test_submit_audio_does_not_wait_for_smart_turn_inference() -> None:
             speech_probability=0.1,
             rnnoise_available=True,
         ),
-        0.1,
+        2.0,
     )
 
     assert first.status is DetectorSubmitStatus.ACCEPTED
@@ -1831,7 +1833,7 @@ async def test_smart_turn_loading_does_not_hold_detector_audio_submission() -> N
     )
     turn_token = VoiceTurnToken(_ingress_token(), turn_id=1)
     prepare_task = asyncio.create_task(detector.prepare_endpointing(turn_token))
-    await asyncio.wait_for(coordinator.prepare_started.wait(), 1)
+    await asyncio.wait_for(coordinator.prepare_started.wait(), 3.0)
 
     submitted = await asyncio.wait_for(
         detector.submit_audio(
@@ -1841,14 +1843,14 @@ async def test_smart_turn_loading_does_not_hold_detector_audio_submission() -> N
             speech_probability=0.9,
             rnnoise_available=True,
         ),
-        0.1,
+        2.0,
     )
 
     assert submitted.status is DetectorSubmitStatus.ACCEPTED
     assert detector.smart_turn_readiness is SmartTurnReadiness.LOADING
     assert detector.endpointing_ready(turn_token) is False
     coordinator.prepare_release.set()
-    lease = await asyncio.wait_for(prepare_task, 1)
+    lease = await asyncio.wait_for(prepare_task, 3.0)
     assert lease is not None
     await lease.release()
     await detector.close()

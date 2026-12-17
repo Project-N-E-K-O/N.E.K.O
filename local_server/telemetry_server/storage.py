@@ -35,6 +35,7 @@ import io
 import json
 import logging
 import math
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -42,6 +43,49 @@ from datetime import date, timedelta
 from pathlib import Path
 
 _logger = logging.getLogger("telemetry.storage")
+
+MAX_DAILY_STATS_DAYS = 100
+MAX_DAILY_BUCKETS = 100
+MAX_BUCKET_KEY_LEN = 128
+MAX_DAILY_COUNTER = 10_000_000_000
+DAILY_STATS_PAST_DAYS = 90
+DAILY_STATS_FUTURE_DAYS = 2
+_STAT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _is_valid_stat_date(stat_date: object, today_date: date) -> bool:
+    if not isinstance(stat_date, str) or not _STAT_DATE_RE.fullmatch(stat_date):
+        return False
+    try:
+        parsed = date.fromisoformat(stat_date)
+    except ValueError:
+        return False
+    min_date = today_date - timedelta(days=DAILY_STATS_PAST_DAYS)
+    max_date = today_date + timedelta(days=DAILY_STATS_FUTURE_DAYS)
+    return min_date <= parsed <= max_date
+
+
+def _is_valid_bucket_key(key: object) -> bool:
+    if not isinstance(key, str) or not (1 <= len(key) <= MAX_BUCKET_KEY_LEN):
+        return False
+    if key == "_total" or not key.strip() or _CONTROL_CHAR_RE.search(key):
+        return False
+    return True
+
+
+def _extract_valid_counters(bucket: object, keys: tuple[str, ...]) -> list[int] | None:
+    if not isinstance(bucket, dict):
+        return None
+    values: list[int] = []
+    for k in keys:
+        val = bucket.get(k, 0)
+        if isinstance(val, bool) or not isinstance(val, int):
+            return None
+        if val < 0 or val > MAX_DAILY_COUNTER:
+            return None
+        values.append(val)
+    return values
 
 
 def _bucket_quantile(buckets: list, bounds: list, q: float) -> dict:
@@ -389,14 +433,39 @@ class TelemetryStorage:
                     timezone: str = "unknown", distribution: str = "unknown",
                     steam_user_id: str = "", device_hw: str = "",
                     instruments: dict | None = None):
-        today = date.today().isoformat()
+        today_date = date.today()
+        today = today_date.isoformat()
+        payload_to_store = payload_json
+        payload_obj: dict | None = None
+        payload_sid = ""
+        try:
+            parsed = json.loads(payload_json)
+            if isinstance(parsed, dict):
+                payload_obj = parsed
+                payload_sid = normalize_steam_id(parsed.get("steam_user_id"))
+        except (TypeError, ValueError):
+            payload_obj = None
         with self._transaction() as conn:
-            # Denylist consolidation: deleted Steam64 IDs must never reenter devices through reports.
+            # Denylist consolidation: deleted Steam64 IDs must never reenter devices or events.payload.
             # Check within serialized write transactions so committed denylists are visible, replacing IDs with ''.
-            if steam_user_id and conn.execute(
-                "SELECT 1 FROM steam_id_denylist WHERE steam_user_id = ?", (steam_user_id,)
-            ).fetchone():
+            norm_arg_sid = normalize_steam_id(steam_user_id)
+            check_ids = [sid for sid in dict.fromkeys((norm_arg_sid, payload_sid)) if sid]
+            denylisted = any(
+                conn.execute(
+                    "SELECT 1 FROM steam_id_denylist WHERE steam_user_id = ?",
+                    (sid,),
+                ).fetchone()
+                is not None
+                for sid in check_ids
+            )
+            if denylisted:
                 steam_user_id = ""
+                if payload_obj is not None and "steam_user_id" in payload_obj:
+                    redacted_obj = dict(payload_obj)
+                    redacted_obj["steam_user_id"] = ""
+                    payload_to_store = json.dumps(
+                        redacted_obj, ensure_ascii=False, sort_keys=True
+                    )
             if batch_id:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO seen_batches (batch_id) VALUES (?)",
@@ -411,32 +480,67 @@ class TelemetryStorage:
                     return
             conn.execute(
                 "INSERT INTO events (device_id, app_version, payload, event_date) VALUES (?, ?, ?, ?)",
-                (device_id, app_version, payload_json, today),
+                (device_id, app_version, payload_to_store, today),
             )
-            for stat_date, day_data in daily_stats.items():
-                self._upsert_aggregate(
-                    conn, device_id, stat_date, "_total", "_total",
-                    day_data.get("total_prompt_tokens", 0),
-                    day_data.get("total_completion_tokens", 0),
-                    day_data.get("total_tokens", 0),
-                    day_data.get("cached_tokens", 0),
-                    day_data.get("call_count", 0),
-                    day_data.get("error_count", 0),
+            if isinstance(daily_stats, dict):
+                day_counter_keys = (
+                    "total_prompt_tokens",
+                    "total_completion_tokens",
+                    "total_tokens",
+                    "cached_tokens",
+                    "call_count",
+                    "error_count",
                 )
-                for model, bucket in day_data.get("by_model", {}).items():
+                bucket_counter_keys = (
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "total_tokens",
+                    "cached_tokens",
+                    "call_count",
+                )
+                for day_idx, (stat_date, day_data) in enumerate(daily_stats.items()):
+                    if day_idx >= MAX_DAILY_STATS_DAYS:
+                        break
+                    if not _is_valid_stat_date(stat_date, today_date):
+                        continue
+                    day_counts = _extract_valid_counters(day_data, day_counter_keys)
+                    if day_counts is None:
+                        continue
                     self._upsert_aggregate(
-                        conn, device_id, stat_date, model, "_total",
-                        bucket.get("prompt_tokens", 0), bucket.get("completion_tokens", 0),
-                        bucket.get("total_tokens", 0), bucket.get("cached_tokens", 0),
-                        bucket.get("call_count", 0), 0,
+                        conn, device_id, stat_date, "_total", "_total",
+                        day_counts[0], day_counts[1], day_counts[2],
+                        day_counts[3], day_counts[4], day_counts[5],
                     )
-                for call_type, bucket in day_data.get("by_call_type", {}).items():
-                    self._upsert_aggregate(
-                        conn, device_id, stat_date, "_total", call_type,
-                        bucket.get("prompt_tokens", 0), bucket.get("completion_tokens", 0),
-                        bucket.get("total_tokens", 0), bucket.get("cached_tokens", 0),
-                        bucket.get("call_count", 0), 0,
-                    )
+                    by_model = day_data.get("by_model")
+                    if isinstance(by_model, dict):
+                        for b_idx, (model, bucket) in enumerate(by_model.items()):
+                            if b_idx >= MAX_DAILY_BUCKETS:
+                                break
+                            if not _is_valid_bucket_key(model):
+                                continue
+                            b_counts = _extract_valid_counters(bucket, bucket_counter_keys)
+                            if b_counts is None:
+                                continue
+                            self._upsert_aggregate(
+                                conn, device_id, stat_date, model, "_total",
+                                b_counts[0], b_counts[1], b_counts[2],
+                                b_counts[3], b_counts[4], 0,
+                            )
+                    by_call_type = day_data.get("by_call_type")
+                    if isinstance(by_call_type, dict):
+                        for b_idx, (call_type, bucket) in enumerate(by_call_type.items()):
+                            if b_idx >= MAX_DAILY_BUCKETS:
+                                break
+                            if not _is_valid_bucket_key(call_type):
+                                continue
+                            b_counts = _extract_valid_counters(bucket, bucket_counter_keys)
+                            if b_counts is None:
+                                continue
+                            self._upsert_aggregate(
+                                conn, device_id, stat_date, "_total", call_type,
+                                b_counts[0], b_counts[1], b_counts[2],
+                                b_counts[3], b_counts[4], 0,
+                            )
             # Clients persist stable branch on first launch; one device normally has only one known
             # value. Known values overwrite, including fresh truth after reset/reassignment.
             # locale/timezone/distribution are current readings, likewise overwriting only when
@@ -826,9 +930,9 @@ class TelemetryStorage:
 
         # -- Daily new devices --
         new_rows = conn.execute("""
-            SELECT DATE(first_seen) as join_date, COUNT(*) as cnt
+            SELECT DATE(first_seen, '+8 hours') as join_date, COUNT(*) as cnt
             FROM devices
-            WHERE DATE(first_seen) >= ?
+            WHERE DATE(first_seen, '+8 hours') >= ?
             GROUP BY join_date ORDER BY join_date DESC
         """, (cutoff,)).fetchall()
         new_trend = {r["join_date"]: r["cnt"] for r in new_rows}
@@ -840,7 +944,7 @@ class TelemetryStorage:
         # Devices added the day before yesterday.
         cohort = conn.execute("""
             SELECT COUNT(*) as cnt FROM devices
-            WHERE DATE(first_seen) = ?
+            WHERE DATE(first_seen, '+8 hours') = ?
         """, (day_before,)).fetchone()["cnt"]
 
         # Those still active yesterday.
@@ -850,7 +954,7 @@ class TelemetryStorage:
                 SELECT COUNT(DISTINCT a.device_id) as cnt
                 FROM daily_aggregates a
                 JOIN devices d ON a.device_id = d.device_id
-                WHERE DATE(d.first_seen) = ?
+                WHERE DATE(d.first_seen, '+8 hours') = ?
                   AND a.stat_date = ?
                   AND a.model = '_total' AND a.call_type = '_total'
             """, (day_before, yesterday)).fetchone()["cnt"]
@@ -862,7 +966,7 @@ class TelemetryStorage:
         d7_check = (today - timedelta(days=1)).isoformat()
         cohort_7 = conn.execute("""
             SELECT COUNT(*) as cnt FROM devices
-            WHERE DATE(first_seen) = ?
+            WHERE DATE(first_seen, '+8 hours') = ?
         """, (d7_anchor,)).fetchone()["cnt"]
         retained_7 = 0
         if cohort_7 > 0:
@@ -870,7 +974,7 @@ class TelemetryStorage:
                 SELECT COUNT(DISTINCT a.device_id) as cnt
                 FROM daily_aggregates a
                 JOIN devices d ON a.device_id = d.device_id
-                WHERE DATE(d.first_seen) = ?
+                WHERE DATE(d.first_seen, '+8 hours') = ?
                   AND a.stat_date = ?
                   AND a.model = '_total' AND a.call_type = '_total'
             """, (d7_anchor, d7_check)).fetchone()["cnt"]
@@ -1274,7 +1378,7 @@ class TelemetryStorage:
             "WITH dc AS ("
             "  SELECT COALESCE(cm.canonical_id, 'd:'||d.device_id) AS canon, d.first_seen "
             "  FROM devices d LEFT JOIN canonical_map cm ON cm.entity_type='device' AND cm.entity_id=d.device_id"
-            "), canon_first AS (SELECT canon, MIN(date(first_seen)) AS join_date FROM dc GROUP BY canon)"
+            "), canon_first AS (SELECT canon, MIN(DATE(first_seen, '+8 hours')) AS join_date FROM dc GROUP BY canon)"
         )
 
         def retention(anchor: str, check: str) -> float:
@@ -1320,10 +1424,33 @@ class TelemetryStorage:
     # -- Maintenance --
 
     def prune_old_events(self, max_days: int = 180) -> int:
-        cutoff = (date.today() - timedelta(days=max_days)).isoformat()
+        """Delete expired raw events already processed by edge backfill.
+
+        Deletion is bounded by ``edge_build_cursor.last_event_id`` (advanced every
+        5 minutes by ``_periodic_canonical_rebuild`` or on demand via
+        ``POST /api/v1/admin/canonical/rebuild``) so identity edges are never
+        dropped before backfill finishes. ``seen_batches`` markers are kept for
+        at least ``DAILY_STATS_PAST_DAYS + DAILY_STATS_FUTURE_DAYS``.
+        """
+        today = date.today()
+        cutoff = (today - timedelta(days=max_days)).isoformat()
+        # Keep seen_batches markers at least through the daily_stats acceptance window
+        # (past + future skew) so retried batches cannot bypass dedup and double-count.
+        seen_retention_days = max(max_days, DAILY_STATS_PAST_DAYS + DAILY_STATS_FUTURE_DAYS)
+        seen_cutoff = (today - timedelta(days=seen_retention_days)).isoformat()
         with self._transaction() as conn:
-            result = conn.execute("DELETE FROM events WHERE event_date < ?", (cutoff,))
-            conn.execute("DELETE FROM seen_batches WHERE received_at < ?", (cutoff,))
+            row = conn.execute(
+                "SELECT last_event_id FROM edge_build_cursor WHERE id = 1"
+            ).fetchone()
+            last_id = row["last_event_id"] if row else 0
+            result = conn.execute(
+                "DELETE FROM events WHERE event_date < ? AND id <= ?",
+                (cutoff, last_id),
+            )
+            conn.execute(
+                "DELETE FROM seen_batches WHERE received_at < ?",
+                (seen_cutoff,),
+            )
             return result.rowcount
 
     def prune_old_instruments(self, max_days: int = 180) -> int:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,10 @@ import sys
 import pytest
 
 from plugin.neko_plugin_cli.core.build_rules import _DEFAULT_EXCLUDE_DIR_NAMES
+from plugin.neko_plugin_cli.git_env import REPOSITORY_ENV_VARS
 from scripts.check_nuitka_dist import (
     _MARKETPLACE_ONLY_PLUGIN_IDS,
+    _check_plugin_tool_python,
     _check_plugin_stage,
     _check_plugin_tomls,
     _plugin_manifest_id,
@@ -22,6 +25,11 @@ from scripts.prepare_nuitka_plugins import install_plugins, prepare_plugins, sta
 def _write(path: Path, content: str = "runtime\n") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+
+
+def _clear_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in REPOSITORY_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
 
 
 def test_prepare_and_install_plugins_apply_neko_build_rules(tmp_path: Path) -> None:
@@ -122,7 +130,10 @@ def test_prepare_skips_plugin_directory_missing_plugin_toml(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
-def test_prepare_skips_entries_absent_from_the_git_index(tmp_path: Path) -> None:
+def test_prepare_skips_entries_absent_from_the_git_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
     _write(project_root / "launcher.py")
@@ -463,3 +474,491 @@ def test_no_bundled_plugin_ships_a_dotted_directory_besides_github() -> None:
         "dotted directories under plugin/plugins/ break `codesign --deep` on the "
         f"macOS backend bundle; add them to _DEFAULT_EXCLUDE_DIR_NAMES: {offenders}"
     )
+
+
+_LISTED_URL = (
+    "https://releases.astral.sh/github/python-build-standalone/releases/download/20260101/cpython.tar.gz"
+)
+
+
+@pytest.mark.parametrize(
+    ("listed_version", "url", "expect_issue"),
+    [
+        (".".join(map(str, sys.version_info[:3])), _LISTED_URL, False),
+        ("3.0.0", _LISTED_URL, True),
+        # A host the runtime cannot map to GitHub would bypass the download routes.
+        (".".join(map(str, sys.version_info[:3])), "https://example.com/cpython.tar.gz", True),
+        (".".join(map(str, sys.version_info[:3])), None, True),
+    ],
+)
+def test_dist_check_requires_pinned_uv_to_list_build_python(
+    monkeypatch: pytest.MonkeyPatch, listed_version: str, url: str | None, expect_issue: bool,
+) -> None:
+    from plugin.server.infrastructure import plugin_tool_runtime as tools
+
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        payload = [{"implementation": "cpython", "version": listed_version, "url": url}]
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    issues = _check_plugin_tool_python()
+
+    assert bool(issues) is expect_issue
+    assert calls and f"uv=={tools.pinned_uv_version()}" in calls[0]
+    assert tools.packaged_python_request() in calls[0]
+    assert "--show-urls" in calls[0]
+
+
+def test_dist_check_skips_python_download_check_without_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: pytest.fail("uv must not run"),
+    )
+
+    assert _check_plugin_tool_python() == []
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [OSError("uv vanished"), subprocess.CompletedProcess([], 2, "", "error: network unreachable"),
+     subprocess.CompletedProcess([], 0, "not json", "")],
+)
+def test_dist_check_only_warns_when_the_download_list_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, outcome,
+) -> None:
+    def run(command, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("scripts.check_nuitka_dist._pypi_lacks_uv_release", lambda _version: False)
+
+    assert _check_plugin_tool_python() == []
+
+
+def test_dist_check_fails_when_the_pinned_uv_is_not_on_pypi(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    def urlopen(url, **_kwargs):
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, io.BytesIO(b'{"message": "Not Found"}'))
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 2, "", "error: not found"),
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    issues = _check_plugin_tool_python()
+    assert len(issues) == 1 and "not published" in issues[0]
+
+
+@pytest.mark.parametrize("failure", ["unreachable", "server_error", "proxy_404", "empty_404"])
+def test_dist_check_warns_when_pypi_cannot_answer(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    import urllib.error
+    import urllib.request
+
+    def urlopen(url, **_kwargs):
+        if failure == "unreachable":
+            raise urllib.error.URLError("network unreachable")
+        if failure == "proxy_404":
+            # A proxy in front of the build machine answering with its own page.
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, io.BytesIO(b"<html>Not Found</html>"))
+        if failure == "empty_404":
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        raise urllib.error.HTTPError(url, 503, "Unavailable", None, None)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/uv" if name == "uv" else None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 2, "", "error: offline"),
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert _check_plugin_tool_python() == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\nexclude_dirs = ["tests"]\n',
+    )
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "tests" / "test_demo.py", "def test_ok(): pass\n")
+
+    # Untracked/gitignored secrets inside a tracked plugin directory must NOT be copied.
+    _write(plugins_root / "demo" / ".env", "API_KEY=secret\n")
+    _write(plugins_root / "demo" / "config" / "secrets.local.json", '{"token":"secret"}\n')
+    _write(plugins_root / "demo" / "local_secrets.py", "API_KEY = 'secret'\n")
+    _write(plugins_root / "demo" / "untracked" / "token.txt", "secret-token\n")
+    _write(plugins_root / "demo" / "untracked" / "secret_mod.py", "TOKEN = 'secret'\n")
+    _write(plugins_root / "demo" / "plugin.toml.lock", "lock\n")
+    _write(project_root / ".gitignore", "*.local.json\n.env\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            ".gitignore",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/tests/test_demo.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert not (staged_demo / ".env").exists()
+    assert not (staged_demo / "config").exists()
+    assert not (staged_demo / "local_secrets.py").exists()
+    assert not (staged_demo / "untracked").exists()
+    assert not (staged_demo / "plugin.toml.lock").exists()
+    assert not (staged_demo / "tests").exists()
+    assert "plugin.plugins.demo.tests" in result.excluded_modules
+    assert "plugin.plugins.demo.local_secrets" in result.excluded_modules
+    assert "plugin.plugins.demo.untracked" in result.excluded_modules
+    launcher_text = result.generated_launcher.read_text(encoding="utf-8")
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.local_secrets" in launcher_text
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.untracked" in launcher_text
+
+
+def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Path) -> None:
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    plugin_dir = plugins_root / "demo"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py", "")
+    _write(plugins_root / ".env", "ROOT_SECRET=1\n")
+    _write(plugins_root / "root.local.json", "{}\n")
+    _write(plugin_dir / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugin_dir / "runtime.py", "VALUE = 1\n")
+    _write(plugin_dir / ".env", "SECRET=1\n")
+    _write(plugin_dir / ".env.prod", "SECRET=2\n")
+    _write(plugin_dir / "inbox.json", "[]\n")
+    _write(plugin_dir / "nested" / "dev.local.json", "{}\n")
+    _write(plugin_dir / "plugin.toml.lock", "lock\n")
+    _write(plugin_dir / "user_profile_cache.json", "{}\n")
+    _write(plugin_dir / "certs" / "private.key", "key\n")
+    _write(plugin_dir / "certs" / "cert.pem", "pem\n")
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin/plugins"),
+        stage_dir=Path("build/nuitka-plugins"),
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build_nuitka_launcher.py"),
+    )
+
+    assert (result.stage_dir / "__init__.py").is_file()
+    assert not (result.stage_dir / ".env").exists()
+    assert not (result.stage_dir / "root.local.json").exists()
+    assert ".env (sensitive non-git file)" in result.skipped_entries
+    assert "root.local.json (sensitive non-git file)" in result.skipped_entries
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    for secret_rel in (
+        ".env",
+        ".env.prod",
+        "inbox.json",
+        "nested/dev.local.json",
+        "plugin.toml.lock",
+        "user_profile_cache.json",
+        "certs/private.key",
+        "certs/cert.pem",
+    ):
+        assert not (staged_demo / secret_rel).exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "cache.py", "CACHE = 1\n")
+    _write(plugins_root / "demo" / "pkg" / "sub.py", "SUB = 1\n")
+
+    # Non-Python runtime directories colliding in name with tracked modules
+    # must not be staged, and must NOT add --nofollow-import-to directives that
+    # suppress tracked modules or their parent packages.
+    _write(plugins_root / "demo" / "cache" / "data.json", '{"ok": true}\n')
+    _write(plugins_root / "demo" / "pkg" / "sub" / "state.json", '{"state": 1}\n')
+    # Non-colliding untracked module must still be excluded from Nuitka.
+    _write(plugins_root / "demo" / "scratch" / "secret.py", "TOKEN = 'secret'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/cache.py",
+            "plugin/plugins/demo/pkg/sub.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert (staged_demo / "cache.py").is_file()
+    assert (staged_demo / "pkg" / "sub.py").is_file()
+    assert not (staged_demo / "cache").exists()
+    assert not (staged_demo / "pkg" / "sub").exists()
+    assert not (staged_demo / "scratch").exists()
+
+    launcher_text = result.generated_launcher.read_text(encoding="utf-8")
+    directive_lines = set(launcher_text.splitlines())
+    assert "plugin.plugins.demo.scratch" in result.excluded_modules
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.scratch" in directive_lines
+    for protected in (
+        "plugin.plugins.demo",
+        "plugin.plugins.demo.cache",
+        "plugin.plugins.demo.pkg",
+        "plugin.plugins.demo.pkg.sub",
+    ):
+        assert protected not in result.excluded_modules
+        assert f"# nuitka-project: --nofollow-import-to={protected}" not in directive_lines
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+@pytest.mark.parametrize(
+    "colliding_rel",
+    ["__init__.py", "pkg/__init__.py", "pkg.py", "cache/tmp.py"],
+)
+def test_prepare_rejects_untracked_python_colliding_with_tracked_module(
+    tmp_path: Path, colliding_rel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "cache.py", "CACHE = 1\n")
+    _write(plugins_root / "demo" / "pkg" / "sub.py", "SUB = 1\n")
+    _write(plugins_root / "demo" / colliding_rel, "SECRET = 'leak'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/cache.py",
+            "plugin/plugins/demo/pkg/sub.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(ValueError, match="untracked Python source collides") as excinfo:
+        prepare_plugins(
+            project_root=project_root,
+            plugins_root=Path("plugin") / "plugins",
+            stage_dir=Path("build") / "stage",
+            source_launcher=Path("launcher.py"),
+            generated_launcher=Path("build") / "launcher_gen.py",
+        )
+
+    assert f"demo/{colliding_rel}" in str(excinfo.value)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_rejects_untracked_init_even_when_excluded_by_include_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\ninclude = ["plugin.toml", "pyproject.toml", "runtime.py"]\n',
+    )
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "__init__.py", "SECRET = 'leak'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/runtime.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(ValueError, match="untracked Python source collides") as excinfo:
+        prepare_plugins(
+            project_root=project_root,
+            plugins_root=Path("plugin") / "plugins",
+            stage_dir=Path("build") / "stage",
+            source_launcher=Path("launcher.py"),
+            generated_launcher=Path("build") / "launcher_gen.py",
+        )
+
+    assert "demo/__init__.py" in str(excinfo.value)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_build_rule_skipping_tracked_init_preserves_parent_package_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\ninclude = ["plugin.toml", "pyproject.toml", "runtime.py"]\n',
+    )
+    _write(plugins_root / "demo" / "__init__.py", "# package init\n")
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "tests" / "test_demo.py", "def test_ok(): pass\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/__init__.py",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/tests/test_demo.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert not (staged_demo / "__init__.py").exists()
+    assert not (staged_demo / "tests" / "test_demo.py").exists()
+    assert "plugin.plugins.demo.tests.test_demo" in result.excluded_modules
+    assert "plugin.plugins.demo" not in result.excluded_modules
+    directive_lines = set(result.generated_launcher.read_text(encoding="utf-8").splitlines())
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo" not in directive_lines
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_git_tracked_paths_ignores_inherited_git_repo_env_vars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "local_secret.py", "SECRET = 'leak'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/runtime.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    # Simulate a git hook or wrapper exporting repository-locating variables.
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "unrelated.index"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "unrelated-worktree"))
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert not (staged_demo / "local_secret.py").exists()
+    assert "plugin.plugins.demo.local_secret" in result.excluded_modules

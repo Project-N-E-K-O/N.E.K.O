@@ -642,7 +642,12 @@ def test_app_auto_goodbye_phase1_harness():
           blockers.setAppState({{ isRecording: false, assistantTurnId: 'turn-1', assistantTurnCompletedId: null }});
           assert(blockers.win.nekoAutoGoodbye.hasActiveConversationState() === true, 'assistant turn should activate conversation guard');
           assert(blockers.win.nekoAutoGoodbye.getIdleBlockReasons().includes('active-conversation'), 'assistant turn should be an active-conversation blocker');
-          blockers.setAppState({{ assistantTurnId: null, assistantTurnCompletedId: null }});
+          blockers.setAppState({{ assistantTurnId: 'turn-1', assistantTurnCompletedId: null, assistantTurnSettledId: 'turn-1' }});
+          assert(blockers.win.nekoAutoGoodbye.hasActiveConversationState() === false, 'cleanly settled voice turn should not activate conversation guard');
+          assert(!blockers.win.nekoAutoGoodbye.getIdleBlockReasons().includes('active-conversation'), 'cleanly settled voice turn should not be an active-conversation blocker');
+          blockers.setAppState({{ assistantTurnId: 'turn-2', assistantTurnCompletedId: null, assistantTurnSettledId: 'turn-1' }});
+          assert(blockers.win.nekoAutoGoodbye.hasActiveConversationState() === true, 'a new turn after a settled one should still activate conversation guard');
+          blockers.setAppState({{ assistantTurnId: null, assistantTurnCompletedId: null, assistantTurnSettledId: null }});
           blockers.setMicStarting(true);
           assert(blockers.win.nekoAutoGoodbye.hasActiveConversationState() === false, 'mic starting alone should not activate the conversation guard');
           assert(!blockers.win.nekoAutoGoodbye.getIdleBlockReasons().includes('active-conversation'), 'mic starting alone should not be an active-conversation blocker');
@@ -660,6 +665,26 @@ def test_app_auto_goodbye_phase1_harness():
           blockers.setBodyClass('neko-model-dragging', true);
           assert(blockers.win.nekoAutoGoodbye.getIdleBlockReasons().includes('dragging'), 'active dragging should block idle');
           blockers.setBodyClass('neko-model-dragging', false);
+
+          // A read-only terminal cannot be interacted with: its own idle clock must
+          // not put the character to sleep, and gaining control starts a fresh window.
+          const readonlyTerminal = createHarness('/', {{ barrierResolved: true }});
+          await readonlyTerminal.flush();
+          readonlyTerminal.setSocketOpen(true);
+          let terminalReadonly = true;
+          readonlyTerminal.win.nekoTerminalControl = {{ isReadonly: () => terminalReadonly }};
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.win.nekoAutoGoodbye.getIdleBlockReasons().includes('readonly-terminal'), 'a read-only terminal should block idle');
+          readonlyTerminal.advance(AUTO_GOODBYE_MS * 2);
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.goodbyeEvents.length === 0, 'a read-only terminal should never auto-goodbye');
+          terminalReadonly = false;
+          readonlyTerminal.tickAll();
+          assert(!readonlyTerminal.win.nekoAutoGoodbye.getIdleBlockReasons().includes('readonly-terminal'), 'the controller should not be blocked');
+          assert(readonlyTerminal.goodbyeEvents.length === 0, 'gaining control should not immediately auto-goodbye');
+          readonlyTerminal.advance(AUTO_GOODBYE_MS);
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.goodbyeEvents.length === 1, 'the controller should auto-goodbye after a fresh idle window');
 
           // Cross-window activity should refresh the idle timer without blocking forever.
           const crossWindow = createHarness('/', {{ barrierResolved: true }});
@@ -795,7 +820,7 @@ def test_app_interpage_relays_idle_return_ball_state_to_chat_window():
     source = read_js_parts(APP_INTERPAGE_PATH)
 
     assert "case 'idle_return_ball_state':" in source
-    assert "function dispatchIdleReturnBallState(detail)" in source
+    assert "function dispatchIdleReturnBallState(detail" in source
     assert "new CustomEvent('neko:idle-return-ball-state'" in source
 
 
@@ -807,7 +832,7 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
         1,
     )[0]
     goodbye_handler_block = interpage_source.split(
-        "function handleGoodbyeChatComposerHiddenMessage(data, via)",
+        "function handleGoodbyeChatComposerHiddenMessage(",
         1,
     )[1].split("function postGoodbyeChatComposerHiddenState", 1)[0]
     goodbye_read_block = interpage_source.split(
@@ -815,27 +840,27 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
         1,
     )[1].split("function applyGoodbyeChatComposerHidden", 1)[0]
     goodbye_filter_block = interpage_source.split(
-        "function isGoodbyeChatComposerHiddenMessageForCurrentLanlan(data)",
+        "function isGoodbyeChatComposerHiddenMessageForCurrentLanlan(",
         1,
     )[1].split("function handleGoodbyeChatComposerHiddenMessage", 1)[0]
     goodbye_request_block = interpage_source.split(
-        "function requestGoodbyeChatComposerHiddenState(reason)",
+        "function requestGoodbyeChatComposerHiddenState(",
         1,
     )[1].split("function isGoodbyeChatComposerHiddenMessageForCurrentLanlan", 1)[0]
     goodbye_post_block = interpage_source.split(
-        "function postGoodbyeChatComposerHiddenState(hidden, reason)",
+        "function postGoodbyeChatComposerHiddenState(",
         1,
     )[1].split("function pruneVoiceConfigSwitchOps", 1)[0]
     goodbye_initial_request_block = interpage_source.split(
-        "var postGoodbyeComposerRequest = function ()",
+        "const postGoodbyeComposerRequest = function ()",
         1,
     )[1].split("postAvatarRequest();", 1)[0]
 
-    assert "function applyGoodbyeChatComposerHidden(hidden, reason, payload)" in interpage_source
+    assert "function applyGoodbyeChatComposerHidden(" in interpage_source
     assert "function getGoodbyeChatComposerHiddenElectronBridge()" in interpage_source
-    assert "function postGoodbyeChatComposerHiddenElectron(payload)" in interpage_source
-    assert "function handleGoodbyeChatComposerHiddenMessage(data, via)" in interpage_source
-    assert "function postGoodbyeChatComposerHiddenState(hidden, reason)" in interpage_source
+    assert "function postGoodbyeChatComposerHiddenElectron(" in interpage_source
+    assert "function handleGoodbyeChatComposerHiddenMessage(" in interpage_source
+    assert "function postGoodbyeChatComposerHiddenState(" in interpage_source
     assert "window.nekoElectronGoodbyeChatComposerHidden" in interpage_source
     assert "neko:electron-goodbye-chat-composer-hidden" in interpage_source
     assert "action: 'goodbye_chat_composer_hidden'" in interpage_source
@@ -852,23 +877,27 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
     assert "window.__nekoGoodbyeSilentState && window.__nekoGoodbyeSilentState.active === true" in goodbye_read_block
     assert "if (!data || !data.lanlan_name) return false;" in goodbye_filter_block
     assert "return !!currentName && data.lanlan_name === currentName;" in goodbye_filter_block
-    assert "var lanlanName = getCurrentLanlanName();" in goodbye_post_block
+    assert "const lanlanName = getCurrentLanlanName();" in goodbye_post_block
     assert "if (!lanlanName) return;" in goodbye_post_block
     assert "lanlan_name: lanlanName" in goodbye_post_block
     assert "window.appState && typeof window.appState.lanlan_name === 'string'" in interpage_source
-    assert "var lanlanName = getCurrentLanlanName();" in goodbye_request_block
+    assert "const lanlanName = getCurrentLanlanName();" in goodbye_request_block
     assert "if (!lanlanName) return false;" in goodbye_request_block
     assert "reason: reason || 'request-goodbye-chat-composer-hidden'" in goodbye_request_block
     assert "lanlan_name: lanlanName" in goodbye_request_block
-    assert "requestGoodbyeChatComposerHiddenState('standalone-chat-state-request')" in goodbye_initial_request_block
+    assert "rt.requestGoodbyeChatComposerHiddenState('standalone-chat-state-request')" in goodbye_initial_request_block
     assert "GOODBYE_COMPOSER_REQUEST_RETRY_DELAYS_MS[goodbyeComposerRequestRetryIndex++]" in interpage_source
     assert "scheduleGoodbyeComposerRequest(0);" in interpage_source
-    assert "if (isStandaloneChatPage()) return true;" in goodbye_handler_block
+    assert "if (rt.isStandaloneChatPage()) return true;" in goodbye_handler_block
     assert (
         "postGoodbyeChatComposerHiddenState(undefined, 'request-goodbye-chat-composer-hidden');"
         in goodbye_handler_block
     )
-    assert "nekoBroadcastChannel || getGoodbyeChatComposerHiddenElectronBridge()" in interpage_source
+    assert (
+        "rt.nekoBroadcastChannel\n"
+        "            || rt.getGoodbyeChatComposerHiddenElectronBridge()"
+        in interpage_source
+    )
     assert "postGoodbyeChatComposerHiddenPayload({" in interpage_source
     assert "postGoodbyeComposerRequest();" in interpage_source
     # After config injection, resend only through postStandaloneChatStateRequests; do not add a separate once listener that duplicates requests.
@@ -881,30 +910,30 @@ def test_goodbye_composer_hidden_syncs_to_chat_window():
         not in interpage_source
     )
     assert (
-        "yuiGuideInterpageResources.addEventListener(window, 'neko:config-injected', postStandaloneChatStateRequests);"
+        "rt.yuiGuideInterpageResources.addEventListener(window, 'neko:config-injected', postStandaloneChatStateRequests);"
         in interpage_source
     )
     assert (
-        "yuiGuideInterpageResources.addEventListener(window, 'neko:request-goodbye-chat-composer-hidden-state'"
+        "rt.yuiGuideInterpageResources.addEventListener(window, 'neko:request-goodbye-chat-composer-hidden-state'"
         in interpage_source
     )
-    assert "yuiGuideInterpageResources.addEventListener(window, 'focus', function ()" in interpage_source
+    assert "rt.yuiGuideInterpageResources.addEventListener(window, 'focus', function ()" in interpage_source
     assert (
-        "yuiGuideInterpageResources.addEventListener(document, 'visibilitychange', function ()"
-        in interpage_source
-    )
-    assert (
-        "mod.postGoodbyeChatComposerHiddenElectron = postGoodbyeChatComposerHiddenElectron;"
+        "rt.yuiGuideInterpageResources.addEventListener(document, 'visibilitychange', function ()"
         in interpage_source
     )
     assert (
-        "mod.handleGoodbyeChatComposerHiddenMessage = handleGoodbyeChatComposerHiddenMessage;"
+        "rt.mod.postGoodbyeChatComposerHiddenElectron = rt.postGoodbyeChatComposerHiddenElectron;"
         in interpage_source
     )
-    assert "mod.postGoodbyeChatComposerHiddenState = postGoodbyeChatComposerHiddenState;" in interpage_source
-    assert "mod.requestGoodbyeChatComposerHiddenState = requestGoodbyeChatComposerHiddenState;" in interpage_source
-    assert "window.postGoodbyeChatComposerHiddenState = postGoodbyeChatComposerHiddenState;" in interpage_source
-    assert "window.requestGoodbyeChatComposerHiddenState = requestGoodbyeChatComposerHiddenState;" in interpage_source
+    assert (
+        "rt.mod.handleGoodbyeChatComposerHiddenMessage = rt.handleGoodbyeChatComposerHiddenMessage;"
+        in interpage_source
+    )
+    assert "rt.mod.postGoodbyeChatComposerHiddenState = rt.postGoodbyeChatComposerHiddenState;" in interpage_source
+    assert "rt.mod.requestGoodbyeChatComposerHiddenState = rt.requestGoodbyeChatComposerHiddenState;" in interpage_source
+    assert "window.postGoodbyeChatComposerHiddenState = rt.postGoodbyeChatComposerHiddenState;" in interpage_source
+    assert "window.requestGoodbyeChatComposerHiddenState = rt.requestGoodbyeChatComposerHiddenState;" in interpage_source
     assert "postGoodbyeChatComposerHiddenState(true, 'live2d-goodbye-click')" in app_ui_source
     assert "postGoodbyeChatComposerHiddenState(false, 'return-complete')" in app_ui_source
 
@@ -913,12 +942,22 @@ def test_app_interpage_initializes_goodbye_bridge_exports_with_tutorial_bridge_f
     script = textwrap.dedent(
         """
         const fs = require('node:fs');
+        const path = require('node:path');
         const vm = require('node:vm');
-        const source = fs.readdirSync(__APP_INTERPAGE_PATH__)
-          .filter((name) => name.endsWith('.js'))
-          .sort()
-          .map((name) => fs.readFileSync(require('node:path').join(__APP_INTERPAGE_PATH__, name), 'utf8'))
-          .join('\\n');
+        const { stripTypeScriptTypes } = require('node:module');
+        const repoRoot = __PROJECT_ROOT__;
+        const manifest = JSON.parse(
+          fs.readFileSync(path.join(repoRoot, 'frontend', 'app-shell', 'domain-sources.json'), 'utf8')
+        );
+        const sourcePaths = manifest.directories['static/app/app-interpage'].sources.map((rel) => path.join(repoRoot, rel));
+        const source = sourcePaths
+          .map((filePath) => {
+            let js = stripTypeScriptTypes(fs.readFileSync(filePath, 'utf8'), { mode: 'strip' });
+            js = js.replace(/^\\s*import\\s+[\\s\\S]*?\\s+from\\s+['"][^'"]+['"];?/gm, '');
+            js = js.replace(/^\\s*export\\s+(?=(?:async\\s+)?function\\b|const\\b|let\\b|var\\b)/gm, '');
+            return js;
+          })
+          .join('\\n') + '\\ninitInterpageDomain();';
         const listeners = {};
         const storage = {
           getItem() { return null; },
@@ -1010,7 +1049,7 @@ def test_app_interpage_initializes_goodbye_bridge_exports_with_tutorial_bridge_f
           process.exit(3);
         }
         """
-    ).replace("__APP_INTERPAGE_PATH__", json.dumps(str(APP_INTERPAGE_PATH)))
+    ).replace("__PROJECT_ROOT__", json.dumps(str(PROJECT_ROOT)))
 
     result = _run_node_harness(script)
     assert result.returncode == 0, result.stderr + result.stdout
@@ -1020,19 +1059,19 @@ def test_app_interpage_relays_idle_chat_minimized_state_to_pet_window():
     source = read_js_parts(APP_INTERPAGE_PATH)
 
     assert "case 'idle_chat_minimized_state':" in source
-    assert "function dispatchIdleChatMinimizedState(detail)" in source
+    assert "function dispatchIdleChatMinimizedState(detail" in source
     assert "new CustomEvent('neko:idle-chat-minimized-state'" in source
     assert "postInterpageMessage(Object.assign({" in source
-    assert "function isHighVolumeBroadcastChannelAction(action)" in source
+    assert "function isHighVolumeBroadcastChannelAction(action" in source
     assert "action === 'idle_chat_minimized_state'" in source
-    assert "if (!isHighVolumeBroadcastChannelAction(message.action))" in source
+    assert "if (!rt.isHighVolumeBroadcastChannelAction(message.action))" in source
 
 
 def test_app_interpage_relays_idle_chat_pair_move_bounds_to_chat_window():
     source = read_js_parts(APP_INTERPAGE_PATH)
 
     assert "case 'idle_chat_pair_move_bounds':" in source
-    assert "function dispatchIdleChatPairMoveBounds(detail)" in source
+    assert "function dispatchIdleChatPairMoveBounds(detail" in source
     assert "new CustomEvent('neko:idle-chat-pair-move-bounds'" in source
 
 

@@ -26,6 +26,11 @@ hero:
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: 为什么要把 N.E.K.O. 做成一个复杂系统？
+    details: 一句话能让脚步停下来，脚下却用不着听完你们整场谈话。从一段楼梯说起，聊聊我们想创造的数字生命。
+    link: /zh-CN/guide/design-philosophy
+    linkText: 读读我们的设计理念
   - icon: 🎮
     title: Steam 创意工坊与社区
     details: 已上架 Steam，创意工坊支持分享角色卡、受支持的 Avatar 资源、预览图与可选参考语音。

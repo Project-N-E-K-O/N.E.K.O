@@ -359,6 +359,7 @@ def _offline_session(
     vision_base_url="https://vision.test/v1",
     use_genai=False,
     switch_error=None,
+    vision_api_protocol="",
 ):
     """A real ``OmniOfflineClient`` wearing only the fields the route reads.
 
@@ -370,6 +371,7 @@ def _offline_session(
     session.model = model
     session.vision_model = vision_model
     session.vision_base_url = vision_base_url
+    session.vision_api_protocol = vision_api_protocol
     session._use_genai_sdk = use_genai
     session._genai_tools_unsupported = False
     session.switched = []
@@ -426,6 +428,30 @@ async def test_offline_session_already_on_the_vision_model_does_not_switch():
 
     assert session.switched == []
     assert [image.data_b64 for image in out.images] == ["IMG"]
+
+
+@pytest.mark.asyncio
+async def test_offline_session_same_route_but_another_protocol_is_not_already_there(monkeypatch):
+    # Same id, URL, key and provider type, but the vision slot picked the gemini
+    # protocol: the chat client is not the vision client, so the transport check runs.
+    from main_logic.omni_offline_client import _tools as tools_module
+
+    monkeypatch.setattr(tools_module, "_should_use_genai_sdk", lambda *a, dialect="": dialect == "gemini")
+    session = _offline_session(model="shared-1", vision_model="shared-1")
+    session.base_url = session.vision_base_url
+    session.api_protocol = ""
+    session.vision_api_protocol = "gemini"
+
+    out = await _dispatch(
+        _result(output={"ok": True}, images=[ToolImage(data_b64="IMG")]),
+        session,
+    )
+
+    # The vision slot sits on the other transport mid tool loop: refused, not switched,
+    # and the pixels are dropped with a warning (the fast path would have kept them).
+    assert session.switched == []
+    assert out.images == []
+    assert any("not shown to the model" in warning for warning in out.output["_image_warnings"])
 
 
 @pytest.mark.asyncio
@@ -549,7 +575,8 @@ async def test_a_vision_model_on_the_same_transport_is_switched_into(monkeypatch
     session = _offline_session(
         model="gemini-2.0-flash",
         vision_model="gemini-2.0-pro",
-        vision_base_url="",
+        vision_base_url="https://generativelanguage.googleapis.com/v1beta",
+        vision_api_protocol="gemini",
         use_genai=True,
     )
 
@@ -636,7 +663,7 @@ async def test_offline_client_is_born_knowing_which_session_it_is():
         "handle_response_complete", "handle_repetition_detected",
         "handle_response_discarded", "send_status",
         "handle_proactive_complete", "_close_displaced_offline_turn",
-        "_on_offline_session_idle",
+        "_on_offline_session_idle", "request_tts_preconnect",
     ):
         setattr(manager, callback, lambda *a, **k: None)
 

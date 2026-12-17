@@ -32,13 +32,30 @@
         tired: 'yawn'
     });
     const PERSONA_PROFILES = Object.freeze({
+        natural_chat: Object.freeze({ energy: 0.66, restraint: 0.42, warmth: 0.78 }),
+        caring_assistant: Object.freeze({ energy: 0.46, restraint: 0.66, warmth: 0.86 }),
+        chaotic_online_friend: Object.freeze({ energy: 0.84, restraint: 0.22, warmth: 0.72 }),
+        empathetic_older_sister: Object.freeze({ energy: 0.44, restraint: 0.68, warmth: 0.90 }),
         classic_genki: Object.freeze({ energy: 0.82, restraint: 0.25, warmth: 0.88 }),
+        frail_younger_sister: Object.freeze({ energy: 0.32, restraint: 0.62, warmth: 0.84 }),
         tsundere_helper: Object.freeze({ energy: 0.62, restraint: 0.55, warmth: 0.55 }),
+        sharp_tongued_junior: Object.freeze({ energy: 0.70, restraint: 0.48, warmth: 0.50 }),
         elegant_butler: Object.freeze({ energy: 0.30, restraint: 0.82, warmth: 0.74 })
     });
     const PERSONA_NAME_TO_ID = Object.freeze({
+        '自然对话': 'natural_chat',
+        '温柔陪伴': 'caring_assistant',
+        '贴心助理': 'caring_assistant',
+        '沙雕网友': 'chaotic_online_friend',
+        '知心姐姐': 'empathetic_older_sister',
+        '元气猫娘': 'classic_genki',
         '经典元气猫娘': 'classic_genki',
+        '病弱妹妹': 'frail_younger_sister',
+        '傲娇小猫': 'tsundere_helper',
         '傲娇毒舌小猫': 'tsundere_helper',
+        '傲娇炸毛小猫': 'tsundere_helper',
+        '毒舌学妹': 'sharp_tongued_junior',
+        '优雅执事': 'elegant_butler',
         '优雅全能管家': 'elegant_butler'
     });
 

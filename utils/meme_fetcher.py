@@ -14,6 +14,8 @@
 
 import asyncio
 import ssl
+import threading
+import time
 import httpx
 import random
 import re
@@ -22,6 +24,14 @@ import sys
 import os
 import jmespath
 from urllib.parse import quote, quote_plus, urljoin, urlparse
+
+try:
+    from config import MEME_SOURCE_COOLDOWN_SECONDS, MEME_SOURCE_FAILURE_THRESHOLD
+except ImportError:
+    # Running this file directly (manual test entry at the bottom) leaves the
+    # repo root off sys.path; keep in sync with config/session_settings.py.
+    MEME_SOURCE_FAILURE_THRESHOLD = 3
+    MEME_SOURCE_COOLDOWN_SECONDS = 600.0
 
 # Global meme-image source allowlist registry, maintained by scrapers and referenced by other modules
 MEME_ALLOWED_HOSTS = [
@@ -124,12 +134,264 @@ def _clean_imgflip_title(raw: str) -> str:
     return s
 
 
-class MemeFetcher:
+def _is_certificate_verify_failure(exc: BaseException) -> bool:
+    """Return True when TLS failed because the server certificate did not verify.
+
+    Covers expired, untrusted and wrong-host certificates. Retrying a few
+    seconds later or lowering the TLS security level cannot fix these, unlike
+    cipher negotiation failures (``sslv3 alert handshake failure``), which the
+    SECLEVEL=1 downgrade exists for. httpx wraps the ``ssl`` error in its own
+    ``ConnectError``, so walk the exception chain, then fall back to the
+    OpenSSL reason code in the message.
+    """
+    seen: set = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        current = current.__cause__ or current.__context__
+    return 'CERTIFICATE_VERIFY_FAILED' in str(exc)
+
+
+# Clock for the per-source breakers; a module attribute so tests can replace it.
+_source_breaker_clock = time.monotonic
+
+
+class _SearchTicket:
+    """Permission for one search to hit a source, plus what the breaker learns from it."""
+
+    __slots__ = ('is_probe', 'attempt_failed')
+
+    def __init__(self, is_probe: bool) -> None:
+        self.is_probe = is_probe
+        # Set by the retry loops once any attempt of this search has failed, so a
+        # search cancelled mid-retry (e.g. by the caller's timeout) still counts.
+        self.attempt_failed = False
+
+
+class _MemeSourceBreaker:
+    """In-process failure memory for one meme source.
+
+    After MEME_SOURCE_FAILURE_THRESHOLD consecutive failed searches, searches
+    skip the source without sending requests for MEME_SOURCE_COOLDOWN_SECONDS.
+    The first search after that is a probe (other searches keep skipping
+    while it runs): success puts the source back in normal use, failure skips
+    it for another cooldown. Nothing is persisted.
+
+    The breaker only gates new searches. A search already under way when it
+    opens finishes its own retries (at most max_retries requests), and if it
+    then gets a page that success closes the breaker: a page fetched just now
+    is newer evidence than the failures that opened it.
+    """
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self._lock = threading.Lock()
+        self._consecutive_failures = 0
+        self._skip_until: Optional[float] = None
+        self._probe_in_flight = False
+
+    def begin_search(self) -> Optional[_SearchTicket]:
+        """Return a ticket when the search may send requests, None when it must skip."""
+        with self._lock:
+            if self._skip_until is None:
+                return _SearchTicket(is_probe=False)
+            if self._probe_in_flight or _source_breaker_clock() < self._skip_until:
+                return None
+            self._probe_in_flight = True
+            return _SearchTicket(is_probe=True)
+
+    def finish_search(self, ticket: _SearchTicket, succeeded: Optional[bool]) -> None:
+        """Settle a search: True got a page, False failed, None learned nothing."""
+        cooldown_minutes = MEME_SOURCE_COOLDOWN_SECONDS / 60
+        with self._lock:
+            if ticket.is_probe:
+                self._probe_in_flight = False
+            if succeeded is None:
+                return
+            if succeeded:
+                recovered = self._skip_until is not None
+                self._consecutive_failures = 0
+                self._skip_until = None
+                if recovered:
+                    logger.info(f"表情包来源 {self.label} 恢复可用，重新开始请求")
+                return
+            self._consecutive_failures += 1
+            if self._skip_until is not None:
+                if ticket.is_probe:
+                    self._skip_until = _source_breaker_clock() + MEME_SOURCE_COOLDOWN_SECONDS
+                    logger.info(
+                        f"表情包来源 {self.label} 试探仍失败，再跳过 {cooldown_minutes:g} 分钟"
+                    )
+                return
+            if self._consecutive_failures >= MEME_SOURCE_FAILURE_THRESHOLD:
+                self._skip_until = _source_breaker_clock() + MEME_SOURCE_COOLDOWN_SECONDS
+                logger.warning(
+                    f"表情包来源 {self.label} 连续 {self._consecutive_failures} 次搜索失败，"
+                    f"接下来 {cooldown_minutes:g} 分钟不再请求它"
+                )
+
+
+_MEME_SOURCE_BREAKERS: Dict[str, _MemeSourceBreaker] = {}
+
+
+def _meme_source_breaker(source_key: str, label: str) -> _MemeSourceBreaker:
+    breaker = _MEME_SOURCE_BREAKERS.get(source_key)
+    if breaker is None:
+        breaker = _MEME_SOURCE_BREAKERS.setdefault(source_key, _MemeSourceBreaker(label))
+    return breaker
+
+
+class _MemeSourceFetcher:
+    """Base for meme sources: every page fetch goes through the source's breaker.
+
+    Subclasses set ``source_key`` / ``source_label`` and implement
+    ``_fetch_html_with_retries``, marking ``ticket.attempt_failed`` whenever an
+    attempt fails and raising (or returning "") when the search gives up.
+    """
+
+    source_key = ''
+    source_label = ''
+
+    async def _fetch_html(self, url: str, **kwargs: Any) -> str:
+        breaker = _meme_source_breaker(self.source_key, self.source_label)
+        ticket = breaker.begin_search()
+        if ticket is None:
+            logger.debug(f"表情包来源 {self.source_label} 暂停请求中，跳过本次搜索")
+            return ""
+        succeeded: Optional[bool] = None
+        try:
+            html = await self._fetch_html_with_retries(url, ticket, **kwargs)
+            # A page without matches is a success; an empty or blank body is not.
+            succeeded = bool(html and html.strip())
+            return html
+        except Exception:
+            succeeded = False
+            raise
+        finally:
+            if succeeded is None and ticket.attempt_failed:
+                succeeded = False
+            breaker.finish_search(ticket, succeeded)
+
+    async def _fetch_html_with_retries(self, url: str, ticket: _SearchTicket, **kwargs: Any) -> str:
+        raise NotImplementedError
+
+
+class _TlsFallbackMemeSource(_MemeSourceFetcher):
+    """Retry loop shared by the mainland sources that may need a SECLEVEL=1 handshake.
+
+    Subclasses provide ``base_url``, ``_session`` and ``_get_headers``.
+    """
+
+    _session: Optional[httpx.AsyncClient]
+
+    def _create_client(self, seclevel1: bool = False) -> httpx.AsyncClient:
+        """Create an AsyncClient on demand, supporting SECLEVEL=1 downgrade"""
+        if seclevel1:
+            # SECLEVEL=1 re-enables the older cipher suites some mainland sites
+            # still require. Certificates are still verified.
+            context = ssl.create_default_context()
+            try:
+                context.set_ciphers('DEFAULT@SECLEVEL=1')
+            except Exception as e:
+                logger.warning(f"设置 SECLEVEL=1 失败: {e}")
+            return httpx.AsyncClient(timeout=10.0, follow_redirects=True, verify=context, trust_env=True)
+        return httpx.AsyncClient(timeout=10.0, follow_redirects=True, trust_env=True)
+
+    async def _request_page(self, url: str, headers: Dict[str, str], *, downgraded: bool) -> str:
+        if downgraded:
+            if self._session:
+                await self.close()
+                self._session = self._create_client(seclevel1=True)
+                response = await self._session.get(url, headers=headers)
+            else:
+                async with self._create_client(seclevel1=True) as temp_client:
+                    response = await temp_client.get(url, headers=headers)
+        elif self._session:
+            response = await self._session.get(url, headers=headers)
+        else:
+            async with self._create_client(seclevel1=False) as temp_client:
+                response = await temp_client.get(url, headers=headers)
+        response.raise_for_status()
+        return response.text
+
+    async def _fetch_html_with_retries(self, url: str, ticket: _SearchTicket, max_retries: int = 3) -> str:
+        label = self.source_label
+        last_exception = None
+        backoff_factor = random.uniform(1.0, 1.5)
+
+        for attempt in range(max_retries):
+            try:
+                if attempt == 0:
+                    await asyncio.sleep(random.uniform(0.1, 0.3))
+
+                headers = self._get_headers()
+
+                # Default TLS attempt; downgrade only after TLS-looking failures
+                try:
+                    return await self._request_page(url, headers, downgraded=False)
+                except (ssl.SSLError, httpx.TransportError) as e:
+                    if _is_certificate_verify_failure(e):
+                        logger.warning(f"{label} 证书校验失败，降级和重试都解决不了，本次搜索不再重试: {e}")
+                        last_exception = e
+                        break
+                    if isinstance(e, ssl.SSLError):
+                        logger.warning(f"{label} HTTPS SSL握手失败，尝试降低安全级别重试 (第{attempt+1}次): {e}")
+                        downgrade_failed_note = f"{label}降级请求依然失败 (第{attempt+1}次)"
+                    # The SSL error may be wrapped by httpx; inspect cause and message
+                    elif isinstance(e.__cause__, ssl.SSLError) or "SSL" in str(e) or "handshake" in str(e).lower():
+                        logger.warning(f"检测到可能的 TLS 握手异常，尝试降级重试 (第{attempt+1}次): {e}")
+                        downgrade_failed_note = f"{label}降级重试依然失败"
+                    else:
+                        logger.warning(f"{label} HTTPS 网络传输异常 (第{attempt+1}次): {e}")
+                        downgrade_failed_note = None
+                        last_exception = e
+                    if downgrade_failed_note is not None:
+                        try:
+                            return await self._request_page(url, headers, downgraded=True)
+                        except Exception as inner_e:
+                            if _is_certificate_verify_failure(inner_e):
+                                logger.warning(f"{label} 证书校验失败，降级和重试都解决不了，本次搜索不再重试: {inner_e}")
+                                last_exception = inner_e
+                                break
+                            logger.warning(f"{downgrade_failed_note}: {inner_e}")
+                            last_exception = inner_e
+                            # Continue to the sleep below and begin the next attempt
+
+            except (httpx.ConnectError, httpx.TimeoutException, ssl.SSLError) as e:
+                logger.warning(f"{label}网络连接异常 (尝试 {attempt + 1}/{max_retries}): {e}")
+                last_exception = e
+            except httpx.HTTPStatusError as e:
+                logger.error(f"{label}HTTP错误 (状态码 {e.response.status_code}): {e}")
+                last_exception = e
+            except Exception as e:
+                logger.error(f"{label}发生非预期异常: {e}")
+                last_exception = e
+
+            # Mark only once the whole attempt, SECLEVEL=1 retry included, has
+            # failed. Fabiaoqing fails the default handshake on every search and
+            # gets its page from the downgraded request; when Doutupk answers
+            # first, Fabiaoqing is cancelled during that request. Counting the
+            # first handshake failure would bench a working source.
+            ticket.attempt_failed = True
+            # Exponential-backoff sleep
+            if attempt < max_retries - 1:
+                delay = backoff_factor * (2 ** attempt)
+                await asyncio.sleep(delay)
+
+        raise last_exception or Exception(f"达到最大重试次数 ({max_retries})，抓取失败")
+
+
+class MemeFetcher(_MemeSourceFetcher):
     """
     Imgflip meme crawler class
     Optimized anti-crawling strategy; supports keyword search for regular memes and GIFs
     Supports async context manager for Session reuse
     """
+    source_key = 'imgflip'
+    source_label = 'Imgflip'
+
     def __init__(self):
         self.base_url = "https://imgflip.com"
         self.search_url = f"{self.base_url}/search"
@@ -179,13 +441,20 @@ class MemeFetcher:
         }
         return headers
 
-    async def _fetch_html(self, url: str, params: Optional[Dict[str, str]] = None, max_retries: int = 3) -> str:
+    async def _fetch_html_with_retries(
+        self,
+        url: str,
+        ticket: _SearchTicket,
+        params: Optional[Dict[str, str]] = None,
+        max_retries: int = 3,
+    ) -> str:
         """Fetch HTML content asynchronously, with exponential-backoff retries and random jitter. Supports reusing self._session"""
         for attempt in range(max_retries):
             try:
                 # Exponential backoff: 1s, 2s, 4s...
                 # Add random jitter
                 if attempt > 0:
+                    ticket.attempt_failed = True
                     delay = random.uniform(1.0, 2.0) * (2 ** attempt)
                     logger.info(f"第 {attempt + 1} 次重试中，延迟 {delay:.2f}s...")
                     await asyncio.sleep(delay)
@@ -216,6 +485,9 @@ class MemeFetcher:
                 response.raise_for_status()
                 return response.text
             except (httpx.ConnectError, httpx.TimeoutException) as e:
+                if _is_certificate_verify_failure(e):
+                    logger.warning(f"Imgflip 证书校验失败，重试解决不了，本次搜索不再重试: {e}")
+                    raise
                 logger.warning(f"网络连接异常 (尝试 {attempt + 1}/{max_retries}): {e}")
                 if attempt == max_retries - 1:
                     raise
@@ -383,11 +655,14 @@ def _is_valid_meme_url(url: str) -> bool:
 # ⚠️ 2026-04-16: doutub.com changed owners (RDAP last changed that day), and its actual IP serves malicious gambling pages;
 # no official replacement domain was announced. Scheduling disables this scraper (see CN_FETCHERS/main); retain its definition only for reference.
 # Restore if Doutub adopts a new domain, updating MEME_ALLOWED_HOSTS and referer_map together.
-class DoutubFetcher:
+class DoutubFetcher(_TlsFallbackMemeSource):
     """
     Doutuba (doutub.com) meme crawler class
     Chinese site, accessible without a proxy
     """
+    source_key = 'doutub'
+    source_label = '斗图吧'
+
     def __init__(self):
         self.base_url = "https://www.doutub.com"
         self.search_url = f"{self.base_url}/search"
@@ -438,102 +713,6 @@ class DoutubFetcher:
             "Referer": f"{self.base_url}/",
             "Connection": "keep-alive",
         }
-
-    def _create_client(self, seclevel1: bool = False) -> httpx.AsyncClient:
-        """Create an AsyncClient on demand, supporting SECLEVEL=1 downgrade"""
-        if seclevel1:
-            context = ssl.create_default_context()
-            try:
-                context.set_ciphers('DEFAULT@SECLEVEL=1')
-            except Exception as e:
-                logger.warning(f"设置 SECLEVEL=1 失败: {e}")
-            
-            return httpx.AsyncClient(
-                timeout=10.0, 
-                follow_redirects=True, 
-                verify=context,
-                trust_env=True
-            )
-        else:
-            return httpx.AsyncClient(
-                timeout=10.0, 
-                follow_redirects=True, 
-                trust_env=True
-            )
-
-    async def _fetch_html(self, url: str, max_retries: int = 3) -> str:
-        last_exception = None
-        backoff_factor = random.uniform(1.0, 1.5)
-        
-        for attempt in range(max_retries):
-            try:
-                if attempt == 0:
-                    await asyncio.sleep(random.uniform(0.1, 0.3))
-                
-                headers = self._get_headers()
-                
-                # Default TLS attempt
-                try:
-                    if self._session:
-                        response = await self._session.get(url, headers=headers)
-                    else:
-                        async with self._create_client(seclevel1=False) as temp_client:
-                            response = await temp_client.get(url, headers=headers)
-                    response.raise_for_status()
-                    return response.text
-                except ssl.SSLError as e:
-                    logger.warning(f"斗图吧 HTTPS SSL握手失败，尝试降低安全级别重试 (第{attempt+1}次): {e}")
-                    try:
-                        # Attempt downgraded TLS only after SSL errors
-                        if self._session:
-                            await self.close()
-                            self._session = self._create_client(seclevel1=True)
-                            response = await self._session.get(url, headers=headers)
-                        else:
-                            async with self._create_client(seclevel1=True) as temp_client:
-                                response = await temp_client.get(url, headers=headers)
-                        response.raise_for_status()
-                        return response.text
-                    except Exception as inner_e:
-                        logger.warning(f"斗图吧降级请求依然失败 (第{attempt+1}次): {inner_e}")
-                        last_exception = inner_e
-                        # Continue to the sleep below and begin the next attempt
-                except (httpx.TransportError, httpx.ConnectError) as e:
-                    # Check for underlying SSL handshake failure, possibly wrapped by httpx
-                    is_ssl_error = isinstance(e.__cause__, ssl.SSLError) or "SSL" in str(e) or "handshake" in str(e).lower()
-                    if is_ssl_error:
-                        logger.warning(f"检测到可能的 TLS 握手异常，尝试降级重试 (第{attempt+1}次): {e}")
-                        try:
-                            if self._session:
-                                await self.close()
-                                self._session = self._create_client(seclevel1=True)
-                                response = await self._session.get(url, headers=headers)
-                            else:
-                                async with self._create_client(seclevel1=True) as temp_client:
-                                    response = await temp_client.get(url, headers=headers)
-                            response.raise_for_status()
-                            return response.text
-                        except Exception as inner_e:
-                            logger.warning(f"斗图吧降级重试依然失败: {inner_e}")
-                            last_exception = inner_e
-                    else:
-                        logger.warning(f"斗图吧 HTTPS 网络传输异常 (第{attempt+1}次): {e}")
-                        last_exception = e
-                
-            except (httpx.ConnectError, httpx.TimeoutException, ssl.SSLError) as e:
-                logger.warning(f"斗图吧网络连接异常 (尝试 {attempt + 1}/{max_retries}): {e}")
-                last_exception = e
-            except httpx.HTTPStatusError as e:
-                logger.error(f"斗图吧HTTP错误 (状态码 {e.response.status_code}): {e}")
-                last_exception = e
-                # Retrying some HTTP errors such as 404 may be pointless, but follow the global retry policy here
-            
-            # Exponential-backoff sleep
-            if attempt < max_retries - 1:
-                delay = backoff_factor * (2 ** attempt)
-                await asyncio.sleep(delay)
-                
-        raise last_exception or Exception(f"达到最大重试次数 ({max_retries})，抓取失败")
 
     async def search(self, keyword: str, limit: int = 10) -> List[Dict[str, Any]]:
         if not keyword:
@@ -663,11 +842,14 @@ class DoutubFetcher:
             return []
 
 
-class DoutupkFetcher:
+class DoutupkFetcher(_TlsFallbackMemeSource):
     """
     Doutula (doutupk.com) meme crawler class
     Chinese site, server-rendered HTML + lazy-loaded images. Adopted on 2026-04-16 to replace the defunct Doutuba.
     """
+    source_key = 'doutupk'
+    source_label = '斗图啦'
+
     def __init__(self):
         self.base_url = "https://www.doutupk.com"
         self.search_url = f"{self.base_url}/search"
@@ -699,87 +881,6 @@ class DoutupkFetcher:
             "Referer": f"{self.base_url}/",
             "Connection": "keep-alive",
         }
-
-    def _create_client(self, seclevel1: bool = False) -> httpx.AsyncClient:
-        if seclevel1:
-            context = ssl.create_default_context()
-            try:
-                context.set_ciphers('DEFAULT@SECLEVEL=1')
-            except Exception as e:
-                logger.warning(f"设置 SECLEVEL=1 失败: {e}")
-            return httpx.AsyncClient(timeout=10.0, follow_redirects=True, verify=context, trust_env=True)
-        return httpx.AsyncClient(timeout=10.0, follow_redirects=True, trust_env=True)
-
-    async def _fetch_html(self, url: str, max_retries: int = 3) -> str:
-        last_exception = None
-        backoff_factor = random.uniform(1.0, 1.5)
-
-        for attempt in range(max_retries):
-            try:
-                if attempt == 0:
-                    await asyncio.sleep(random.uniform(0.1, 0.3))
-
-                headers = self._get_headers()
-
-                try:
-                    if self._session:
-                        response = await self._session.get(url, headers=headers)
-                    else:
-                        async with self._create_client(seclevel1=False) as temp_client:
-                            response = await temp_client.get(url, headers=headers)
-                    response.raise_for_status()
-                    return response.text
-                except ssl.SSLError as e:
-                    logger.warning(f"斗图啦 HTTPS SSL握手失败，尝试降低安全级别重试 (第{attempt+1}次): {e}")
-                    try:
-                        if self._session:
-                            await self.close()
-                            self._session = self._create_client(seclevel1=True)
-                            response = await self._session.get(url, headers=headers)
-                        else:
-                            async with self._create_client(seclevel1=True) as temp_client:
-                                response = await temp_client.get(url, headers=headers)
-                        response.raise_for_status()
-                        return response.text
-                    except Exception as inner_e:
-                        logger.warning(f"斗图啦降级请求依然失败 (第{attempt+1}次): {inner_e}")
-                        last_exception = inner_e
-                except (httpx.TransportError, httpx.ConnectError) as e:
-                    is_ssl_error = isinstance(e.__cause__, ssl.SSLError) or "SSL" in str(e) or "handshake" in str(e).lower()
-                    if is_ssl_error:
-                        logger.warning(f"检测到可能的 TLS 握手异常，尝试降级重试 (第{attempt+1}次): {e}")
-                        try:
-                            if self._session:
-                                await self.close()
-                                self._session = self._create_client(seclevel1=True)
-                                response = await self._session.get(url, headers=headers)
-                            else:
-                                async with self._create_client(seclevel1=True) as temp_client:
-                                    response = await temp_client.get(url, headers=headers)
-                            response.raise_for_status()
-                            return response.text
-                        except Exception as inner_e:
-                            logger.warning(f"斗图啦降级重试依然失败: {inner_e}")
-                            last_exception = inner_e
-                    else:
-                        logger.warning(f"斗图啦 HTTPS 网络传输异常 (第{attempt+1}次): {e}")
-                        last_exception = e
-
-            except (httpx.ConnectError, httpx.TimeoutException, ssl.SSLError) as e:
-                logger.warning(f"斗图啦网络连接异常 (尝试 {attempt + 1}/{max_retries}): {e}")
-                last_exception = e
-            except httpx.HTTPStatusError as e:
-                logger.error(f"斗图啦HTTP错误 (状态码 {e.response.status_code}): {e}")
-                last_exception = e
-            except Exception as e:
-                logger.error(f"斗图啦发生非预期异常: {e}")
-                last_exception = e
-
-            if attempt < max_retries - 1:
-                delay = backoff_factor * (2 ** attempt)
-                await asyncio.sleep(delay)
-
-        raise last_exception or Exception(f"达到最大重试次数 ({max_retries})，抓取失败")
 
     async def search(self, keyword: str, limit: int = 10) -> List[Dict[str, Any]]:
         if not keyword:
@@ -841,11 +942,14 @@ class DoutupkFetcher:
             return []
 
 
-class FabiaoqingFetcher:
+class FabiaoqingFetcher(_TlsFallbackMemeSource):
     """
     Fabiaoqing (fabiaoqing.com) meme crawler class
     Chinese site, accessible without a proxy
     """
+    source_key = 'fabiaoqing'
+    source_label = '发表情'
+
     def __init__(self):
         self.base_url = "https://fabiaoqing.com"
         self.search_url = f"{self.base_url}/search/search/keyword"
@@ -878,106 +982,6 @@ class FabiaoqingFetcher:
             "Referer": f"{self.base_url}/",
             "Connection": "keep-alive",
         }
-
-    def _create_client(self, seclevel1: bool = False) -> httpx.AsyncClient:
-        """Create an AsyncClient on demand, supporting SECLEVEL=1 downgrade"""
-        if seclevel1:
-            # Force SECLEVEL=1 for certain mainland sites using old SSL protocols
-            # Although verify=False is insecure, it is a necessary compromise for scraping public, nonsensitive memes here
-            context = ssl.create_default_context()
-            try:
-                context.set_ciphers('DEFAULT@SECLEVEL=1')
-            except Exception as e:
-                logger.warning(f"设置 SECLEVEL=1 失败: {e}")
-            
-            return httpx.AsyncClient(
-                timeout=10.0, 
-                follow_redirects=True, 
-                verify=context,
-                trust_env=True
-            )
-        else:
-            return httpx.AsyncClient(
-                timeout=10.0, 
-                follow_redirects=True, 
-                trust_env=True
-            )
-
-    async def _fetch_html(self, url: str, max_retries: int = 3) -> str:
-        last_exception = None
-        backoff_factor = random.uniform(1.0, 1.5)
-
-        for attempt in range(max_retries):
-            try:
-                if attempt == 0:
-                    await asyncio.sleep(random.uniform(0.1, 0.3))
-                
-                headers = self._get_headers()
-                
-                # Default TLS attempt
-                try:
-                    if self._session:
-                        response = await self._session.get(url, headers=headers)
-                    else:
-                        async with self._create_client(seclevel1=False) as temp_client:
-                            response = await temp_client.get(url, headers=headers)
-                    response.raise_for_status()
-                    return response.text
-                except ssl.SSLError as e:
-                    logger.warning(f"发表情 HTTPS SSL握手失败，尝试降低安全级别重试 (第{attempt+1}次): {e}")
-                    try:
-                        # Attempt downgraded TLS only after SSL errors
-                        if self._session:
-                            await self.close()
-                            self._session = self._create_client(seclevel1=True)
-                            response = await self._session.get(url, headers=headers)
-                        else:
-                            async with self._create_client(seclevel1=True) as temp_client:
-                                response = await temp_client.get(url, headers=headers)
-                        response.raise_for_status()
-                        return response.text
-                    except Exception as inner_e:
-                        logger.warning(f"发表情降级请求依然失败 (第{attempt+1}次): {inner_e}")
-                        last_exception = inner_e
-                        # Continue to the sleep below and begin the next attempt
-                except (httpx.TransportError, httpx.ConnectError) as e:
-                    # Check for underlying SSL handshake failure, possibly wrapped by httpx
-                    is_ssl_error = isinstance(e.__cause__, ssl.SSLError) or "SSL" in str(e) or "handshake" in str(e).lower()
-                    if is_ssl_error:
-                        logger.warning(f"检测到可能的 TLS 握手异常，尝试降级重试 (第{attempt+1}次): {e}")
-                        try:
-                            if self._session:
-                                await self.close()
-                                self._session = self._create_client(seclevel1=True)
-                                response = await self._session.get(url, headers=headers)
-                            else:
-                                async with self._create_client(seclevel1=True) as temp_client:
-                                    response = await temp_client.get(url, headers=headers)
-                            response.raise_for_status()
-                            return response.text
-                        except Exception as inner_e:
-                            logger.warning(f"发表情降级重试依然失败: {inner_e}")
-                            last_exception = inner_e
-                    else:
-                        logger.warning(f"发表情 HTTPS 网络传输异常 (第{attempt+1}次): {e}")
-                        last_exception = e
-                
-            except (httpx.ConnectError, httpx.TimeoutException, ssl.SSLError) as e:
-                logger.warning(f"发表情网络连接异常 (尝试 {attempt + 1}/{max_retries}): {e}")
-                last_exception = e
-            except httpx.HTTPStatusError as e:
-                logger.error(f"发表情HTTP错误 (状态码 {e.response.status_code}): {e}")
-                last_exception = e
-            except Exception as e:
-                logger.error(f"发表情发生非预期异常: {e}")
-                last_exception = e
-            
-            # Exponential-backoff sleep
-            if attempt < max_retries - 1:
-                delay = backoff_factor * (2 ** attempt)
-                await asyncio.sleep(delay)
-                
-        raise last_exception or Exception(f"达到最大重试次数 ({max_retries})，抓取失败")
 
     async def search(self, keyword: str, limit: int = 10) -> List[Dict[str, Any]]:
         if not keyword:

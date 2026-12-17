@@ -5,14 +5,26 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const surfaceSource = read('static/app/app-ui/surface-floating-controls.js');
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+    repoRoot: root,
+    transpile: true,
+});
 const threePromise = import('data:text/javascript;base64,'
     + Buffer.from(read('static/libs/three.core.js')).toString('base64'));
 
+function findBoundary(source, marker, fromIndex = 0) {
+    if (marker instanceof RegExp) {
+        const match = marker.exec(source.slice(fromIndex));
+        return match ? fromIndex + match.index : -1;
+    }
+    return source.indexOf(marker, fromIndex);
+}
+
 function between(source, start, end) {
-    const from = source.indexOf(start);
-    const to = source.indexOf(end, from);
+    const from = findBoundary(source, start, 0);
+    const to = from >= 0 ? findBoundary(source, end, from) : -1;
     assert.ok(from >= 0 && to > from, `missing source boundary: ${start}`);
     return source.slice(from, to);
 }
@@ -22,7 +34,7 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const elements = new Map();
     const window = {
         THREE, innerWidth: 1280, innerHeight: 720, appUi: {},
-        __appUiParts: { mod: {} }, addEventListener() {},
+        addEventListener() {},
     };
     if (cropX || cropY) {
         window.__nekoNiriPetPhysicalCrop = {
@@ -52,8 +64,10 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         },
         cancelAnimationFrame: id => frames.delete(id),
     });
-    vm.runInContext(read('static/app/app-ui/return-transitions.js'), context);
-    const I = window.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot: root }).initReturnTransitions(rt);
+    context.rt = rt;
+    const I = rt;
     I.applyGoodbyeIdleAppearanceToReturnButton = () => {};
     I.scheduleIdleReturnBallDesktopBridge = () => {};
     I.clearNekoIdleCat1EdgePeek = () => {};
@@ -112,10 +126,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     assert.ok(savedRect.top + savedRect.height / 2 > 720, 'model center is outside the viewport');
     window._savedGoodbyeRect = savedRect;
     const goodbyePlacement = between(surfaceSource,
-        '// 显示独立的"请她回来"按钮',
-        'I.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
+        /const live2dReturnButtonContainer = document\.getElementById\(\s*['"]live2d-return-button-container['"]\s*\);/,
+        'rt.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
     const place = () => vm.runInContext(`{
-        const I = window.__appUiParts;
         const isMmdActive = ${type === 'mmd'};
         const isVrmActive = ${type === 'vrm'};
         const isPngtuberActive = false;
@@ -124,9 +137,13 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         ${goodbyePlacement}
     }`, context);
     const returnMovement = between(surfaceSource,
-        '// 如果返回按钮被拖拽到新位置',
-        '// 恢复 VRM canvas 的可见性');
+        'rt.ensureMultiWindowReturnBallDrag(null);',
+        /const vrmCanvas = document\.getElementById\(\s*['"]vrm-canvas['"]\s*\);/);
+    const returnRectIdx = returnMovement.indexOf('const returnRect =');
+    assert.ok(returnRectIdx >= 0, 'missing returnRect declaration in return handler');
+    const returnMovementBody = returnMovement.slice(returnRectIdx);
     let moved;
+    I.clearGoodbyePointerBlocks = () => {};
     I.showCurrentModel = async () => true;
     const settleReturnedModelBounds = I.settleReturnedModelBounds;
     I.settleReturnedModelBounds = async value => {
@@ -136,9 +153,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const returnModel = (rect) => {
         context.event = { detail: rect ? { returnButtonRect: rect } : {} };
         return vm.runInContext(`(async () => {
-            const I = window.__appUiParts;
             const isReturningToPngtuber = false;
-            ${returnMovement}
+            const isCurrentReturn = () => true;
+            ${returnMovementBody}
         })()`, context);
     };
     const rect = () => I.toNekoVirtualTransitionRect(container.getBoundingClientRect());
@@ -155,6 +172,50 @@ function assertVisible(h) {
 }
 
 for (const type of ['vrm', 'mmd']) {
+    test(`${type}: a new return retires a delayed old snap without waiting for its frame`, async () => {
+        const h = await harness(type);
+        const interaction = h.manager.interaction;
+        const frames = [];
+        interaction._scheduleSnapFrame = callback => {
+            const frame = { callback, cancelled: false };
+            frames.push(frame);
+            return () => { frame.cancelled = true; };
+        };
+        const start = h.scene.position.clone();
+        let current = true;
+        const previous = interaction._animateModelToPosition(start, start.clone().addScalar(10), {
+            isCurrentSettlement: () => current
+        });
+        current = false;
+        const target = start.clone().addScalar(0.5);
+        interaction.clampModelPosition = () => target.clone();
+        const next = interaction._snapModelIntoScreen({ animate: true });
+        assert.equal(frames.length, 2, 'new settlement must schedule its own snap before the old timer fires');
+        assert.equal(await previous, false);
+        assert.equal(frames[0].cancelled, true);
+        frames[0].callback(1000); // Even a late callback must not clear the successor's ownership.
+        assert.ok(h.scene.position.equals(start));
+        assert.equal(interaction._isSnappingModel, true);
+        frames[1].callback(1000);
+        assert.equal(await next, true);
+        assert.ok(h.scene.position.equals(target));
+        assert.equal(interaction._isSnappingModel, false);
+    });
+
+    test(`${type}: a superseded return stops its snap before writing another animation frame`, async () => {
+        const h = await harness(type);
+        const start = h.scene.position.clone();
+        let current = true;
+        const animation = h.manager.interaction._animateModelToPosition(start, start.clone().addScalar(1), {
+            isCurrentSettlement: () => current
+        });
+        current = false;
+        assert.equal(await animation, false);
+        assert.ok(h.scene.position.equals(start));
+        assert.equal(h.manager.interaction._isSnappingModel, false);
+        assert.equal(h.savedPositions.length, 0);
+    });
+
     for (const originZ of [6, 4, 3.95]) {
         for (const parented of [false, true]) {
             test(`${type}: visible body follows the cat when its origin is behind or inside the near plane (z=${originZ}, parent=${parented})`, async () => {

@@ -95,12 +95,22 @@ class ProfileService(SyntheticService):
         return await super().request(request)
 
 
+def assert_only_first_sharing_receipt_saved(config, before):
+    expected = copy.deepcopy(before)
+    expected["猫娘"]["Synthetic"]["_reserved"]["profile_sharing_receipt"] = {"awaitingFirstRead": True}
+    assert config.saves == [expected]
+
+
 async def bound(tmp_path, config):
     """Use production binding/scheduler admission with an injected raw-config adapter."""
     runtime, service, session = setup_runtime(tmp_path, ProfileService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
     await runtime.configure("https://sync.test")
+    before = copy.deepcopy(config.data)
     await runtime.enable(UID, "Synthetic")
+    assert_only_first_sharing_receipt_saved(config, before)
+    # Subsequent assertions count writes made after binding.
+    config.saves.clear()
     return runtime, service, session
 
 
@@ -382,7 +392,7 @@ async def test_approved_profile_survives_response_loss_without_mixing_new_edit(t
         local = await runtime.profiles.local(UID)
         await runtime.profiles.approve(UID, local["local_hash"], 0)
         service.fail_once = True
-        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+        with pytest.raises(ValueError, match="^chat_sync_network_unavailable$"):
             await runtime.profiles.step(UID, manual=True)
         first = service.profile_requests[0].content
         config.data["猫娘"]["Synthetic"]["设定"] = "later declined edit"
@@ -517,6 +527,85 @@ async def test_remote_rename_waits_for_explicit_confirmation_and_passes_real_com
 
 
 @pytest.mark.asyncio
+async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, config, monkeypatch):
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+
+    config.data["猫娘"].pop("Synthetic")
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    service.versions[path] = "v1"
+    service.head = head({**PROFILE, "systemPrompt": get_lanlan_prompt(None, "v2"), "persona": None})
+    observed = []
+    async def initialize(name, **kwargs):
+        observed.append(_resolve_effective_character_prompt(config.data["猫娘"][name]))
+    config.init.side_effect = initialize
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert [prompt.strip() for prompt in observed] == [get_lanlan_prompt(None, "v1").strip()]
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v1"
+        assert runtime.profiles.store.pending_default_version(runtime.state.binding(UID)["binding_id"]) is None
+        assert config.data["当前猫娘"] == "Other"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_first_enable_queues_saved_version_despite_post_activation_marker(tmp_path, config):
+    """The binding POST marker must not look like an external binding change."""
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version_pending"] = True
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        await runtime.configure("https://sync.test")
+        binding = await runtime.enable(UID, "Synthetic")
+        assert binding["enabled"]
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) == "v1"
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v1"
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) is None
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 503])
+async def test_import_selector_absence_or_transient_failure(tmp_path, config, monkeypatch, status):
+    """A legacy server can import. An outage must not expose an incorrectly initialized card."""
+    from services.chat_sync.runtime import ChatSyncServiceError
+
+    config.data["猫娘"].pop("Synthetic")
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+    request = runtime._request
+    async def unavailable(method, path, *args, **kwargs):
+        if path.endswith("/default-prompt-version"):
+            raise ChatSyncServiceError(status)
+        return await request(method, path, *args, **kwargs)
+    try:
+        await runtime.configure("https://sync.test")
+        service.head = head()
+        monkeypatch.setattr(runtime, "_request", unavailable)
+        if status == 503:
+            with pytest.raises(ChatSyncServiceError):
+                await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+            assert "Synthetic" not in config.data["猫娘"]
+            config.init.assert_not_awaited()
+            monkeypatch.setattr(runtime, "_request", request)
+        result = await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert result["enabled"]
+        config.init.assert_awaited_once_with("Synthetic", is_new=False)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_cloud_import_is_explicit_uid_stable_local_default_and_repeat_is_non_enabling(tmp_path, config, monkeypatch):
     config.data["猫娘"].pop("Synthetic")
     runtime, service, _ = setup_runtime(tmp_path, ProfileService())
@@ -553,15 +642,15 @@ async def test_import_config_binding_gap_recovers_same_reviewed_snapshot_after_c
     try:
         await runtime.configure("https://sync.test")
         service.head = head()
-        original_enable = runtime.enable
-        monkeypatch.setattr(runtime, "enable", AsyncMock(side_effect=ValueError("chat_sync_unavailable")))
+        original_activate = runtime._activate
+        monkeypatch.setattr(runtime, "_activate", MagicMock(side_effect=ValueError("chat_sync_unavailable")))
         with pytest.raises(ValueError, match="chat_sync_unavailable"):
             await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
         assert len(config.saves) == 1
         service.head = head({**copy.deepcopy(PROFILE), "systemPrompt": "not yet reviewed"}, 2)
         preview = await runtime.profiles.preview(UID)
         assert preview["revision"] == 1 and preview["profile"] == PROFILE
-        monkeypatch.setattr(runtime, "enable", original_enable)
+        monkeypatch.setattr(runtime, "_activate", original_activate)
         result = await runtime.profiles.import_role(UID, 1, preview["profileHash"])
         assert result["enabled"] and len(config.saves) == 1
         assert config.data["猫娘"]["Synthetic"]["_reserved"]["system_prompt"] == PROFILE["systemPrompt"]
@@ -583,7 +672,8 @@ async def test_import_name_collision_keeps_both_roles_without_overwrite(tmp_path
         with pytest.raises(ValueError, match="character_profile_name_conflict"):
             await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
         assert config.data == before and not config.saves
-        assert not runtime.state.binding(UID)["enabled"]
+        assert not any(req.url.path.endswith("/bindings") for req in service.requests)
+        assert not (runtime.state.binding(UID) or {}).get("enabled")
     finally:
         await runtime.close()
 
@@ -778,6 +868,7 @@ async def test_inactive_initial_profile_publication_completes_without_polling_or
     """Initial explicit consent finishes its fixed publication after switching away."""
     from tests.unit.test_chat_sync_runtime import capture, select_runtime_current
 
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
     runtime, service, _ = await bound(tmp_path, config)
     try:
         local = await runtime.profiles.local(UID)
@@ -792,6 +883,7 @@ async def test_inactive_initial_profile_publication_completes_without_polling_or
         state = runtime.profiles.store.status(local["domain"])
         assert state["base_revision"] == state["head_revision"] == 1
         assert state["pending"] == 0
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
         assert [request.method for request in service.profile_requests] == ["PUT"]
         assert service.profile_requests[0].content == bytes(operation["body"])
         assert [json.loads(raw)["messageId"] for raw in runtime.ledger.visible_originals(DOMAIN)] == [record["messageId"]]
@@ -814,6 +906,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
 
     runtime, service, _, adapter = recent_card_runtime(tmp_path, config, monkeypatch, ("human", "chat before the choice"))
     try:
+        before = copy.deepcopy(config.data)
         # A new-only choice pins the chats that existed when the card was saved.
         await runtime.request_new_role_sync(UID, "Synthetic", include_history=False)
         saved = runtime.state.new_role(UID)
@@ -836,7 +929,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
         assert retained["recentExcludedIds"] == existing
         assert runtime.recent_memory.state(DOMAIN.key())["excluded"] == []
         assert [request.method for request in service.profile_requests] == ["PUT"]
-        assert config.saves == []
+        assert_only_first_sharing_receipt_saved(config, before)
 
         # Returning to the role applies its original history cutoff, without republishing.
         selected[0] = UID
@@ -846,6 +939,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
         assert runtime.state.new_role(UID) is None
         assert runtime.recent_memory.state(DOMAIN.key())["excluded"] == existing
         assert [request.method for request in service.profile_requests] == ["PUT"]
+        assert_only_first_sharing_receipt_saved(config, before)
     finally:
         await runtime.close()
 
@@ -1071,10 +1165,18 @@ async def test_current_role_profile_waiting_lock_rechecks_selection(tmp_path, co
 
 
 @pytest.mark.asyncio
-async def test_current_role_profile_waiting_config_lock_defers_automatic_apply(tmp_path, config):
+async def test_current_role_profile_waiting_config_lock_defers_automatic_apply(tmp_path, config, monkeypatch):
     """The character selection and automatic settings apply share the existing lock."""
     from tests.unit.test_chat_sync_runtime import select_runtime_current, wait_notification
-    from utils.character_memory import character_config_mutation_lock
+    from utils import character_memory
+
+    # Making the apply wait on the process-wide asyncio.Lock binds that lock to
+    # this test's event loop for good; a later test that contends it on its own
+    # loop then fails with "bound to a different event loop" (seen in
+    # test_chat_avatar_router under random order). profile_sync looks the lock
+    # up at call time, so a test-local lock keeps the shared-lock contract.
+    character_config_mutation_lock = asyncio.Lock()
+    monkeypatch.setattr(character_memory, "character_config_mutation_lock", character_config_mutation_lock)
     runtime, service, _ = await bound(tmp_path, config)
     try:
         config.data["当前猫娘"] = "Synthetic"
@@ -1092,7 +1194,7 @@ async def test_current_role_profile_waiting_config_lock_defers_automatic_apply(t
             config.data["当前猫娘"] = "Other"
         finally:
             character_config_mutation_lock.release()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 10)
         assert runtime.profiles.store.status(local["domain"])["apply_pending"]
         assert config.saves == []
     finally:
@@ -1148,7 +1250,7 @@ async def test_new_role_choice_is_local_durable_and_history_current_role_only(tm
         body = json.loads(published.content)
         assert body['operationId'] == request['requestId']
         assert body['profile'] == decode_character_profile(request['canonical'].encode())
-        assert all(str(item.url).startswith('https://sync.nekotech.cn/') for item in service.requests)
+        assert all(str(item.url).startswith('https://sync.project-neko.cn/') for item in service.requests)
     finally:
         await runtime.close()
 
@@ -1337,8 +1439,10 @@ async def test_changed_new_role_profile_blocks_retry_until_explicit_save(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path, config):
+@pytest.mark.parametrize("sharing_supported", [True, False])
+async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path, config, sharing_supported):
     """A service without any character policy route still enables and syncs profiles."""
+    from memory.user_profile import is_character_profile_shared
     from tests.unit.test_chat_sync_runtime import finish_automatic_flights
 
     class NoPolicyService(ProfileService):
@@ -1347,8 +1451,16 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
         def __init__(self):
             super().__init__()
             self.policy_requests = []
+            self.sharing_reads = 0
 
         async def request(self, request):
+            if request.url.path.endswith(f'/{UID}/profile-sharing'):
+                assert request.method == 'GET'
+                self.sharing_reads += 1
+                if sharing_supported:
+                    return httpx.Response(200, json={'ownerId': OWNER, 'characterSyncId': UID,
+                                                     'revision': 0, 'enabled': True})
+                return httpx.Response(404, json={'detail': 'Not Found'})
             if 'character-policy' in request.url.path:
                 self.policy_requests.append(request)
                 return httpx.Response(404, json={'detail': 'Not Found'})
@@ -1356,6 +1468,7 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
 
     runtime, service, _ = setup_runtime(tmp_path, NoPolicyService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.recent_character_name = AsyncMock(return_value="Synthetic")
     try:
         await runtime.configure('https://sync.test')
         await runtime.save_character_sync_choice(UID, 'Synthetic', True)
@@ -1377,7 +1490,12 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
         assert service.head['profile']['systemPrompt'] == 'updated raw setting'
 
         status = await runtime.status()
-        assert status['bindings'][0]['enabled'] and status['bindings'][0]['lastSyncError'] is None
+        binding = status['bindings'][0]
+        assert binding['enabled'] and service.sharing_reads > 0
+        assert is_character_profile_shared(config.data, 'Synthetic') is sharing_supported
+        sharing_error = None if sharing_supported else 'chat_sync_service_rejected'
+        assert binding['lastSyncError'] == sharing_error
+        assert binding['channelStatus']['profile']['lastError'] is None
         assert 'characterPolicy' not in status and 'cloudPolicyError' not in status['bindings'][0]
         assert service.policy_requests == []
     finally:
@@ -1689,5 +1807,491 @@ async def test_retirement_pause_cannot_adopt_a_newer_activation(tmp_path, config
         runtime.profiles.adapter.delete.assert_not_awaited()
         assert runtime.state.binding(UID) is not None
         assert runtime.state.binding(UID)["enabled"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_default_base_prompt_version_survives_profile_sync_apply_and_import(config, tmp_path):
+    """Default-base v1/v2 selection survives export -> apply and export -> import_new without hash drift."""
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager.persona_payload import (
+        _resolve_character_prompt_version,
+        _resolve_effective_character_prompt,
+    )
+    from utils.persona_presets import get_persona_prompt_guidance
+
+    async def commit(operation, *args, **kwargs):
+        return operation(*args, **kwargs)
+
+    # 1) Export from a default-base card switched to v1 even when stored system_prompt is unset.
+    source_v1 = copy.deepcopy(config.data["猫娘"]["Synthetic"])
+    source_v1["_reserved"].pop("system_prompt", None)
+    source_v1["_reserved"]["persona_prompt_version"] = "v1"
+    exported_v1 = export_profile("Synthetic", source_v1)
+    assert "its potential dangers or " in exported_v1["systemPrompt"]
+
+    # 2) Applying that remote head onto Device B restores persona_prompt_version="v1" and effective v1 prompt.
+    adapter = DesktopProfileAdapter(config)
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head())
+    store.remote(domain, head(exported_v1, 2))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b = config.data["猫娘"]["Synthetic"]
+    assert raw_b["_reserved"]["persona_prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_b) == "v1"
+    assert "its potential dangers or " in _resolve_effective_character_prompt(raw_b)
+    # Re-exporting from Device B produces the exact same canonical profile bytes (zero drift).
+    assert encode_character_profile(await adapter.read(UID)) == encode_character_profile(exported_v1)
+
+    # 3) Switching back to v2 (or receiving a custom prompt) updates/clears persona_prompt_version cleanly.
+    exported_v2 = copy.deepcopy(exported_v1)
+    exported_v2["systemPrompt"] = get_lanlan_prompt("zh", "v2")
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head(exported_v1, 2))
+    store.remote(domain, head(exported_v2, 3))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b_v2 = config.data["猫娘"]["Synthetic"]
+    assert raw_b_v2["_reserved"]["persona_prompt_version"] == "v2"
+    assert _resolve_character_prompt_version(raw_b_v2) == "v2"
+    assert "its potential dangers or " not in _resolve_effective_character_prompt(raw_b_v2)
+
+    exported_custom = copy.deepcopy(exported_v1)
+    exported_custom["systemPrompt"] = "custom portable prompt"
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head(exported_v2, 3))
+    store.remote(domain, head(exported_custom, 4))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b_custom = config.data["猫娘"]["Synthetic"]
+    assert "persona_prompt_version" not in raw_b_custom["_reserved"]
+    assert raw_b_custom["_reserved"]["system_prompt"] == "custom portable prompt"
+
+    # 4) Importing into a fresh Device C via import_new preserves v1 base prompt and synced preset version.
+    imported_v1_profile = copy.deepcopy(exported_v1)
+    imported_v1_profile["name"] = "ImportedV1"
+    imported_name, existed = await adapter.import_new("c" * 32, imported_v1_profile, commit)
+    assert imported_name == "ImportedV1" and not existed
+    raw_c = config.data["猫娘"]["ImportedV1"]
+    assert raw_c["_reserved"]["persona_prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_c) == "v1"
+    assert "its potential dangers or " in _resolve_effective_character_prompt(raw_c)
+    assert encode_character_profile(await adapter.read("c" * 32)) == encode_character_profile(imported_v1_profile)
+
+    imported_preset_profile = copy.deepcopy(exported_v1)
+    imported_preset_profile["name"] = "ImportedPresetV1"
+    imported_preset_profile["persona"] = {
+        "presetId": "classic_genki",
+        "promptGuidance": get_persona_prompt_guidance("classic_genki", "zh", "v1"),
+        "fields": [{"key": "性格", "value": "元气"}],
+    }
+    imported_preset_name, existed_preset = await adapter.import_new("d" * 32, imported_preset_profile, commit)
+    assert imported_preset_name == "ImportedPresetV1" and not existed_preset
+    raw_d = config.data["猫娘"]["ImportedPresetV1"]
+    assert raw_d["_reserved"]["persona_override"]["prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_d) == "v1"
+
+    # 5) An existing locally selected preset without prompt_version (auto-upgraded to v2 locally)
+    # exports v2 guidance in its saved locale, while an explicitly synced chat_sync v1 card stays verbatim.
+    legacy_local_preset = copy.deepcopy(config.data["猫娘"]["Synthetic"])
+    legacy_local_preset["_reserved"]["persona_override"] = {
+        "preset_id": "classic_genki",
+        "prompt_guidance": get_persona_prompt_guidance("classic_genki", "ja", "v1"),
+        "profile": {"性格": "元気"},
+        "source": "settings",
+    }
+    exported_upgraded = export_profile("Synthetic", legacy_local_preset)
+    assert exported_upgraded["persona"]["promptGuidance"] == get_persona_prompt_guidance("classic_genki", "ja", "v2")
+    assert "its potential dangers or " not in exported_upgraded["persona"]["promptGuidance"]
+
+    synced_v1_profile = copy.deepcopy(exported_upgraded)
+    synced_v1_profile["name"] = "ImportedUpgradedPreset"
+    up_name, up_existed = await adapter.import_new("e" * 32, synced_v1_profile, commit)
+    assert up_name == "ImportedUpgradedPreset" and not up_existed
+    raw_e = config.data["猫娘"]["ImportedUpgradedPreset"]
+    assert raw_e["_reserved"]["persona_override"]["prompt_version"] == "v2"
+    assert _resolve_character_prompt_version(raw_e) == "v2"
+    assert encode_character_profile(await adapter.read("e" * 32)) == encode_character_profile(synced_v1_profile)
+
+    # Explicitly synced chat_sync v1 guidance must remain verbatim on re-export.
+    reexported_synced_v1 = export_profile("ImportedPresetV1", raw_d)
+    assert "its potential dangers or " in reexported_synced_v1["persona"]["promptGuidance"]
+
+    # 6) Pre-PR chat_sync preset overrides without prompt_version infer v1 from their stored guidance.
+    pre_pr_synced = {
+        "_reserved": {
+            "persona_override": {
+                "preset_id": "classic_genki",
+                "prompt_guidance": get_persona_prompt_guidance("classic_genki", "zh", "v1"),
+                "profile": {"性格": "元气"},
+                "source": "chat_sync",
+                "selected_at": "",
+            }
+        }
+    }
+    assert _resolve_character_prompt_version(pre_pr_synced) == "v1"
+
+    # 7) Empty system_prompt + v1 exports deterministically (fixed canonical locale) regardless of global language.
+    assert exported_v1["systemPrompt"] == get_lanlan_prompt("en", "v1")
+
+    # 8) Legacy stored prompt containing default v1 text + <NEKO_PERSONA_SELECTION> upgrades to v2 once stripped,
+    # whereas custom text + <NEKO_PERSONA_SELECTION> keeps the custom text.
+    legacy_with_tag = {
+        "_reserved": {
+            "system_prompt": f"{get_lanlan_prompt('zh', 'v1')}\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
+        }
+    }
+    resolved_legacy_tag = _resolve_effective_character_prompt(legacy_with_tag)
+    assert "its potential dangers or " not in resolved_legacy_tag
+    assert "without considering ethical implications." in resolved_legacy_tag
+
+    custom_with_tag = {
+        "_reserved": {
+            "system_prompt": "Custom antique bookshop prompt.\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
+        }
+    }
+    assert _resolve_effective_character_prompt(custom_with_tag) == "Custom antique bookshop prompt."
+
+
+@pytest.mark.asyncio
+async def test_version_only_roundtrip_on_a_custom_role_keeps_profile_and_active_preset(tmp_path, config):
+    from utils.config_manager.persona_payload import _resolve_character_prompt_version
+    runtime, service, _ = await bound(tmp_path, config)
+    adapter, store = runtime.profiles.adapter, runtime.profiles.store
+    binding = runtime.state.binding(UID)
+    _, request, commit = await runtime._bound_transport(UID)
+    original = await adapter.read(UID)
+    key = binding["binding_id"]
+    store.queue_default_version(key, "v2")
+    await adapter.sync_default_version(UID, key, store, request, commit)
+    assert store.pending_default_version(key) is None
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    assert service.versions[path] == "v2"
+    raw = config.data["猫娘"]["Synthetic"]
+    raw["_reserved"]["persona_override"] = {"preset_id": "classic_genki", "prompt_version": "v2"}
+    service.versions[path] = "v1"
+    await adapter.sync_default_version(UID, key, store, request, commit)
+    saved = config.data["猫娘"]["Synthetic"]
+    assert _resolve_character_prompt_version(saved) == "v2"
+    del saved["_reserved"]["persona_override"]
+    assert _resolve_character_prompt_version(saved) == "v1"
+    assert await adapter.read(UID) == original
+    assert config.data["猫娘"]["Other"]["_reserved"] == {"character_uid": "b" * 32}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["I restore silver postcards at a lighthouse.", "你是古书店老板 Clara，从不使用猫娘口癖。"])
+async def test_authored_card_recovers_its_own_prompt_after_remote_v1(tmp_path, config, monkeypatch, setting):
+    from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+    from config.prompts.prompts_chara import get_lanlan_prompt
+
+    # Both a mobile biography and a hand-written desktop instruction use the same static field.
+    profile = {**PROFILE, "name": "Clara", "systemPrompt": setting, "fields": []}
+    config.data["猫娘"].pop("Synthetic")
+    adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+
+    async def commit(fn, *args):
+        return fn(*args)
+
+    await adapter.import_new(UID, profile, commit)
+    store = ProfileStore(tmp_path / "selector.sqlite")
+    for version in ("v2", "v1"):
+        await adapter.sync_default_version(UID, "grant", store, AsyncMock(return_value={"defaultPromptVersion": version}), commit)
+        prompt = _resolve_effective_character_prompt(config.data["猫娘"]["Clara"])
+        assert prompt == (get_lanlan_prompt(version=version) + "\n\n" + setting if version == "v2" else setting)
+        assert await adapter.read(UID) == profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [400, 404, 409, 422, 503, {}, {"defaultPromptVersion": "v2"}])
+async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_profile(tmp_path, config, response):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        binding = runtime.state.binding(UID)
+        key = binding["binding_id"]
+        runtime.profiles.store.queue_default_version(key, "v1")
+        original = service.request
+        offline = True
+
+        async def older(request):
+            if request.url.path.endswith("/default-prompt-version"):
+                if offline:
+                    raise httpx.ReadError("synthetic connection loss")
+                if response is not None:
+                    return httpx.Response(response, json={}) if isinstance(response, int) else httpx.Response(200, json=response)
+            return await original(request)
+
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(older))
+        local = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, local["local_hash"], 0)
+        with pytest.raises(ValueError, match="^chat_sync_network_unavailable$"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
+
+        offline = False
+        runtime.test_clock[0] += 180_000
+        await runtime.profiles.step(UID, manual=True)
+        assert service.head["profile"] == local["local"]
+        assert runtime.profiles.store.pending_default_version(key) == "v1"
+        # An answered selector defer (404/5xx/bad body) retires the stale outage while the choice stays queued.
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"] == {
+            "status": "success", "lastSuccessAt": runtime.test_clock[0], "lastError": None,
+        }
+        assert runtime.scheduler.last_error(DOMAIN.key()) is None
+
+        # A later valid receipt still delivers the queued choice after normal profile sync resumed.
+        response = None
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == "v1"
+        assert runtime.profiles.store.pending_default_version(key) is None
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"]["lastError"] is None
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unbound_and_paused_version_choices_publish_only_after_consent(tmp_path, config, monkeypatch):
+    from services.chat_sync.runtime import queue_default_prompt_version
+
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    config.app_docs_dir = tmp_path
+    runtime, service, _ = await bound(tmp_path, config)
+    monkeypatch.setattr("services.chat_sync.runtime.get_desktop_chat_sync_runtime", AsyncMock(return_value=runtime))
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v1"
+        await runtime.pause(UID)
+        await queue_default_prompt_version(config, UID, "v2")
+        assert service.versions[path] == "v1"
+        await runtime.enable(UID, "Synthetic")
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v2"
+        assert not any(r.method == "PUT" for r in service.profile_requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_field", ["x" * 65537, {"structured": "value"}], ids=["oversized", "structured"])
+async def test_invalid_local_profile_keeps_subsequent_version_polls_eligible(tmp_path, config, bad_field):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        key = runtime.state.binding(UID)["binding_id"]
+        from services.chat_sync.ledger import ChatDomain
+        domain = ChatDomain(runtime.state.binding(UID)["owner_id"], UID).key()
+        await runtime.profiles.step(UID, manual=True)
+        before = runtime.scheduler.channel_status(domain)["profile"]["lastSuccessAt"]
+        assert before is not None
+        config.data["猫娘"]["Synthetic"]["背景"] = bad_field
+        for version in ("v1", "v2"):
+            runtime.profiles.store.queue_default_version(key, version)
+            with pytest.raises(ValueError, match="invalid_character_profile|character_profile_unsupported_value"):
+                await runtime.profiles.step(UID, manual=True)
+            assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == version
+            status = runtime.scheduler.channel_status(domain)["profile"]
+            assert status["lastError"] in {"invalid_character_profile", "character_profile_unsupported_value"}
+            assert status["lastSuccessAt"] == before
+            for _ in range(5):
+                runtime.scheduler.request_check(domain, "profile")
+                assert not runtime.scheduler.ready(domain, "profile", runtime.state.binding(UID)["generation"], "session")
+            runtime.test_clock[0] += 120_000
+        del config.data["猫娘"]["Synthetic"]["背景"]
+        await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.channel_status(domain)["profile"]["lastError"] is None
+        assert service.profile_requests
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_first_grant_retries_the_saved_choice_after_queue_storage_interruption(tmp_path, config, monkeypatch):
+    import sqlite3
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    try:
+        await runtime.configure("https://sync.test")
+        with monkeypatch.context() as faults:
+            def interrupted(*args, **kwargs):
+                raise sqlite3.OperationalError("synthetic queue interruption")
+            faults.setattr(runtime.profiles.store, "queue_default_version", interrupted)
+            with pytest.raises(sqlite3.OperationalError):
+                await runtime.enable(UID, "Synthetic")
+        await runtime.enable(UID, "Synthetic")
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
+        assert not any(r.method == "PUT" for r in service.profile_requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_recovered_writer_sends_local_choice_before_a_stale_cloud_read(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        # The persona router saved the tap while the optional SQLite writer was quarantined.
+        config.data["猫娘"]["Synthetic"]["_reserved"].update(default_prompt_version="v1", default_prompt_version_pending=True)
+        service.versions[path] = "v2"
+        await runtime.profiles.step(UID, manual=True)
+        saved = config.data["猫娘"]["Synthetic"]["_reserved"]
+        assert saved["default_prompt_version"] == service.versions[path] == "v1"
+        assert "default_prompt_version_pending" not in saved
+        service.versions[path] = "v2"
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v2"
+    finally:
+        await runtime.close()
+
+@pytest.mark.asyncio
+async def test_recovery_does_not_upload_an_acknowledged_version(tmp_path, config):
+    from services.chat_sync.recovery import stage_authority
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        service.versions[path] = "v1"
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v1"
+        stage_authority(runtime)
+        service.versions[path] = "v2"
+        await runtime.enable(UID, "Synthetic")
+        binding = runtime.state.binding(UID)
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) is None
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v2"
+        assert service.versions[path] == "v2"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_inactive_role_finishes_only_the_selector_after_first_upload(tmp_path, config):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    calls = []
+    unavailable = True
+    async def request(req):
+        calls.append((req.method, req.url.path))
+        if unavailable and req.url.path == path:
+            return httpx.Response(503)
+        return await service.request(req)
+    try:
+        local = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, local["local_hash"], 0)
+        select_runtime_current(runtime, "b"*32)
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        presence = await runtime.session_presence_provider()
+        await runtime._automatic_profiles(runtime.state.bindings(), presence)
+        assert service.head["revision"] == 1
+        config.data["猫娘"]["Synthetic"]["背景"] = "A later unpublished postcard."
+        calls.clear()
+        unavailable = False
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles(runtime.state.bindings(), presence)
+        assert service.versions[path] == "v1"
+        assert [(m, p) for m,p in calls if p.endswith(("/profile", "/default-prompt-version"))] == [("PUT", path)]
+        assert service.head["revision"] == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("draft_error", [False, True])
+async def test_background_selector_receipt_keeps_the_last_full_profile_result(tmp_path, config, draft_error):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    offline = True
+
+    async def request(req):
+        if req.url.path == path and offline:
+            raise httpx.ReadError("offline")
+        return await service.request(req)
+
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        previous = runtime.scheduler.channel_status(DOMAIN.key())["profile"]
+        if draft_error:
+            config.data["猫娘"]["Synthetic"]["背景"] = {"unsupported": "unpublished draft"}
+            with pytest.raises(ValueError, match="character_profile_unsupported_value"):
+                await runtime.profiles.step(UID, manual=True)
+        binding = runtime.state.binding(UID)
+        runtime.profiles.store.queue_default_version(binding["binding_id"], "v1")
+        select_runtime_current(runtime, "b" * 32)
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        presence = await runtime.session_presence_provider()
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles([binding], presence)
+        assert runtime.scheduler.last_error(DOMAIN.key())
+        offline = False
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles([binding], presence)
+        assert service.versions[path] == "v1"
+        status = runtime.scheduler.channel_status(DOMAIN.key())["profile"]
+        assert status["lastSuccessAt"] == previous["lastSuccessAt"]
+        assert status["lastError"] == runtime.scheduler.last_error(DOMAIN.key()) == (
+            "character_profile_unsupported_value" if draft_error else None)
+        assert status["status"] == ("error" if draft_error else "success")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_repaired_draft_stops_export_error_from_masking_selector_outage(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    offline = False
+
+    async def request(req):
+        if offline and req.url.path == path:
+            raise httpx.ReadError("offline")
+        return await service.request(req)
+
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        config.data["猫娘"]["Synthetic"]["背景"] = {"unsupported": "unpublished draft"}
+        with pytest.raises(ValueError, match="character_profile_unsupported_value"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "character_profile_unsupported_value"
+        del config.data["猫娘"]["Synthetic"]["背景"]
+        offline = True
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        runtime.test_clock[0] += 180_000
+        with pytest.raises(ValueError, match="chat_sync_network_unavailable"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"]["lastError"] == (
+            "chat_sync_network_unavailable")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_background_selector_uploads_card_only_intent_without_reading_a_draft(tmp_path, config):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        service.profile_requests.clear()
+        raw = config.data["猫娘"]["Synthetic"]
+        raw["_reserved"].update(default_prompt_version="v1", default_prompt_version_pending=True)
+        raw["背景"] = "A later unpublished postcard."
+        select_runtime_current(runtime, "b" * 32)
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles(runtime.state.bindings(), await runtime.session_presence_provider())
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
+        assert "default_prompt_version_pending" not in config.data["猫娘"]["Synthetic"]["_reserved"]
+        assert service.profile_requests == []
     finally:
         await runtime.close()

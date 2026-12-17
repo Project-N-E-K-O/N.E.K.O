@@ -1,0 +1,1278 @@
+[
+    {
+        "name": "day",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "light",
+        "wait": 10000,
+        "steps": [
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 1300
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "01-bar-idle",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "hover": "#live2d-btn-social",
+                "force": true
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "02-bar-hover",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "move": [
+                    300,
+                    300
+                ]
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "eval": "window.live2dManager.setButtonActive('mic', true)"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "03-bar-in-call",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "eval": "window.live2dManager.setButtonActive('mic', false)"
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').click()"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').style.display = 'block'"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "04-locked",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').click()"
+            },
+            {
+                "wait": 1500
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "document.getElementById('live2d-btn-settings').click()"
+            },
+            {
+                "wait": 1300
+            },
+            {
+                "shot": "05-quick-panel",
+                "clip": [
+                    560,
+                    360,
+                    620,
+                    520
+                ]
+            },
+            {
+                "eval": "document.getElementById('live2d-btn-settings').click()"
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "eval": "document.querySelector('.live2d-trigger-btn').click()"
+            },
+            {
+                "wait": 1600
+            },
+            {
+                "shot": "06-voice-panel",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"screen\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-screen",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"device\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-device",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"speaker-device\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-speaker-device",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "eval": "document.querySelector('.live2d-trigger-btn').click()"
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'chat') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "08-settings-chat",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'privacy') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "09-settings-privacy",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'advanced') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; })()"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "shot": "09b-settings-advanced-subtitle",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'desktop') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "09c-settings-desktop",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.closeSettings()"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "window.nekoSocialHub.open()"
+            },
+            {
+                "wait": 2600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "10-social-friends",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            },
+            {
+                "click": ".neko-social-hub-presence-toggle"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "shot": "11-social-presence-menu",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            },
+            {
+                "key": "Escape"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "window.nekoSocialHub.close()"
+            },
+            {
+                "wait": 500
+            }
+        ],
+        "mock": {
+            "/api/community/visit-hub": {
+                "logged_in": true,
+                "account": {
+                    "id": "owner",
+                    "display_name": "测试账号",
+                    "avatar_url": "hue:205",
+                    "presence_status": "online"
+                },
+                "friends": [
+                    {
+                        "id": "f1",
+                        "display_name": "小鱼干",
+                        "avatar_url": "hue:20",
+                        "online": true,
+                        "presence_status": "online"
+                    },
+                    {
+                        "id": "f2",
+                        "display_name": "晚风",
+                        "avatar_url": "hue:280",
+                        "online": true,
+                        "presence_status": "away"
+                    },
+                    {
+                        "id": "f3",
+                        "display_name": "纸飞机",
+                        "avatar_url": "hue:140",
+                        "online": false,
+                        "presence_status": "offline",
+                        "last_seen_at": "2026-12-05T10:00:00Z"
+                    }
+                ],
+                "recommendations": [
+                    {
+                        "id": "r1",
+                        "display_name": "月见",
+                        "avatar_url": "hue:330",
+                        "reason": "liked_you"
+                    },
+                    {
+                        "id": "r2",
+                        "display_name": "柚子茶",
+                        "avatar_url": "hue:60"
+                    }
+                ]
+            }
+        }
+    },
+    {
+        "name": "night",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "dark",
+        "wait": 10000,
+        "steps": [
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 1300
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "01-bar-idle",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "hover": "#live2d-btn-social",
+                "force": true
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "02-bar-hover",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "move": [
+                    300,
+                    300
+                ]
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "eval": "window.live2dManager.setButtonActive('mic', true)"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 350
+            },
+            {
+                "shot": "03-bar-in-call",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "eval": "window.live2dManager.setButtonActive('mic', false)"
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').click()"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').style.display = 'block'"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "04-locked",
+                "clip": [
+                    900,
+                    420,
+                    280,
+                    380
+                ]
+            },
+            {
+                "eval": "document.getElementById('live2d-lock-icon').click()"
+            },
+            {
+                "wait": 1500
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "document.getElementById('live2d-btn-settings').click()"
+            },
+            {
+                "wait": 1300
+            },
+            {
+                "shot": "05-quick-panel",
+                "clip": [
+                    560,
+                    360,
+                    620,
+                    520
+                ]
+            },
+            {
+                "eval": "document.getElementById('live2d-btn-settings').click()"
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "eval": "document.querySelector('.live2d-trigger-btn').click()"
+            },
+            {
+                "wait": 1600
+            },
+            {
+                "shot": "06-voice-panel",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"screen\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-screen",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"device\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-device",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "click": "#live2d-popup-mic [data-neko-mic-main-action=\"speaker-device\"]"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "07-sub-speaker-device",
+                "clip": [
+                    300,
+                    360,
+                    860,
+                    520
+                ]
+            },
+            {
+                "eval": "document.querySelector('.live2d-trigger-btn').click()"
+            },
+            {
+                "wait": 600
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'chat') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "08-settings-chat",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'privacy') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "09-settings-privacy",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'advanced') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; })()"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "shot": "09b-settings-advanced-subtitle",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(window.live2dManager, 'live2d', 'desktop') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "09c-settings-desktop",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.closeSettings()"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "window.nekoSocialHub.open()"
+            },
+            {
+                "wait": 2600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "10-social-friends",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            },
+            {
+                "click": ".neko-social-hub-presence-toggle"
+            },
+            {
+                "wait": 500
+            },
+            {
+                "shot": "11-social-presence-menu",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            },
+            {
+                "key": "Escape"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "window.nekoSocialHub.close()"
+            },
+            {
+                "wait": 500
+            }
+        ],
+        "mock": {
+            "/api/community/visit-hub": {
+                "logged_in": true,
+                "account": {
+                    "id": "owner",
+                    "display_name": "测试账号",
+                    "avatar_url": "hue:205",
+                    "presence_status": "online"
+                },
+                "friends": [
+                    {
+                        "id": "f1",
+                        "display_name": "小鱼干",
+                        "avatar_url": "hue:20",
+                        "online": true,
+                        "presence_status": "online"
+                    },
+                    {
+                        "id": "f2",
+                        "display_name": "晚风",
+                        "avatar_url": "hue:280",
+                        "online": true,
+                        "presence_status": "away"
+                    },
+                    {
+                        "id": "f3",
+                        "display_name": "纸飞机",
+                        "avatar_url": "hue:140",
+                        "online": false,
+                        "presence_status": "offline",
+                        "last_seen_at": "2026-12-05T10:00:00Z"
+                    }
+                ],
+                "recommendations": [
+                    {
+                        "id": "r1",
+                        "display_name": "月见",
+                        "avatar_url": "hue:330",
+                        "reason": "liked_you"
+                    },
+                    {
+                        "id": "r2",
+                        "display_name": "柚子茶",
+                        "avatar_url": "hue:60"
+                    }
+                ]
+            }
+        }
+    },
+    {
+        "name": "day",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "light",
+        "wait": 10000,
+        "steps": [
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "window.nekoSocialHub.open()"
+            },
+            {
+                "wait": 2600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "12-social-login",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            }
+        ]
+    },
+    {
+        "name": "night",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "dark",
+        "wait": 10000,
+        "steps": [
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 900
+            },
+            {
+                "eval": "window.nekoSocialHub.open()"
+            },
+            {
+                "wait": 2600
+            },
+            {
+                "eval": "(() => { document.getElementById('live2d-floating-buttons').style.display = 'flex'; document.getElementById('live2d-lock-icon').style.display = 'block'; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "shot": "12-social-login",
+                "clip": [
+                    540,
+                    280,
+                    640,
+                    620
+                ]
+            }
+        ]
+    },
+    {
+        "name": "day",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "light",
+        "wait": 10000,
+        "shell": true,
+        "steps": [
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'desktop') && 1"
+            },
+            {
+                "wait": 1200
+            },
+            {
+                "shot": "13-shell-desktop",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"startup\":{\"selection\":{\"source\":\"custom\"},\"media\":{\"asset\":\"wave.gif\",\"kind\":\"image\",\"width\":640,\"height\":480,\"animated\":true},\"layout\":{\"aspectRatio\":\"custom\"}}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const head = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\")[0]; if (pane && head) pane.scrollTop += head.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13b-shell-desktop-startup",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"改了要重启\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const head = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"改了要重启\")[0]; if (pane && head) pane.scrollTop += head.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13c-shell-desktop-restart",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"自定义服务地址\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13d-shell-desktop-ports",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'hotkeys') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "14-shell-hotkeys",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "14b-shell-hotkeys-bottom",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'about') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "15-shell-about",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'avatar') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const row = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-setrow__title')).find((node) => node.textContent.trim() === \"启动后默认形态\"); const card = row && row.closest('.nk-groupcard'); if (pane && card) pane.scrollTop += card.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "16-shell-avatar-forms",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"desktopAccount\":{\"loggedIn\":true,\"displayName\":\"Neko Tester\",\"email\":\"tester@example.test\",\"avatarUrl\":\"hue:200\"}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 200
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'social') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "17-shell-social-account",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"petPrefs\":{\"available\":false}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 200
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'avatar') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "18-shell-avatar-away",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.closeSettings()"
+            },
+            {
+                "wait": 500
+            }
+        ]
+    },
+    {
+        "name": "night",
+        "url": "/test",
+        "injectCompact": true,
+        "theme": "dark",
+        "wait": 10000,
+        "shell": true,
+        "steps": [
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'desktop') && 1"
+            },
+            {
+                "wait": 1200
+            },
+            {
+                "shot": "13-shell-desktop",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"startup\":{\"selection\":{\"source\":\"custom\"},\"media\":{\"asset\":\"wave.gif\",\"kind\":\"image\",\"width\":640,\"height\":480,\"animated\":true},\"layout\":{\"aspectRatio\":\"custom\"}}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const head = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\")[0]; if (pane && head) pane.scrollTop += head.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13b-shell-desktop-startup",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"开屏动画\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 300
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"改了要重启\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const head = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"改了要重启\")[0]; if (pane && head) pane.scrollTop += head.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13c-shell-desktop-restart",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head')).filter((head) => head.querySelector('.nk-disclosure__title').textContent.trim() === \"自定义服务地址\").forEach((head) => head.click()); return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "13d-shell-desktop-ports",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'hotkeys') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "14-shell-hotkeys",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); if (pane) pane.scrollTop = pane.scrollHeight; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "14b-shell-hotkeys-bottom",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'about') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "15-shell-about",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'avatar') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "eval": "(() => { const pane = document.querySelector('.nk-set__pane'); const row = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-setrow__title')).find((node) => node.textContent.trim() === \"启动后默认形态\"); const card = row && row.closest('.nk-groupcard'); if (pane && card) pane.scrollTop += card.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12; return 1; })()"
+            },
+            {
+                "wait": 400
+            },
+            {
+                "shot": "16-shell-avatar-forms",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"desktopAccount\":{\"loggedIn\":true,\"displayName\":\"Neko Tester\",\"email\":\"tester@example.test\",\"avatarUrl\":\"hue:200\"}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 200
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'social') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "17-shell-social-account",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "(() => { window.__nekoFakeShell.patchSnapshot({\"petPrefs\":{\"available\":false}}).pushChange(); return 1; })()"
+            },
+            {
+                "wait": 200
+            },
+            {
+                "eval": "window.NekoAvatarMenu.openSettings(null, 'live2d', 'avatar') && 1"
+            },
+            {
+                "wait": 1000
+            },
+            {
+                "shot": "18-shell-avatar-away",
+                "clip": [
+                    340,
+                    84,
+                    920,
+                    734
+                ]
+            },
+            {
+                "eval": "window.NekoAvatarMenu.closeSettings()"
+            },
+            {
+                "wait": 500
+            }
+        ]
+    }
+]

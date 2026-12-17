@@ -24,6 +24,7 @@ const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504])
 const EXCLUDED_SOURCE_PATHS = new Set([
   'README_en.md',
   'README_ja.md',
+  'README_ko.md',
   'README_ru.md',
   'README_zh-CN.md',
 ])

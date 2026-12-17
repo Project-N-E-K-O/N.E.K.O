@@ -1,0 +1,38 @@
+/** 独立猫爪勾选记号与原生 checkbox 容器（由 vite.config.ts 自动注入任何使用 `.nk-pawmark`/`.nk-check` 的 `.vue` 组件）。 */
+.nk-check { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px 6px 34px; border-radius: var(--nk-r-row); cursor: pointer; }
+.nk-check > input[type="checkbox"] { position: absolute; inset: 0; opacity: 0; cursor: inherit; }
+.nk-check > .nk-pawmark { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); }
+.nk-check:hover { background: var(--nk-primary-soft); }
+.nk-check:has(> input:focus-visible) { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
+
+.nk-pawmark {
+  position: relative; display: inline-block; flex: none; width: 20px; height: 20px;
+  border-radius: var(--nk-r-mark); border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0;
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), transform var(--nk-t-base);
+}
+.nk-pawmark::before, .nk-pawmark::after { content: ""; position: absolute; inset: 2px; opacity: 0; pointer-events: none; transition: opacity var(--nk-t-lit) ease; }
+.nk-pawmark::before { background: var(--nk-on-lit-mark-shadow, transparent); mask: var(--nk-paw-shadow-mask) center / contain no-repeat; }
+.nk-pawmark::after { background: var(--nk-on-lit-mark); mask: var(--nk-paw-mask) center / contain no-repeat; }
+:is(:checked ~ .nk-pawmark, .nk-pawmark.is-on) { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+:is(:checked ~ .nk-pawmark, .nk-pawmark.is-on)::before, :is(:checked ~ .nk-pawmark, .nk-pawmark.is-on)::after { opacity: 1; }
+.nk-pawmark.is-just-lit {
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) var(--nk-paw-fx-delay, 0ms) forwards, nk-paw-press var(--nk-t-paw-press) cubic-bezier(.3, 0, .3, 1) calc(var(--nk-t-paw) * .72);
+}
+.nk-pawmark.is-just-lit::after { animation: nk-paw-stamp var(--nk-t-paw) var(--nk-ease-paw) both; }
+.nk-pawmark.is-just-lit::before { animation: nk-paw-shade var(--nk-t-paw) var(--nk-ease-paw) both; }
+.nk-pawmark.is-just-unlit::before, .nk-pawmark.is-just-unlit::after { animation: nk-paw-lift var(--nk-t-paw-lift) ease-in both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .nk-pawmark,
+  .nk-pawmark.is-just-lit,
+  .nk-pawmark::before,
+  .nk-pawmark::after,
+  .nk-pawmark.is-just-lit::before,
+  .nk-pawmark.is-just-lit::after,
+  .nk-pawmark.is-just-unlit::before,
+  .nk-pawmark.is-just-unlit::after { transition: none !important; animation: none !important; }
+}

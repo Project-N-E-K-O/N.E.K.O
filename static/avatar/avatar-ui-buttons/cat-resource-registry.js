@@ -23,55 +23,96 @@
     );
     const selectedVoiceGroupId = selectedAppearanceGroupId;
 
-    // Union of opaque pixels across each animation's frames. Keep collision geometry
+    function defineCatStateAppearance({ cat1, cat2, cat3 } = {}) {
+        const defineTier = (overrides) => Object.freeze({ idle: null, hover: null, ...overrides });
+        return Object.freeze({
+            cat1: defineTier(cat1),
+            cat2: defineTier(cat2),
+            cat3: defineTier(cat3)
+        });
+    }
+
+    const defaultCatState = 'happy';
+    const stateAppearances = Object.freeze({
+        [defaultCatState]: defineCatStateAppearance(),
+        angry: defineCatStateAppearance({ cat1: { idle: 'idle.cat1.angry', hover: 'click.cat1.angry' } }),
+        sad: defineCatStateAppearance({ cat1: {
+            idle: 'idle.cat1.sad', hover: 'click.cat1.sad',
+            reaction: Object.freeze({ sad: 'action.cat1.sad', sad_2: 'action.cat1.sad_2', cry: 'action.cat1.cry' })
+        } })
+    });
+
+    // Union of visible pixels after frame alignment. Keep collision geometry
     // stable during playback, but select it by the actual asset, not cat tier.
     const appearanceBounds = {
-        'idle/cat-idle-cat1.webp': [512, 512, 89, 49, 394, 493],
-        'idle/cat-idle-cat2.webp': [512, 512, 22, 151, 491, 406],
-        'idle/cat-idle-cat3.webp': [512, 512, 54, 140, 462, 461],
-        'click/cat-idle-cat1-click.webp': [512, 512, 89, 48, 396, 494],
-        'click/cat-idle-cat2-click.webp': [512, 512, 22, 141, 492, 406],
-        'click/cat-idle-cat3-click.webp': [512, 512, 41, 141, 462, 460],
-        'drag/cat-idle-cat-move-1.webp': [512, 512, 113, 1, 444, 507],
-        'drag/cat-idle-cat-move-2.webp': [512, 512, 112, 2, 415, 497],
-        'drag/cat-idle-cat-move-3.webp': [512, 512, 87, 7, 419, 508],
-        'drag/cat-idle-cat-move-4.webp': [512, 512, 88, 7, 415, 501],
-        'drag/cat-idle-cat-move-5.webp': [512, 512, 112, 3, 415, 497],
-        'movement/cat-idle-cat4-1.gif': [512, 512, 26, 59, 501, 460],
-        'movement/cat-idle-cat4-2.gif': [512, 512, 23, 59, 509, 460],
-        'movement/cat-idle-cat4-3.gif': [512, 512, 17, 56, 487, 455],
-        'action/cat-idle-cat1-eat.webp': [512, 512, 88, 49, 469, 494],
-        'action/cat-idle-cat1-happy.webp': [512, 512, 83, 48, 406, 493],
-        'action/cat-idle-cat1-touch.webp': [512, 512, 59, 0, 437, 510],
-        'action/cat-idle-cat1-cos-1.webp': [512, 512, 2, 3, 495, 510],
-        'action/cat-idle-cat1-change.webp': [512, 512, 33, 24, 501, 512],
-        'action/cat-idle-cat1-cos-2.webp': [512, 512, 83, 41, 408, 498],
-        'action/cat-idle-cat1-eat-2.webp': [512, 512, 27, 1, 401, 512],
-        'action/cat-idle-cat1-eat-3.webp': [512, 512, 53, 46, 463, 493],
-        'action/cat-idle-cat1-laugh.webp': [512, 512, 89, 46, 408, 501],
-        'action/cat-idle-cat1-lion_dance.webp': [512, 704, 76, 4, 436, 687],
-        'action/cat-idle-cat1-love-1.webp': [512, 512, 53, 49, 396, 496],
-        'action/cat-idle-cat1-mouse.webp': [896, 512, 6, 42, 851, 508],
-        'action/cat-idle-cat1-wave.webp': [512, 512, 80, 48, 399, 510],
-        'action/cat-idle-cat1-sad.webp': [512, 512, 86, 54, 434, 493],
-        'action/cat-idle-cat1-scared.webp': [512, 512, 27, 1, 434, 512],
-        'action/cat-idle-cat1-stroke.webp': [512, 512, 86, 14, 435, 492],
-        'action/cat-idle-cat1-wagging.webp': [512, 512, 0, 44, 400, 512],
-        'action/cat-idle-cat2-back1-1.webp': [640, 512, 42, 15, 636, 494],
-        'action/cat-idle-cat2-turn-1.webp': [896, 512, 202, 108, 706, 448],
-        'action/cat-idle-cat3-turn-2.webp': [512, 512, 13, 99, 500, 466],
-        'action/cat-idle-cat3-back1-1.webp': [512, 512, 59, 5, 501, 498],
-        'action/cat-idle-cat3-back1-2.webp': [512, 512, 58, 46, 485, 499],
-        'action/cat-idle-cat-play-1.webp': [896, 512, 133, 44, 896, 486]
+        'idle/cat-idle-cat1-angry.webp': [256, 256, 36, 39, 221, 247],
+        'idle/cat-idle-cat1-sad.webp': [256, 256, 45, 26, 198, 247],
+        'click/cat-idle-cat1-click-sad.webp': [256, 256, 45, 35, 201, 247],
+        'click/cat-idle-cat1-click-angry.webp': [256, 256, 34, 36, 223, 247],
+        'idle/cat-idle-cat1.webp': [256, 256, 44, 24, 198, 247],
+        'idle/cat-idle-cat2.webp': [256, 256, 10, 75, 246, 204],
+        'idle/cat-idle-cat3.webp': [256, 256, 26, 69, 232, 231],
+        'click/cat-idle-cat1-click.webp': [256, 256, 44, 23, 199, 248],
+        'click/cat-idle-cat2-click.webp': [256, 256, 10, 70, 247, 204],
+        'click/cat-idle-cat3-click.webp': [256, 256, 20, 70, 232, 231],
+        'drag/cat-idle-cat-move-1.webp': [256, 256, 55, 0, 223, 254],
+        'drag/cat-idle-cat-move-2.webp': [256, 256, 55, 0, 208, 249],
+        'drag/cat-idle-cat-move-3.webp': [256, 256, 43, 3, 210, 255],
+        'drag/cat-idle-cat-move-4.webp': [256, 256, 43, 3, 208, 251],
+        'drag/cat-idle-cat-move-5.webp': [256, 256, 55, 1, 208, 249],
+        'movement/cat-idle-cat4-1.gif': [256, 256, 13, 29, 251, 230],
+        'movement/cat-idle-cat4-2.gif': [256, 256, 11, 29, 255, 230],
+        'movement/cat-idle-cat4-3.gif': [256, 256, 9, 28, 244, 228],
+        'action/cat-idle-cat1-eat.webp': [256, 256, 43, 24, 235, 248],
+        'action/cat-idle-cat1-happy.webp': [256, 256, 41, 23, 204, 247],
+        'action/cat-idle-cat1-touch.webp': [256, 256, 29, 0, 219, 256],
+        'action/cat-idle-cat1-cos-1.webp': [256, 256, 0, 1, 248, 256],
+        'action/cat-idle-cat1-change.webp': [256, 256, 16, 11, 251, 256],
+        'action/cat-idle-cat1-cos-2.webp': [256, 256, 41, 20, 205, 250],
+        'action/cat-idle-cat1-eat-2.webp': [256, 256, 13, 0, 201, 256],
+        'action/cat-idle-cat1-eat-3.webp': [256, 256, 26, 22, 232, 247],
+        'action/cat-idle-cat1-laugh.webp': [256, 256, 44, 22, 205, 251],
+        'action/cat-idle-cat1-lion_dance.webp': [256, 352, 37, 1, 219, 344],
+        'action/cat-idle-cat1-love-1.webp': [256, 256, 26, 24, 199, 249],
+        'action/cat-idle-cat1-mouse.webp': [448, 256, 2, 20, 426, 255],
+        'action/cat-idle-cat1-banana.webp': [448, 256, 86, 11, 369, 256],
+        'action/cat-idle-cat1-catnip-1.webp': [256, 256, 6, 16, 213, 247],
+        'action/cat-idle-cat1-catnip-2.webp': [256, 256, 33, 21, 200, 247],
+        'action/cat-idle-cat1-sad-3.webp': [256, 256, 28, 22, 228, 256],
+        'action/cat-idle-cat1-ninjutsu.webp': [448, 256, 0, 0, 447, 253],
+        'action/cat-idle-cat1-wag-1.webp': [256, 256, 31, 21, 197, 256],
+        'action/cat-idle-cat1-wag-2.webp': [256, 256, 11, 22, 197, 256],
+        'action/cat-idle-cat1-oiia.webp': [256, 256, 34, 26, 233, 247],
+        'action/cat-idle-cat1-wave.webp': [256, 256, 39, 23, 200, 256],
+        // Hiss frames share the standing CAT1 baseline after transparent padding is removed.
+        'action/cat-idle-cat1-hiss.webp': [256, 256, 2, 16, 222, 247],
+        'action/cat-idle-cat1-sad-1.webp': [256, 256, 42, 26, 218, 247],
+        'action/cat-idle-cat1-sad-2.webp': [256, 256, 45, 25, 211, 252],
+        'action/cat-idle-cat1-scared.webp': [256, 256, 13, 0, 218, 256],
+        'action/cat-idle-cat1-stroke.webp': [256, 256, 42, 6, 218, 247],
+        'action/cat-idle-cat1-wagging.webp': [256, 256, 0, 21, 201, 256],
+        'action/cat-idle-cat2-back1-1.webp': [320, 256, 20, 7, 319, 248],
+        'action/cat-idle-cat2-turn-1.webp': [448, 256, 100, 53, 354, 225],
+        'action/cat-idle-cat3-turn-2.webp': [256, 256, 6, 49, 251, 234],
+        'action/cat-idle-cat3-back1-1.webp': [256, 256, 29, 2, 251, 250],
+        'action/cat-idle-cat3-back1-2.webp': [256, 256, 28, 22, 243, 250],
+        'action/cat-idle-cat-play-1.webp': [448, 256, 66, 21, 448, 244]
     };
     const appearanceArtLayouts = Object.freeze({
         'action/cat-idle-cat-play-1.webp': 'wide-centered',
         'action/cat-idle-cat1-mouse.webp': 'wide-centered',
+        'action/cat-idle-cat1-banana.webp': 'wide-centered',
+        'action/cat-idle-cat1-ninjutsu.webp': 'wide-centered',
         'action/cat-idle-cat1-lion_dance.webp': 'tall-bottom',
         'action/cat-idle-cat2-back1-1.webp': 'wide-125-centered',
         'action/cat-idle-cat2-turn-1.webp': 'wide-centered'
     });
     const appearanceDurationsMs = Object.freeze({
+        'idle/cat-idle-cat1-angry.webp': 5000,
+        'idle/cat-idle-cat1-sad.webp': 5000,
+        'click/cat-idle-cat1-click-sad.webp': 5000,
+        'click/cat-idle-cat1-click-angry.webp': 5000,
+        'movement/cat-idle-cat4-2.gif': 3500,
         'idle/cat-idle-cat1.webp': 7590,
         'idle/cat-idle-cat2.webp': 7410,
         'idle/cat-idle-cat3.webp': 8640,
@@ -95,8 +136,18 @@
         'action/cat-idle-cat1-lion_dance.webp': 4040,
         'action/cat-idle-cat1-love-1.webp': 4040,
         'action/cat-idle-cat1-mouse.webp': 5040,
+        'action/cat-idle-cat1-banana.webp': 5040,
+        'action/cat-idle-cat1-catnip-1.webp': 6040,
+        'action/cat-idle-cat1-catnip-2.webp': 6040,
+        'action/cat-idle-cat1-sad-3.webp': 5040,
+        'action/cat-idle-cat1-ninjutsu.webp': 6040,
+        'action/cat-idle-cat1-wag-1.webp': 5040,
+        'action/cat-idle-cat1-wag-2.webp': 5040,
+        'action/cat-idle-cat1-oiia.webp': 1960,
         'action/cat-idle-cat1-wave.webp': 4040,
-        'action/cat-idle-cat1-sad.webp': 4040,
+        'action/cat-idle-cat1-hiss.webp': 6750,
+        'action/cat-idle-cat1-sad-1.webp': 4040,
+        'action/cat-idle-cat1-sad-2.webp': 6040,
         'action/cat-idle-cat1-scared.webp': 4040,
         'action/cat-idle-cat1-stroke.webp': 7980,
         'action/cat-idle-cat1-wagging.webp': 4040,
@@ -122,13 +173,18 @@
         const normal = Object.freeze({ left: x + left * scale, top: y + top * scale,
             right: 1 - (x + right * scale), bottom: 1 - (y + bottom * scale) });
         const mirrored = Object.freeze({ ...normal, left: normal.right, right: normal.left });
-        appearanceInsets.set(`/static/assets/cat-resources/appearance/dev_neko/${asset}`, { normal, mirrored });
+        const frameBottom = asset === 'action/cat-idle-cat1-hiss.webp' ? bottom / height : null;
+        appearanceInsets.set(`/static/assets/cat-resources/appearance/dev_neko/${asset}`, { normal, mirrored, frameBottom });
     }
 
     function getAppearanceVisibleInsets(url, options = {}) {
         const path = String(url || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
         const entry = appearanceInsets.get(path);
         return entry ? (options.facingRight ? entry.mirrored : entry.normal) : null;
+    }
+
+    function getAppearanceFrameBottom(url) {
+        return appearanceInsets.get(normalizeResourcePath(url))?.frameBottom ?? null;
     }
 
     function getAppearanceDurationMs(url) {
@@ -140,9 +196,13 @@
     const appearanceGroups = {
         dev_neko: {
             'idle.cat1': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp'],
+            'idle.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-angry.webp'],
+            'idle.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-sad.webp'],
             'idle.cat2': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat2.webp'],
             'idle.cat3': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat3.webp'],
             'click.cat1': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click.webp'],
+            'click.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-angry.webp'],
+            'click.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-sad.webp'],
             'click.cat2': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat2-click.webp'],
             'click.cat3': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat3-click.webp'],
             'drag.cat1': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-1.webp', '/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp'],
@@ -151,6 +211,7 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-hiss.webp'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -164,8 +225,17 @@
             'action.cat1.lion_dance': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-lion_dance.webp'], metadata: { artLayout: 'tall-bottom' } },
             'action.cat1.love_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-love-1.webp'],
             'action.cat1.mouse': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-mouse.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.banana': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-banana.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.catnip_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-catnip-1.webp'],
+            'action.cat1.catnip_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-catnip-2.webp'],
+            'action.cat1.cry': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-3.webp'],
+            'action.cat1.ninjutsu': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-ninjutsu.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.wag_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wag-1.webp'],
+            'action.cat1.wag_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wag-2.webp'],
+            'action.cat1.oiia': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-oiia.webp'],
             'action.cat1.wave': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wave.webp'],
-            'action.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad.webp'],
+            'action.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-1.webp'],
+            'action.cat1.sad_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-2.webp'],
             'action.cat1.scared': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-scared.webp'],
             'action.cat1.stroke': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-stroke.webp'],
             'action.cat1.wagging': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wagging.webp'],
@@ -179,9 +249,13 @@
         },
         yui_neko: {
             'idle.cat1': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp'],
+            'idle.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-angry.webp'],
+            'idle.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-sad.webp'],
             'idle.cat2': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat2.webp'],
             'idle.cat3': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat3.webp'],
             'click.cat1': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click.webp'],
+            'click.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-angry.webp'],
+            'click.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-sad.webp'],
             'click.cat2': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat2-click.webp'],
             'click.cat3': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat3-click.webp'],
             'drag.cat1': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-1.webp', '/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp'],
@@ -190,6 +264,7 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-hiss.webp'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -203,8 +278,17 @@
             'action.cat1.lion_dance': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-lion_dance.webp'], metadata: { artLayout: 'tall-bottom' } },
             'action.cat1.love_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-love-1.webp'],
             'action.cat1.mouse': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-mouse.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.banana': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-banana.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.catnip_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-catnip-1.webp'],
+            'action.cat1.catnip_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-catnip-2.webp'],
+            'action.cat1.cry': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-3.webp'],
+            'action.cat1.ninjutsu': { urls: ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-ninjutsu.webp'], metadata: { wideArt: true, artLayout: 'wide-centered' } },
+            'action.cat1.wag_1': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wag-1.webp'],
+            'action.cat1.wag_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wag-2.webp'],
+            'action.cat1.oiia': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-oiia.webp'],
             'action.cat1.wave': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wave.webp'],
-            'action.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad.webp'],
+            'action.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-1.webp'],
+            'action.cat1.sad_2': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-2.webp'],
             'action.cat1.scared': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-scared.webp'],
             'action.cat1.stroke': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-stroke.webp'],
             'action.cat1.wagging': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-wagging.webp'],
@@ -226,6 +310,7 @@
             'cat1.eat': ['/static/assets/cat-resources/voice/dev_neko/action/cat1-voice-eat.mp3'],
             'cat1.play_yarn': ['/static/assets/cat-resources/voice/dev_neko/ambient/cat1-voice3.mp3'],
             'cat1.hiss': ['/static/assets/cat-resources/voice/dev_neko/interaction/cat1-voice-chat-angry.mp3'],
+            'cat1.oiia': ['/static/assets/cat-resources/voice/dev_neko/action/cat1-voice-oiia.wav'],
             'cat2.sleep': ['/static/assets/cat-resources/voice/dev_neko/sleep/cat2-sleep1.mp3', '/static/assets/cat-resources/voice/dev_neko/sleep/cat2-sleep2.mp3'],
             'cat3.sleep': ['/static/assets/cat-resources/voice/dev_neko/sleep/cat3-sleep1.mp3', '/static/assets/cat-resources/voice/dev_neko/sleep/cat3-sleep2.mp3']
         },
@@ -236,6 +321,7 @@
             'cat1.eat': ['/static/assets/cat-resources/voice/dev_neko/action/cat1-voice-eat.mp3'],
             'cat1.play_yarn': ['/static/assets/cat-resources/voice/dev_neko/ambient/cat1-voice3.mp3'],
             'cat1.hiss': ['/static/assets/cat-resources/voice/dev_neko/interaction/cat1-voice-chat-angry.mp3'],
+            'cat1.oiia': ['/static/assets/cat-resources/voice/dev_neko/action/cat1-voice-oiia.wav'],
             'cat2.sleep': ['/static/assets/cat-resources/voice/dev_neko/sleep/cat2-sleep1.mp3', '/static/assets/cat-resources/voice/dev_neko/sleep/cat2-sleep2.mp3'],
             'cat3.sleep': ['/static/assets/cat-resources/voice/dev_neko/sleep/cat3-sleep1.mp3', '/static/assets/cat-resources/voice/dev_neko/sleep/cat3-sleep2.mp3']
         }
@@ -253,16 +339,17 @@
             appearance: [
                 'action.cat1.happy',
                 'action.cat1.touch',
-                'action.cat1.mouse',
                 'action.cat1.laugh',
                 'action.cat1.love_1',
-                'action.cat1.wagging'
+                'action.cat1.wagging',
+                'action.cat1.banana',
+                'action.cat1.ninjutsu',
+                'action.cat1.oiia'
             ],
-            voice: []
+            voice: ['cat1.oiia']
         },
         cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
         cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
-        cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
         cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
         cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
         cat1_happy: { appearance: ['action.cat1.happy'], voice: [] },
@@ -276,8 +363,17 @@
         cat1_lion_dance: { appearance: ['action.cat1.lion_dance'], voice: [] },
         cat1_love_1: { appearance: ['action.cat1.love_1'], voice: [] },
         cat1_mouse: { appearance: ['action.cat1.mouse'], voice: [] },
+        cat1_banana: { appearance: ['action.cat1.banana'], voice: [] },
+        cat1_catnip_1: { appearance: ['action.cat1.catnip_1'], voice: [] },
+        cat1_catnip_2: { appearance: ['action.cat1.catnip_2'], voice: [] },
+        cat1_cry: { appearance: ['action.cat1.cry'], voice: [] },
+        cat1_ninjutsu: { appearance: ['action.cat1.ninjutsu'], voice: [] },
+        cat1_wag_1: { appearance: ['action.cat1.wag_1'], voice: [] },
+        cat1_wag_2: { appearance: ['action.cat1.wag_2'], voice: [] },
+        cat1_oiia: { appearance: ['action.cat1.oiia'], voice: ['cat1.oiia'] },
         cat1_wave: { appearance: ['action.cat1.wave'], voice: [] },
         cat1_sad: { appearance: ['action.cat1.sad'], voice: [] },
+        cat1_sad_2: { appearance: ['action.cat1.sad_2'], voice: [] },
         cat1_scared: { appearance: ['action.cat1.scared'], voice: [] },
         cat1_stroke: { appearance: ['action.cat1.stroke'], voice: [] },
         cat1_wagging: { appearance: ['action.cat1.wagging'], voice: [] },
@@ -286,6 +382,7 @@
         cat3_turn_2: { appearance: ['action.cat3.turn_2'], voice: [] },
         cat3_back1_1: { appearance: ['action.cat3.back1_1'], voice: [] },
         cat3_back1_2: { appearance: ['action.cat3.back1_2'], voice: [] },
+        cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] }
     };
 
@@ -318,6 +415,33 @@
 
     function getAppearance(slot, options) {
         return getAppearanceForGroup(selectedAppearanceGroupId, slot, options);
+    }
+
+    // Map alternate poses to their defaults for fallback and keyboard eligibility.
+    // Hover support uses the visible bounds of the actual animation.
+    const poseBases = new Map();
+    for (const [variant, base] of [
+        ['idle.cat1.angry', 'idle.cat1'], ['idle.cat1.sad', 'idle.cat1'],
+        ['click.cat1.angry', 'click.cat1'], ['click.cat1.sad', 'click.cat1']
+    ]) {
+        const url = getAppearance(variant, { random: false }).url;
+        if (url) poseBases.set(url, getAppearance(base, { random: false }).url);
+    }
+
+    function getStatePoseBaseUrl(url) {
+        return poseBases.get(normalizeResourcePath(url)) || '';
+    }
+
+    function resolveStateAppearanceUrl(state, tier, pose, getDefaultUrl, options) {
+        if (state === defaultCatState) return getDefaultUrl();
+        const entry = stateAppearances[state]?.[tier]?.[pose];
+        const slot = typeof entry === 'string' ? entry : entry?.[options?.sadVariant];
+        if (typeof slot === 'string' && slot) {
+            const appearance = getAppearance(slot, options);
+            if (appearance.available) return appearance.url;
+        }
+        // The caller owns the original selection for this exact pose/action.
+        return getDefaultUrl();
     }
 
     function normalizeResourcePath(value) {
@@ -396,10 +520,15 @@
     global.NekoCatResourceRegistry = Object.freeze({
         selectedAppearanceGroupId,
         selectedVoiceGroupId,
+        defaultCatState,
+        stateAppearances,
+        resolveStateAppearanceUrl,
+        getStatePoseBaseUrl,
         getAppearanceForGroup,
         getAppearanceSlotForUrl,
         getAppearance,
         getAppearanceVisibleInsets,
+        getAppearanceFrameBottom,
         getAppearanceDurationMs,
         getVoice,
         getActionCapabilities

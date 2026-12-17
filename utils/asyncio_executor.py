@@ -1,14 +1,35 @@
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import functools
 import logging
 import os
 
+try:
+    import anyio
+except ImportError:  # pragma: no cover - anyio is a core runtime dependency
+    anyio = None
+
 
 MIN_DEFAULT_EXECUTOR_WORKERS = 16
 MAX_DEFAULT_EXECUTOR_WORKERS = 32
 DEFAULT_EXECUTOR_THREAD_PREFIX = "neko-asyncio"
+
+
+def _cancel_shield():
+    """Return an AnyIO shielded cancel scope when available on the running loop.
+
+    Falls back to a no-op context manager if ``anyio`` is absent or cannot
+    attach to the active asyncio task/loop, preserving the native
+    ``asyncio.shield`` retry loop.
+    """
+    if anyio is None or asyncio.current_task() is None:
+        return contextlib.nullcontext()
+    try:
+        return anyio.CancelScope(shield=True)
+    except (ImportError, LookupError, RuntimeError):
+        return contextlib.nullcontext()
 
 
 async def to_thread_through_cancellation(func, /, *args, **kwargs):
@@ -20,7 +41,10 @@ async def to_thread_through_cancellation(func, /, *args, **kwargs):
     Here the executor future is owned directly (a bare future, out of reach
     of task-cancellation sweeps) and awaited to completion; the cancellation
     is re-raised afterwards. The task's cancellation count is left alone, so
-    an enclosing ``asyncio.timeout`` / ``TaskGroup`` still sees it.
+    an enclosing ``asyncio.timeout`` / ``TaskGroup`` still sees it. During the
+    post-cancellation wait, an ``anyio.CancelScope(shield=True)`` is entered
+    when available so an active cancelled AnyIO scope does not re-deliver
+    ``CancelledError`` on every event-loop tick in a tight loop.
 
     Known limit: if that wait is itself interrupted by a non-cancellation
     ``BaseException`` thrown into the task (e.g. ``GeneratorExit`` at
@@ -33,13 +57,15 @@ async def to_thread_through_cancellation(func, /, *args, **kwargs):
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError as cancellation:
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                continue
-            except BaseException:  # noqa: BLE001 - the cancellation below is what propagates
-                break
+        if not worker.done():
+            with _cancel_shield():
+                while not worker.done():
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        continue
+                    except BaseException:  # noqa: BLE001 - the cancellation below is what propagates
+                        break
         if worker.done() and not worker.cancelled():
             worker.exception()  # retrieved: the result is no longer wanted
         raise cancellation

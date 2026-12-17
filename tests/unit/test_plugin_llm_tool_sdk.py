@@ -561,7 +561,7 @@ async def test_register_remote_tool_skips_local_tracking_on_ok_false(monkeypatch
             }
 
     class FakeClient:
-        async def post(self, url, json=None):
+        async def post(self, url, json=None, headers=None):
             return FakeResp()
 
     monkeypatch.setattr(llm_tool_registry, "_get_http_client", lambda: FakeClient())
@@ -605,7 +605,7 @@ async def test_unregister_remote_tool_keeps_local_on_partial_failure(monkeypatch
             }
 
     class FakeClient:
-        async def post(self, url, json=None):
+        async def post(self, url, json=None, headers=None):
             return FakeResp()
 
     monkeypatch.setattr(llm_tool_registry, "_get_http_client", lambda: FakeClient())
@@ -642,7 +642,7 @@ async def test_unregister_remote_tool_drops_local_on_full_success(monkeypatch):
             }
 
     class FakeClient:
-        async def post(self, url, json=None):
+        async def post(self, url, json=None, headers=None):
             return FakeResp()
 
     monkeypatch.setattr(llm_tool_registry, "_get_http_client", lambda: FakeClient())

@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import io
 import wave
+from typing import Literal
+
+import httpx
 
 # Segmented workers buffer one 16 kHz mono PCM16 utterance and cap it at 28
 # seconds before submitting a single WAV request.
@@ -53,6 +56,86 @@ def normalize_zh_en_language(language: str, *, provider_name: str) -> str | None
     raise ValueError(
         f"ASR_LANGUAGE_NOT_SUPPORTED: {provider_name} language is unsupported"
     )
+
+
+AsrRequestFailureKind = Literal[
+    "auth",
+    "rejected",
+    "rate_limited",
+    "timeout",
+    "invalid_response",
+    # The server answered with a 5xx: reachable, but it failed the request.
+    "server_error",
+    # No HTTP answer at all: DNS failure, connection refused or reset.
+    "unreachable",
+    # Anything else.
+    "failed",
+]
+
+
+# Statuses that mean "try again shortly" rather than "this request is wrong":
+# throttling and a provider's temporary overload (Gemini answers 503
+# UNAVAILABLE under high demand).
+RETRY_LATER_STATUSES = frozenset({429, 503})
+
+
+def http_failure_kind(status: int | None) -> AsrRequestFailureKind:
+    """The kind for a provider's HTTP error status.
+
+    The single classification every request path uses, so one provider cannot
+    report a server error as a rejection or as "unreachable". Auth statuses
+    (401/403) are checked by the caller first; they carry their own code.
+    """
+
+    if status in RETRY_LATER_STATUSES:
+        return "rate_limited"
+    if status is None:
+        return "failed"
+    if 400 <= status < 500:
+        return "rejected"
+    if status >= 500:
+        return "server_error"
+    return "failed"
+
+
+def transport_failure_kind(exc: BaseException) -> AsrRequestFailureKind:
+    """``unreachable`` when the request got no HTTP answer, else ``failed``.
+
+    Timeouts are classified before this (``timeout``).
+    """
+
+    return "unreachable" if isinstance(exc, httpx.TransportError) else "failed"
+
+
+class AsrRequestFailure(Exception):
+    """One failed provider request with a machine code and a coarse kind.
+
+    ``code`` keeps each provider's own machine code (realtime sessions surface
+    it unchanged); ``kind`` is the provider-neutral category the offline layer
+    maps onto its own error codes, so no caller has to parse message text.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        kind: AsrRequestFailureKind = "failed",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.kind: AsrRequestFailureKind = kind
+
+
+def provider_status_code(exc: BaseException) -> int | None:
+    """Return the HTTP-like status carried by a provider exception, if any."""
+
+    response = getattr(exc, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if status_code is None:
+        status_code = getattr(exc, "status_code", None)
+    return status_code if isinstance(status_code, int) else None
 
 
 def is_auth_rejection(exc: BaseException) -> bool:

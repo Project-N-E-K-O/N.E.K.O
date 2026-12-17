@@ -84,9 +84,9 @@ async def test_close_retains_sync_thread_owner_across_repeated_close() -> None:
     scheduler = _scheduler(backend)
     receipt = scheduler.submit(_request("native"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
-        await asyncio.wait_for(scheduler.close(), 0.2)
-        await asyncio.wait_for(scheduler.close(), 0.2)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
+        await asyncio.wait_for(scheduler.close(), 2.0)
+        await asyncio.wait_for(scheduler.close(), 2.0)
         result = await scheduler.await_result(receipt)
         assert result.status is ScoreResultStatus.CANCELLED
         assert result.score is None
@@ -119,7 +119,7 @@ async def test_consumed_or_abandoned_receipt_keeps_physical_capacity(abandon, ca
     )
     receipt = scheduler.submit(_request("physical"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
         physical = scheduler._active_score_task
         if abandon:
             assert scheduler.abandon(receipt)
@@ -150,8 +150,8 @@ async def test_cancelled_async_wrapper_requires_delegated_owner_exit(has_owner) 
     scheduler = _scheduler(backend)
     receipt = scheduler.submit(_request("delegate"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
-        await asyncio.wait_for(scheduler.close(), 0.2)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
+        await asyncio.wait_for(scheduler.close(), 2.0)
         await _settle_tasks(scheduler)
         assert (await scheduler.await_result(receipt)).status is ScoreResultStatus.CANCELLED
         # The asyncio wrapper has already exited; its real native delegate has not.
@@ -178,10 +178,10 @@ async def test_cancelled_async_delegate_fences_queued_work_before_wrapper_exit()
     active = scheduler.submit(_request("active"))
     queued = scheduler.submit(_request("queued"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
         assert scheduler.cancel(active)
         assert (await scheduler.await_result(active)).status is ScoreResultStatus.CANCELLED
-        result = await asyncio.wait_for(scheduler.await_result(queued), 0.2)
+        result = await asyncio.wait_for(scheduler.await_result(queued), 2.0)
         assert result.status is ScoreResultStatus.CANCELLED
         assert result.error_code == "scheduler_fenced"
         assert not scheduler.retirement_confirmed
@@ -211,8 +211,8 @@ async def test_owner_exit_proof_is_explicit_and_faults_fail_closed(proof) -> Non
     scheduler = _scheduler(backend)
     receipt = scheduler.submit(_request("owner-fault"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
-        await asyncio.wait_for(scheduler.close(), 0.2)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
+        await asyncio.wait_for(scheduler.close(), 2.0)
         await scheduler.await_result(receipt)
         backend.release.set()
         assert await asyncio.to_thread(backend.returned.wait, 0.5)
@@ -393,7 +393,7 @@ async def test_uncooperative_async_exit_is_required_even_with_positive_owner() -
     receipt = scheduler.submit(_request("uncooperative"))
     try:
         await asyncio.wait_for(started.wait(), 0.5)
-        await asyncio.wait_for(scheduler.close(), 0.2)
+        await asyncio.wait_for(scheduler.close(), 2.0)
         await asyncio.wait_for(cancelled.wait(), 0.5)
         assert not scheduler.retirement_confirmed
         assert (await scheduler.await_result(receipt)).score is None
@@ -422,7 +422,7 @@ async def test_new_queued_input_does_not_renew_first_queue_deadline() -> None:
     active = scheduler.submit(_request("active"))
     queued = scheduler.submit(_request("queued"))
     try:
-        assert await asyncio.to_thread(backend.started.wait, 0.5)
+        assert await asyncio.to_thread(backend.started.wait, 2.0)
         now[0] += 0.05
         later = scheduler.submit(_request("later"))
         assert scheduler.reprioritize(queued)

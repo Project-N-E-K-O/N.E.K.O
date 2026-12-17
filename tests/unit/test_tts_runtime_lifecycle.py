@@ -86,3 +86,53 @@ async def test_live_tts_worker_keeps_current_handler():
         handler_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await handler_task
+
+
+@pytest.mark.unit
+def test_start_tts_thread_applies_registry_end_timeout_seconds(monkeypatch):
+    from main_logic.core import LLMSessionManager
+    from main_logic.core.tts_runtime import TTS_FRAME_WRITE_TIMEOUT_SECONDS
+    from main_logic.tts_client._registry_meta import TTS_PROVIDER_REGISTRY
+
+    started = []
+
+    class _FakeThread:
+        def __init__(self, *, target, args, daemon):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            started.append(self)
+
+        def is_alive(self):
+            return False
+
+    monkeypatch.setattr("main_logic.core.tts_runtime.Thread", _FakeThread)
+    mgr = object.__new__(LLMSessionManager)
+    mgr._tts_runtimes = []
+    mgr._tts_runtime = None
+    mgr._tts_excluded_provider_keys = frozenset()
+    mgr._tts_fallback_uses_default_voice = False
+    mgr.tts_ready = False
+    mgr._tts_runtime_key = None
+    mgr._tts_capacity_exhausted = False
+    mgr._tts_soft_flush_timer = None
+    mgr._resolve_tts_worker_spec = lambda: (
+        lambda *args: None,
+        "",
+        "gsv-voice",
+        "gptsovits",
+        False,
+        {"base_url": "http://127.0.0.1:9881"},
+    )
+    mgr._build_tts_runtime_key = lambda: ("gptsovits",)
+    mgr._cancel_tts_soft_flush = lambda: None
+
+    LLMSessionManager._start_tts_thread(mgr)
+
+    expected_ms = int(
+        1000 * (TTS_PROVIDER_REGISTRY["gptsovits"].end_timeout_seconds + TTS_FRAME_WRITE_TIMEOUT_SECONDS)
+    )
+    assert len(started) == 1
+    assert mgr._tts_runtime.audio_done_timeout_ms == expected_ms

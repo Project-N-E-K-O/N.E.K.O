@@ -46,6 +46,7 @@ unpack_live2d_model() {
 
 unpack_live2d_model yui-origin
 unpack_live2d_model yui-lolita
+unpack_live2d_model yui-sister
 
 # --- 2. Plugin Manager (Vue) ---
 PM_DIR="$SCRIPT_DIR/frontend/plugin-manager"
@@ -92,6 +93,35 @@ if [ ! -f "$RC_DIST/neko-chat-window.iife.js" ]; then
   exit 1
 fi
 echo "[build_frontend] react-neko-chat done: $RC_DIST"
+
+# --- 4. App Shell ---
+AS_DIR="$SCRIPT_DIR/frontend/app-shell"
+AS_DIST="$SCRIPT_DIR/static/dist/app-shell"
+
+if [ ! -d "$AS_DIR" ]; then
+  echo "[build_frontend] app-shell dir not found: $AS_DIR" >&2
+  exit 1
+fi
+
+echo "[build_frontend] building app-shell..."
+(
+  cd "$AS_DIR"
+  npm ci
+  npm run build
+)
+
+for app_shell_file in \
+  neko-pet-shell.iife.js \
+  neko-chat-shell.iife.js \
+  neko-avatar-buttons-base.iife.js \
+  neko-minimized-preview.iife.js \
+  init.js; do
+  if [ ! -s "$AS_DIST/$app_shell_file" ]; then
+    echo "[build_frontend] app-shell build output missing or empty: $AS_DIST/$app_shell_file" >&2
+    exit 1
+  fi
+done
+echo "[build_frontend] app-shell done: $AS_DIST"
 
 echo ""
 echo "[build_frontend] all production frontend projects built successfully."

@@ -6,8 +6,8 @@
     <template v-if="inline">
       <el-button
         v-if="canUndo"
-        link
         size="small"
+        text
         :title="t('plugins.configUi.undoField')"
         :aria-label="t('plugins.configUi.undoField')"
         @click="emit('command', 'undo')"
@@ -15,8 +15,8 @@
       >
       <el-button
         v-if="canRestore"
-        link
         size="small"
+        text
         :title="restoreLabel"
         :aria-label="restoreLabel"
         @click="emit('command', 'reset')"
@@ -24,8 +24,8 @@
       >
       <el-button
         v-if="canDelete"
-        link
         size="small"
+        text
         type="danger"
         @click="emit('command', 'delete')"
         >{{ t('common.delete') }}</el-button
@@ -34,10 +34,11 @@
     <el-dropdown
       class="more-actions"
       trigger="click"
+      :persistent="false"
       @command="(command: string) => emit('command', command)"
     >
       <el-button
-        text
+        size="small"
         :icon="MoreFilled"
         :aria-label="t('plugins.configUi.fieldActions', { path })"
       />
@@ -98,7 +99,7 @@ const restoreLabel = computed(() =>
   margin-left: 0;
 }
 .field-actions .el-button {
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
 }
 .more-actions :deep(.el-button) {
   padding: 6px;
@@ -107,7 +108,7 @@ const restoreLabel = computed(() =>
 }
 .more-actions {
   opacity: 0;
-  transition: opacity 120ms;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 .field-actions:hover .more-actions,
 .field-actions:focus-within .more-actions {

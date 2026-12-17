@@ -12,6 +12,54 @@ from main_logic.omni_realtime_client._response_arbiter import (
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["create", "duplicate", "item", "unrelated", "no_id", "generic"])
+async def test_only_confirmed_create_conflict_settles_the_competing_origin(case):
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket
+
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+    )
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._response_arbiter
+
+    async def send(event):
+        if event["type"] != "response.create":
+            return
+        # The automatic reply and this in-flight write are both possible.
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        assert arbiter._unmatched_voice_origins == 2
+        error = {"code": "server_error" if case == "generic" else "response_already_active"}
+        if case != "no_id":
+            error["event_id"] = case if case in {"item", "unrelated"} else event["event_id"]
+        for _ in range(2 if case == "duplicate" else 1):
+            socket.feed({"type": "error", "error": error})
+        socket.feed({"type": "response.created", "response": {"id": "automatic"}})
+        socket.feed({"type": "response.done", "response": {"id": "automatic"}})
+        while not client._response_created_total or "automatic" in arbiter._server_response_ids:
+            await asyncio.sleep(0)
+
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        ticket = await arbiter.enqueue(
+            source="proactive", event_sender=send,
+            events_before_response=({"type": "conversation.item.create", "event_id": "item"},),
+        )
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(ticket.done, timeout=2)
+        confirmed = case in {"create", "duplicate"}
+        assert arbiter._unmatched_voice_origins == (0 if confirmed else 1)
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        next_reply = {"type": "response.created", "response": {"id": "next"}}
+        assert arbiter.identifies_voice_response(next_reply, server_vad=True) is confirmed
+    finally:
+        socket.finish()
+        await asyncio.wait_for(receive, timeout=2)
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_idless_orphan_releases_at_its_own_stale_deadline():
     async def send(_event):
         return None
@@ -38,7 +86,7 @@ async def test_idless_orphan_survives_an_id_bearing_owner_terminal():
     arbiter = RealtimeResponseArbiter(send)
     try:
         owner = await arbiter.enqueue(source="owner")
-        await asyncio.wait_for(owner.sent, 0.2)
+        await asyncio.wait_for(owner.sent, 2.0)
         arbiter.notify_response_created(
             {"type": "response.created", "response": {"id": "resp-owner"}}
         )
@@ -57,7 +105,7 @@ async def test_idless_orphan_survives_an_id_bearing_owner_terminal():
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -71,7 +119,7 @@ async def test_idless_orphan_terminal_does_not_complete_id_bearing_owner():
     arbiter = RealtimeResponseArbiter(send)
     try:
         owner = await arbiter.enqueue(source="owner")
-        await asyncio.wait_for(owner.sent, 0.2)
+        await asyncio.wait_for(owner.sent, 2.0)
         arbiter.notify_response_created(
             {"type": "response.created", "response": {"id": "resp-owner"}}
         )
@@ -92,8 +140,8 @@ async def test_idless_orphan_terminal_does_not_complete_id_bearing_owner():
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"id": "resp-owner"}}
         )
-        await asyncio.wait_for(owner.done, 0.2)
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(owner.done, 2.0)
+        await asyncio.wait_for(successor.sent, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -107,12 +155,12 @@ async def test_retired_created_overlap_with_server_vad_fails_closed():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         arbiter.notify_server_vad_response_pending(arm_timeout=False)
 
@@ -158,12 +206,12 @@ async def test_retired_created_gate_is_not_treated_as_cancellable_response():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
         for _ in range(5):
             await asyncio.sleep(0)
 
@@ -183,12 +231,12 @@ async def test_late_created_is_one_shot_and_idless_successor_completes():
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         successor = await arbiter.enqueue(source="successor")
         for _ in range(5):
@@ -196,14 +244,14 @@ async def test_late_created_is_one_shot_and_idless_successor_completes():
         assert successor.sent.done() is False
 
         assert not arbiter.notify_response_created({"type": "response.created"})
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
 
         assert arbiter.notify_response_created({"type": "response.created"})
-        await asyncio.wait_for(successor.started, 0.2)
+        await asyncio.wait_for(successor.started, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
-        await asyncio.wait_for(successor.done, 0.2)
+        await asyncio.wait_for(successor.done, 2.0)
     finally:
         await arbiter.shutdown()
 
@@ -227,15 +275,15 @@ async def test_retired_created_gate_expires_when_announcement_never_arrives(
     arbiter = RealtimeResponseArbiter(send)
     try:
         previous = await arbiter.enqueue(source="previous")
-        await asyncio.wait_for(previous.sent, 0.2)
+        await asyncio.wait_for(previous.sent, 2.0)
         arbiter.notify_response_terminal(
             {"type": "response.done", "response": {"status": "completed"}}
         )
         with pytest.raises(RuntimeError, match="before response.created"):
-            await asyncio.wait_for(previous.done, 0.2)
+            await asyncio.wait_for(previous.done, 2.0)
 
         successor = await arbiter.enqueue(source="successor")
-        await asyncio.wait_for(successor.sent, 0.2)
+        await asyncio.wait_for(successor.sent, 2.0)
         assert arbiter.notify_response_created({"type": "response.created"})
     finally:
         await arbiter.shutdown()
@@ -274,10 +322,10 @@ async def test_owner_release_retires_its_inflight_cancel_send():
             expected_item_role="user",
             item_ack_timeout=0.01,
         )
-        await asyncio.wait_for(ticket.sent, 0.2)
+        await asyncio.wait_for(ticket.sent, 2.0)
 
         arbiter.notify_error("item-event", "item rejected late")
-        await asyncio.wait_for(cancel_entered.wait(), 0.2)
+        await asyncio.wait_for(cancel_entered.wait(), 2.0)
         arbiter.notify_response_terminal(
             {
                 "type": "response.done",

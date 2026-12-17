@@ -97,7 +97,6 @@ import re
 import secrets
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -139,7 +138,20 @@ from config.prompts.prompts_memory import (
     render_pinned_fact_line,
     render_pinned_fact_removed_line,
 )
+from config.session_settings import role_runtime_enabled
+from memory.pinned_observations import (
+    candidate_ref, fact_ref, merged_observations, observation_candidates, valid_ref as _valid_pin_ref,
+)
 from memory.temporal import compute_event_timestamps, normalize_event_when
+from memory.text_matching import (
+    extract_mention_keywords,
+    extract_ordered_tokens,
+    extract_spaced_words,
+    is_text_mentioned,
+    is_wide_char as _is_wide,
+    matches_mention_keywords,
+    normalize_mention_text,
+)
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json, robust_json_loads
 from utils.logger_config import get_module_logger
@@ -295,43 +307,38 @@ def due_date(entry: Dict[str, Any]) -> str:
 
 
 def _mention_text_key(text: str, stop_names: Optional[List[str]]) -> str:
-    from memory.stop_names import strip_stop_names
-
-    return (strip_stop_names(text, stop_names) if stop_names else text).casefold()
+    return normalize_mention_text(text, stop_names)
 
 
 def _mention_keywords(text: str, stop_names: Optional[List[str]]) -> set[str]:
     """The content pieces of an entry a reply has to repeat to have mentioned it.
 
-    Character pairs for scripts written without spaces (CJK, kana, hangul);
-    whole words of at least ``_MENTION_MIN_WORD_CHARS`` characters for the
-    rest, so that "to", "you" or "не" never count.
+    Delegates to ``memory.text_matching.extract_mention_keywords`` so pinned
+    facts and persona/reflection sniffing share one script-aware rule.
     """
-    keywords: set[str] = set()
-    for run in re.findall(r"\w+", _mention_text_key(text, stop_names)):
-        piece = ""
-        for ch in run + " ":
-            if piece and (_is_wide(ch) != _is_wide(piece[-1]) or ch == " "):
-                if _is_wide(piece[-1]):
-                    keywords.update(piece[i:i + 2] for i in range(len(piece) - 1))
-                elif len(piece) >= _MENTION_MIN_WORD_CHARS:
-                    keywords.add(piece)
-                piece = ""
-            if ch != " ":
-                piece += ch
-    return keywords
+    return extract_mention_keywords(
+        text, stop_names, min_word_chars=_MENTION_MIN_WORD_CHARS,
+    )
 
 
-def _mentions(keywords: set[str], reply_key: str) -> bool:
-    """Whether a reply repeats enough of an entry's content pieces to have brought it up.
+def _mention_spaced_words(text_key: str) -> set[str]:
+    """Whole non-wide words extracted from a normalized reply or entry key."""
+    return extract_spaced_words(text_key)
 
-    At least ``_MENTION_MIN_HITS`` distinct pieces (all of them for an entry
-    with fewer): one shared word ("tomorrow") is small talk, not the matter.
-    """
-    if not keywords:
-        return False
-    hits = sum(1 for keyword in keywords if keyword in reply_key)
-    return hits >= min(_MENTION_MIN_HITS, len(keywords))
+
+def _mentions(
+    keywords: set[str],
+    reply_key: str,
+    *,
+    reply_words: Optional[set[str]] = None,
+) -> bool:
+    """Whether a reply repeats enough of an entry's content pieces to have brought it up."""
+    return matches_mention_keywords(
+        keywords,
+        reply_key,
+        reply_words=reply_words,
+        min_hits=_MENTION_MIN_HITS,
+    )
 
 
 def _mention_cooldown_until(entry: Dict[str, Any]) -> Optional[float]:
@@ -411,11 +418,6 @@ def _quote_key(text: Any) -> str:
     if not isinstance(text, str):
         return ""
     return " ".join(text.strip(_QUOTE_WRAPPING).split()).casefold()
-
-
-def _is_wide(ch: str) -> bool:
-    """CJK, kana, hangul and other full-width characters."""
-    return unicodedata.east_asian_width(ch) in ("W", "F")
 
 
 def _spaced_letter(ch: str) -> bool:
@@ -512,6 +514,8 @@ def pin_candidates_from_extracted(
             "ttl_days": snap_ttl_days(raw.get("pin_ttl_days")) or PINNED_FACT_DEFAULT_TTL_DAYS,
             "kind": kind,
         }
+        if kind == KIND_FACT and text == raw.get("text") and (ref := candidate_ref(raw)):
+            candidate["fact_ref"] = ref
         if when is not None:
             candidate["when"] = when
         if fulfilled:
@@ -599,19 +603,74 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
                 status if isinstance(status, str) and status in _STATUSES else STATUS_OPEN
             )
             entry["surfaced_at"] = _as_float(raw.get("surfaced_at"))
+        elif role_runtime_enabled() and _valid_pin_ref(raw.get("fact_ref")):
+            entry["fact_ref"] = raw["fact_ref"]
         return entry
     except Exception:
         return None
 
 
-def _set_kind_fields(entry: Dict[str, Any]) -> None:
+def _set_kind_fields(entry: Dict[str, Any], candidate: Dict[str, Any]) -> None:
     """Give a (re)written entry the fields its kind carries: an open, unoffered promise."""
+    entry.pop("fact_ref", None)
+    if entry["kind"] == KIND_FACT and _valid_pin_ref(candidate.get("fact_ref")):
+        entry["fact_ref"] = candidate["fact_ref"]
     if entry["kind"] == KIND_COMMITMENT:
         entry["status"] = STATUS_OPEN
         entry["surfaced_at"] = None
     else:
         entry.pop("status", None)
         entry.pop("surfaced_at", None)
+
+
+def _later_source(current: dict, previous: dict) -> bool:
+    # A replayed batch can finish later than a newer assertion.
+    try:
+        return datetime.fromisoformat(current["source_created_at"]) > datetime.fromisoformat(previous["source_created_at"])
+    except (ValueError, TypeError):
+        return False
+
+
+def _legacy_replacement_ref(pin: dict, raw_facts: list, history: list, by_ref: dict) -> str | None:
+    """Older writers strip the active reference but preserve the replacement journal.
+
+    A pin starts at rev zero. Every replace adds one record and one revision.
+    A renewal adds only a revision, even when it repeats the same words in the
+    same second. Reject incomplete journals and fields supplied by normalization.
+    """
+    pin_id = pin["id"]
+    originals = [item for item in raw_facts if isinstance(item, dict) and item.get("id") == pin_id]
+    if (originals != [pin] or type(originals[0]["rev"]) is not int
+            or type(originals[0]["renew_count"]) is not int or pin["renew_count"]
+            or pin["entity"] != "master" or not pin["rev"]):
+        return None
+    chain = [h for h in history if h.get("id") == pin_id]
+    if len(chain) != pin["rev"]:
+        return None
+
+    written = pin["created_at"]
+    noted = _as_float(chain[0].get("text_at"))
+    if not noted or noted > written:
+        return None
+    expected = None
+    for record in chain:
+        old, new = record.get("fact_ref"), record.get("replaced_by_ref")
+        if (record.get("action") != ACTION_REPLACE or record.get("kind") != KIND_FACT
+                or record.get("entity") != "master" or record.get("text_at") != noted
+                or not _valid_pin_ref(old) or not _valid_pin_ref(new)
+                or (expected is not None and old != expected)):
+            return None
+        previous, current = by_ref.get(old), by_ref.get(new)
+        if (not previous or not current or previous["text"] != record.get("text")
+                or not _later_source(current, previous)):
+            return None
+        at, stamp = _as_float(record.get("at")), _as_float(record.get("noted_at"))
+        if not at or not stamp or at < written or not noted < stamp <= at:
+            return None
+        written, noted, expected = at, stamp, new
+    if written == pin["updated_at"] and noted == pin["text_at"]:
+        return expected
+    return None
 
 
 def _live_withdrawals(
@@ -667,10 +726,23 @@ def _lowered(raw: Any) -> Optional[str]:
     return raw.strip().lower() if isinstance(raw, str) else None
 
 
+def _extra_removal(target: str, index: int, reason: Any) -> Dict[str, Any]:
+    """A remove beyond a candidate's decision, in parse_retirements' shape."""
+    return {
+        "target": target,
+        "outcome": OUTCOME_INVALID,
+        "reason": _normalize_reason(reason),
+        "candidate": index,
+        "evidence": None,
+    }
+
+
 def parse_resolve_decisions(
     results: Any,
     candidate_count: int,
     valid_ids: set[str],
+    *,
+    extra_removals: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[int, Tuple[str, Optional[str]]]:
     """Validated ``{candidate index: (action, target id)}`` from the model answer.
 
@@ -680,6 +752,16 @@ def parse_resolve_decisions(
     remove maps to ``(None, None)``, i.e. drop the candidate: it reports that
     something stopped being true, which is not worth an entry of its own.
     Retire items are not candidate decisions (see parse_retirements).
+
+    A further remove for a candidate that already has its decision ("moved
+    to Friday, day trip" replacing one entry and removing the two about
+    staying two nights) still says that entry no longer holds. With
+    ``extra_removals`` given, each such remove naming another listed id is
+    appended to it in parse_retirements' shape (outcome ``invalid``, the
+    candidate as evidence), so the caller can apply it as a retirement.
+    The same holds whatever the order: a replace of another entry that
+    follows a remove for the same candidate becomes its decision, and the
+    remove's target goes to ``extra_removals`` instead.
     """
     decisions: Dict[int, Tuple[str, Optional[str]]] = {}
     if isinstance(results, dict):
@@ -690,9 +772,31 @@ def parse_resolve_decisions(
         if not isinstance(item, dict):
             continue
         index = _coerce_candidate_index(item.get("candidate"), candidate_count)
-        if index is None or index in decisions:
+        if index is None:
             continue
         action = _lowered(item.get("action"))
+        if index in decisions:
+            if extra_removals is None:
+                continue
+            target = item.get("target")
+            target = target.strip() if isinstance(target, str) else ""
+            if target not in valid_ids:
+                continue
+            decided_action, decided_target = decisions[index]
+            if action == ACTION_REMOVE and target != decided_target:
+                extra_removals.append(
+                    _extra_removal(target, index, item.get("reason")),
+                )
+            elif (action == ACTION_REPLACE and decided_action in (ACTION_REMOVE, None)
+                    and decided_target != target):
+                # "remove B, replace A": replacing A is what the candidate
+                # itself does; B still goes, as a retirement. A remove and a
+                # replace of the same entry keep the remove: a candidate that
+                # may only retract (see _retraction_only) can still apply it.
+                if decided_target is not None:
+                    extra_removals.append(_extra_removal(decided_target, index, None))
+                decisions[index] = (ACTION_REPLACE, target)
+            continue
         if action not in _ACTIONS:
             continue
         if action == ACTION_ADD:
@@ -790,7 +894,9 @@ def _parse_model_json(resp: Any) -> Any:
     raw = resp.content if isinstance(resp.content, str) else str(resp.content)
     raw = raw.strip()
     if raw.startswith("```"):
-        raw = raw.replace("```json", "").replace("```", "").strip()
+        # Review evidence may itself quote a fence and must stay verbatim.
+        raw = re.sub(r"^```(?:[ \t]*json)?", "", raw, flags=re.IGNORECASE)
+        raw = raw.removesuffix("```").strip()
     return robust_json_loads(raw)
 
 
@@ -829,7 +935,7 @@ class PinnedFactStore:
     # ── load / save (caller holds the file lock) ──────────────
 
     def _read_unlocked(
-        self, name: str,
+        self, name: str, *, raw_facts: list | None = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[float]]:
         """``(entries, history, reviewed_at)`` as stored."""
         path = self._file_path(name)
@@ -853,6 +959,8 @@ class PinnedFactStore:
             if entry is not None and entry["id"] not in seen_ids:
                 seen_ids.add(entry["id"])
                 facts.append(entry)
+        if raw_facts is not None and isinstance(raw.get("facts"), list):
+            raw_facts.extend(raw["facts"])
         history = [h for h in (raw.get("history") or []) if isinstance(h, dict)]
         return facts, history[-PINNED_FACT_HISTORY_MAX:], _as_float(raw.get("reviewed_at"))
 
@@ -922,6 +1030,57 @@ class PinnedFactStore:
         return live, moved
 
     # ── read API ──────────────────────────────────────────────
+
+    def current_observations(self, name: str, rows: list[dict]) -> list[dict]:
+        """Ignore exact predecessors of a live correction in ordinary passive recall.
+
+        Walk only contiguous, committed replacements of the same pin. A renewal,
+        missing link, independent assertion or changed source gives no such proof.
+        """
+        if not name or len(rows) < 2:
+            return rows
+        candidates = observation_candidates(rows)
+        if candidates is None:
+            return rows
+        raw_facts = []
+        with _file_lock(name):
+            entries, history, _ = self._read_unlocked(name, raw_facts=raw_facts)
+        now = _now()
+        live = [e for e in entries if _is_live(e, now) and e["kind"] == KIND_FACT]
+        linked_ids = {h["id"] for h in history if isinstance(h.get("id"), str)
+                      and _valid_pin_ref(h.get("replaced_by_ref"))}
+        if not any(e["id"] in linked_ids for e in live):
+            return rows
+        current = {_text_key(e["text"]) for e in live}
+        # A cheap prefilter only. The text never establishes a replacement.
+        texts = {e["text"] for e in live if e["id"] in linked_ids}
+        texts.update(h["text"] for h in history if h.get("fact_ref") and isinstance(h.get("text"), str))
+        by_ref = {}
+        for row in candidates:
+            if row.get("text") in texts and (ref := fact_ref(name, row)):
+                by_ref[ref] = row if ref not in by_ref else None
+
+        hidden = set()
+        for pin in live:
+            if pin["id"] not in linked_ids:
+                continue
+            cursor = pin.get("fact_ref") or _legacy_replacement_ref(pin, raw_facts, history, by_ref)
+            head = by_ref.get(cursor)
+            if not head or head["text"] != pin["text"]:
+                continue
+            for record in reversed(history):
+                if record.get("id") != pin["id"]:
+                    continue
+                old = record.get("fact_ref")
+                if (record.get("action") != ACTION_REPLACE or record.get("replaced_by_ref") != cursor
+                        or not _valid_pin_ref(old) or old == cursor):
+                    break
+                previous = by_ref.get(old)
+                if (previous and previous["text"] == record.get("text")
+                        and _text_key(previous["text"]) not in current and _later_source(head, previous)):
+                    hidden.add(id(previous))
+                cursor = old
+        return [row for row in rows if id(row) not in hidden] if hidden else rows
 
     def get_active(self, name: str, *, now: Optional[float] = None) -> List[Dict[str, Any]]:
         """Live entries in file order (oldest first): unexpired, and open if a commitment."""
@@ -1121,9 +1280,24 @@ class PinnedFactStore:
             return []
         ts = float(now if now is not None else _now())
         reply_key = _mention_text_key(response_text, stop_names)
+        reply_tokens = extract_ordered_tokens(reply_key)
+        reply_words = {
+            token for token in reply_tokens if token and not _is_wide(token[0])
+        }
         hit = {
             entry["id"]: entry["rev"] for entry in self.get_active(name, now=ts)
-            if _mentions(_mention_keywords(entry["text"], stop_names), reply_key)
+            if ts >= entry["text_at"]
+            and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+            and is_text_mentioned(
+                entry["text"],
+                response_text,
+                stop_names=stop_names,
+                min_word_chars=_MENTION_MIN_WORD_CHARS,
+                min_hits=_MENTION_MIN_HITS,
+                reply_key=reply_key,
+                reply_words=reply_words,
+                reply_tokens=reply_tokens,
+            )
         }
         if not hit:
             return []
@@ -1131,7 +1305,12 @@ class PinnedFactStore:
             facts, history, reviewed_at = self._read_unlocked(name)
             found = []
             for entry in facts:
-                if hit.get(entry["id"]) == entry["rev"] and _is_live(entry, ts):
+                if (
+                    hit.get(entry["id"]) == entry["rev"]
+                    and _is_live(entry, ts)
+                    and ts >= entry["text_at"]
+                    and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+                ):
                     if not _in_mention_cooldown(entry, ts):
                         entry["mention_count"] += 1
                     entry["mentioned_at"] = ts
@@ -1312,7 +1491,11 @@ class PinnedFactStore:
                     touched.add(entry["id"])
                     counts["added"] += 1
                 elif action == ACTION_REPLACE:
-                    history.append(self._history_record(target, "replace", ts, noted_at=noted))
+                    record = self._history_record(target, "replace", ts, noted_at=noted)
+                    if (target["kind"] == candidate.get("kind") == KIND_FACT
+                            and _valid_pin_ref(target.get("fact_ref")) and _valid_pin_ref(candidate.get("fact_ref"))):
+                        record.update(fact_ref=target["fact_ref"], replaced_by_ref=candidate["fact_ref"])
+                    history.append(record)
                     key = _text_key(target["text"])
                     superseded[key] = max(superseded.get(key, noted), noted)
                     due_at = candidate.get("due_at")
@@ -1331,7 +1514,7 @@ class PinnedFactStore:
                         "mentioned_at": None,
                         "mention_count": 0,
                     })
-                    _set_kind_fields(target)
+                    _set_kind_fields(target, candidate)
                     touched.add(target["id"])
                     counts["replaced"] += 1
                 elif action == ACTION_RENEW:
@@ -1361,6 +1544,10 @@ class PinnedFactStore:
                         target["text_at"] = noted
                     target["ttl_days"] = max(target["ttl_days"], candidate["ttl_days"])
                     target["updated_at"] = ts
+                    # Keep a link only if both sides identify the same persisted version.
+                    if (target["text"] != candidate["text"]
+                            or target.get("fact_ref") != candidate.get("fact_ref")):
+                        target.pop("fact_ref", None)
                     target["renew_count"] += 1
                     target["rev"] += 1
                     touched.add(target["id"])
@@ -1502,7 +1689,7 @@ class PinnedFactStore:
             "mentioned_at": None,
             "mention_count": 0,
         }
-        _set_kind_fields(entry)
+        _set_kind_fields(entry, candidate)
         return entry
 
     @staticmethod
@@ -1552,6 +1739,37 @@ class PinnedFactStore:
 
     # ── admission ─────────────────────────────────────────────
 
+    def _advance_observation_refs(self, name, merges):
+        """Move an exact current citation, not a historical assertion, after fact persistence."""
+        with self._mutating(name):
+            originals = []
+            entries, history, reviewed_at = self._read_unlocked(name, raw_facts=originals)
+            if len(entries) != len(originals):
+                return  # Duplicate or malformed entries cannot be safely relinked.
+            now = _now()
+            changed = False
+            for (text, old), new in merges.items():
+                matches = [i for i, entry in enumerate(entries) if entry.get("fact_ref") == old]
+                if len(matches) != 1 or not _is_live(entries[matches[0]], now):
+                    continue
+                pin = originals[matches[0]]
+                if pin.get("text") != text:
+                    continue
+                last = next((h for h in reversed(history) if h.get("id") == pin["id"]), None)
+                if last is not None:
+                    if last.get("action") != ACTION_REPLACE:
+                        continue
+                    if last.get("replaced_by_ref") == old:
+                        last["replaced_by_ref"] = new
+                    elif "fact_ref" in last or "replaced_by_ref" in last:
+                        continue
+                    # A legacy replacement with neither link stays a gap. The
+                    # current pin still has its own verified citation to advance.
+                pin["fact_ref"] = new
+                changed = True
+            if changed:
+                self._write_unlocked(name, originals, history, reviewed_at)
+
     async def aadmit_extracted(
         self,
         name: str,
@@ -1583,12 +1801,19 @@ class PinnedFactStore:
         """
         if not name or not extracted:
             return {}
+        # Exact dedup can change a row's evidence even when no pin was requested.
+        merges = merged_observations(extracted)
+        if merges:
+            await asyncio.to_thread(self._advance_observation_refs, name, merges)
         # Off the loop: candidate texts are token-truncated.
         candidates = await asyncio.to_thread(
             pin_candidates_from_extracted, extracted, default_source=default_source,
         )
         if not candidates:
             return {}
+        for candidate in candidates:
+            if ref := merges.get((candidate["text"], candidate.get("fact_ref"))):
+                candidate["fact_ref"] = ref
         ts = float(now if now is not None else _now())
         noted = min(_as_float(noted_at) or ts, ts)
         candidates = [self._date_candidate(c, noted, ts) for c in candidates]
@@ -1620,11 +1845,15 @@ class PinnedFactStore:
                 parsed: Dict[int, Tuple[str, Optional[str]]] = {}
                 if results is not None:
                     reviewed_at = ts
+                    extra_removals: List[Dict[str, Any]] = []
                     parsed = parse_resolve_decisions(
                         results, len(batch),
                         {e["id"] for e in active} | {r["id"] for r in removed},
+                        extra_removals=extra_removals,
                     )
-                    retirements = self._admission_retirements(results, active, batch, ts)
+                    retirements = self._admission_retirements(
+                        results, active, batch, ts, extra_removals=extra_removals,
+                    )
                 resolved_by_model = resolved_by_model or bool(parsed) or bool(retirements)
                 # No usable answer for a candidate: add it. apply_decisions turns
                 # an add of a text that is already live into a renewal of that
@@ -1676,22 +1905,37 @@ class PinnedFactStore:
 
     @staticmethod
     def _admission_retirements(
-        results: Any, active: List[Dict[str, Any]], batch: List[Dict[str, Any]], ts: float,
+        results: Any,
+        active: List[Dict[str, Any]],
+        batch: List[Dict[str, Any]],
+        ts: float,
+        *,
+        extra_removals: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """The retirements of a resolve answer that may be applied.
 
         Evidence is a cited candidate; its conversation time dates the
         retirement (apply checks that it is not older than the entry). An
         uncited one stands only as retirement_allowed permits, dated now.
+        ``extra_removals`` (see parse_resolve_decisions) join them, after the
+        model's own retire items; at most one per entry is kept, the first
+        that may be applied.
         """
         by_id = {entry["id"]: entry for entry in active}
+        items = parse_retirements(results, set(by_id), len(batch)) + [
+            item for item in extra_removals or [] if item["target"] in by_id
+        ]
         allowed: List[Dict[str, Any]] = []
-        for item in parse_retirements(results, set(by_id), len(batch)):
+        seen: set[str] = set()
+        for item in items:
+            if item["target"] in seen:
+                continue
             cited = batch[item["candidate"]] if item["candidate"] is not None else None
             if not retirement_allowed(
                 by_id[item["target"]], item["outcome"], evidenced=cited is not None, now=ts,
             ):
                 continue
+            seen.add(item["target"])
             allowed.append(dict(item, noted_at=cited["noted_at"] if cited else ts))
         return allowed
 
@@ -1727,9 +1971,9 @@ class PinnedFactStore:
             _, _, _, _, name_mapping, _, _, _, _ = (
                 await self._config_manager.aget_character_data()
             )
-            return (name_mapping or {}).get("human") or "master"
+            return str((name_mapping or {}).get("human") or "").strip()
         except Exception:
-            return "master"
+            return ""
 
     async def _aresolve_with_model(
         self,
@@ -1836,12 +2080,16 @@ class PinnedFactStore:
                     lang, since=_format_moment(noted), text=text,
                 )
             lines.append(f"{index}. {line}")
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
         return _fill_template(get_pinned_fact_resolve_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": zone,
-            "CANDIDATES": "\n".join(lines),
+            "ZONE": fence_safe(zone),
+            "CANDIDATES": fence_safe("\n".join(lines)),
         })
 
     # ── idle-time review ──────────────────────────────────────
@@ -1936,6 +2184,7 @@ class PinnedFactStore:
                 timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is a short JSON list
                 provider_type=api_config.get("provider_type"),
+                api_protocol=api_config.get("api_protocol"),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt built by _build_review_prompt: entries capped at PINNED_FACT_TEXT_MAX_TOKENS, conversation at PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS.
@@ -1964,15 +2213,19 @@ class PinnedFactStore:
         newest ones are kept within PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS;
         evidence is checked against exactly what the model was shown.
         """
+        from config.prompts.prompts_memory import get_neutral_human_label
+        from utils.prompt_fence import fence_safe
+
         lang = cls._prompt_language([entry["text"] for entry in active])
-        speakers = {"human": master_name, "ai": name}
+        resolved_master = (master_name or "").strip() or get_neutral_human_label(lang)
+        speakers = {"human": resolved_master, "ai": name}
         newest_first = []
         for message in reversed(conversation):
             at = _as_float(message.get("at")) if isinstance(message, dict) else None
             speaker = speakers.get(message.get("role")) if isinstance(message, dict) else None
             raw = message.get("text") if isinstance(message, dict) else None
             text = (
-                truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS)
+                fence_safe(truncate_to_tokens(" ".join(raw.split()), PINNED_FACT_REVIEW_MESSAGE_MAX_TOKENS))
                 if isinstance(raw, str) else ""
             )
             if at is None or speaker is None or not text:
@@ -1984,9 +2237,9 @@ class PinnedFactStore:
         shown = list(reversed(newest_first[:len(kept)]))
         prompt = _fill_template(get_pinned_fact_review_prompt(lang), {
             "LANLAN_NAME": name,
-            "MASTER_NAME": master_name,
+            "MASTER_NAME": resolved_master,
             "TODAY": _format_date(now),
-            "ZONE": cls._zone_lines(active, lang),
+            "ZONE": fence_safe(cls._zone_lines(active, lang)),
             "CONVERSATION": "\n".join(line for _, _, line in shown),
         })
         return prompt, [{"at": at, "text": text} for at, text, _ in shown]

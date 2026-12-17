@@ -21,8 +21,9 @@
     </template>
 
     <template v-else>
-      <p class="authoring-muted authoring-small">
-        {{ t('authoring.submissionLoggedInAs', { name: marketAuthDisplayName }) }}
+      <p class="authoring-submission__account authoring-muted authoring-small">
+        <span class="authoring-submission__account-dot" aria-hidden="true" />
+        <span>{{ t('authoring.submissionLoggedInAs', { name: marketAuthDisplayName }) }}</span>
       </p>
       <el-alert
         v-if="marketAuthStateMessageKey"
@@ -301,7 +302,23 @@ defineExpose({ reload: () => Promise.all([reload(), zonesError.value ? loadZones
 .authoring-submission {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-sm);
+  gap: var(--nk-s-3);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.authoring-submission__account {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.authoring-submission__account-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-dot-ok);
 }
 </style>

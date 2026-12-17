@@ -283,7 +283,7 @@ async def test_the_review_call_is_one_bounded_summary_call_and_always_closed():
             config_manager=cm, now=3.0,
         )
     assert asked == 1 and verdicts[_PHRASE]["verdict"] == "habit"
-    cm.aget_model_api_config.assert_awaited_once_with("summary")
+    cm.aget_model_api_config.assert_awaited_once_with("memory")
     assert create.await_args.kwargs["max_retries"] == 0
     llm.aclose.assert_awaited_once()
 
@@ -847,7 +847,7 @@ def test_the_panel_script_is_loaded_after_the_browser_script():
     assert browser < panel
     for element_id in (
         "memory-habitual", "memory-habitual-recompute", "memory-habitual-status",
-        "memory-habitual-list", "memory-habitual-allowed-list", "memory-habitual-logic-list",
+        "memory-habitual-list", "memory-habitual-kept-list", "memory-habitual-allowed-list", "memory-habitual-logic-list",
     ):
         assert f'id="{element_id}"' in template
 

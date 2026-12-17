@@ -924,15 +924,15 @@ test('VisualRuntime routes externalized wobble through PC overlay cursor effect'
     ]);
 });
 
-test('VisualRuntime routes day3 galgame wheel rotation command to the existing director performance', async () => {
+test('VisualRuntime no longer registers a tool wheel rotation command (tools sit in the drawer)', async () => {
     const calls = [];
     const director = {
         resolveAvatarFloatingSelector(target) {
             calls.push(['resolve', target]);
             return { id: target };
         },
-        runDay3GalgameWheelDragScene(scene, primaryTarget) {
-            calls.push(['galgame-wheel', scene.id, primaryTarget && primaryTarget.id]);
+        runDay3GalgameWheelDragScene() {
+            calls.push(['galgame-wheel']);
             return Promise.resolve(true);
         }
     };
@@ -940,27 +940,15 @@ test('VisualRuntime routes day3 galgame wheel rotation command to the existing d
     const runtime = createTutorialVisualRuntime(director);
 
     runtime.registerCommands(registry);
+    assert.equal(registry.getRegisteredCommands().some((command) => /wheel/i.test(command)), false);
+    assert.equal(registry.has('cursor.move'), true);
     const result = await registry.dispatch({
         command: 'compactToolWheel.rotateGalgameIntoCenter',
         target: 'chat-galgame'
-    }, {
-        scene: {
-            id: 'day2_galgame_entry',
-            legacyScene: {
-                id: 'day2_galgame_entry',
-                target: 'chat-galgame',
-                cursorAction: 'move',
-                operation: 'rotate-galgame-tool-into-center'
-            }
-        },
-        director
-    });
+    }, { scene: { id: 'day2_galgame_entry', legacyScene: { id: 'day2_galgame_entry' } }, director });
 
-    assert.equal(result, true);
-    assert.deepEqual(calls, [
-        ['resolve', 'chat-galgame'],
-        ['galgame-wheel', 'day2_galgame_entry', 'chat-galgame']
-    ]);
+    assert.equal(result, null);
+    assert.deepEqual(calls, []);
 });
 
 test('VisualRuntime releases day four externalized chat cursor ownership without hiding the PC cursor', async () => {

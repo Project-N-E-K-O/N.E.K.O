@@ -1,4 +1,4 @@
-import { motionFrames, motionPolicy, motionPresets, staggerDelay, type MotionPreset } from './policy'
+import { motionFrames, presetTiming, staggerDelay, type MotionPreset } from './policy'
 
 type ActiveMotion = { finish: () => void }
 const active = new Map<HTMLElement, ActiveMotion>()
@@ -104,10 +104,11 @@ export function playMotion(element: HTMLElement, options: MotionOptions) {
       ...(frames[0]?.transform ? { transform: current.transform } : {}),
     }
   }
+  const timing = presetTiming(options.preset, options.leaving)
   playFrames(element, frames, {
-    duration: options.leaving ? motionPolicy.quickDuration : motionPresets[options.preset].duration,
+    duration: timing.duration,
     delay: options.leaving ? 0 : staggerDelay(options.index),
-    easing: options.leaving ? motionPolicy.exitEasing : motionPolicy.easing,
+    easing: timing.easing,
   }, options.done)
 }
 

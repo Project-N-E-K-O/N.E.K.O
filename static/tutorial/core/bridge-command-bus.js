@@ -75,30 +75,17 @@
             : () => null;
         const subscriptions = [];
 
-        function readQueue() {
-            try {
-                const raw = win && win.localStorage ? win.localStorage.getItem(storageKey) : '';
-                const parsed = raw ? JSON.parse(raw) : [];
-                return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-            } catch (_) {
-                return [];
-            }
+        function isTransportPublishAccepted(result) {
+            return result !== false && !(result && typeof result === 'object' && result.ok === false);
         }
 
-        function enqueue(message) {
-            if (!message || typeof message !== 'object' || !QUEUED_BRIDGE_ACTIONS[message.action]) {
-                return;
-            }
-            try {
-                const queue = readQueue();
-                queue.push(message);
-                const trimmed = queue.slice(-queueLimit);
-                if (win && win.localStorage) {
-                    win.localStorage.setItem(storageKey, JSON.stringify(trimmed));
-                }
-            } catch (error) {
-                consoleApi.warn('[YuiGuide] 缓存教程聊天消息失败:', error);
-            }
+        function readQueue() {
+            // 跨窗教程桥接已迁至 CrossWindowBus（WEB-PR-6），不再读取已废弃的 localStorage 队列。
+            return [];
+        }
+
+        function enqueue() {
+            // 读端已在 app-interpage 中移除，禁止继续向 localStorage 写入死队列。
         }
 
         function clearQueue() {
@@ -117,14 +104,14 @@
                 return false;
             }
 
-            enqueue(outgoingMessage);
-
             let posted = false;
             const channel = channelProvider();
             if (channel && typeof channel.postMessage === 'function') {
                 try {
-                    channel.postMessage(outgoingMessage);
-                    posted = true;
+                    const publishResult = channel.postMessage(outgoingMessage);
+                    if (isTransportPublishAccepted(publishResult)) {
+                        posted = true;
+                    }
                 } catch (error) {
                     consoleApi.warn('[YuiGuide] BroadcastChannel 转发独立聊天窗消息失败:', error);
                 }
@@ -133,8 +120,10 @@
             const nativeRelay = nativeRelayProvider();
             if (nativeRelay && typeof nativeRelay.relayToChat === 'function') {
                 try {
-                    nativeRelay.relayToChat(outgoingMessage);
-                    posted = true;
+                    const relayResult = nativeRelay.relayToChat(outgoingMessage);
+                    if (isTransportPublishAccepted(relayResult)) {
+                        posted = true;
+                    }
                 } catch (error) {
                     consoleApi.warn('[YuiGuide] PC 原生转发独立聊天窗消息失败:', error);
                 }
@@ -169,8 +158,10 @@
             const channel = channelProvider();
             if (channel && typeof channel.postMessage === 'function') {
                 try {
-                    channel.postMessage(outgoingMessage);
-                    posted = true;
+                    const publishResult = channel.postMessage(outgoingMessage);
+                    if (isTransportPublishAccepted(publishResult)) {
+                        posted = true;
+                    }
                 } catch (error) {
                     consoleApi.warn('[YuiGuide] BroadcastChannel 转发 Pet 教程消息失败:', error);
                 }
@@ -178,8 +169,10 @@
             const nativeRelay = nativeRelayProvider();
             if (nativeRelay && typeof nativeRelay.relayToPet === 'function') {
                 try {
-                    nativeRelay.relayToPet(outgoingMessage);
-                    posted = true;
+                    const relayResult = nativeRelay.relayToPet(outgoingMessage);
+                    if (isTransportPublishAccepted(relayResult)) {
+                        posted = true;
+                    }
                 } catch (error) {
                     consoleApi.warn('[YuiGuide] PC 原生转发 Pet 教程消息失败:', error);
                 }

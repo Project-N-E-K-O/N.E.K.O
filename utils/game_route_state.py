@@ -31,8 +31,11 @@ where ``game_router`` registers its handlers at import time.
 from __future__ import annotations
 
 import asyncio
-from typing import Dict, Tuple
+from collections.abc import MutableMapping
+from typing import Tuple
 from weakref import WeakValueDictionary
+
+from utils.takeover_lease import get_takeover_lease_registry
 
 
 # Tuple key (not a `f"{lanlan}:{game_type}"` string):
@@ -51,7 +54,9 @@ from weakref import WeakValueDictionary
 # session_id intentionally does NOT enter the key — adding it would let two
 # pages of the same character + game co-exist and break that invariant.
 _RouteStateKey = Tuple[str, str]
-_game_route_states: Dict[_RouteStateKey, dict] = {}
+_game_route_states: MutableMapping[_RouteStateKey, dict] = (
+    get_takeover_lease_registry().make_game_states_view()
+)
 
 
 def _route_state_key(lanlan_name: str, game_type: str) -> _RouteStateKey:

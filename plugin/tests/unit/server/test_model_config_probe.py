@@ -23,14 +23,24 @@ USAGE = {"prompt_tokens": 6, "completion_tokens": 1, "total_tokens": 7}
 
 
 class ReadOnlyStore:
-    def __init__(self, protocol="openai_chat", timeout_seconds=60.0):
-        primary = ModelSlot(
-            name="Saved model", protocol=protocol, base_url="https://saved.test/v1",
-            model="saved-model", api_key=SECRET, timeout_seconds=timeout_seconds,
-            fallback_slot_id=FALLBACK_ID,
-        )
-        backup = primary.model_copy(update={"model": "backup", "fallback_slot_id": None})
-        self.config = PluginModelsConfig(slots={SLOT_ID: primary, FALLBACK_ID: backup})
+    def __init__(self, protocol="openai_chat", timeout_seconds=60.0, host_follow=False):
+        if host_follow:
+            primary = ModelSlot(
+                name="Host assist", source="host_follow", host_api="agent",
+                timeout_seconds=timeout_seconds,
+            )
+            backup = None
+        else:
+            primary = ModelSlot(
+                name="Saved model", protocol=protocol, base_url="https://saved.test/v1",
+                model="saved-model", api_key=SECRET, timeout_seconds=timeout_seconds,
+                fallback_slot_id=FALLBACK_ID,
+            )
+            backup = primary.model_copy(update={"model": "backup", "fallback_slot_id": None})
+        slots = {SLOT_ID: primary}
+        if backup is not None:
+            slots[FALLBACK_ID] = backup
+        self.config = PluginModelsConfig(slots=slots)
         self.threads = []
 
     def read(self):
@@ -66,8 +76,8 @@ def response_for(protocol, include_usage=True):
 async def setup_probe(monkeypatch):
     executors = []
 
-    def setup(handler=None, *, protocol="openai_chat", timeout_seconds=60.0):
-        store = ReadOnlyStore(protocol, timeout_seconds)
+    def setup(handler=None, *, protocol="openai_chat", timeout_seconds=60.0, host_follow=False):
+        store = ReadOnlyStore(protocol, timeout_seconds, host_follow=host_follow)
         recorder = Recorder()
         seen = []
         clients = []
@@ -326,3 +336,146 @@ async def test_browser_disconnect_cancels_probe_and_closes_upstream(setup_probe)
         await asyncio.wait_for(request, 1)
     assert clients[0].is_closed
     assert recorder.requests[0]["status"] == "cancelled"
+
+
+async def test_probe_resolves_host_follow_slot_from_main_app(setup_probe, monkeypatch):
+    import utils.config_manager as config_manager
+
+    class Manager:
+        def get_model_api_config(self, model_type):
+            assert model_type == "agent"
+            return {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": SECRET}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: Manager())
+    app, store, recorder, seen, _ = setup_probe(host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+    assert response.status_code == 200, response.text
+    assert seen[0].headers["authorization"] == "Bearer " + SECRET
+    assert json.loads(seen[0].content)["model"] == "saved-model"
+    assert store.config.slots[SLOT_ID].api_key == ""
+    assert recorder.requests[0]["plugin_id"] == model_config.PROBE_IDENTITY
+
+
+async def test_probe_reports_unconfigured_host_follow_slot(setup_probe, monkeypatch):
+    import utils.config_manager as config_manager
+
+    class Manager:
+        def get_model_api_config(self, model_type):
+            return {"model": "", "base_url": "", "api_key": ""}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: Manager())
+    app, _, _, seen, _ = setup_probe(host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+    assert response.status_code == 409
+    assert response.headers["X-Error-Code"] == "host_api_not_configured"
+    assert not seen
+
+
+async def test_free_host_probe_consumes_shared_quota(setup_probe, monkeypatch):
+    import utils.config_manager as config_manager
+
+    consumed = []
+
+    class Manager:
+        def get_model_api_config(self, model_type):
+            return {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": "free-access"}
+
+        async def aconsume_free_daily_quota(self, source="", units=1):
+            consumed.append(source)
+            return True, {"used": len(consumed), "limit": 500}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: Manager())
+
+    async def free_upstream(request):
+        assert request.headers["authorization"] == "Bearer free-access"
+        return httpx.Response(200, json=response_for("openai_chat"))
+
+    app, store, _, seen, _ = setup_probe(free_upstream, host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+    assert response.status_code == 200, response.text
+    assert consumed == [f"plugin:{model_config.PROBE_IDENTITY}:{model_config.PROBE_USAGE}"]
+    assert store.config.slots[SLOT_ID].api_key == ""
+
+
+async def test_free_host_probe_quota_exhaustion_rejects_before_upstream(setup_probe, monkeypatch):
+    import utils.config_manager as config_manager
+
+    class Manager:
+        def get_model_api_config(self, model_type):
+            return {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": "free-access"}
+
+        async def aconsume_free_daily_quota(self, source="", units=1):
+            return False, {"used": 500, "limit": 500}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: Manager())
+    app, _, _, seen, _ = setup_probe(host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+    assert response.status_code == 429
+    assert response.headers["X-Error-Code"] == "agent_quota_exceeded"
+    assert response.json()["detail"] == {
+        "code": "agent_quota_exceeded",
+        "message": "Free agent daily quota exceeded",
+    }
+    assert not seen
+
+
+async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quota_exhausted(
+    setup_probe, monkeypatch, tmp_path,
+):
+    import utils.config_manager as config_manager
+
+    cm = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": "free-access"},
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 5)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+
+    async def free_upstream(request):
+        return httpx.Response(200, json=response_for("openai_chat"))
+
+    app, _, _, seen, _ = setup_probe(free_upstream, host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        first = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+        assert first.status_code == 200, first.text
+        status = cm.get_agent_quota_status(metered=True)
+        assert status["used"] == 1
+        assert (status["input_tokens"], status["output_tokens"]) == (6, 1)
+        assert status["exceeded_reason"] == "input_tokens"
+
+        second = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+        assert second.status_code == 429
+        assert second.headers["X-Error-Code"] == "agent_quota_exceeded"
+        assert second.json()["detail"] == {
+            "code": "agent_quota_exceeded",
+            "message": "Free agent daily quota exceeded",
+        }
+        assert len(seen) == 1

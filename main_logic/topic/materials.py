@@ -259,10 +259,20 @@ async def enrich_topic_materials_online(
     max_materials: int = 2,
     fetch_limit: int = 3,
     timeout_s: float = 4.0,
+    media_intent: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Enrich top materials with lightweight online hints via existing fetchers."""
-    available_fetchers = dict(await _default_fetchers(lang) if fetchers is None else fetchers)
     enriched = [deepcopy(dict(material)) for material in materials]
+    requested = None if media_intent is None else tuple(dict.fromkeys(media_intent))
+    if requested == ():
+        return enriched
+    available_fetchers = dict(await _default_fetchers(lang) if fetchers is None else fetchers)
+    if requested is None:
+        intents = [kind for kind in _DEFAULT_ONLINE_INTENTS if kind in available_fetchers]
+        if not intents:
+            intents = list(available_fetchers)[:2]
+    else:
+        intents = [kind for kind in requested if kind in available_fetchers][:2]
 
     for material in enriched[:max_materials]:
         if material.get("material_hint"):
@@ -270,10 +280,6 @@ async def enrich_topic_materials_online(
         query = _query_for_material(material)
         if not query:
             continue
-        intents = [kind for kind in _DEFAULT_ONLINE_INTENTS if kind in available_fetchers]
-        if not intents:
-            intents = list(available_fetchers)[:2]
-
         results = await asyncio.gather(*[
             _safe_fetch(kind, available_fetchers[kind], query, fetch_limit, timeout_s)
             for kind in intents

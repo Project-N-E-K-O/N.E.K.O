@@ -3,41 +3,37 @@
     <el-button
       v-if="uiAction"
       type="primary"
-      plain
+      :plain="!openUiPrimary"
       :icon="Monitor"
       @click="handleOpenUi"
       :disabled="uiDisabled"
     >
       {{ uiActionLabel }}
     </el-button>
-    <el-button-group>
-      <el-button
-        v-if="status !== 'running'"
-        type="success"
-        :icon="VideoPlay"
-        @click="handleStart"
-        :loading="loading"
-      >
-        {{ t('plugins.start') }}
-      </el-button>
-      <el-button
-        v-if="status === 'running'"
-        type="warning"
-        :icon="VideoPause"
-        @click="handleStop"
-        :loading="loading"
-      >
-        {{ t('plugins.stop') }}
-      </el-button>
-      <el-button
-        type="primary"
-        :icon="Refresh"
-        @click="handleReload"
-        :loading="loading"
-      >
-        {{ t('plugins.reload') }}
-      </el-button>
-    </el-button-group>
+    <el-button
+      v-if="status !== 'running'"
+      type="primary"
+      :icon="VideoPlay"
+      @click="handleStart"
+      :loading="busy"
+    >
+      {{ t('plugins.start') }}
+    </el-button>
+    <el-button
+      v-if="status === 'running'"
+      :icon="VideoPause"
+      @click="handleStop"
+      :loading="busy"
+    >
+      {{ t('plugins.stop') }}
+    </el-button>
+    <el-button
+      :icon="Refresh"
+      @click="handleReload"
+      :loading="busy"
+    >
+      {{ t('plugins.reload') }}
+    </el-button>
   </div>
 </template>
 
@@ -49,10 +45,10 @@ import { VideoPlay, VideoPause, Refresh, Monitor } from '@element-plus/icons-vue
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
+import { showActionError, usePluginStopAction } from '@/composables/usePluginStopAction'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
-import { openExternalUrl } from '@/utils/openExternal'
+import { isSafeAppRoute, isSafeSameTabUrl, openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
-import { formatHttpError } from '@/utils/request'
 import { PLUGIN_DETAIL_REFRESH_HOSTED_PANELS_KEY } from '@/views/pluginDetailHostedPanelRefresh'
 
 interface Props {
@@ -85,6 +81,7 @@ const uiDisabled = computed(() => {
   if (uiAction.value.requires_running && status.value !== 'running') return true
   return false
 })
+const openUiPrimary = computed(() => status.value === 'running' && !uiDisabled.value)
 // label 可能是 string 或 locale-keyed dict（与 backend list_action contract
 // 对齐，见 utils/i18nLabel.ts）。直接 `{{ uiAction.label }}` 在 dict 时会
 // 渲染成 "[object Object]"，必须先按当前 locale 解析。
@@ -92,16 +89,6 @@ const uiActionLabel = computed(() =>
   resolveLocalizedText(uiAction.value?.label, locale.value, t('plugins.ui.open')),
 )
 
-function showActionError(error: any, fallbackMessage: string) {
-  const status = error?.response?.status
-  if (error?.request && !error?.response) {
-    return
-  }
-  if (typeof status === 'number' && ![401, 403, 404].includes(status)) {
-    return
-  }
-  ElMessage.error(formatHttpError(error) || fallbackMessage)
-}
 
 async function handleOpenUi() {
   if (!uiAction.value || uiDisabled.value) {
@@ -149,12 +136,22 @@ async function handleOpenUi() {
   // 系统浏览器，避免落到嵌入 webview 里没有关闭按钮把用户困住。
   if (target) {
     if (action.kind === 'route') {
+      if (!isSafeAppRoute(target)) {
+        console.warn('[PluginActions] blocked unsafe route target', { pluginId: props.pluginId, target })
+        ElMessage.warning(t('plugins.ui.unsafeTargetBlocked'))
+        return
+      }
       await router.push(target)
       return
     }
     if (openInNewTab) {
       openExternalUrl(target)
     } else {
+      if (!isSafeSameTabUrl(target)) {
+        console.warn('[PluginActions] blocked unsafe same_tab target', { pluginId: props.pluginId, target })
+        ElMessage.warning(t('plugins.ui.unsafeTargetBlocked'))
+        return
+      }
       window.open(target, '_self')
     }
     return
@@ -177,7 +174,7 @@ async function handleOpenUi() {
 async function handleStart() {
   try {
     loading.value = true
-    if (!(await startGate.startWithConsent(props.pluginId))) return
+    if (!(await startGate.startWithReview(props.pluginId))) return
     // Hosted panel 的 context 刷新是尽力而为的后续动作（内部还带重试延时），
     // 不能 await —— 否则每个插件的启停按钮都要多转两秒，成功提示也跟着晚发。
     void refreshHostedPanelsAfterRuntimeChange?.().catch(() => {})
@@ -189,22 +186,10 @@ async function handleStart() {
   }
 }
 
-async function handleStop() {
-  try {
-    await ElMessageBox.confirm(t('messages.confirmStop'), t('common.confirm'), {
-      type: 'warning'
-    })
-    loading.value = true
-    await pluginStore.stop(props.pluginId)
-    void refreshHostedPanelsAfterRuntimeChange?.().catch(() => {})
-    ElMessage.success(t('messages.pluginStopped'))
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      showActionError(error, t('messages.stopFailed'))
-    }
-  } finally {
-    loading.value = false
-  }
+const stopAction = usePluginStopAction()
+const busy = computed(() => loading.value || stopAction.isStopping(props.pluginId))
+function handleStop() {
+  return stopAction.stop(props.pluginId)
 }
 
 async function handleReload() {
@@ -232,6 +217,10 @@ async function handleReload() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
+}
+
+.plugin-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

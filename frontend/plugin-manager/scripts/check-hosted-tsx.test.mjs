@@ -250,6 +250,127 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('accepts JSX in .js helper modules', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'js-helper-jsx')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { Row } from './row'
+export default function Panel() {
+  return <Page title="ok"><Row x="y" /></Page>
+}
+`,
+    )
+    writeFixtureFile(join(pluginDir, 'row.js'), 'export const Row = (p) => <div>{p.x}</div>\n')
+
+    const result = runCheck(pluginDir)
+
+    assert.doesNotMatch(result.stderr, /Hosted TSX syntax error/)
+    assert.equal(result.status, 0, result.stderr)
+  })
+})
+
+test('accepts default exports written as export lists', () => {
+  withFixture((root) => {
+    const localDir = join(root, 'default-export-list')
+    writePluginToml(localDir, 'main.tsx')
+    writeFixtureFile(
+      join(localDir, 'main.tsx'),
+      `function Panel() {
+  return <Page title="ok" />
+}
+export { Panel as default }
+`,
+    )
+    const local = runCheck(localDir)
+    assert.doesNotMatch(local.stderr, /must export a default function component/)
+    assert.equal(local.status, 0, local.stderr)
+
+    const reexportDir = join(root, 'default-reexport')
+    writePluginToml(reexportDir, 'main.tsx')
+    writeFixtureFile(join(reexportDir, 'main.tsx'), "export { default } from './view'\n")
+    writeFixtureFile(
+      join(reexportDir, 'view.tsx'),
+      `export default function Panel() {
+  return <Page title="ok" />
+}
+`,
+    )
+    const reexport = runCheck(reexportDir)
+    assert.doesNotMatch(reexport.stderr, /must export a default function component/)
+    assert.equal(reexport.status, 0, reexport.stderr)
+  })
+})
+
+test('parses type-only imported .tsx files with JSX enabled', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'type-only-tsx')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import type { State } from './helper'
+export default function Panel() {
+  const state: State = { label: 'ok' }
+  return <Page title={state.label} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'helper.tsx'),
+      'export type State = { label: string }\nexport function View() { return <div>view</div> }\n',
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.doesNotMatch(result.stderr, /Hosted TSX syntax error/)
+  })
+})
+
+test('rejects top-level bindings that shadow the hosted module linker', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'reserved-binding')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { label } from './helper'
+export default function Panel() {
+  return <Page title={label} />
+}
+`,
+    )
+    writeFixtureFile(join(pluginDir, 'helper.ts'), 'const exports = {}\nexport const label = "x"\n')
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /helper\.ts:1:7 declares a top-level `exports`/)
+    assert.match(result.stderr, /rename it/)
+  })
+})
+
+test('rejects hosted TSX whose linked bundle does not parse as a browser script', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'bundle-parse')
+    writePluginToml(pluginDir, 'main.tsx')
+    // Sucrase keeps `import.meta`, which is only valid in module code; the
+    // iframe runs the linked bundle as a classic script.
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `const here = String(import.meta.url)
+export default function Panel() {
+  return <Page title={here} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Hosted TSX final bundle does not parse as a browser script/)
+  })
+})
+
 test('rejects non-literal dynamic imports in hosted TSX', () => {
   withFixture((root) => {
     const pluginDir = join(root, 'dynamic-import-var')
@@ -466,6 +587,7 @@ export const value = nextValue + 1
 
     assert.equal(result.status, 1)
     assert.match(result.stderr, /Circular hosted TSX dependency: .*a\.ts -> .*b\.ts -> .*a\.ts/)
+    assert.match(result.stderr, /write `import type \{ \.\.\. \}` so the import is erased/)
   })
 })
 
@@ -488,48 +610,15 @@ test('checks explicit hosted-tsx mode for TS entries', () => {
   })
 })
 
-// The runtime only links simple declaration exports, so the gate rejects every
-// other export form up front (see assertHostedRuntimeModuleContract).
+// Only the three export forms that Sucrase 3.x erases or miscompiles in strict
+// CJS mode remain rejected; standard ESM/TS exports (`export let`, export lists,
+// relative re-exports, enums, generators, abstract classes) are now compiled
+// per-module by Sucrase.
 const unsupportedExportCases = [
-  {
-    name: 're-exports',
-    source: "export { label } from './helper'",
-    pattern: /re-export \(`export … from`\) is not supported/,
-  },
-  {
-    name: 'star re-exports',
-    source: "export * from './helper'",
-    pattern: /re-export \(`export … from`\) is not supported/,
-  },
-  {
-    name: 'export lists',
-    source: 'const label = "x"\nexport { label }',
-    pattern: /`export \{ … \}` lists are not supported/,
-  },
-  {
-    name: 'enums',
-    source: 'export enum Rating { Good = "good" }',
-    pattern: /exported enums are not supported/,
-  },
-  {
-    name: 'generator functions',
-    source: 'export function* range() { yield 1 }',
-    pattern: /exported generator functions are not supported/,
-  },
-  {
-    name: 'abstract classes',
-    source: 'export abstract class Base {}',
-    pattern: /exported abstract classes are not supported/,
-  },
   {
     name: 'namespaces',
     source: 'export namespace Theme { export const color = "#fff" }',
     pattern: /exported namespaces are not supported/,
-  },
-  {
-    name: 'mutable let/var exports',
-    source: 'export let counter = 0',
-    pattern: /mutable exports/,
   },
   {
     name: 'destructured exports',
@@ -561,6 +650,116 @@ for (const { name, source, pattern } of unsupportedExportCases) {
     })
   })
 }
+
+test('allows standard TS/ESM export forms compiled by Sucrase (let, lists, re-exports, enums, generators, abstract classes)', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'supported-modern-exports')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'leaf.ts'),
+      `export let counter = 1
+export enum Rating { Good = 'good' }
+export function* range() { yield 1 }
+export abstract class Base { abstract label(): string }
+const localItem = 'listed'
+export { localItem }
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'barrel.ts'),
+      `export { counter, Rating, localItem as aliasedItem } from './leaf'
+export * from './leaf'
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { counter, Rating, aliasedItem, range, Base } from './barrel'
+
+class Concrete extends Base {
+  label() {
+    return aliasedItem + Rating.Good + String(counter) + String(range().next().value)
+  }
+}
+
+export default function Panel() {
+  return <Page title={new Concrete().label()} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('parses TOML headers with whitespace, quoted keys, multiline fake headers, and literal string backslashes', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'toml-edge-cases')
+    writeFixtureFile(
+      join(pluginDir, 'plugin.toml'),
+      `[plugin]
+id = 'demo\\' # trailing backslash in single-quoted literal string
+description = """
+[[plugin.ui.panel]]
+entry = "nonexistent_fake_in_description.tsx"
+[plugin.ui]
+enabled = false
+"""
+
+[[ plugin . "ui" . panel ]]
+"id" = "spaced_quoted"
+"entry" = "main.tsx"
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `export default function Panel() {
+  return <Page title="Don't worry (ok)" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('allows api. inside URLs, comments, and JSX text while rejecting bare global api usage', () => {
+  withFixture((root) => {
+    const okDir = join(root, 'api-url-and-comment-ok')
+    writePluginToml(okDir, 'main.tsx')
+    writeFixtureFile(
+      join(okDir, 'main.tsx'),
+      `// Example: call props.api.call('x'), never bare api.call('x')
+const endpoint = "https://api.example.com/mcp"
+export default function Panel(props: PluginSurfaceProps) {
+  void props.api
+  return <Page title={endpoint}><code>api.example.com</code></Page>
+}
+`,
+    )
+    const okResult = runCheck(okDir)
+    assert.equal(okResult.status, 0, okResult.stderr)
+
+    const badDir = join(root, 'bare-global-api-bad')
+    writePluginToml(badDir, 'main.tsx')
+    writeFixtureFile(
+      join(badDir, 'main.tsx'),
+      `export default function Panel() {
+  void api.refresh
+  return <Page title="bad" />
+}
+`,
+    )
+    const badResult = runCheck(badDir)
+    assert.equal(badResult.status, 1)
+    assert.match(badResult.stderr, /Use props\.api from PluginSurfaceProps instead of the global api object/)
+  })
+})
 
 test('allows the supported hosted export declaration forms', () => {
   withFixture((root) => {
@@ -696,5 +895,439 @@ test('skips regex literals with braces and commas when scanning exports', () => 
 
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /Hosted TSX check passed/)
+  })
+})
+
+test('supports all exported hosted-ui types, aliased type imports, and render helper', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'all-hosted-ui-types')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { Page, render, type HostedI18n } from '@neko/plugin-ui'
+import type {
+  AsyncState,
+  CommonProps,
+  DataTableColumn,
+  FormState,
+  LocalStateSetter,
+  ParsedHostedDocument,
+  PluginDisplayApi,
+  PluginDisplayMode,
+  PluginDisplayResult,
+  PluginDisplayState,
+  PluginSurfaceProps,
+  RefObject,
+  StateSetter,
+  ToastPromiseMessages,
+  UiOption,
+  UploadedFileInfo,
+} from '@neko/plugin-ui'
+import type { AsyncState as AliasedAsync } from '@neko/plugin-ui'
+
+export default function Panel(props: PluginSurfaceProps) {
+  const i18n: HostedI18n = props.i18n
+  const common: CommonProps = { className: i18n.locale }
+  const col: DataTableColumn = { key: 'name', label: 'Name' }
+  const opt: UiOption = { value: 'a', label: 'A' }
+  const fileInfo: UploadedFileInfo = { name: 'a.txt', size: 1, type: 'text/plain' }
+  const mode: PluginDisplayMode = 'normal'
+  const state: PluginDisplayState = { mode, supportedModes: ['focus'] }
+  const result: PluginDisplayResult = { status: 'applied', state }
+  const displayApi: PluginDisplayApi = props.api.display
+  const parsed: ParsedHostedDocument | null = null
+  const asyncState: AsyncState<string> = { loading: false, error: null, data: 'ok', reload: () => {} }
+  const aliased: AliasedAsync<number> = { loading: false, error: null, data: 1, reload: () => {} }
+  const formState: FormState<{ name: string }> | null = null
+  const refObj: RefObject<number> = { current: 1 }
+  const setter: StateSetter<number> | null = null
+  const localSetter: LocalStateSetter<number> | null = null
+  const toastMsgs: ToastPromiseMessages<string> = { loading: 'loading' }
+  void [common, col, opt, fileInfo, result, displayApi, parsed, asyncState, aliased, formState, refObj, setter, localSetter, toastMsgs, render]
+  return <Page title={i18n.locale} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed/)
+  })
+})
+
+test('normalizes case and whitespace for hosted-tsx mode and entry suffix', () => {
+  for (const [name, fields, entry] of [
+    ['mixed-case-mode', { mode: 'Hosted-TSX' }, 'main.tsx'],
+    ['padded-mode', { mode: '  hosted-tsx  ' }, 'main.tsx'],
+    ['uppercase-suffix', {}, 'Panel.TSX'],
+    ['padded-uppercase-suffix', { mode: '   ' }, '  Panel.JSX  '],
+  ]) {
+    withFixture((root) => {
+      const pluginDir = join(root, name)
+      writePluginToml(pluginDir, entry, fields)
+      writeFixtureFile(
+        join(pluginDir, entry.trim()),
+        `export function Panel() {
+  return <Page title="missing default" />
+}
+`,
+      )
+
+      const result = runCheck(pluginDir)
+
+      assert.equal(result.status, 1, `expected failure for ${name}, stdout=${result.stdout}`)
+      assert.match(result.stderr, /Hosted TSX must export a default function component/)
+    })
+  }
+})
+
+test('allows local type and value declarations that shadow SDK names', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'local-shadow-sdk')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import type { Tone as SdkTone } from '@neko/plugin-ui'
+import { Page } from '@neko/plugin-ui'
+
+type Tone = 'quiet'
+type CommonProps = { title: string }
+
+function render(label: string) {
+  return label.toUpperCase()
+}
+
+export default function Panel(props: PluginSurfaceProps) {
+  const localTone: Tone = 'quiet'
+  const sdkTone: SdkTone = 'info'
+  const common: CommonProps = { title: render(localTone + '-' + sdkTone + '-' + props.locale) }
+  return <Page title={common.title} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('supports aliased h/Fragment and value aliases reusing SDK global names', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'aliased-values-and-jsx')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import {
+  Button as Card,
+  Button as MyButton,
+  Fragment as Frag,
+  Page,
+  h as createElement,
+} from '@neko/plugin-ui'
+
+export default function Panel() {
+  return createElement(
+    Page,
+    { title: 'Aliased' },
+    createElement(
+      Frag,
+      null,
+      <Card tone="primary">Reuse Card Name</Card>,
+      <MyButton tone="default">Alias Button</MyButton>,
+    ),
+  )
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('type-checks valid uppercase .TSX/.JSX entries and maps diagnostics back to original path', () => {
+  for (const [name, entry] of [
+    ['valid-upper-tsx', 'Panel.TSX'],
+    ['valid-upper-jsx', 'Panel.JSX'],
+  ]) {
+    withFixture((root) => {
+      const pluginDir = join(root, name)
+      writePluginToml(pluginDir, entry)
+      writeFixtureFile(
+        join(pluginDir, entry),
+        `import { Page } from '@neko/plugin-ui'
+
+export default function Panel(props: PluginSurfaceProps) {
+  return <Page title={props.locale} />
+}
+`,
+      )
+
+      const result = runCheck(pluginDir)
+
+      assert.equal(result.status, 0, `expected success for ${entry}, stderr=${result.stderr}`)
+      assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+    })
+  }
+
+  withFixture((root) => {
+    const pluginDir = join(root, 'diag-upper-tsx')
+    writePluginToml(pluginDir, 'Panel.TSX')
+    writeFixtureFile(
+      join(pluginDir, 'Panel.TSX'),
+      `export default function Panel() {
+  const n: number = 'bad'
+  return <Page title={String(n)} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Panel\.TSX:2:/)
+  })
+})
+
+test('allows copied dependency files to call bare render without importing it', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'dep-bare-render')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'helper.tsx'),
+      `export function mountHelper(el: Element) {
+  render(<Page title="Helper" />, el)
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { mountHelper } from './helper'
+
+export default function Panel() {
+  void mountHelper
+  return <Page title="Main" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('does not overwrite a sibling helper when a .jsx entry shares its basename stem', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'entry-helper-same-stem')
+    writePluginToml(pluginDir, 'panel.jsx')
+    writeFixtureFile(
+      join(pluginDir, 'panel.tsx'),
+      `export function formatBadge(value: string) {
+  return '[' + value + ']'
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'panel.jsx'),
+      `import { formatBadge } from './panel'
+
+export default function Panel(props: PluginSurfaceProps) {
+  return <Page title={formatBadge(props.locale)} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('checks multiple same-stem entries with different extensions without overwriting each other', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'same-stem-two-entries-valid')
+    writeFixtureFile(
+      join(pluginDir, 'plugin.toml'),
+      `[[plugin.ui.panel]]
+id = "tsx_panel"
+entry = "panel.tsx"
+
+[[plugin.ui.panel]]
+id = "jsx_panel"
+entry = "panel.jsx"
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'panel.tsx'),
+      `export default function Panel(props: PluginSurfaceProps) {
+  return <Page title={props.locale} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'panel.jsx'),
+      `export default function Panel(props: PluginSurfaceProps) {
+  return <Page title={props.locale} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(2 files\)/)
+  })
+
+  withFixture((root) => {
+    const pluginDir = join(root, 'same-stem-two-entries-diag')
+    writeFixtureFile(
+      join(pluginDir, 'plugin.toml'),
+      `[[plugin.ui.panel]]
+id = "tsx_panel"
+entry = "panel.tsx"
+
+[[plugin.ui.panel]]
+id = "jsx_panel"
+entry = "panel.jsx"
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'panel.tsx'),
+      `export default function Panel() {
+  const bad: number = 'oops'
+  return <Page title={String(bad)} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'panel.jsx'),
+      `export default function Panel(props: PluginSurfaceProps) {
+  return <Page title={props.locale} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /panel\.tsx:2:.*\[panel:tsx_panel\]/)
+  })
+})
+
+test('isolates top-level declarations in side-effect-only helper files from ambient SDK globals', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'side-effect-helper-globals')
+    writePluginToml(pluginDir, 'ui/panel.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'ui/helper.ts'),
+      `function render(x: string) {
+  return x
+}
+const Card = render('ok')
+void Card
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'ui/panel.tsx'),
+      `import './helper'
+
+export default function Panel() {
+  return <Page title="ok" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('preserves type-only imports of SDK value exports for typeof queries', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'type-only-sdk-value-aliased')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import type { render as DrawUi, Button as UiButton } from '@neko/plugin-ui'
+
+type Draw = typeof DrawUi
+type Btn = typeof UiButton
+
+export default function Panel() {
+  const fn: Draw = render
+  const comp: Btn | null = null
+  void fn
+  void comp
+  return <Page title="ok" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+
+  withFixture((root) => {
+    const pluginDir = join(root, 'type-only-sdk-value-unaliased')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import type { render } from '@neko/plugin-ui'
+
+type Draw = typeof render
+
+export default function Panel() {
+  const check: Draw | null = null
+  void check
+  return <Page title="ok" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('reports TypeScript module diagnostics at the helper location when a transitive relative import is missing', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'transitive-missing-dep')
+    writePluginToml(pluginDir, 'ui/panel.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'ui/panel.tsx'),
+      `import { helperLabel } from './helper'
+
+export default function Panel() {
+  return <Page title={helperLabel} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'ui/helper.ts'),
+      `import { ghost } from './does-not-exist'
+
+export const helperLabel = String(ghost)
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /helper\.ts:1:23 - Cannot find module '\.\/does-not-exist'/)
+    assert.doesNotMatch(result.stderr, /Missing hosted TSX dependency/)
   })
 })

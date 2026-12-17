@@ -27,7 +27,7 @@ function renderMasterForm(master) {
     const baseLabel = document.createElement('label');
     const profileNameText = window.t ? window.t('character.profileName') : '档案名';
     const requiredText = window.t ? window.t('character.required') : '*';
-    baseLabel.innerHTML = '<span data-i18n="character.profileName">' + profileNameText + '</span><span style="color:red" data-i18n="character.required">' + requiredText + '</span>';
+    baseLabel.innerHTML = '<span data-i18n="character.profileName">' + profileNameText + '</span><span class="field-required-mark" data-i18n="character.required">' + requiredText + '</span>';
     baseWrapper.appendChild(baseLabel);
 
     const fieldRow = document.createElement('div');
@@ -52,7 +52,7 @@ function renderMasterForm(master) {
     // 重命名按钮
     const renameBtn = document.createElement('button');
     renameBtn.type = 'button';
-    renameBtn.className = 'btn sm row-action-btn rename-action';
+    renameBtn.className = 'btn sm row-action-btn rename-action nk-btn nk-btn--secondary';
     const renameText = window.t ? window.t('character.rename') : '修改名称';
     const renameTitle = window.t ? window.t('character.renameMasterTitle') : '重命名我的档案';
     renameBtn.innerHTML = '<img src="/static/icons/edit.png" alt="" class="edit-icon" aria-hidden="true">'
@@ -97,7 +97,7 @@ function renderMasterForm(master) {
 
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete';
+        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
         _panelConfigureFieldDeleteButton(delBtn);
         delBtn.onclick = function () { deleteMasterField(this); };
         wrapper.appendChild(delBtn);
@@ -127,7 +127,7 @@ function renderMasterForm(master) {
 
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
-    addBtn.className = 'btn sm add settings-primary-action';
+    addBtn.className = 'btn sm add settings-primary-action nk-btn nk-btn--secondary';
     const addText = window.t ? window.t('character.addMasterField') : '新增设定';
     addBtn.innerHTML = '<img src="/static/icons/add.png" alt="" class="add-icon" aria-hidden="true">'
         + ' <span data-i18n="character.addMasterField">' + addText + '</span>';
@@ -152,7 +152,7 @@ function renderMasterForm(master) {
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.id = 'save-master-btn';
-    saveBtn.className = 'btn sm settings-save-action';
+    saveBtn.className = 'btn sm settings-save-action nk-btn nk-btn--primary';
     saveBtn.style.display = hasMasterProfileName ? 'none' : '';
     const saveText = window.t ? window.t('character.saveMaster') : '保存我的档案';
     saveBtn.innerHTML = '<img src="/static/icons/set_on.png" alt="" class="save-icon" aria-hidden="true">'
@@ -163,7 +163,8 @@ function renderMasterForm(master) {
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.id = 'cancel-master-btn';
-    cancelBtn.className = 'btn sm settings-cancel-action';
+    cancelBtn.className = 'btn sm settings-cancel-action nk-btn nk-btn--ghost';
+    cancelBtn.setAttribute('data-nk-ghost-exit', 'true');
     cancelBtn.style.display = 'none';
     const cancelText = window.t ? window.t('character.cancel') : '取消';
     cancelBtn.innerHTML = '<img src="/static/icons/close_button.png" alt="" class="cancel-icon" aria-hidden="true">'
@@ -677,9 +678,8 @@ function renderHiddenCatgirls() {
         item.appendChild(nameSpan);
 
         const unhideBtn = document.createElement('button');
-        unhideBtn.className = 'btn sm';
-        unhideBtn.style.background = '#40C5F1';
-        unhideBtn.style.minWidth = '60px';
+        unhideBtn.type = 'button';
+        unhideBtn.className = 'btn sm nk-btn nk-btn--secondary';
         unhideBtn.textContent = window.t ? window.t('character.show') : '显示';
         unhideBtn.onclick = function () {
             workshopUnhideCatgirl(key);

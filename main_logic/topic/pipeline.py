@@ -23,6 +23,7 @@ from typing import Any
 
 from main_logic.topic.common import ZH_TOPIC_STOP_CHARS, clean_text, topic_units
 from main_logic.topic.materials import enrich_topic_materials_online
+from main_logic.topic.research import ResearchStatus, Resolver, TopicResearch
 from main_logic.topic.signals import TopicSignalStore
 from utils.file_utils import atomic_write_json
 from utils.tokenize import truncate_to_tokens
@@ -83,10 +84,15 @@ def _clean_text(value: Any, *, token_limit: int = _MAX_TEXT_TOKENS) -> str:
 
 
 def _clean_timestamp(value: Any) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return time.time()
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return time.time()
+    if not math.isfinite(ts):
+        return time.time()
+    return ts
 
 
 def _record_weight(record: Mapping[str, Any]) -> float:
@@ -98,15 +104,36 @@ def _record_weight(record: Mapping[str, Any]) -> float:
     """
     try:
         weight = float(record.get("weight", 1.0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1.0
-    if math.isnan(weight):
+    if not math.isfinite(weight):
         return 1.0
     return max(0.0, min(1.0, weight))
 
 
 def _local_day(value: float) -> date:
     return datetime.fromtimestamp(value).date()
+
+
+def _parse_valid_used_at(value: Any) -> float | None:
+    """Validate and parse a persisted used_at timestamp, returning None if invalid or non-finite."""
+    if isinstance(value, bool):
+        return None
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(ts) or ts <= 0:
+        return None
+    try:
+        _local_day(ts)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return ts
+
+
+def _coerce_used_at(record: Mapping[str, Any]) -> float | None:
+    return _parse_valid_used_at(record.get("used_at"))
 
 
 def _clean_material(material: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -147,15 +174,17 @@ def _material_log_preview(material: Mapping[str, Any]) -> str:
     hint_summary = ""
     if isinstance(hint, Mapping):
         hint_summary = _clean_text(hint.get("summary"), token_limit=100)
+    interest_text = _clean_text(material.get("interest"), token_limit=80)
     parts = [
         f"relevance={material.get('relevance')}",
         f"risk={material.get('risk')}",
-        f"interest={_clean_text(material.get('interest'), token_limit=80)}",
+        f"interest_len={len(interest_text)}",
     ]
     if material.get("online_used"):
-        parts.append(f"online={_clean_text(material.get('online_angle'), token_limit=100)}")
+        online_text = _clean_text(material.get("online_angle"), token_limit=100)
+        parts.append(f"online_len={len(online_text)}")
     if hint_summary:
-        parts.append(f"hint={hint_summary}")
+        parts.append(f"hint_len={len(hint_summary)}")
     return " | ".join(parts)
 
 
@@ -278,6 +307,7 @@ class TopicHookPool:
         daily_topic_limit: int = _MAX_DAILY_TOPIC_TRIGGERS,
         signal_store_path: Any | None = None,
         delivery_available: DeliveryAvailable | None = None,
+        research_resolver: Resolver | None = None,
     ) -> None:
         self._analyzer = analyzer or _default_analyzer
         self._topic_trigger = topic_trigger
@@ -305,11 +335,13 @@ class TopicHookPool:
             min_user_turns_for_topic=min_user_turns_for_topic,
             persistence_path=signal_store_path or None,
         )
+        self._research = TopicResearch(signal_store_path, research_resolver)
         self._used_topics_path = _used_topics_path_for_signal_store(signal_store_path)
         self._langs: dict[str, str] = {}
         self._materials: dict[str, list[dict[str, Any]]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._trigger_tasks: dict[str, asyncio.Task] = {}
+        self._triggering: dict[str, dict[str, Any]] = {}
         # Strong references to fire-and-forget background tasks so they are
         # not garbage-collected before completion.
         self._bg_tasks: set[asyncio.Task] = set()
@@ -413,6 +445,7 @@ class TopicHookPool:
     def _purge_character_state(self, name: str) -> None:
         """Drop all topic state for a character."""
         self._purge_generation[name] += 1
+        self._research.purge(name)
         self._signal_store.clear(name)
         self._materials.pop(name, None)
         self._dirty.discard(name)
@@ -446,14 +479,19 @@ class TopicHookPool:
 
     def purge_accumulated_signals(self, lanlan_name: str) -> None:
         """Public hook for explicit candidate-evidence cleanup."""
-        self._purge_accumulated_signals(str(lanlan_name or "default"))
+        name = str(lanlan_name or "default")
+        self._research.purge(name)
+        self._purge_accumulated_signals(name)
 
     async def purge_accumulated_signals_async(self, lanlan_name: str) -> None:
         """Async hook for explicit candidate-evidence cleanup."""
-        await self._purge_accumulated_signals_async(str(lanlan_name or "default"))
+        name = str(lanlan_name or "default")
+        await self._research.purge_async(name)
+        await self._purge_accumulated_signals_async(name)
 
     def purge_all_accumulated_signals(self) -> None:
         """Drop accumulated candidate evidence for every known character."""
+        self._research.purge()
         # A character can hold backoff state and nothing else: the readiness
         # path drops it from _dirty, and its evidence can later age out of the
         # store, leaving it in neither set. A global purge that skipped it
@@ -468,6 +506,7 @@ class TopicHookPool:
 
     async def purge_all_accumulated_signals_async(self) -> None:
         """Async hook for explicit cleanup across every known character."""
+        await self._research.purge_async()
         # A character can hold backoff state and nothing else: the readiness
         # path drops it from _dirty, and its evidence can later age out of the
         # store, leaving it in neither set. A global purge that skipped it
@@ -582,16 +621,19 @@ class TopicHookPool:
 
     def get_ready_materials(self, lanlan_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
         name = str(lanlan_name or "default")
+        batch = self._materials.get(name, [])
+        # All alternatives came from one analysis. Only the first is deepened.
+        if any(not self._research.owns_report(name, item.get("_research_role_id")) for item in batch):
+            return []
         materials = sorted(
-            [
-                item
-                for item in self._materials.get(name, [])
-                if item.get("status") == "pending"
-            ],
+            [item for item in batch if item.get("status") == "pending"],
             key=lambda item: int(item.get("relevance", 0)),
             reverse=True,
         )
-        return deepcopy(materials[:max_items])
+        ready = deepcopy(materials[:max_items])
+        for item in ready:
+            item.pop("_research_role_id", None)
+        return ready
 
     async def process_now(
         self,
@@ -780,6 +822,10 @@ class TopicHookPool:
     ) -> None:
         if self._topic_trigger is None:
             return
+        # Re-notifying the same pending item must not retract its queued callback.
+        current = self._materials.get(name)
+        if current and self._triggering.get(name) is current[0]:
+            return
         self._cancel_trigger(name)
         try:
             loop = asyncio.get_running_loop()
@@ -860,6 +906,39 @@ class TopicHookPool:
             name=f"topic_trigger_{name}",
         )
 
+    async def _skip_material_batch(self, name: str, material: dict[str, Any]) -> None:
+        # Only the first alternative is scheduled. Leaving siblings pending
+        # would block the next collection without a trigger to drain them.
+        material["status"] = "skipped"
+        self._materials[name] = []
+        if material.get("_signal_cutoff_at") is not None:
+            await self._discard_delivered_signals_async(name, material)
+
+    async def _check_trigger_usage_gates(
+        self,
+        name: str,
+        current_material: dict[str, Any],
+        lang: str,
+    ) -> bool:
+        if self._daily_quota_reached(name):
+            logger.debug("[%s] topic material trigger waiting: daily quota reached", name)
+            self._reschedule_trigger_retry(name, current_material, lang)
+            return False
+        if self._topic_was_recently_used(name, current_material):
+            await self._skip_material_batch(name, current_material)
+            logger.info("[%s] topic material trigger skipped: already used", name)
+            return False
+        trigger_gap_seconds = self._seconds_until_next_topic_trigger(name)
+        if trigger_gap_seconds > 0:
+            self._reschedule_trigger_after_delay(
+                name,
+                current_material,
+                lang,
+                trigger_gap_seconds,
+            )
+            return False
+        return True
+
     async def _run_trigger_when_available(
         self,
         name: str,
@@ -872,29 +951,15 @@ class TopicHookPool:
             if not current:
                 return
             hook_id = material.get("hook_id")
+            if self._triggering.get(name) is current[0]:
+                return
             current_material = current[0]
             if hook_id and current_material.get("hook_id") != hook_id:
                 return
             if current_material.get("status") != "pending":
                 return
-            if self._daily_quota_reached(name):
-                logger.debug("[%s] topic material trigger waiting: daily quota reached", name)
-                self._reschedule_trigger_retry(name, current_material, lang)
-                return
-            if self._topic_was_recently_used(name, current_material):
-                current_material["status"] = "skipped"
-                self._materials[name] = []
-                await self._discard_delivered_signals_async(name, current_material)
-                logger.info("[%s] topic material trigger skipped: already used", name)
-                return
-            trigger_gap_seconds = self._seconds_until_next_topic_trigger(name)
-            if trigger_gap_seconds > 0:
-                self._reschedule_trigger_after_delay(
-                    name,
-                    current_material,
-                    lang,
-                    trigger_gap_seconds,
-                )
+            self._triggering[name] = current_material
+            if not await self._check_trigger_usage_gates(name, current_material, lang):
                 return
             # "Search first, then chat": once the delivery bridge looks open,
             # prepare a deeper online lead off the user hot path. A later gate
@@ -904,16 +969,31 @@ class TopicHookPool:
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
             await self._deepen_material(name, current_material, lang)
+            current_after = self._materials.get(name) or []
+            if not current_after or current_after[0] is not current_material:
+                return
+            if current_material.get("status") != "pending":
+                return
+            if not await self._check_trigger_usage_gates(name, current_material, lang):
+                return
             if not self._delivery_available_now(name):
                 logger.debug("[%s] topic material trigger waiting: delivery gate closed after prepare", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
+            report_owner = current_material.get("_research_role_id")
+            report_state = self._research.report_state(name, report_owner)
+            if report_state == "unavailable":
+                self._reschedule_trigger_retry(name, current_material, lang)
+                return
+            if report_state == "replaced":
+                await self._skip_material_batch(name, current_material)
+                return
             delivery_material = deepcopy(current_material)
+            if delivery_material.pop("_research_role_id", None) is not None:
+                delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (
-                lambda _name=name: self._delivery_available_now(
-                    _name,
-                    include_manager_release=False,
-                )
+                lambda: self._research.owns_report(name, report_owner)
+                and self._delivery_available_now(name, include_manager_release=False)
             )
             triggered = await self._topic_trigger(
                 lanlan_name=name,
@@ -951,13 +1031,15 @@ class TopicHookPool:
                     lang,
                 )
         finally:
+            if current_material is not None and self._triggering.get(name) is current_material:
+                self._triggering.pop(name, None)
             task = self._trigger_tasks.get(name)
             if task is asyncio.current_task():
                 self._trigger_tasks.pop(name, None)
 
     async def _deepen_material(
         self, name: str, material: dict[str, Any], lang: str
-    ) -> None:
+    ) -> ResearchStatus | None:
         """Delivery-time deep search: derive a focused query and re-enrich.
 
         Idempotent per material (``deep_search_done``) so a rescheduled trigger
@@ -970,6 +1052,25 @@ class TopicHookPool:
         if material.get("deep_search_done"):
             return
         material["deep_search_done"] = True
+        status = None
+        if self._enable_deep_search:
+            generation = self._purge_generation.get(name, 0)
+            status = await self._research.prepare(
+                name, material, lang,
+                current=lambda: self._purge_generation.get(name, 0) == generation,
+                fallback=lambda candidate: self._deepen_single(name, candidate, lang),
+            )
+        if status is not None:
+            logger.debug("Topic research outcome: %s", status)
+        if status == "interrupted":
+            # A later delivery retry can start fresh. Do not revive this attempt
+            # or reset the budget after a timeout.
+            material.pop("deep_search_done", None)
+        elif status in (None, "missing_executor"):
+            await self._deepen_single(name, material, lang)
+        return status
+
+    async def _deepen_single(self, name: str, material: dict[str, Any], lang: str) -> None:
         if self._enable_deep_search:
             try:
                 from main_logic.activity.llm_enrichment import derive_deep_search_query
@@ -1037,8 +1138,18 @@ class TopicHookPool:
             records = []
             today_records = []
             for record in self._used_topics.get(name, []):
-                used_at = float(record.get("used_at") or 0.0)
-                used_day = _local_day(used_at)
+                used_at = _coerce_used_at(record)
+                if used_at is None:
+                    continue
+                try:
+                    used_day = _local_day(used_at)
+                except (OSError, OverflowError, ValueError):
+                    continue
+                if used_at > current_time:
+                    # Keep records within the retention horizon across clock rollbacks.
+                    if used_at - current_time < _USED_TOPIC_RECENT_SECONDS:
+                        records.append(record)
+                    continue
                 if used_day == current_day or current_time - used_at < _USED_TOPIC_RECENT_SECONDS:
                     records.append(record)
                 if used_day == current_day:
@@ -1055,11 +1166,15 @@ class TopicHookPool:
     def _recent_used_topics(self, name: str, *, now: float | None = None) -> list[dict[str, Any]]:
         current_time = float(now if now is not None else time.time())
         with self._used_topics_lock:
-            return [
-                record
-                for record in self._used_topics.get(name, [])
-                if current_time - float(record.get("used_at") or 0.0) < _USED_TOPIC_RECENT_SECONDS
-            ]
+            recent = []
+            for record in self._used_topics.get(name, []):
+                used_at = _coerce_used_at(record)
+                if used_at is None:
+                    continue
+                elapsed = current_time - used_at
+                if 0.0 <= elapsed < _USED_TOPIC_RECENT_SECONDS:
+                    recent.append(record)
+            return recent
 
     def _daily_quota_reached(self, name: str, *, now: float | None = None) -> bool:
         if self._daily_topic_limit <= 0:
@@ -1074,7 +1189,13 @@ class TopicHookPool:
         records = self._recent_used_topics(name, now=now)
         if not records:
             return 0.0
-        latest_used_at = max(float(record.get("used_at") or 0.0) for record in records)
+        valid_timestamps = [
+            ts for ts in (_coerce_used_at(record) for record in records)
+            if ts is not None
+        ]
+        if not valid_timestamps:
+            return 0.0
+        latest_used_at = max(valid_timestamps)
         current_time = float(now if now is not None else time.time())
         elapsed = max(0.0, current_time - latest_used_at)
         return max(0.0, self._min_trigger_gap_seconds - elapsed)
@@ -1113,8 +1234,8 @@ class TopicHookPool:
                 shared = len(bigram_units & record_bigrams)
                 if shared >= 2 and _topic_similarity(bigram_units, record_bigrams) >= 0.6:
                     logger.info(
-                        "[%s] topic dedup veto by ngram fallback (keyword miss): shared=%d interest=%s",
-                        name, shared, interest,
+                        "[%s] topic dedup veto by ngram fallback (keyword miss): shared=%d interest_len=%d",
+                        name, shared, len(interest),
                     )
                     return True
             record_bigram_hashes = set(record.get("bigram_hashes") or ())
@@ -1122,8 +1243,8 @@ class TopicHookPool:
                 shared = len(bigram_hashes & record_bigram_hashes)
                 if shared >= 2 and _topic_similarity(bigram_hashes, record_bigram_hashes) >= 0.6:
                     logger.info(
-                        "[%s] topic dedup veto by persisted ngram fingerprint: shared=%d interest=%s",
-                        name, shared, interest,
+                        "[%s] topic dedup veto by persisted ngram fingerprint: shared=%d interest_len=%d",
+                        name, shared, len(interest),
                     )
                     return True
         return False
@@ -1238,9 +1359,8 @@ class TopicHookPool:
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
-                try:
-                    used_at = float(entry.get("used_at"))
-                except (TypeError, ValueError):
+                used_at = _parse_valid_used_at(entry.get("used_at"))
+                if used_at is None:
                     continue
                 loaded.append(
                     {
@@ -1270,7 +1390,10 @@ class TopicHookPool:
         with self._used_topics_lock:
             names = list(self._used_topics)
         for name in names:
-            self._prune_used_topics(name)
+            try:
+                self._prune_used_topics(name)
+            except Exception as exc:
+                logger.warning("topic used_topics prune on load failed for %s: %s", name, exc, exc_info=True)
 
     def _persist_used_topics(self) -> None:
         path = self._used_topics_path

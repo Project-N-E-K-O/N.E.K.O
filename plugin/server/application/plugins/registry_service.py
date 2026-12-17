@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections import Counter
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
@@ -17,13 +18,26 @@ from plugin.core.registry import (
     _build_plugin_meta,
     _check_plugin_dependency,
     _extract_entries_preview,
+    _extract_plugin_service_config,
     _overlay_entry_declaration,
     _extract_plugin_ui_config,
     _find_missing_python_requirements,
     _parse_single_plugin_config,
+    is_builtin_plugin_dir,
+    missing_dependencies_error_type,
     _prepare_plugin_import_roots,
     _resolve_plugin_id_conflict,
     register_plugin,
+)
+from plugin.server.application.plugin_lock_dependencies import (
+    dependencies_pending as lock_dependencies_pending,
+    resolve_effective_vendor_dir,
+)
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.infrastructure.runtime_overrides import (
+    RuntimeOverridePersistenceError,
+    runtime_override_key,
+    separate_conflicting_preferences,
 )
 from plugin.server.infrastructure.autostart_approvals import (
     clear_autostart_pending,
@@ -42,6 +56,11 @@ from plugin.utils.path_resolution import PathResolutionCache, canonical_read_pat
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.normalization import is_valid_plugin_id
 from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT, PLUGIN_CONFIG_ROOTS
+from plugin.server.application.plugins.operation_lock import (
+    _HeldPluginOperationLock,
+    _operation_lock_is_held_by_current_task,
+    serialized_plugin_operation,
+)
 from plugin.server.application.plugins.project_sources import (
     PROJECT_SOURCE,
     ProjectSource,
@@ -73,10 +92,17 @@ _MANAGED_META_KEYS = {
     "dependencies",
     "i18n",
     "plugin_ui",
+    "toolbar",
+    "service",
     "config_path",
     "entry_point",
     "runtime_enabled",
+    "runtime_override_key",
+    "runtime_override_conflicting",
     "runtime_auto_start",
+    "runtime_activation",
+    "runtime_idle_freeze_seconds",
+    "runtime_timeout",
     "runtime_load_state",
     "runtime_load_error_type",
     "runtime_load_error_message",
@@ -108,6 +134,7 @@ class PluginDiscoveryFailure:
     plugin_id: str | None
     config_path: Path
     error: str
+    error_code: str | None = None
 
 
 @dataclass(slots=True)
@@ -164,6 +191,41 @@ def _select_managed_fields(meta: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _catalog_for_roots(
+    roots: tuple[Path, ...],
+    *,
+    read_cache: PathResolutionCache | None = None,
+) -> PluginCodeCatalog:
+    """Build a :class:`PluginCodeCatalog` matching ``roots`` and ``BUILTIN_PLUGIN_CONFIG_ROOT``."""
+    from plugin import settings as _settings
+
+    resolved_roots = tuple(_resolve_config_path(root, read_cache=read_cache) for root in roots)
+    builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    default_roots = tuple(
+        _resolve_config_path(root, read_cache=read_cache)
+        for root in (_settings.USER_PLUGIN_EXEC_ROOT, _settings.BUILTIN_PLUGIN_CONFIG_ROOT)
+    )
+    if (
+        resolved_roots == default_roots
+        and builtin_root == _resolve_config_path(_settings.BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    ):
+        return PluginCodeCatalog()
+
+    if builtin_root in resolved_roots:
+        user_roots = [root for root in resolved_roots if root != builtin_root]
+        user_root = user_roots[0] if user_roots else (builtin_root / ".__no_user__")
+        return PluginCodeCatalog(user_exec_root=user_root, builtin_root=builtin_root)
+
+    if resolved_roots:
+        user_root = resolved_roots[0]
+        return PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=user_root / ".__no_builtin__",
+        )
+    sentinel = builtin_root / ".__empty__"
+    return PluginCodeCatalog(user_exec_root=sentinel, builtin_root=sentinel)
+
+
 def _find_plugin_config_path(
     plugin_id: str,
     roots: tuple[Path, ...],
@@ -174,7 +236,14 @@ def _find_plugin_config_path(
     if not is_valid_plugin_id(normalized_plugin_id):
         return None
 
-    # Roots are declared in effective-source priority order (user, builtin).
+    catalog = _catalog_for_roots(roots, read_cache=read_cache)
+    active_dir = catalog.resolve_active_dir(normalized_plugin_id, include_projects=False)
+    if active_dir is not None:
+        manifest = canonical_read_path(active_dir / "plugin.toml", cache=read_cache)
+        if manifest.is_file():
+            return manifest
+
+    # Fallback for directory-name lookup across configured roots.
     for root in roots:
         resolved_root = canonical_read_path(root, cache=read_cache)
         config_file = canonical_read_path(
@@ -193,7 +262,8 @@ def _source_for_config_path(
     builtin_root = _resolve_config_path(
         BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache
     )
-    return "builtin" if config_path.parent.parent == builtin_root else "user"
+    resolved = _resolve_config_path(config_path, read_cache=read_cache)
+    return "builtin" if resolved.parent.parent == builtin_root else "user"
 
 
 def _select_effective_records(
@@ -359,57 +429,171 @@ def _declared_id_taken_by_another_plugin(
     return owner is not None and owner != resolved
 
 
+def _collect_catalog_manifest_paths_sync(
+    roots: tuple[Path, ...],
+    *,
+    read_cache: PathResolutionCache | None = None,
+) -> dict[Path, str]:
+    """Return distinct managed manifests and their declared IDs in catalog order."""
+    catalog = _catalog_for_roots(roots, read_cache=read_cache)
+    candidates = catalog.list_all_candidates(include_projects=False)
+    ordered_paths: dict[Path, str] = {}
+    for candidate in candidates:
+        manifest = candidate.manifest_path
+        if read_cache is not None and manifest.is_absolute():
+            read_cache.paths.setdefault((manifest, False), manifest)
+        ordered_paths.setdefault(manifest, candidate.plugin_id)
+
+    # Preserve extra custom roots if caller passed >2 non-builtin roots.
+    builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    covered_roots = {
+        _resolve_config_path(catalog.user_exec_root, read_cache=read_cache),
+        _resolve_config_path(catalog.builtin_root, read_cache=read_cache),
+    }
+    for root in roots:
+        resolved_root = _resolve_config_path(root, read_cache=read_cache)
+        if resolved_root in covered_roots or not resolved_root.exists():
+            continue
+        extra_catalog = PluginCodeCatalog(
+            user_exec_root=resolved_root,
+            builtin_root=builtin_root if resolved_root == builtin_root else resolved_root / ".__no_builtin__",
+        )
+        for candidate in extra_catalog.list_all_candidates(include_projects=False):
+            manifest = candidate.manifest_path
+            if read_cache is not None and manifest.is_absolute():
+                read_cache.paths.setdefault((manifest, False), manifest)
+            ordered_paths.setdefault(manifest, candidate.plugin_id)
+    return ordered_paths
+
+
+def _conflicting_manifests(
+    manifests: Mapping[Path, str], *, read_cache: PathResolutionCache | None = None,
+) -> set[Path]:
+    # Match _select_effective_records: a canonical user install shadows a
+    # builtin, but two canonical user roots remain separate effective plugins.
+    counts = Counter(manifests.values())
+    conflicts = set()
+    canonical_users: dict[str, list[Path]] = {}
+    for path, pid in manifests.items():
+        if counts[pid] == 1:
+            continue
+        if path.parent.name != pid:
+            conflicts.add(path)
+        elif _source_for_config_path(path, read_cache=read_cache) == "user":
+            canonical_users.setdefault(pid, []).append(path)
+    for paths in canonical_users.values():
+        if len(paths) > 1:
+            conflicts.update(paths)
+    return conflicts
+
+
+def _prepare_conflicting_preferences(
+    manifests: Mapping[Path, str], conflicts: set[Path], *,
+    refresh_id: str | None, read_cache: PathResolutionCache | None = None,
+) -> tuple[dict[str, PluginDiscoveryFailure], set[str]]:
+    # Dependency ordering is read-only. A single-plugin refresh publishes
+    # only its own record and must leave other registrations' keys usable.
+    blocked: dict[str, PluginDiscoveryFailure] = {}
+    unassigned: set[str] = set()
+    if conflicts:
+        previous = _get_registered_plugin_snapshot_sync()
+        # A single refresh names a runtime registration (possibly demo_1).
+        # Match its actual manifest, never infer a declared ID from a suffix.
+        declared_id = refresh_id
+        if refresh_id is not None:
+            target = _resolve_meta_config_path(previous.get(refresh_id), read_cache=read_cache)
+            if target is not None:
+                declared_id = manifests.get(target, refresh_id)
+        by_id: dict[str, list[Path]] = {}
+        for path, pid in manifests.items():
+            if path in conflicts and (declared_id is None or pid == declared_id):
+                by_id.setdefault(pid, []).append(path)
+        for pid, paths in by_id.items():
+            sources = {runtime_override_key(pid, path, conflicting=True) for path in paths}
+            meta = previous.get(pid, {})
+            prior = _resolve_meta_config_path(meta, read_cache=read_cache)
+            owner = None
+            if prior is not None and meta.get("runtime_override_key") == pid:
+                owner = runtime_override_key(pid, prior, conflicting=True)
+            try:
+                if separate_conflicting_preferences(pid, sources, registered_source=owner):
+                    unassigned.add(pid)
+            except RuntimeOverridePersistenceError as exc:
+                # Neither copy can safely use the bare preference until it
+                # moves. Leave existing registrations intact and retry later.
+                logger.warning("Plugin {} preference migration failed: {}", pid, exc)
+                blocked[pid] = PluginDiscoveryFailure(
+                    refresh_id or pid, prior if prior in paths else paths[0], str(exc),
+                    error_code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+                )
+                continue
+            if owner in sources:
+                # A later metadata scan can fail. Keep even a retained
+                # registration pointing at its migrated preference.
+                def _apply_migrated_override_key(
+                    live: dict[str, Any] | None,
+                    _pid: str = pid,
+                    _expected_path: object = meta.get("config_path"),
+                    _owner: str = owner,
+                ) -> dict[str, Any] | None:
+                    if (
+                        not isinstance(live, dict)
+                        or live.get("runtime_override_key") != _pid
+                        or live.get("config_path") != _expected_path
+                    ):
+                        return None
+                    live["runtime_override_key"] = _owner
+                    return live
+
+                state.runtime_registry.update_plugin_meta(pid, _apply_migrated_override_key)
+    return blocked, unassigned
+
+
 def _collect_plugin_contexts_from_roots_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
 ) -> tuple[list[PluginContext], dict[str, PluginContext]]:
-    # Dependency ordering must use the same effective source as registration.
+    # Dependency ordering must use the same effective source as registration,
+    # discovering active .g/<8hex>/<id> generations, flat user plugins, and builtins
+    # via PluginCodeCatalog.
     candidates: dict[str, list[tuple[PluginContext, str, bool]]] = {}
     pid_to_context: dict[str, PluginContext] = {}
     context_order: list[str] = []
     processed_paths: set[Path] = set()
 
-    for root in roots:
+    manifests = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicts = _conflicting_manifests(manifests, read_cache=read_cache)
+    for config_path in manifests:
         try:
-            resolved_root = canonical_read_path(root, cache=read_cache)
-        except Exception:
-            resolved_root = root
-
-        if not resolved_root.exists():
+            ctx = _parse_single_plugin_config(
+                config_path,
+                processed_paths,
+                logger,
+                materialize_runtime_config=False,
+                conflicting=config_path in conflicts,
+                read_cache=read_cache,
+            )
+        except Exception as exc:
+            logger.debug(
+                "plugin context collection skipped failed config {}: err_type={}, err={}",
+                config_path,
+                type(exc).__name__,
+                str(exc),
+            )
             continue
 
-        for config_path in sorted(resolved_root.glob("*/plugin.toml")):
-            if config_path.parent.name.startswith("."):
-                continue
-            try:
-                ctx = _parse_single_plugin_config(
-                    config_path,
-                    processed_paths,
-                    logger,
-                    materialize_runtime_config=False,
-                    read_cache=read_cache,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "plugin context collection skipped failed config {}: err_type={}, err={}",
-                    config_path,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                continue
-
-            if ctx is None:
-                continue
-            if ctx.pid not in candidates:
-                context_order.append(ctx.pid)
-            candidates.setdefault(ctx.pid, []).append(
-                (
-                    ctx,
-                    _source_for_config_path(config_path, read_cache=read_cache),
-                    config_path.parent.name == ctx.pid,
-                )
+        if ctx is None:
+            continue
+        if ctx.pid not in candidates:
+            context_order.append(ctx.pid)
+        candidates.setdefault(ctx.pid, []).append(
+            (
+                ctx,
+                _source_for_config_path(config_path, read_cache=read_cache),
+                config_path.parent.name == ctx.pid,
             )
+        )
 
     for plugin_id in context_order:
         group = candidates[plugin_id]
@@ -545,6 +729,7 @@ def _discover_registry_snapshot_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
+    refresh_id: str | None = None,
 ) -> PluginDiscoverySnapshot:
     processed_paths: set[Path] = set()
     pending: list[tuple[Path, PluginContext]] = []
@@ -552,69 +737,61 @@ def _discover_registry_snapshot_sync(
     failures: list[PluginDiscoveryFailure] = []
     config_paths: set[Path] = set()
 
-    for root in roots:
-        try:
-            resolved_root = canonical_read_path(root, cache=read_cache)
-        except Exception:
-            resolved_root = root
+    found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicts = _conflicting_manifests(found_toml_files, read_cache=read_cache)
+    blocked, unassigned = _prepare_conflicting_preferences(
+        found_toml_files, conflicts, refresh_id=refresh_id, read_cache=read_cache,
+    )
+    failures.extend(blocked.values())
+    logger.info(
+        "Found {} plugin.toml files across configured catalog roots",
+        len(found_toml_files),
+    )
+    logger.debug(
+        "plugin.toml files discovered via catalog: {}",
+        [str(path) for path in found_toml_files],
+    )
 
-        if not resolved_root.exists():
-            logger.info("No plugin config directory {}, skipping", resolved_root)
+    for config_path, pid in found_toml_files.items():
+        if pid in blocked:
+            continue
+        config_paths.add(canonical_read_path(config_path, cache=read_cache))
+        try:
+            ctx = _parse_single_plugin_config(
+                config_path,
+                processed_paths,
+                logger,
+                materialize_runtime_config=False,
+                conflicting=config_path in conflicts,
+                read_cache=read_cache,
+            )
+        except Exception as exc:
+            logger.warning(
+                "plugin discovery failed for {}: err_type={}, err={}",
+                config_path,
+                type(exc).__name__,
+                str(exc),
+            )
+            failures.append(
+                PluginDiscoveryFailure(
+                    plugin_id=config_path.parent.name or None,
+                    config_path=config_path,
+                    error=str(exc),
+                )
+            )
             continue
 
-        found_toml_files = [
-            path
-            for path in sorted(resolved_root.glob("*/plugin.toml"))
-            if not path.parent.name.startswith(".")
-        ]
-        logger.info(
-            "Found {} plugin.toml files in {}",
-            len(found_toml_files),
-            resolved_root,
-        )
-        logger.debug(
-            "plugin.toml files in {}: {}",
-            resolved_root,
-            [str(path) for path in found_toml_files],
-        )
+        if ctx is None:
+            failures.append(
+                PluginDiscoveryFailure(
+                    plugin_id=config_path.parent.name or None,
+                    config_path=config_path,
+                    error="plugin config could not be parsed or validated",
+                )
+            )
+            continue
 
-        for config_path in found_toml_files:
-            config_paths.add(canonical_read_path(config_path, cache=read_cache))
-            try:
-                ctx = _parse_single_plugin_config(
-                    config_path,
-                    processed_paths,
-                    logger,
-                    materialize_runtime_config=False,
-                    read_cache=read_cache,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "plugin discovery failed for {}: err_type={}, err={}",
-                    config_path,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                failures.append(
-                    PluginDiscoveryFailure(
-                        plugin_id=config_path.parent.name or None,
-                        config_path=config_path,
-                        error=str(exc),
-                    )
-                )
-                continue
-
-            if ctx is None:
-                failures.append(
-                    PluginDiscoveryFailure(
-                        plugin_id=config_path.parent.name or None,
-                        config_path=config_path,
-                        error="plugin config could not be parsed or validated",
-                    )
-                )
-                continue
-
-            pending.append((config_path, ctx))
+        pending.append((config_path, ctx))
 
     # Previously a thread pool launched an import subprocess per plugin. Each item now merely reads
     # JSON, so process serially; parallel file reads add no value while thread pools require
@@ -630,6 +807,19 @@ def _discover_registry_snapshot_sync(
         records, roots, read_cache=read_cache
     )
     installed_ids = {item.plugin_id for item in effective_records}
+    if unassigned:
+        # A canonical installation can still use the bare ID. Check after
+        # source selection so a shadowed builtin doesn't suppress the warning.
+        for record in effective_records:
+            if record.meta_payload.get("runtime_override_key") == record.plugin_id:
+                unassigned.discard(record.plugin_id)
+        for pid in sorted(unassigned & installed_ids):
+            logger.warning(
+                "Plugin {} has unassigned legacy preferences. The saved switches are preserved "
+                "but inactive. Set the switches on the intended installation in Plugin Manager.",
+                pid,
+            )
+    installed_ids.update(blocked)
     try:
         project_sources, project_failures = list_project_sources_sync()
     except ServerDomainError as exc:
@@ -673,6 +863,9 @@ def _project_discovery_record_sync(
         set(),
         logger,
         materialize_runtime_config=False,
+        # Workbench directories may have arbitrary names, but their IDs
+        # cannot be renamed to admit a duplicate.
+        allow_conflict_rename=False,
         read_cache=read_cache,
     )
     if ctx is None or ctx.pid != source.plugin_id:
@@ -745,6 +938,53 @@ def config_overrides_packaged_entries(
     return entries_config_digest(conf, pdata) != packaged.entries_config_sha256
 
 
+def _enrich_entries_from_packaged_handlers(
+    entries: list[dict[str, object]],
+    handlers: Mapping[str, Mapping[str, object]],
+) -> list[dict[str, object]]:
+    """Backfill quick-action metadata from packaged ``handlers`` into entry previews.
+
+    Existing shipped ``plugin.meta.json`` files record ``quick_action`` and
+    ``quick_action_config`` on each handler entry rather than ``entries``.
+    Merging them here keeps toolbar discovery accurate for stopped plugins
+    without importing plugin code or regenerating packaged snapshots.
+    """
+    if not handlers:
+        return entries
+    by_event_key: dict[str, Mapping[str, object]] = {}
+    by_id: dict[str, Mapping[str, object]] = {}
+    for event_key, handler in handlers.items():
+        if not isinstance(handler, Mapping):
+            continue
+        by_event_key[event_key] = handler
+        hid = handler.get("id")
+        if isinstance(hid, str) and hid and hid not in by_id:
+            by_id[hid] = handler
+    enriched: list[dict[str, object]] = []
+    for entry in entries:
+        if "quick_action" in entry:
+            enriched.append(entry)
+            continue
+        matched = None
+        event_key = entry.get("event_key")
+        if isinstance(event_key, str) and event_key in by_event_key:
+            matched = by_event_key[event_key]
+        else:
+            eid = entry.get("id")
+            if isinstance(eid, str) and eid in by_id:
+                matched = by_id[eid]
+        if matched is not None and bool(matched.get("quick_action")):
+            updated = dict(entry)
+            updated["quick_action"] = True
+            qa_cfg = matched.get("quick_action_config")
+            if isinstance(qa_cfg, Mapping):
+                updated["quick_action_config"] = dict(qa_cfg)
+            enriched.append(updated)
+        else:
+            enriched.append(entry)
+    return enriched
+
+
 def _packaged_entries_preview(
     ctx: PluginContext, plugin_id: str
 ) -> list[dict[str, object]]:
@@ -760,10 +1000,14 @@ def _packaged_entries_preview(
         and packaged.entries
         and not config_overrides_packaged_entries(ctx.conf, ctx.pdata, packaged)
     ):
-        return [
-            _normalize_entry_input_schema(entry)
-            for entry in _overlay_entry_declaration(packaged.entries, ctx.conf, ctx.pdata)
-        ]
+        entries = _enrich_entries_from_packaged_handlers(
+            [
+                _normalize_entry_input_schema(entry)
+                for entry in _overlay_entry_declaration(packaged.entries, ctx.conf, ctx.pdata)
+            ],
+            packaged.handlers,
+        )
+        return entries
     # Without build-time metadata, statically declared manifest entries remain a complete path,
     # merely lacking signature-inferred input_schema details. This path has always existed,
     # including for disabled plugins.
@@ -774,6 +1018,22 @@ def _packaged_entries_preview(
         pdata=ctx.pdata,
     )
     return [_normalize_entry_input_schema(entry) for entry in declared]
+
+
+def _effective_python_requirement_paths(
+    ctx: PluginContext,
+    *,
+    plugin_id: str,
+) -> list[Path]:
+    """Include bound external ``.v/<vendor_key>/`` alongside bundled ``vendor/``."""
+    paths = list(ctx.python_requirement_paths)
+    effective_vendor = resolve_effective_vendor_dir(
+        ctx.toml_path.parent,
+        plugin_id=plugin_id,
+    )
+    if effective_vendor is not None and effective_vendor not in paths:
+        paths.insert(0, effective_vendor)
+    return paths
 
 
 def _build_discovery_payload(
@@ -811,9 +1071,18 @@ def _build_discovery_payload(
             )
         else:
             dependency_errors: list[str] = []
+            lazy_service = None
             for dep in ctx.dependencies:
                 satisfied, dep_error = _check_plugin_dependency(dep, logger, plugin_id)
                 if not satisfied:
+                    if lazy_service is None:
+                        from plugin.server.application.runtime.lazy_activation_service import (
+                            get_lazy_activation_service,
+                        )
+
+                        lazy_service = get_lazy_activation_service()
+                    if lazy_service.is_dependency_satisfiable_by_standby_sync(plugin_id, dep):
+                        continue
                     dependency_errors.append(str(dep_error or "dependency check failed"))
                     break
             if dependency_errors:
@@ -827,13 +1096,28 @@ def _build_discovery_payload(
                     pdata=ctx.pdata,
                 )
             else:
+                effective_req_paths = _effective_python_requirement_paths(
+                    ctx,
+                    plugin_id=plugin_id,
+                )
                 missing_requirements = _find_missing_python_requirements(
                     ctx.python_requirements,
-                    search_paths=ctx.python_requirement_paths,
+                    search_paths=effective_req_paths,
                 )
-                if missing_requirements:
-                    error_type = "MissingPythonDependencies"
-                    error_message = f"Unsatisfied Python dependencies: {missing_requirements}"
+                pending_lock = (
+                    not is_builtin_plugin_dir(ctx.toml_path.parent)
+                    and lock_dependencies_pending(
+                        ctx.toml_path.parent,
+                        plugin_id=plugin_id,
+                    )
+                )
+                stale = not missing_requirements and pending_lock
+                if missing_requirements or stale:
+                    error_type = missing_dependencies_error_type(ctx.toml_path.parent)
+                    error_message = (
+                        f"Unsatisfied Python dependencies: {missing_requirements}" if missing_requirements
+                        else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                    )
                     error_phase = "python_requirements"
                     entries_preview = _extract_entries_preview(
                         plugin_id,
@@ -853,12 +1137,18 @@ def _build_discovery_payload(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=plugin_id, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     payload = plugin_meta.model_dump(mode="python")
     payload["config_path"] = str(ctx.toml_path)
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
+    payload["runtime_override_key"] = ctx.runtime_override_key
+    payload["runtime_override_conflicting"] = ctx.runtime_override_conflicting
     payload["runtime_auto_start"] = bool(ctx.auto_start)
+    payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
+    payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)
+    payload["runtime_timeout"] = getattr(ctx, "runtime_timeout", None)
     payload["entries_preview"] = entries_preview
     payload["plugin_type"] = plugin_type
     if plugin_type == "adapter":
@@ -932,7 +1222,8 @@ def _validate_plugin_runtime_source_sync(
         replace(ctx, enabled=True),
         plugin_id=plugin_id,
     )
-    if payload.get("runtime_load_state") == "failed":
+    dependencies_pending = payload.get("runtime_load_error_type") == "PythonDependenciesPending"
+    if payload.get("runtime_load_state") == "failed" and not dependencies_pending:
         error_type = str(payload.get("runtime_load_error_type") or "unknown")
         error_phase = str(payload.get("runtime_load_error_phase") or "unknown")
         raise RuntimeError(
@@ -947,6 +1238,12 @@ def _validate_plugin_runtime_source_sync(
             f"(malformed entry point {entry!r} during entry_validation)"
         )
     module_path, class_name = entry.split(":", 1)
+    if dependencies_pending:
+        # Its dependencies install from uv.lock on first start; importing it
+        # before that can only fail on them. Only the manifest and the entry
+        # string's form ("module:Class") are checked; the module and class
+        # are first loaded, and checked, when it starts.
+        return
     try:
         scan_plugin_metadata_isolated(
             plugin_id=plugin_id,
@@ -955,7 +1252,10 @@ def _validate_plugin_runtime_source_sync(
             config_path=resolved_config_path,
             conf=ctx.conf,
             pdata=ctx.pdata,
-            python_requirement_paths=ctx.python_requirement_paths,
+            python_requirement_paths=_effective_python_requirement_paths(
+                ctx,
+                plugin_id=plugin_id,
+            ),
         )
     except PluginMetadataScanError as exc:
         phase = "import_class" if exc.error_type == "AttributeError" else "import_module"
@@ -986,13 +1286,36 @@ def _apply_discovery_record_sync(
     existing_target_path = _resolve_meta_config_path(
         existing_target_meta, read_cache=read_cache
     )
+    resolved_record_path = _resolve_config_path(record.config_path, read_cache=read_cache)
+    catalog = _catalog_for_roots(tuple(PLUGIN_CONFIG_ROOTS), read_cache=read_cache)
+    existing_kind = (
+        catalog.classify_path(existing_target_path.parent)
+        if existing_target_path is not None
+        else "outside"
+    )
+    record_kind = catalog.classify_path(resolved_record_path.parent)
+    generation_switch = (
+        target_plugin_id == record.plugin_id
+        and existing_target_path is not None
+        and existing_target_path != resolved_record_path
+        and (
+            (
+                record_kind == "user_gen"
+                and existing_kind in {"user_gen", "user_legacy_flat", "builtin"}
+            )
+            or (
+                existing_kind == "user_gen"
+                and record_kind in {"user_legacy_flat", "builtin"}
+            )
+        )
+    )
     source_replacement = (
         target_plugin_id == record.plugin_id
         and existing_target_path is not None
-        and existing_target_path
-        != _resolve_config_path(record.config_path, read_cache=read_cache)
+        and existing_target_path != resolved_record_path
         and (
-            bool(record.meta_payload.get("shadowed_builtin_path"))
+            generation_switch
+            or bool(record.meta_payload.get("shadowed_builtin_path"))
             or not existing_target_path.exists()
         )
     )
@@ -1056,6 +1379,7 @@ def _apply_discovery_record_sync(
             "passive": record.meta_payload.get("passive", False),
             "version": record.meta_payload.get("version", "0.1.0"),
             "author": record.meta_payload.get("author"),
+            "toolbar": record.meta_payload.get("toolbar"),
         },
         sdk_supported_str=record.meta_payload.get("sdk_supported") if isinstance(record.meta_payload.get("sdk_supported"), str) else None,
         sdk_recommended_str=record.meta_payload.get("sdk_recommended") if isinstance(record.meta_payload.get("sdk_recommended"), str) else None,
@@ -1063,16 +1387,49 @@ def _apply_discovery_record_sync(
         sdk_conflicts_list=record.meta_payload.get("sdk_conflicts") if isinstance(record.meta_payload.get("sdk_conflicts"), list) else None,
         dependencies=record.meta_payload.get("dependencies") if isinstance(record.meta_payload.get("dependencies"), list) else None,
         plugin_ui=record.meta_payload.get("plugin_ui") if isinstance(record.meta_payload.get("plugin_ui"), dict) else None,
+        service_config=record.meta_payload.get("service") if isinstance(record.meta_payload.get("service"), dict) else None,
     )
+    is_project_source = record.meta_payload.get("source") == PROJECT_SOURCE
+    project_id = record.meta_payload.get("project_id")
+    if is_project_source and isinstance(project_id, str) and project_id:
+        from plugin.server.infrastructure import authoring_project_store
+
+        if not any(
+            item.project_id == project_id
+            for item in authoring_project_store.list_records()
+        ):
+            raise ServerDomainError(
+                code="PLUGIN_CONFIG_NOT_FOUND",
+                message=f"Plugin '{record.plugin_id}' configuration not found",
+                status_code=404,
+                details={"plugin_id": record.plugin_id},
+            )
+    prior_meta: dict[str, object] | None = None
     if source_replacement:
         resolved_id = runtime_plugin_id
-        with state.acquire_plugins_write_lock():
-            replacement_dump = plugin_meta.model_dump(mode="python")
-            replacement_dump["config_path"] = str(record.config_path)
-            replacement_dump["entry_point"] = record.entry_point
-            state.plugins[resolved_id] = replacement_dump
-        state.invalidate_snapshot_cache("plugins")
+        replacement_dump = plugin_meta.model_dump(mode="python")
+        replacement_dump["config_path"] = str(record.config_path)
+        replacement_dump["entry_point"] = record.entry_point
+
+        def _apply_source_replacement(existing_live: dict[str, Any] | None) -> dict[str, Any]:
+            nonlocal prior_meta
+            if isinstance(existing_live, dict):
+                prior_meta = dict(existing_live)
+            elif isinstance((existing_snapshot or {}).get(resolved_id), dict):
+                prior_meta = dict((existing_snapshot or {})[resolved_id])
+            return replacement_dump
+
+        state.runtime_registry.update_plugin_meta(
+            resolved_id,
+            _apply_source_replacement,
+            always_invalidate=True,
+        )
     else:
+        pre_register_snapshot = (
+            existing_snapshot
+            if existing_snapshot is not None
+            else state.get_plugins_snapshot()
+        )
         resolved_id = register_plugin(
             plugin_meta,
             logger,
@@ -1080,6 +1437,10 @@ def _apply_discovery_record_sync(
             entry_point=record.entry_point,
             read_cache=read_cache,
         )
+        if resolved_id is not None:
+            prior_entry = pre_register_snapshot.get(resolved_id)
+            if isinstance(prior_entry, dict):
+                prior_meta = dict(prior_entry)
     if resolved_id is None:
         raise ServerDomainError(
             code="PLUGIN_REGISTRY_CONFLICT",
@@ -1098,13 +1459,32 @@ def _apply_discovery_record_sync(
                 plugin_id=resolved_id,
             )
 
-    with state.acquire_plugins_write_lock():
-        current_meta = state.plugins.get(resolved_id)
+    removed_project_concurrently = False
+    read_error: Exception | None = None
+
+    def _merge_registered_meta(current_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+        nonlocal removed_project_concurrently, read_error
+        if is_project_source and isinstance(project_id, str) and project_id:
+            from plugin.server.infrastructure import authoring_project_store
+
+            try:
+                records = authoring_project_store.list_records()
+            except Exception as exc:
+                read_error = exc
+                if isinstance(prior_meta, dict):
+                    return dict(prior_meta)
+                return None
+            if not any(item.project_id == project_id for item in records):
+                removed_project_concurrently = True
+                if isinstance(prior_meta, dict) and prior_meta.get("source") != PROJECT_SOURCE:
+                    return dict(prior_meta)
+                return None
+
         merged = dict(current_meta) if isinstance(current_meta, dict) else {}
         if (
-            record.meta_payload.get("source") == PROJECT_SOURCE
+            is_project_source
             and isinstance(existing_target_meta, dict)
-            and existing_target_meta.get("project_id") == record.meta_payload.get("project_id")
+            and existing_target_meta.get("project_id") == project_id
         ):
             for runtime_key in ("runtime_startup_state", "runtime_startup_error"):
                 if runtime_key in existing_target_meta:
@@ -1114,8 +1494,23 @@ def _apply_discovery_record_sync(
                 merged[key] = payload[key]
             else:
                 merged.pop(key, None)
-        state.plugins[resolved_id] = merged
-    state.invalidate_snapshot_cache("plugins")
+        return merged
+
+    state.runtime_registry.update_plugin_meta(
+        resolved_id,
+        _merge_registered_meta,
+        remove_if_none=True,
+        always_invalidate=True,
+    )
+    if read_error is not None:
+        raise read_error
+    if removed_project_concurrently:
+        raise ServerDomainError(
+            code="PLUGIN_CONFIG_NOT_FOUND",
+            message=f"Plugin '{record.plugin_id}' configuration not found",
+            status_code=404,
+            details={"plugin_id": record.plugin_id},
+        )
     return resolved_id, payload
 
 
@@ -1127,27 +1522,26 @@ def _remove_config_path_aliases_sync(
 ) -> list[str]:
     resolved_path = _resolve_config_path(config_path, read_cache=read_cache)
     running_ids = _list_running_plugin_ids_sync()
-    removed: list[str] = []
-    kept_running: list[str] = []
-    with state.acquire_plugins_write_lock():
-        for plugin_id, raw_meta in list(state.plugins.items()):
+
+    def _prune_aliases(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+        removed_ids: list[str] = []
+        kept_ids: list[str] = []
+        for plugin_id, raw_meta in list(plugins_map.items()):
             if plugin_id == keep_plugin_id or not isinstance(raw_meta, dict):
                 continue
-            if (
-                _resolve_meta_config_path(raw_meta, read_cache=read_cache)
-                != resolved_path
-            ):
+            if _resolve_meta_config_path(raw_meta, read_cache=read_cache) != resolved_path:
                 continue
             if plugin_id in running_ids:
                 preserved = dict(raw_meta)
                 preserved["runtime_source_missing"] = True
-                state.plugins[plugin_id] = preserved
-                kept_running.append(plugin_id)
+                plugins_map[plugin_id] = preserved
+                kept_ids.append(plugin_id)
                 continue
-            state.plugins.pop(plugin_id, None)
-            removed.append(plugin_id)
-    if removed or kept_running:
-        state.invalidate_snapshot_cache("plugins")
+            plugins_map.pop(plugin_id, None)
+            removed_ids.append(plugin_id)
+        return kept_ids, removed_ids
+
+    _kept_running, removed = state.runtime_registry.update_plugins_batch(_prune_aliases)
     return removed
 
 
@@ -1156,36 +1550,63 @@ def _remove_stale_plugin_metadata_sync(
     *,
     running_ids: set[str],
 ) -> tuple[list[str], list[str]]:
-    removed: list[str] = []
-    kept_running: list[str] = []
-    with state.acquire_plugins_write_lock():
+    def _prune_stale(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+        removed_ids: list[str] = []
+        kept_ids: list[str] = []
         for plugin_id in sorted(stale_ids):
-            raw_meta = state.plugins.get(plugin_id)
+            raw_meta = plugins_map.get(plugin_id)
             if not isinstance(raw_meta, dict):
                 continue
             if plugin_id in running_ids:
                 raw_meta["runtime_source_missing"] = True
-                state.plugins[plugin_id] = raw_meta
-                kept_running.append(plugin_id)
+                plugins_map[plugin_id] = raw_meta
+                kept_ids.append(plugin_id)
                 continue
-            state.plugins.pop(plugin_id, None)
-            removed.append(plugin_id)
-    if removed or kept_running:
-        state.invalidate_snapshot_cache("plugins")
+            plugins_map.pop(plugin_id, None)
+            removed_ids.append(plugin_id)
+        return kept_ids, removed_ids
+
+    kept_running, removed = state.runtime_registry.update_plugins_batch(_prune_stale)
     return removed, kept_running
 
 
-def _collect_missing_plugin_ids_sync(existing_snapshot: dict[str, dict[str, object]]) -> set[str]:
+def _collect_missing_plugin_ids_sync(
+    existing_snapshot: dict[str, dict[str, object]],
+    *,
+    roots: tuple[Path, ...] | None = None,
+    read_cache: PathResolutionCache | None = None,
+) -> set[str]:
+    """Detect registered plugins whose active catalog entry is gone.
+
+    Checks against active :class:`PluginCodeCatalog` entries rather than solely
+    ``not config_path.exists()``, because a superseded or uninstalled ``.g/``
+    generation may briefly remain on disk pending asynchronous GC.
+    """
+    resolved_roots = tuple(PLUGIN_CONFIG_ROOTS) if roots is None else roots
+    catalog = _catalog_for_roots(resolved_roots, read_cache=read_cache)
+    active_paths = set(
+        _collect_catalog_manifest_paths_sync(
+            resolved_roots,
+            read_cache=read_cache,
+        )
+    )
     missing_ids: set[str] = set()
     for plugin_id, meta in existing_snapshot.items():
         config_path_obj = meta.get("config_path")
         if not isinstance(config_path_obj, str) or not config_path_obj:
             continue
-        try:
-            config_path = Path(config_path_obj).resolve()
-        except Exception:
-            config_path = Path(config_path_obj)
+        raw_path = Path(config_path_obj)
+        if raw_path in active_paths and raw_path.exists():
+            continue
+        config_path = _resolve_config_path(raw_path, read_cache=read_cache)
         if not config_path.exists():
+            missing_ids.add(plugin_id)
+            continue
+        if (
+            meta.get("source") != PROJECT_SOURCE
+            and catalog.is_managed_code_path(config_path.parent)
+            and config_path not in active_paths
+        ):
             missing_ids.add(plugin_id)
     return missing_ids
 
@@ -1251,8 +1672,25 @@ def _move_autostart_gate_to_runtime_id(
         )
 
 
+def _dependency_field(dep_obj: object, name: str) -> object:
+    """Read a field from either a dependency mapping or a ``PluginDependency`` object."""
+    return dep_obj.get(name) if isinstance(dep_obj, Mapping) else getattr(dep_obj, name, None)
+
+
 def _get_autostart_plugin_ids_sync() -> list[str]:
-    candidates: set[str] = set()
+    from plugin.server.application.runtime.lazy_activation_service import (
+        get_lazy_activation_service,
+    )
+    from plugin.server.infrastructure.tenant_policy import get_tenant_policy_store
+
+    lazy_service = get_lazy_activation_service()
+    try:
+        policy_snapshot = get_tenant_policy_store().policy_snapshot()
+    except Exception:
+        policy_snapshot = None
+
+    all_eligible: dict[str, dict[str, Any]] = {}
+    deferred_ids: set[str] = set()
     with state.acquire_plugins_read_lock():
         for plugin_id, raw_meta in state.plugins.items():
             if not isinstance(plugin_id, str) or not isinstance(raw_meta, dict):
@@ -1272,7 +1710,100 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                 # Newly installed plugins must also be approved before autostart;
                 # existing enabled plugins without a pending record remain approved.
                 continue
-            candidates.add(plugin_id)
+            all_eligible[plugin_id] = dict(raw_meta)
+            if lazy_service.should_defer_autostart_sync(
+                plugin_id,
+                raw_meta,
+                policy_snapshot=policy_snapshot,
+            ):
+                deferred_ids.add(plugin_id)
+
+    candidates = set(all_eligible) - deferred_ids
+    # Keep any on-demand dependency provider in eager autostart when an eager
+    # plugin depends on it (by id, providers, entry, or custom_event), so
+    # dependency checks never fail during startup.
+    if deferred_ids and candidates:
+        deferred_by_entry: dict[str, set[str]] = {}
+        deferred_by_event_key: dict[str, set[str]] = {}
+        for dpid in deferred_ids:
+            preview = all_eligible.get(dpid, {}).get("entries_preview")
+            if not isinstance(preview, list):
+                continue
+            for item in preview:
+                if not isinstance(item, Mapping):
+                    continue
+                eid = item.get("id")
+                if isinstance(eid, str) and eid.strip():
+                    eid_s = eid.strip()
+                    deferred_by_entry.setdefault(eid_s, set()).add(dpid)
+                    deferred_by_entry.setdefault(f"{dpid}:{eid_s}", set()).add(dpid)
+                    deferred_by_entry.setdefault(f"{dpid}.{eid_s}", set()).add(dpid)
+                ekey = item.get("event_key")
+                if isinstance(ekey, str) and ekey.strip():
+                    deferred_by_event_key.setdefault(ekey.strip(), set()).add(dpid)
+
+        frontier = list(candidates)
+        while frontier and deferred_ids:
+            cur_id = frontier.pop()
+            deps = all_eligible.get(cur_id, {}).get("dependencies")
+            if not isinstance(deps, list):
+                continue
+            matched: set[str] = set()
+            for dep in deps:
+                if _dependency_field(dep, "conflicts") is True:
+                    continue
+                dep_id = _dependency_field(dep, "id")
+                if isinstance(dep_id, str) and dep_id in deferred_ids:
+                    matched.add(dep_id)
+                dep_providers = _dependency_field(dep, "providers")
+                if isinstance(dep_providers, list):
+                    for prov in dep_providers:
+                        if isinstance(prov, str) and prov in deferred_ids:
+                            matched.add(prov)
+                dep_entry = _dependency_field(dep, "entry")
+                if isinstance(dep_entry, str) and dep_entry.strip():
+                    entry_ref = dep_entry.strip()
+                    matched.update(deferred_by_entry.get(entry_ref, ()))
+                    matched.update(deferred_by_event_key.get(entry_ref, ()))
+                    if ":" in entry_ref:
+                        owner_id = entry_ref.split(":", 1)[0].strip()
+                        if owner_id in deferred_ids:
+                            matched.add(owner_id)
+                dep_custom = _dependency_field(dep, "custom_event")
+                if isinstance(dep_custom, str) and dep_custom.strip():
+                    parts = dep_custom.strip().split(":")
+                    if len(parts) >= 3 and parts[0] in deferred_ids:
+                        matched.add(parts[0])
+                    elif len(parts) == 2:
+                        # Plugins with @custom_event handlers are already kept out
+                        # of standby by push-capability detection; only pull a
+                        # deferred plugin if its metadata explicitly declares a
+                        # matching custom event.
+                        target_etype, target_eid = parts[0].strip(), parts[1].strip()
+                        for dpid in deferred_ids:
+                            dmeta = all_eligible.get(dpid, {})
+                            declared = dmeta.get("custom_events")
+                            if isinstance(declared, list):
+                                for ce in declared:
+                                    if isinstance(ce, str) and ce.strip() == f"{target_etype}:{target_eid}":
+                                        matched.add(dpid)
+                                    elif (
+                                        isinstance(ce, Mapping)
+                                        and str(ce.get("event_type") or "").strip() == target_etype
+                                        and str(ce.get("id") or "").strip() == target_eid
+                                    ):
+                                        matched.add(dpid)
+            for mpid in matched:
+                if mpid in deferred_ids:
+                    deferred_ids.remove(mpid)
+                    candidates.add(mpid)
+                    frontier.append(mpid)
+
+    reg = getattr(state, "runtime_registry", None)
+    mark_standby = getattr(reg, "mark_standby_plugins", None) if reg is not None else None
+    if callable(mark_standby):
+        mark_standby(deferred_ids, demote_ids=candidates)
+
     return _build_ordered_plugin_ids_sync(candidates)
 
 
@@ -1321,7 +1852,21 @@ def _get_autostart_plugin_groups_sync() -> tuple[list[str], list[str]]:
     return independent, dependent
 
 
+def _reconcile_standby_states_sync(plugin_ids: Sequence[str] | None = None) -> None:
+    """Best-effort sync of ``STANDBY`` / ``REGISTERED`` states using effective activation config."""
+    try:
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_lazy_activation_service().reconcile_standby_states_sync(plugin_ids)
+    except Exception:
+        # Best-effort standby reconciliation; never fail metadata refresh.
+        pass
+
+
 class PluginRegistryService:
+    @serialized_plugin_operation
     async def refresh_registry(self) -> dict[str, object]:
         """Rebuild the registry from what is on disk.
 
@@ -1332,8 +1877,22 @@ class PluginRegistryService:
         """
         return await asyncio.to_thread(self._refresh_registry_sync)
 
+    @serialized_plugin_operation
     async def refresh_plugin(self, plugin_id: str) -> dict[str, object]:
         """Rebuild one plugin's registry entry from what is on disk."""
+        return await asyncio.to_thread(self._refresh_plugin_sync, plugin_id)
+
+    async def refresh_plugin_under_lock(
+        self,
+        plugin_id: str,
+        *,
+        operation_scope: _HeldPluginOperationLock | None = None,
+    ) -> dict[str, object]:
+        """Rebuild one plugin's registry entry within an active operation lock scope."""
+        if operation_scope is not None:
+            operation_scope.require_active()
+        elif not _operation_lock_is_held_by_current_task():
+            return await self.refresh_plugin(plugin_id)
         return await asyncio.to_thread(self._refresh_plugin_sync, plugin_id)
 
     async def validate_plugin_runtime_source(
@@ -1425,6 +1984,11 @@ class PluginRegistryService:
                     else:
                         updated.append(resolved_id)
                 except ServerDomainError as exc:
+                    if (
+                        record.meta_payload.get("source") == PROJECT_SOURCE
+                        and exc.code == "PLUGIN_CONFIG_NOT_FOUND"
+                    ):
+                        continue
                     failed.append(
                         {
                             "plugin_id": record.plugin_id,
@@ -1447,8 +2011,30 @@ class PluginRegistryService:
                         }
                     )
 
-            missing_ids = _collect_missing_plugin_ids_sync(existing_snapshot) - refreshed_ids
+            from plugin.server.infrastructure import authoring_project_store
+
+            try:
+                active_project_ids = {
+                    rec.project_id for rec in authoring_project_store.list_records()
+                }
+            except ServerDomainError:
+                active_project_ids = None
+
+            missing_ids = _collect_missing_plugin_ids_sync(existing_snapshot)
+            if active_project_ids is not None:
+                for plugin_id, meta in existing_snapshot.items():
+                    if meta.get("source") != PROJECT_SOURCE:
+                        continue
+                    project_id = meta.get("project_id")
+                    if (
+                        isinstance(project_id, str)
+                        and project_id
+                        and project_id not in active_project_ids
+                    ):
+                        missing_ids.add(plugin_id)
+            missing_ids -= refreshed_ids
             removed, removed_running = _remove_stale_plugin_metadata_sync(missing_ids, running_ids=running_ids)
+            _reconcile_standby_states_sync(tuple(refreshed_ids))
             return {
                 "success": not failed,
                 "added": added,
@@ -1520,8 +2106,16 @@ class PluginRegistryService:
                     record = _build_discovery_record_from_context(ctx)
             elif record is None and not was_project:
                 discovery = _discover_registry_snapshot_sync(
-                    roots, read_cache=read_cache
+                    roots, read_cache=read_cache, refresh_id=normalized_plugin_id,
                 )
+                for failure in discovery.failures:
+                    if failure.error_code and failure.plugin_id == normalized_plugin_id:
+                        raise ServerDomainError(
+                            code=failure.error_code,
+                            message=failure.error_code,
+                            status_code=500,
+                            details={"plugin_id": normalized_plugin_id},
+                        )
                 record = next(
                     (
                         item
@@ -1573,6 +2167,7 @@ class PluginRegistryService:
             status = "added"
             if previous_plugin_id in existing_snapshot:
                 status = "unchanged" if previous_managed == current_managed else "updated"
+            _reconcile_standby_states_sync((resolved_id,))
 
             return {
                 "success": True,

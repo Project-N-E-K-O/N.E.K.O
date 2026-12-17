@@ -929,13 +929,13 @@ async def test_late_first_enqueue_wakes_the_driver():
     speaker.feed("（笑）")                            # Silent: no timers, drive awaits a wakeup
     await asyncio.sleep(0.05)
     streams[0].on_enqueued(3)                        # TTS actually queues later: playback-start timing begins and must wake drive
-    for _ in range(50):
+    for _ in range(150):
         if voice.fallen_back:
             break
         await asyncio.sleep(0.02)
     assert voice.fallen_back
     speaker.interrupt("visit_end")
-    await asyncio.wait_for(task, 1.0)
+    await asyncio.wait_for(task, 3.0)
 
 
 

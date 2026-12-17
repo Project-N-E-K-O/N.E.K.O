@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,26 +7,25 @@
     <title>N.E.K.O. Jukebox Manager</title>
 
     <!-- i18n -->
-    <script src="/static/i18n-i18next.js"></script>
-    <!-- 暗色模式 -->
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0') }}"></script>
+
+    <!-- 晴窗与星辉基础样式库与独立整页骨架 -->
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" id="jukebox-manager-css" href="/static/css/jukebox_manager.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
 
     <style>
         html, body {
             margin: 0; padding: 0;
             width: 100%; height: 100%;
             overflow: hidden;
-            background: rgba(0, 0, 0, 0.85);
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             user-select: none;
             -webkit-user-select: none;
-        }
-
-        html[data-theme="dark"],
-        html[data-theme="dark"] body {
-            background: #101722;
-            color-scheme: dark;
         }
 
         /* 管理器面板覆盖全窗口 */
@@ -99,9 +98,9 @@
 
         body .jukebox-sam-panel .sam-header {
             display: grid !important;
-            grid-template-columns: auto minmax(0, 1fr) auto !important;
+            grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;
             align-items: center !important;
-            gap: 8px !important;
+            gap: 12px !important;
             cursor: grab !important;
             overflow: visible !important;
         }
@@ -119,9 +118,9 @@
         }
 
         body .jukebox-sam-panel .sam-close-btn {
-            width: 36px !important;
-            height: 36px !important;
-            min-width: 36px !important;
+            width: 30px !important;
+            height: 30px !important;
+            min-width: 30px !important;
             box-sizing: border-box !important;
         }
 
@@ -147,238 +146,21 @@
             -webkit-app-region: no-drag !important;
             cursor: grab !important;
         }
-
-        /* Keep this standalone override palette in sync with static/jukebox/jukebox/*.js. */
-        html[data-theme="dark"] body .jukebox-sam-panel {
-            color: #e6edf3 !important;
-            background: linear-gradient(160deg, rgba(18, 25, 36, 0.98), rgba(26, 38, 52, 0.96)) !important;
-            border-color: rgba(124, 218, 244, 0.24) !important;
-            box-shadow: 0 20px 54px rgba(2, 8, 23, 0.54), 0 4px 18px rgba(0, 0, 0, 0.28) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-header {
-            border-bottom-color: rgba(124, 218, 244, 0.16) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-title,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-header h4,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-name,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item-name,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal h3 {
-            color: #f8fafc !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-close-btn,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-tab,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-btn,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-add-binding-btn,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-visibility-btn {
-            color: #b7e8f8 !important;
-            background: linear-gradient(160deg, rgba(30, 41, 59, 0.9), rgba(15, 23, 42, 0.82)) !important;
-            border-color: rgba(124, 218, 244, 0.22) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-close-btn:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-tab:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-btn:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-add-binding-btn:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-visibility-btn:hover {
-            color: #f8fafc !important;
-            background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(244, 114, 182, 0.18)) !important;
-            border-color: rgba(124, 218, 244, 0.36) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-tab.active {
-            color: #ffffff !important;
-            background: linear-gradient(135deg, rgba(14, 165, 233, 0.88), rgba(244, 114, 182, 0.62)) !important;
-            box-shadow: 0 8px 20px rgba(14, 165, 233, 0.22) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-file-drop-zone,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-bindings-list {
-            border-color: rgba(124, 218, 244, 0.22) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-file-drop-zone:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-file-drop-zone.drag-over,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-bindings-list.drag-over {
-            background: rgba(14, 165, 233, 0.12) !important;
-            border-color: rgba(125, 211, 252, 0.48) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-drop-hint,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-empty,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-hint,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-unified-hint,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-detail,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal-detail {
-            color: #94a3b8 !important;
-            background: rgba(15, 23, 42, 0.58) !important;
-            border-color: rgba(124, 218, 244, 0.18) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item {
-            background: rgba(15, 23, 42, 0.58) !important;
-            border-color: rgba(124, 218, 244, 0.16) !important;
-            box-shadow: 0 8px 20px rgba(2, 8, 23, 0.24) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-add-hint:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-item:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-name:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-artist:hover {
-            background: rgba(30, 41, 59, 0.78) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-name:focus,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-artist:focus {
-            background: rgba(14, 165, 233, 0.16) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-artist,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-item-name,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-checkbox,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-bindings-section h4,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-format,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item-index {
-            color: #b8c7d9 !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-format,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item-index,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-tag,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-count {
-            background: rgba(30, 41, 59, 0.76) !important;
-            border-color: rgba(124, 218, 244, 0.18) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-tag {
-            color: #b7e8f8 !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-count {
-            color: #f8fafc !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-binding-item-tags {
-            border-top-color: rgba(124, 218, 244, 0.14) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-add-binding-input,
-        html[data-theme="dark"] body .jukebox-sam-panel input:not([type="checkbox"]):not([type="file"]),
-        html[data-theme="dark"] body .jukebox-sam-panel textarea,
-        html[data-theme="dark"] body .jukebox-sam-panel select {
-            color: #e6edf3 !important;
-            background: rgba(15, 23, 42, 0.78) !important;
-            border-color: rgba(124, 218, 244, 0.24) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-add-binding-input:focus,
-        html[data-theme="dark"] body .jukebox-sam-panel input:not([type="checkbox"]):not([type="file"]):focus,
-        html[data-theme="dark"] body .jukebox-sam-panel textarea:focus,
-        html[data-theme="dark"] body .jukebox-sam-panel select:focus {
-            border-color: #38bdf8 !important;
-            box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel input[type="checkbox"] {
-            accent-color: #38bdf8;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-container {
-            background: rgba(15, 23, 42, 0.52) !important;
-            border-color: rgba(124, 218, 244, 0.18) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-header,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-list-header,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-footer,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-import-footer {
-            background: rgba(15, 23, 42, 0.62) !important;
-            border-color: rgba(124, 218, 244, 0.14) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-selection-info,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-footer,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal p,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-detail,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal p,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal-detail {
-            color: #b8c7d9 !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-item-selected {
-            background: rgba(14, 165, 233, 0.18) !important;
-            border-left-color: #38bdf8 !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-visibility-btn.hidden {
-            color: #f9a8d4 !important;
-            background: rgba(244, 114, 182, 0.14) !important;
-            border-color: rgba(244, 114, 182, 0.28) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-delete-btn,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-btn-danger,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-confirm,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal-confirm {
-            color: #fca5a5 !important;
-            background: rgba(220, 38, 38, 0.14) !important;
-            border-color: rgba(248, 113, 113, 0.28) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-delete-btn:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-btn-danger:hover,
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-confirm:hover,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal-confirm:hover {
-            color: #fff1f2 !important;
-            background: rgba(220, 38, 38, 0.24) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-backdrop,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop {
-            background: rgba(2, 8, 23, 0.68) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal {
-            color: #e6edf3 !important;
-            background: linear-gradient(160deg, rgba(15, 23, 42, 0.98), rgba(30, 41, 59, 0.94)) !important;
-            border-color: rgba(124, 218, 244, 0.22) !important;
-            box-shadow: 0 20px 54px rgba(2, 8, 23, 0.58) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-sam-panel .sam-danger-modal-cancel,
-        html[data-theme="dark"] body > .sam-danger-modal-backdrop .sam-danger-modal-cancel {
-            color: #dbeafe !important;
-            background: rgba(30, 41, 59, 0.92) !important;
-            border-color: rgba(124, 218, 244, 0.2) !important;
-        }
-
-        html[data-theme="dark"] body .jukebox-tooltip,
-        html[data-theme="dark"] body .sam-danger-tooltip {
-            color: #e6edf3 !important;
-            background: linear-gradient(160deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.92)) !important;
-            border-color: rgba(124, 218, 244, 0.2) !important;
-            box-shadow: 0 12px 30px rgba(2, 8, 23, 0.42) !important;
-        }
     </style>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-standalone-page jukebox-manager-page">
     <script>
         // 标记为管理器独立窗口模式
         window.__NEKO_JUKEBOX_MANAGER_STANDALONE__ = true;
     </script>
     <!-- jukebox/*.js 包含 SongActionManager 定义 -->
-    <script src="/static/jukebox/jukebox/bootstrap.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/jukebox/core.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/jukebox/manager.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/jukebox/shell.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/jukebox/transport.js?v={{ static_asset_version }}"></script>
-    <script src="/static/jukebox/jukebox/wiring.js?v={{ static_asset_version }}"></script>
+    <script src="/static/jukebox/jukebox/bootstrap.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/jukebox/jukebox/core.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/jukebox/jukebox/manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/jukebox/jukebox/shell.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/jukebox/jukebox/transport.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/jukebox/jukebox/wiring.js?v={{ static_asset_version | default('0') }}"></script>
     <script>
         // 管理器独立窗口初始化
         // 拖动走 CSS `-webkit-app-region: drag`（OS 原生），不再用 JS mousedown 模拟。
@@ -463,6 +245,103 @@
             return true;
         }
 
+        function _insertBeforeThemePackage(node) {
+            if (!node) return;
+            var themeLink = document.getElementById('neko-theme-package');
+            if (themeLink && themeLink.parentNode === document.head) {
+                document.head.insertBefore(node, themeLink);
+            } else {
+                document.head.appendChild(node);
+            }
+        }
+
+        function _promoteStellarManagerStylesheet() {
+            var link = document.getElementById('jukebox-manager-css');
+            if (link && link.parentNode === document.head) {
+                _insertBeforeThemePackage(link);
+            }
+        }
+
+        function _enhanceStellarManagerWindow(panel) {
+            if (!panel) return;
+            _promoteStellarManagerStylesheet();
+
+            var header = panel.querySelector('.sam-header');
+            if (header) header.classList.add('nk-page-header');
+
+            var title = panel.querySelector('.sam-title');
+            if (title) title.classList.add('nk-page-header__title');
+
+            var tabs = panel.querySelector('.sam-tabs');
+            if (tabs) {
+                tabs.classList.add('nk-seg');
+                tabs.setAttribute('role', 'tablist');
+                tabs.querySelectorAll('.sam-tab').forEach(function(tab) {
+                    var active = tab.classList.contains('active');
+                    tab.setAttribute('role', 'tab');
+                    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+                    tab.setAttribute('tabindex', active ? '0' : '-1');
+                });
+            }
+
+            var closeBtn = panel.querySelector('.sam-close-btn');
+            if (closeBtn) {
+                closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+            }
+
+            panel.querySelectorAll('.sam-btn-export-all, .sam-btn-export-selected').forEach(function(btn) {
+                btn.classList.add('nk-btn', 'nk-btn--secondary', 'nk-btn--sm');
+            });
+
+            var dangerBtn = panel.querySelector('.sam-btn-song-danger');
+            if (dangerBtn) {
+                dangerBtn.classList.add('nk-btn', 'nk-btn--danger', 'nk-btn--sm');
+            }
+
+            // Reorder DOM so upload strip precedes action buttons (visual order == Tab focus order).
+            var footer = panel.querySelector('.sam-footer');
+            var unifiedHint = footer && footer.querySelector('.sam-unified-hint');
+            var footerButtons = footer && footer.querySelector('.sam-footer-buttons');
+            if (footer && unifiedHint && footerButtons && unifiedHint.compareDocumentPosition(footerButtons) & Node.DOCUMENT_POSITION_PRECEDING) {
+                footer.insertBefore(unifiedHint, footerButtons);
+            }
+
+            var hintNormal = panel.querySelector('.sam-hint-normal');
+            var clickAdd = panel.querySelector('.sam-click-add');
+            if (clickAdd) {
+                clickAdd.classList.add('nk-btn', 'nk-btn--primary', 'nk-btn--sm');
+                clickAdd.setAttribute('role', 'button');
+                clickAdd.setAttribute('tabindex', '0');
+                clickAdd.addEventListener('keydown', function(ev) {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                        ev.preventDefault();
+                        clickAdd.click();
+                    }
+                });
+            }
+            if (hintNormal && clickAdd) {
+                var leadTexts = [];
+                var toRemove = [];
+                Array.prototype.forEach.call(hintNormal.childNodes, function(node) {
+                    if (node === clickAdd) return;
+                    if (node.nodeType === 3) {
+                        var cleaned = String(node.textContent || '').replace(/\s*[·•]\s*$/, '').trim();
+                        if (cleaned) leadTexts.push(cleaned);
+                        toRemove.push(node);
+                    }
+                });
+                toRemove.forEach(function(node) {
+                    if (node.parentNode) node.parentNode.removeChild(node);
+                });
+                if (leadTexts.length && !hintNormal.querySelector('.sam-hint-copy')) {
+                    var copyEl = document.createElement('span');
+                    copyEl.className = 'sam-hint-copy';
+                    copyEl.textContent = leadTexts.join(' ');
+                    hintNormal.insertBefore(copyEl, clickAdd);
+                }
+            }
+        }
+
         async function _initManager() {
             if (!window.Jukebox || !window.Jukebox.SongActionManager) return;
 
@@ -476,7 +355,7 @@
             // 注入管理器样式
             var style = document.createElement('style');
             style.textContent = SAM.getStyles();
-            document.head.appendChild(style);
+            _insertBeforeThemePackage(style);
 
             // SAM.getStyles() 在本模板样式之后注入；standalone 需要最后再声明一次
             // 标题栏整块原生拖动和交互元素 no-drag，避免 PC 窗口命中区域被通用样式覆盖。
@@ -490,9 +369,9 @@
                 'body .jukebox-sam-panel .sam-header {',
                 '  -webkit-app-region: drag !important;',
                 '  display: grid !important;',
-                '  grid-template-columns: auto minmax(0, 1fr) auto !important;',
+                '  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;',
                 '  align-items: center !important;',
-                '  gap: 8px !important;',
+                '  gap: 12px !important;',
                 '  padding: 12px 12px 10px 16px !important;',
                 '  overflow: visible !important;',
                 '  cursor: grab !important;',
@@ -509,9 +388,9 @@
                 '  white-space: nowrap !important;',
                 '}',
                 'body .jukebox-sam-panel .sam-close-btn {',
-                '  width: 36px !important;',
-                '  height: 36px !important;',
-                '  min-width: 36px !important;',
+                '  width: 30px !important;',
+                '  height: 30px !important;',
+                '  min-width: 30px !important;',
                 '  box-sizing: border-box !important;',
                 '}',
                 'body .jukebox-sam-panel .sam-header:active,',
@@ -545,8 +424,9 @@
                 'body .jukebox-sam-panel .sam-file-drop-zone {',
                 '  -webkit-app-region: no-drag !important;',
                 '}'
-            ].join('\\n');
-            document.head.appendChild(standaloneStyle);
+            ].join('\n');
+            _insertBeforeThemePackage(standaloneStyle);
+            _enhanceStellarManagerWindow(panel);
             _enableManagerBridgeCursorDrag(panel);
 
             // 覆盖 hide：关闭窗口而非隐藏 DOM
@@ -609,7 +489,6 @@
                 _initManager().catch(function(e) { console.error('[JukeboxManager] init failed:', e); });
             }
         }, 3000);
-
     </script>
 </body>
 </html>

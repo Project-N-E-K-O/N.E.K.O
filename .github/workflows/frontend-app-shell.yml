@@ -1,0 +1,64 @@
+name: Frontend App Shell
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/app-shell/**'
+      - 'frontend/shared-contracts/**'
+      - 'frontend/react-neko-chat/**'
+      - 'static/app-part-test-utils.cjs'
+      - '.github/workflows/frontend-app-shell.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-app-shell-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-shell-checks:
+    name: App shell typecheck, vitest & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/app-shell/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend/app-shell
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: frontend/app-shell
+        run: npm run typecheck
+
+      - name: Run app-shell unit suite
+        working-directory: frontend/app-shell
+        run: npm test
+
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: npm run build
+
+      - name: Verify emitted app-shell bundles
+        run: |
+          for file in \
+            neko-pet-shell.iife.js \
+            neko-chat-shell.iife.js \
+            neko-avatar-buttons-base.iife.js \
+            neko-minimized-preview.iife.js \
+            init.js; do
+            target="static/dist/app-shell/$file"
+            if [ ! -s "$target" ]; then
+              echo "ERROR: missing or empty $target" >&2
+              exit 1
+            fi
+          done

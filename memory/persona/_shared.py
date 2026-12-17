@@ -19,6 +19,11 @@ from __future__ import annotations
 import re
 
 from memory.stop_names import strip_stop_names
+from memory.text_matching import (
+    MENTION_MIN_HITS as _MENTION_MIN_HITS,
+    MENTION_MIN_WORD_CHARS as _MENTION_MIN_WORD_CHARS,
+    is_text_mentioned,
+)
 from utils.logger_config import get_module_logger
 
 
@@ -73,15 +78,15 @@ def _is_mentioned(
     response_text: str,
     stop_names: list[str] | None = None,
 ) -> bool:
-    """Return whether a response mentions a persona fact."""
-    if not fact_text or not response_text:
-        return False
-    keywords = _extract_keywords(fact_text, stop_names=stop_names)
-    if not keywords:
-        return False
-    haystack = (
-        strip_stop_names(response_text, stop_names)
-        if stop_names
-        else response_text
+    """Return whether a response mentions a persona fact or confirmed reflection.
+
+    Delegates to ``memory.text_matching.is_text_mentioned`` so persona,
+    reflection, and pinned-fact mention sniffing share one script-aware rule.
+    """
+    return is_text_mentioned(
+        fact_text,
+        response_text,
+        stop_names=stop_names,
+        min_word_chars=_MENTION_MIN_WORD_CHARS,
+        min_hits=_MENTION_MIN_HITS,
     )
-    return any(keyword in haystack for keyword in keywords)

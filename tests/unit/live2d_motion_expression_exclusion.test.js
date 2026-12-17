@@ -206,8 +206,13 @@ test('idle scheduling retries during expressions and resumes the saved idle afte
 });
 
 function installMainIdleRestore(f, options = {}) {
-    const source = read('static/app/app-interpage/bootstrap-resources-and-model-reload.js');
-    const start = source.indexOf('    function _injectMotionGroupSafely(');
+    const repoRoot = path.resolve(__dirname, '../..');
+    const { readMigratedPartSource } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+    const source = readMigratedPartSource(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        { repoRoot, transpile: true },
+    );
+    const start = source.indexOf('function _injectMotionGroupSafely(');
     const exportLine = 'window.restoreLive2DIdleAnimationOnMainPage = restoreLive2DIdleAnimationOnMainPage;';
     const end = source.indexOf(exportLine, start);
     assert.ok(start >= 0 && end > start);

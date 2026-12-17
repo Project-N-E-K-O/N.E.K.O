@@ -1,6 +1,6 @@
 # PNGTuber 轻量角色载体：当前实现记录
 
-> **文档性质：current implementation record。** 本页只描述本仓库当前可验证的 PNGTuber 导入、存储和浏览器运行时。早期分阶段计划、PR 施工脚本和样例特判已删除；第三方应用未来版本的兼容性不能由本页保证。
+> **文档性质：current implementation record。** 本页只描述本仓库当前可验证的 PNGTuber 导入、存储、可选模型下载和浏览器运行时（2026-12-03 按最近合入的 #3892、#4178 核对过）。早期分阶段计划、PR 施工脚本和样例特判已删除；第三方应用未来版本的兼容性不能由本页保证。
 
 ## 当前边界
 
@@ -10,7 +10,9 @@ PNGTuber 是与 Live2D、VRM、MMD 并列的角色载体。后端负责接收模
 
 - `POST /upload_model`：上传并转换模型；
 - `GET /models`：列出已安装模型；
-- `DELETE /model`：删除模型。
+- `DELETE /model`：删除模型；
+- `GET /optional`、`GET /optional/{model_id}`：查询可选模型（按需下载）的安装状态；
+- `POST /optional/{model_id}/download`、`POST /optional/{model_id}/cancel`：开始或取消可选模型下载，两者都经过本机写请求校验。
 
 单文件上限为 50 MB，整个上传包上限为 250 MB。限制以源码常量为准。
 
@@ -55,6 +57,16 @@ PNGTuber 是与 Live2D、VRM、MMD 并列的角色载体。后端负责接收模
 上传内容必须先经过文件名、扩展名、包大小和目标路径校验。导入器只能在本次模型目录内展开和读取资源，不能信任工程文件内的绝对路径或路径穿越片段。删除接口必须只删除解析到模型根目录内的目标。
 
 模型配置中保存相对资源路径和规范化元数据。不要把临时上传目录、开发机绝对路径或第三方工程的任意脚本写入运行配置。
+
+## 2026-12-03 状态
+
+最近 21 天合入、与本页相关的改动：
+
+- **表情包制作页导出 PNGTuber 形象包（#3892）**：新增 `/emote_maker` 页面。`static/js/emote_pngtuber_pack.js` 把按状态编码好的 GIF 组装成本项目的简单 PNGTuber 包，可以打成 ZIP 让用户解压后在模型管理里按文件夹导入，也可以直接以多文件 multipart 方式提交到 `POST /upload_model`，走与文件夹上传相同的校验和上限。该上传接口本身不接收 ZIP。
+- **YUI Chibi 可选模型（#4178）**：可选模型清单在 `static/pngtuber-catalog.json`，当前只有 `yui-chibi` 一项，资源分卷放在独立的 GitHub Release（`pngtuber-yui-chibi-v1`），不进入默认桌面包。下载、逐卷 SHA256 校验和安装实现在 `services/pngtuber/downloads.py`，安装到用户 PNGTuber 目录；模型管理页的下载、取消、重试和进度界面在 `static/js/model_manager/pngtuber-downloads.js`。同一 PR 在 `static/pngtuber-core.js` 中补了动作、情绪、语音口型和串门状态的切换处理。
+- **内置模型打包**：随应用发布的内置 PNGTuber 是 `frontend/pngtuber-packs/manifest.json` 列出的 YUI Lolita、YUI Origin、YUI Sister 三个 PNGTubeRemix 转换包；解包实现在 `services/pngtuber/packages.py`，`scripts/unpack_builtin_pngtuber.py` 只保留为兼容入口。
+
+相关测试包括 `tests/unit/test_pngtuber_downloads.py`、`tests/unit/test_unpack_builtin_pngtuber.py`、`tests/unit/test_pngtuber_dist_lock_files.py` 和 `tests/unit/test_emote_frontend.py` 等。下文“剩余工作”中的兼容矩阵与 mesh/物理字段消费仍未完成。
 
 ## 验证
 

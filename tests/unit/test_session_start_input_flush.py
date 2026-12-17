@@ -71,11 +71,11 @@ async def test_started_ack_does_not_wait_for_queued_response_and_retirement_owns
         client.allow_connect.set()
         await asyncio.wait_for(ack_entered.wait(), 2)
         assert manager.session_ready
-        await asyncio.wait_for(manager.stream_data({"input_type": "text", "data": "during ack"}), 0.2)
+        await asyncio.wait_for(manager.stream_data({"input_type": "text", "data": "during ack"}), 2.0)
         assert submissions == [], "input must remain queued until its startup acknowledgment finishes"
         release_ack.set()
         await asyncio.wait_for(accepted.wait(), 2)
-        await asyncio.wait_for(asyncio.shield(starting), 0.2)
+        await asyncio.wait_for(asyncio.shield(starting), 2.0)
         assert any(item.get("type") == "session_started" for item in manager.websocket.messages)
         assert manager.session_ready
         record = manager._connection_record(client)

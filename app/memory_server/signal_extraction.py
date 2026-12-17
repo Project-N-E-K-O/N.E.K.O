@@ -22,6 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 
 from config import (
@@ -47,7 +48,7 @@ from memory.event_log import (
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import FactEvidenceUnavailable
 
-from . import gates, runtime
+from . import gates, outbox_infra, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
 from .rows import (
@@ -74,7 +75,7 @@ Schema:
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
     # retry MEMORY_LIVENESS_MAX_ATTEMPTS times after restart before dead-lettering, preventing memory
     # counters from permanently abandoning transient failures.
-    'a_extract_failures': dict[str, int],  # path A cursor (last_check_ts) → fail count
+    'a_extract_failures': dict[str, int],  # current path A window start → fail count
     'b_extract_failures': dict[str, int],  # path B cursor (last_b_check_ts) → fail count
   }
 """
@@ -183,13 +184,15 @@ def _stage1_path_a_bump_failure(
     of N × interval (≈ 3 minutes) — far better than "0 facts forever".
     """
     from config import MEMORY_LIVENESS_MAX_ATTEMPTS
-    fails = state.setdefault('a_extract_failures', {})
-    fails[cursor_key] = int(fails.get(cursor_key, 0) or 0) + 1
-    if fails[cursor_key] < MEMORY_LIVENESS_MAX_ATTEMPTS:
+    # The cold-start window slides even on failure. Retain only the current
+    # window's count so stale keys cannot accumulate between successful runs.
+    attempts = int(state.get('a_extract_failures', {}).get(cursor_key, 0) or 0) + 1
+    state['a_extract_failures'] = {cursor_key: attempts}
+    if attempts < MEMORY_LIVENESS_MAX_ATTEMPTS:
         return False
     logger.warning(
         f"[SignalLoop] {name}: Stage-1 path A 在 cursor {cursor_key!r} "
-        f"累计失败 {fails[cursor_key]} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
+        f"累计失败 {attempts} 次 ≥ {MEMORY_LIVENESS_MAX_ATTEMPTS}，"
         f"强推 cursor 到 {now.isoformat(timespec='seconds')} "
         f"放弃该窗口（dead-letter）。Why: 毒窗口 liveness 兜底。"
     )
@@ -299,6 +302,11 @@ async def _adispatch_evidence_signals(
         else:
             continue
 
+        if source == EVIDENCE_SOURCE_USER_FACT and s.get('_track_fact_vote'):
+            delta['source_fact_id'] = s['source_fact_id']
+            delta['source_fact_subject'] = s.get('source_fact_subject')
+            if 'source_message_ids' in s:
+                delta['source_message_ids'] = s['source_message_ids']
         target_type = s.get('target_type')
         target_id = s.get('target_id')
         if not target_id:
@@ -348,6 +356,35 @@ def _organizes(name: str) -> bool:
     return organizer.allowed(name)
 
 
+async def _commit_fact_judgments(name, signals, batch_ids):
+    from .long_term_sync import _published_organizer
+    from memory.facts._shared import awaiting_arbitration
+    if not signals and not batch_ids:
+        return True
+    try:
+        linked = _published_organizer(name) is not None
+    except Exception:
+        linked = True  # Preserve attribution while the sync state is temporarily unreadable.
+    # Snapshot application uses this lock. No model request runs inside it.
+    guard = runtime._get_settle_lock(name) if linked else nullcontext()
+    async with guard:
+        if linked:
+            if not _organizes(name):
+                return False
+            ready = {f['id'] for f in await runtime.fact_store.aload_facts(name) if isinstance(f, dict)
+                     and f.get('id') and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
+            if not set(batch_ids) <= ready or any(s.get('source_fact_id') not in batch_ids for s in signals):
+                return False
+        # A standalone character can bind later. Its judged messages must survive the first upload too.
+        signals = [dict(s, _track_fact_vote=True) if linked or (
+            s.get('source_fact_id') in batch_ids and 'source_message_ids' in s) else s for s in signals]
+        if signals and not await _adispatch_evidence_signals(name, signals, source=EVIDENCE_SOURCE_USER_FACT):
+            return False
+        if batch_ids:
+            await runtime.fact_store.amark_signal_processed(name, batch_ids)
+        return True
+
+
 async def _judge_pending(name: str) -> None:
     """Judge facts still waiting, without needing a conversation on this device.
 
@@ -364,12 +401,8 @@ async def _judge_pending(name: str) -> None:
         )
         if not batch_fact_ids:
             return
-        if signals and not await _adispatch_evidence_signals(
-            name, signals, source=EVIDENCE_SOURCE_USER_FACT,
-        ):
-            # Left unjudged: the same batch is retried on the next tick.
+        if not await _commit_fact_judgments(name, signals, batch_fact_ids):
             return
-        await runtime.fact_store.amark_signal_processed(name, batch_fact_ids)
         # The scores and the judged marks leave in one snapshot.
         _publish_extraction(name)
         try:
@@ -683,6 +716,11 @@ async def _periodic_signal_extraction_loop():
                 catgirl_names = list(character_data.get('猫娘', {}).keys())
                 cursor_now = datetime.now()
                 for name in catgirl_names:
+                    # A fenced name keeps its cursor. If the rename / delete rolls back
+                    # and strong memory is turned on before the next round, the first
+                    # round catches up on the whole disabled-period backlog (rare, accepted).
+                    if not review.is_character_periodic_write_admitted(name):
+                        continue
                     try:
                         _signal_check_mark_done(name, cursor_now)
                     except Exception as cursor_e:
@@ -716,6 +754,8 @@ async def _periodic_signal_extraction_loop():
         }
 
         async def _signal_check_one(name: str):
+            if not review.is_character_periodic_write_admitted(name):
+                return None
             return await _run_signal_check_with_character_locale(
                 name,
                 _signal_check_one_with_locale,
@@ -737,6 +777,14 @@ async def _periodic_signal_extraction_loop():
                 # permanent skips of messages older than 10 minutes in long chats (section 3.4.3 cursor advancement).
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
+                if not await outbox_infra._cache_index_ready(name):
+                    # Do not drain the turn counter or slide a cold-start
+                    # window forward while an older batch is missing.
+                    if review.is_character_periodic_write_admitted(name):
+                        state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
+                        if not state.get("last_check_ts"):
+                            state["last_check_ts"] = start_time.isoformat()
+                    return
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
                     name, start_time, now,
                 )
@@ -822,31 +870,14 @@ async def _periodic_signal_extraction_loop():
                         )
                     return
 
-                # The facts and the progress over this window are saved; other devices
-                # learn of both from the next snapshot instead of reading the window again.
-                _publish_extraction(name)
-
                 # Dispatch before mark_done: any intermediate aapply failure keeps
                 # cursor unchanged so next Stage-1 retries the same window; Stage-1
                 # dedup prevents duplicate facts and Stage-2 regenerates signals
                 # for retry. CodeRabbit PR #929 fix: dispatch previously swallowed errors
                 # while mark_done still ran, permanently losing evidence after one aapply failure.
-                dispatch_ok = True
-                if signals:
-                    dispatch_ok = await _adispatch_evidence_signals(
-                        name, signals, source=EVIDENCE_SOURCE_USER_FACT,
-                    )
-                    logger.info(
-                        f"[SignalLoop] {name}: dispatch {len(signals)} 个 evidence 信号"
-                    )
-
-                # Drain checkpoint: mark processed only after every dispatch succeeds, including signals=[]
-                # when the LLM saw no relation. Any aapply failure preserves
-                # signal_processed=False for next idle retry, preventing permanently skipping
-                # unpersisted signals (CodeRabbit fingerprint c755101c).
-                if dispatch_ok and batch_fact_ids:
-                    await runtime.fact_store.amark_signal_processed(name, batch_fact_ids)
-
+                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids)
+                # Share extraction progress even when judging must be retried.
+                _publish_extraction(name)
                 if not dispatch_ok:
                     logger.warning(
                         f"[SignalLoop] {name}: dispatch 有失败，保留 cursor 下轮重试"
@@ -907,6 +938,99 @@ async def _periodic_signal_extraction_loop():
 
 # ── memory-evidence-rfc §3.4.5: negative-keyword hook helpers ───────
 
+# Decision reading (D16): every observation whose choice probability reaches
+# this is a target, at most NEGATIVE_TARGET_DECISION_MAX_PICKS of them.
+NEGATIVE_TARGET_DECISION_THRESHOLD = 0.7
+# The probabilities of one choice add up to 1, so at this threshold at most one
+# observation passes; the cap is the evaluated reading's (k=3) and only a guard.
+NEGATIVE_TARGET_DECISION_MAX_PICKS = 3
+NEGATIVE_TARGET_DECISION_TIMEOUT_SECONDS = 8.0
+# Tokens of an observation's text shown in its option (the state shows more).
+_NEGATIVE_TARGET_OPTION_MAX_TOKENS = 40
+
+
+def _negative_target_decision_question(user_messages: list[str], observations: list[dict]):
+    """The state, the ``target`` question and the observation behind each option key."""
+    from config import (
+        DECISION_STATE_MAX_TOKENS,
+        EVIDENCE_PER_OBSERVATION_MAX_TOKENS,
+        NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS,
+    )
+    from config.prompts.prompts_directives import (
+        NEGATIVE_TARGET_DECISION_HEADERS,
+        NEGATIVE_TARGET_DECISION_INSTRUCTIONS,
+        NEGATIVE_TARGET_DECISION_NONE,
+    )
+    from utils.decision_client import ChoiceQuestion
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+
+    msgs = "\n".join(user_messages[-NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS:])
+    budget = max(256, DECISION_STATE_MAX_TOKENS // 4)
+    msgs = truncate_head_tail_tokens(msgs, budget // 3, budget - budget // 3)
+    h_user, h_obs = NEGATIVE_TARGET_DECISION_HEADERS
+    header = f"{h_user}\n{msgs}\n\n{h_obs}\n"
+    avail = max(1, DECISION_STATE_MAX_TOKENS - count_tokens(header) - 64)
+    lines: list[str] = []
+    picked: list[tuple[dict, str]] = []
+    used = 0
+    for obs in observations:
+        text = truncate_to_tokens(obs.get('text', '') or '', EVIDENCE_PER_OBSERVATION_MAX_TOKENS)
+        line = f"[{obs['id']}] {text}"
+        cost = count_tokens(line) + 1
+        if used + cost > avail:
+            if not lines:
+                lines.append(truncate_to_tokens(line, avail))
+                picked.append((obs, text))
+            break
+        lines.append(line)
+        picked.append((obs, text))
+        used += cost
+    criteria = {"none": NEGATIVE_TARGET_DECISION_NONE}
+    by_key: dict[str, dict] = {}
+    for i, (obs, text) in enumerate(picked):
+        key = f"o{i + 1}"
+        criteria[key] = f"observation [{obs['id']}]: {truncate_to_tokens(text, _NEGATIVE_TARGET_OPTION_MAX_TOKENS)}"
+        by_key[key] = obs
+    question = ChoiceQuestion(instructions=NEGATIVE_TARGET_DECISION_INSTRUCTIONS, criteria=criteria)
+    return header + "\n".join(lines), {"target": question}, by_key
+
+
+async def _adecide_negative_targets(
+    lanlan_name: str, user_messages: list[str], observations: list[dict],
+) -> list[dict] | None:
+    """The observations the pushback targets, by decision question; ``None`` to use the chat prompt."""
+    try:
+        from utils.decision_client import ask_site_questions
+        from utils.decision_client.routing import SITE_NEGATIVE_KEYWORDS
+
+        state, questions, by_key = _negative_target_decision_question(user_messages, observations)
+        answers = await ask_site_questions(
+            SITE_NEGATIVE_KEYWORDS,
+            state=state,
+            questions=questions,
+            chat_config=None,
+            rehost=False,  # multi-target: the rehost reading did not hold up (D24)
+            timeout=NEGATIVE_TARGET_DECISION_TIMEOUT_SECONDS,
+            call_type="memory_negative_target_check",
+        )
+    except Exception as e:
+        logger.debug(f"[NegKW] {lanlan_name}: 决策判定跳过: {type(e).__name__}")
+        return None
+    if not answers:
+        return None
+    answer = answers.get("target")
+    probs = dict(getattr(answer, "probabilities", None) or {})
+    if not probs:
+        # A choice without probabilities cannot pass a threshold: ask the chat prompt.
+        return None
+    ranked = sorted(
+        ((float(p), key) for key, p in probs.items()
+         if key in by_key and p is not None and float(p) >= NEGATIVE_TARGET_DECISION_THRESHOLD),
+        reverse=True,
+    )
+    return [by_key[key] for _, key in ranked[:NEGATIVE_TARGET_DECISION_MAX_PICKS]]
+
+
 async def _amaybe_trigger_negative_keyword_hook(
     lanlan_name: str, user_messages: list[str], lang: str,
 ) -> None:
@@ -930,6 +1054,28 @@ async def _amaybe_trigger_negative_keyword_hook(
         logger.debug(f"[NegKW] {lanlan_name}: 观察集加载失败: {e}")
         return
     if not observations:
+        return
+
+    # Vendors with a native decision model ask one decision question; every
+    # other vendor, and every miss, asks the chat prompt below (D16, D27).
+    decided = await _adecide_negative_targets(lanlan_name, user_messages, observations)
+    if decided is not None:
+        signals = [
+            {
+                'signal': 'negates',
+                'target_type': obs['target_type'],
+                'target_id': obs['raw_id'],
+                'entity_key': obs.get('entity_key'),
+            }
+            for obs in decided
+        ]
+        if signals:
+            await _adispatch_evidence_signals(
+                lanlan_name, signals, source=EVIDENCE_SOURCE_USER_KEYWORD_REBUT,
+            )
+            logger.info(
+                f"[NegKW] {lanlan_name}: 关键词触发 {len(signals)} 个 disputation 信号（决策）"
+            )
         return
 
     from config import (
@@ -960,8 +1106,9 @@ async def _amaybe_trigger_negative_keyword_hook(
     if not isinstance(targets, list) or not targets:
         return
 
-    # Validate + dispatch (same defensive filter as Stage-2)
+    # Validate + deduplicate + dispatch (same defensive filter as Stage-2)
     valid_ids = {o['id']: o for o in observations}
+    seen_target_ids: set[str] = set()
     signals: list[dict] = []
     for t in targets:
         if not isinstance(t, dict):
@@ -976,6 +1123,9 @@ async def _amaybe_trigger_negative_keyword_hook(
         if full_id is None:
             logger.warning(f"[NegKW] {lanlan_name}: 未知 target_id={tid}, 丢弃")
             continue
+        if full_id in seen_target_ids:
+            continue
+        seen_target_ids.add(full_id)
         obs = valid_ids[full_id]
         signals.append({
             'signal': 'negates',

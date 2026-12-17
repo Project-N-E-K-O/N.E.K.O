@@ -444,6 +444,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    const encryptCheckbox = document.getElementById('encrypt-toggle');
+    encryptCheckbox?.addEventListener('change', () => {
+        const mark = encryptCheckbox.parentElement?.querySelector('.nk-pawmark');
+        if (!mark || !window.NekoUI) return;
+        if (encryptCheckbox.checked) window.NekoUI.flash?.(mark);
+        else window.NekoUI.flashOff?.(mark);
+    });
+
     if (getTranslator()) {
         handleLocaleChange();
         return;
@@ -514,23 +522,20 @@ async function showQRLogin(config, platformKey) {
     const isSupported = supportedPlatforms.map(k => k.toLowerCase()).includes(platformKey.toLowerCase()) || supportedPlatforms.includes(config["name"]);
 
     if (isSupported){
-        const QRinfo =  document.createElement("div");
+        const promptRow = document.createElement("div");
+        promptRow.className = 'qr-login-prompt';
+        const QRinfo = document.createElement("div");
         const butt = document.createElement("button");
-        // Keep QR entry buttons on each platform's own color; inherited app variables
-        // can resolve to light values and previously left a white button in dark mode.
-        const buttonTheme = config["theme"];
-        const buttonBorder = buttonTheme;
         QRinfo.dataset.i18n = 'cookiesLogin.qrLogin.tryQR';
         QRinfo.textContent = safeT('cookiesLogin.qrLogin.tryQR', '或者...试试扫码登录?');
         QRinfo.className = 'qr-login-hint';
+        butt.type = 'button';
         butt.dataset.i18n = 'cookiesLogin.qrLogin.openQR';
         butt.textContent = safeT('cookiesLogin.qrLogin.openQR', '打开扫码登录');
-        butt.className = 'qr-open-btn';
-        butt.style.setProperty('--qr-platform-color', buttonTheme);
-        butt.style.setProperty('--qr-platform-border', buttonBorder);
+        butt.className = 'qr-open-btn nk-btn nk-btn--secondary nk-btn--sm';
         butt.onclick = function(){requestQR(config, platformKey)};
-        qrLoginBox.appendChild(QRinfo);
-        qrLoginBox.appendChild(butt);
+        promptRow.append(QRinfo, butt);
+        qrLoginBox.appendChild(promptRow);
         qrLoginBox.style.removeProperty('display');
     }else{
         // let a = 1;希望这里可以空着不会报错 报错了就肘喵老师
@@ -589,6 +594,37 @@ function refreshQrSessionCopy(platformKey) {
     if (image) image.alt = safeT('cookiesLogin.qrLogin.qrCodeAlt', 'QR code');
 }
 
+function renderQrSessionError(qrLoginBox, message, retryButtonId, onRetry) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'qr-session-error';
+    wrapper.appendChild(document.createTextNode(String(message || '')));
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.id = retryButtonId;
+    retryBtn.className = 'qr-session-retry nk-btn nk-btn--secondary nk-btn--sm';
+    retryBtn.textContent = safeT('cookiesLogin.qrLogin.retry', '重试');
+    retryBtn.onclick = onRetry;
+    wrapper.appendChild(retryBtn);
+    qrLoginBox.replaceChildren(wrapper);
+}
+
+function sanitizeQrImageSrc(src) {
+    const value = String(src || '').trim();
+    if (!value) return '';
+    if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(value)) {
+        return value;
+    }
+    try {
+        const parsed = new URL(value, window.location.origin);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.toString();
+        }
+    } catch {
+        return '';
+    }
+    return '';
+}
+
 async function requestQR(config, platformKey) {
     if (qrRefreshTimeout) {
         clearTimeout(qrRefreshTimeout);
@@ -602,11 +638,13 @@ async function requestQR(config, platformKey) {
     const abortController = new AbortController();
     qrRequestAbortController = abortController;
     const qrLoginBox = document.getElementById('QRLogin');
-    qrLoginBox.innerHTML = `
-        <div class="qr-session-loading">
-            <div data-i18n="cookiesLogin.qrLogin.loading">${safeT('cookiesLogin.qrLogin.loading', '正在获取二维码...')}</div>
-        </div>
-    `;
+    const loadingBox = document.createElement('div');
+    loadingBox.className = 'qr-session-loading';
+    const loadingText = document.createElement('div');
+    loadingText.setAttribute('data-i18n', 'cookiesLogin.qrLogin.loading');
+    loadingText.textContent = safeT('cookiesLogin.qrLogin.loading', '正在获取二维码...');
+    loadingBox.appendChild(loadingText);
+    qrLoginBox.replaceChildren(loadingBox);
     
     try {
         const response = await fetch('/api/auth/get_QR', {
@@ -630,45 +668,90 @@ async function requestQR(config, platformKey) {
         }
         if (result.success && result.data) {
             currentQrKey = result.data.qrcode_key;
-            const timeout = result.data.timeout || 180;
-            
-            qrLoginBox.innerHTML = `
-                <div class="qr-session">
-                    <button id="qr-collapse-action" class="qr-collapse-btn">
-                        <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
-                        <span data-i18n="common.collapse">${safeT('common.collapse', '收起')}</span>
-                    </button>
-                    <div id="qr-scan-title" class="qr-session-title">${safeT('cookiesLogin.qrLogin.scanTitle', '扫码登录 {{platform}}').replace('{{platform}}', PLATFORM_CONFIG[platformKey]?.name || config["name"])}</div>
-                    <img class="qr-session-image" src="${result.data.qrcode_image}" alt="${safeT('cookiesLogin.qrLogin.qrCodeAlt', 'QR code')}">
-                    <div id="qr-status" class="qr-session-status">${safeT('cookiesLogin.qrLogin.waiting', '等待扫码...')}</div>
-                    <div id="qr-valid-for" class="qr-session-validity" data-seconds="${timeout}">${safeT('cookiesLogin.qrLogin.validFor', '二维码有效期: {{seconds}}秒').replace('{{seconds}}', timeout)}</div>
-                    <button id="qr-refresh-btn" class="qr-session-refresh" data-i18n="cookiesLogin.qrLogin.refreshQR">${safeT('cookiesLogin.qrLogin.refreshQR', '刷新二维码')}</button>
-                </div>
-            `;
-            
-            document.getElementById('qr-collapse-action').onclick = function() {
+            const parsedTimeout = Number(result.data.timeout);
+            const timeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 180;
+
+            const sessionEl = document.createElement('div');
+            sessionEl.className = 'qr-session';
+
+            const collapseBtn = document.createElement('button');
+            collapseBtn.type = 'button';
+            collapseBtn.id = 'qr-collapse-action';
+            collapseBtn.className = 'qr-collapse-btn nk-btn nk-btn--ghost nk-btn--sm';
+            const svgNS = 'http://www.w3.org/2000/svg';
+            const chevronSvg = document.createElementNS(svgNS, 'svg');
+            chevronSvg.setAttribute('width', '12');
+            chevronSvg.setAttribute('height', '12');
+            chevronSvg.setAttribute('fill', 'none');
+            chevronSvg.setAttribute('stroke', 'currentColor');
+            chevronSvg.setAttribute('viewBox', '0 0 24 24');
+            const chevronPath = document.createElementNS(svgNS, 'path');
+            chevronPath.setAttribute('stroke-linecap', 'round');
+            chevronPath.setAttribute('stroke-linejoin', 'round');
+            chevronPath.setAttribute('stroke-width', '2');
+            chevronPath.setAttribute('d', 'M19 9l-7 7-7-7');
+            chevronSvg.appendChild(chevronPath);
+            const collapseLabel = document.createElement('span');
+            collapseLabel.setAttribute('data-i18n', 'common.collapse');
+            collapseLabel.textContent = safeT('common.collapse', '收起');
+            collapseBtn.appendChild(chevronSvg);
+            collapseBtn.appendChild(collapseLabel);
+
+            const scanTitle = document.createElement('div');
+            scanTitle.id = 'qr-scan-title';
+            scanTitle.className = 'qr-session-title';
+            const platformLabel = PLATFORM_CONFIG[platformKey]?.name || config["name"] || '';
+            scanTitle.textContent = safeT('cookiesLogin.qrLogin.scanTitle', '扫码登录 {{platform}}').replace('{{platform}}', platformLabel);
+
+            const qrImg = document.createElement('img');
+            qrImg.className = 'qr-session-image';
+            const safeQrSrc = sanitizeQrImageSrc(result.data.qrcode_image);
+            if (safeQrSrc) {
+                qrImg.src = safeQrSrc;
+            }
+            qrImg.alt = safeT('cookiesLogin.qrLogin.qrCodeAlt', 'QR code');
+
+            const statusEl = document.createElement('div');
+            statusEl.id = 'qr-status';
+            statusEl.className = 'qr-session-status';
+            statusEl.textContent = safeT('cookiesLogin.qrLogin.waiting', '等待扫码...');
+
+            const validForEl = document.createElement('div');
+            validForEl.id = 'qr-valid-for';
+            validForEl.className = 'qr-session-validity';
+            validForEl.dataset.seconds = String(timeout);
+            validForEl.textContent = safeT('cookiesLogin.qrLogin.validFor', '二维码有效期: {{seconds}}秒').replace('{{seconds}}', String(timeout));
+
+            const refreshBtn = document.createElement('button');
+            refreshBtn.type = 'button';
+            refreshBtn.id = 'qr-refresh-btn';
+            refreshBtn.className = 'qr-session-refresh nk-btn nk-btn--secondary nk-btn--sm';
+            refreshBtn.setAttribute('data-i18n', 'cookiesLogin.qrLogin.refreshQR');
+            refreshBtn.textContent = safeT('cookiesLogin.qrLogin.refreshQR', '刷新二维码');
+
+            sessionEl.append(collapseBtn, scanTitle, qrImg, statusEl, validForEl, refreshBtn);
+            qrLoginBox.replaceChildren(sessionEl);
+
+            collapseBtn.onclick = function() {
                 stopQrPoll();
                 currentQrKey = null;
                 showQRLogin(config, platformKey);
             };
-            
-            document.getElementById('qr-refresh-btn').onclick = function() {
+
+            refreshBtn.onclick = function() {
                 currentQrKey = null;
                 stopQrPoll();
                 requestQR(config, platformKey);
             };
-            
+
             startQrPoll(config, platformKey);
         } else {
-            qrLoginBox.innerHTML = `
-                <div class="qr-session-error">
-                    ${safeT('cookiesLogin.qrLogin.fetchFailed', '获取二维码失败，请稍后重试')}
-                    <button id="qr-retry-btn" class="qr-session-retry">${safeT('cookiesLogin.qrLogin.retry', '重试')}</button>
-                </div>
-            `;
-            document.getElementById('qr-retry-btn').onclick = function() {
-                requestQR(config, platformKey);
-            };
+            renderQrSessionError(
+                qrLoginBox,
+                safeT('cookiesLogin.qrLogin.fetchFailed', '获取二维码失败，请稍后重试'),
+                'qr-retry-btn',
+                function() { requestQR(config, platformKey); }
+            );
         }
     } catch (err) {
         if (err?.name === 'AbortError' || requestGeneration !== qrRequestGeneration) return;
@@ -677,15 +760,12 @@ async function requestQR(config, platformKey) {
         const errorMessage = err?.localized === true
             ? err.message
             : safeT('cookiesLogin.qrLogin.networkError', '网络请求失败，请检查连接');
-        qrLoginBox.innerHTML = `
-            <div class="qr-session-error">
-                ${errorMessage}
-                <button id="qr-retry-btn-err" class="qr-session-retry">${safeT('cookiesLogin.qrLogin.retry', '重试')}</button>
-            </div>
-        `;
-        document.getElementById('qr-retry-btn-err').onclick = function() {
-            requestQR(config, platformKey);
-        };
+        renderQrSessionError(
+            qrLoginBox,
+            errorMessage,
+            'qr-retry-btn-err',
+            function() { requestQR(config, platformKey); }
+        );
     } finally {
         if (requestGeneration === qrRequestGeneration) {
             qrRequestAbortController = null;
@@ -749,9 +829,9 @@ function startQrPoll(config, platformKey) {
                 shouldContinuePolling = false;
                 stopQrPoll();
                 setStatusSpan(
-                    '#22c55e',
+                    'var(--nk-ok)',
                     getQrStatusMessage('success', data.message),
-                    '600'
+                    '500'
                 );
 
                 const cookies = data.cookies;
@@ -795,13 +875,13 @@ function startQrPoll(config, platformKey) {
                     if (status === 'expired') {
                         shouldContinuePolling = false;
                         setStatusSpan(
-                            '#ef4444',
+                            'var(--nk-danger)',
                             getQrStatusMessage('expired', message)
                         );
                         stopQrPoll();
                     } else if (status === 'scanned') {
                         setStatusSpan(
-                            '#f59e0b',
+                            'var(--nk-warn)',
                             getQrStatusMessage('scanned', message)
                         );
                     } else if (status === 'waiting') {
@@ -897,6 +977,7 @@ function switchTab(platformKey, btnElement, isReRender = false) {
         document.querySelectorAll('.tab-btn').forEach(btn =>{
             const active = btn === btnElement;
             btn.classList.toggle('active', active);
+            btn.classList.toggle('nk-starcorner', active);
             btn.setAttribute('aria-selected', String(active));
         });
     }
@@ -957,7 +1038,7 @@ function switchTab(platformKey, btnElement, isReRender = false) {
                           autocomplete="off"
                           autocapitalize="off"
                           spellcheck="false"
-                          class="credential-input"></textarea>
+                          class="credential-input nk-textarea"></textarea>
             </div>`;
             const cookieInput = document.getElementById('input-cookie-string');
             if (cookieInput) cookieInput.placeholder = `${placeholderBase} Cookie...`;
@@ -1008,12 +1089,16 @@ function switchTab(platformKey, btnElement, isReRender = false) {
 
     // 更新提交按钮文本
     const submitText = document.getElementById('submit-text');
-    if (submitText) {
-        const translatedText = config.authMode === 'deviceCode'
-            ? safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权')
-            : safeT('cookiesLogin.saveConfig', '保存配置');
-        submitText.textContent = `${config.name} ${translatedText}`;
+    if (submitText) submitText.textContent = submitButtonLabel(config);
+}
+
+// 提交按钮的常态文案。设备码授权的文案自己就带平台名（「开始 Twitch 授权」），
+// 再在前面拼一次平台名就成了「Twitch 开始 Twitch 授权」；保存配置那种照旧拼平台名。
+function submitButtonLabel(config) {
+    if (config.authMode === 'deviceCode') {
+        return safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权');
     }
+    return `${config.name} ${safeT('cookiesLogin.saveConfig', '保存配置')}`;
 }
 
 function twitchClientId() {
@@ -1058,7 +1143,6 @@ function renderTwitchDeviceCode(result) {
     container.textContent = '';
     const card = document.createElement('div');
     card.className = 'twitch-auth-card';
-    card.style.marginTop = '18px';
     const instruction = document.createElement('div');
     instruction.textContent = safeT('cookiesLogin.twitchAuth.authorizeHint', 'Open the Twitch activation page and enter this code:');
     const link = document.createElement('a');
@@ -1066,16 +1150,12 @@ function renderTwitchDeviceCode(result) {
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.textContent = result.verification_uri;
-    link.style.display = 'block';
-    link.style.margin = '8px 0';
     const code = document.createElement('strong');
+    code.className = 'twitch-device-code';
     code.textContent = result.user_code;
-    code.style.fontSize = '20px';
-    code.style.letterSpacing = '0.08em';
     const checkButton = document.createElement('button');
     checkButton.type = 'button';
-    checkButton.className = 'submit-btn';
-    checkButton.style.marginTop = '14px';
+    checkButton.className = 'twitch-check-btn nk-btn nk-btn--secondary';
     checkButton.textContent = safeT('cookiesLogin.twitchAuth.check', '我已授权，检查状态');
     checkButton.addEventListener('click', () => checkTwitchDeviceCode(checkButton));
     card.append(instruction, link, code, checkButton);
@@ -1265,11 +1345,7 @@ async function submitCurrentCookie() {
     } finally {
         releaseSubmitButtonLock(submitLock);
         if (submitText && currentPlatform === submittedPlatform) {
-            const activeConfig = PLATFORM_CONFIG[submittedPlatform];
-            const translatedText = activeConfig.authMode === 'deviceCode'
-                ? safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权')
-                : safeT('cookiesLogin.saveConfig', '保存配置');
-            submitText.textContent = `${activeConfig.name} ${translatedText}`;
+            submitText.textContent = submitButtonLabel(PLATFORM_CONFIG[submittedPlatform]);
         }
     }
 }
@@ -1372,7 +1448,8 @@ async function refreshStatusList({ reveal = false } = {}) {
             // 已失效或损坏的凭证仍需保留删除入口。
             if (stored) {
                 const delBtn = document.createElement('button');
-                delBtn.className = 'del-btn';
+                delBtn.type = 'button';
+                delBtn.className = 'del-btn nk-btn nk-btn--danger nk-btn--sm';
                 delBtn.title = safeT('cookiesLogin.removeCredentials', '清除凭证');
                 delBtn.setAttribute('aria-label', safeT('cookiesLogin.removeCredentials', '清除凭证'));
                 delBtn.innerHTML = `<svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>`;
@@ -1386,10 +1463,7 @@ async function refreshStatusList({ reveal = false } = {}) {
         });
         if (hasLoadFailure) {
             const errorText = document.createElement('div');
-            errorText.className = 'error-text';
-            errorText.style.textAlign = 'center';
-            errorText.style.color = '#ef4444';
-            errorText.style.gridColumn = '1 / -1';
+            errorText.className = 'error-text status-load-error';
             errorText.textContent = safeT('cookiesLogin.statusLoadFailed', '状态加载失败');
             container.appendChild(errorText);
         }
@@ -1397,10 +1471,7 @@ async function refreshStatusList({ reveal = false } = {}) {
         if (refreshGeneration !== statusRefreshGeneration) return;
         container.textContent = ''; 
         const errorText = document.createElement('div');
-        errorText.className = 'error-text';
-        errorText.style.textAlign = 'center';
-        errorText.style.color = '#ef4444';
-        errorText.style.gridColumn = '1 / -1';
+        errorText.className = 'error-text status-load-error';
         errorText.textContent = safeT('cookiesLogin.statusLoadFailed', '状态加载失败');
         container.appendChild(errorText);
     }

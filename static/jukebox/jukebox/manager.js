@@ -119,9 +119,27 @@ Object.assign(window.Jukebox, {
       }
     },
 
+    normalizeActionFormat: function(format) {
+      if (format === undefined || format === null) {
+        return 'vmd';
+      }
+      if (typeof format !== 'string') {
+        return 'other';
+      }
+      const normalized = format.trim().toLowerCase();
+      if (!normalized) {
+        return 'vmd';
+      }
+      return this.Config.allowedActionExts.includes(normalized) ? normalized : 'other';
+    },
+
     // 获取格式颜色配置
     getFormatColorConfig: function(format) {
-      return this.Config.formatColors[format?.toLowerCase()] || this.Config.formatColors.default;
+      const safeFormat = this.normalizeActionFormat(format);
+      if (Object.prototype.hasOwnProperty.call(this.Config.formatColors, safeFormat)) {
+        return this.Config.formatColors[safeFormat];
+      }
+      return this.Config.formatColors.default;
     },
 
     // 获取格式颜色（主色）
@@ -469,17 +487,37 @@ Object.assign(window.Jukebox, {
     },
 
     bindEvents(panel) {
-      const tabs = panel.querySelectorAll('.sam-tab');
-      tabs.forEach(tab => {
-        tab.addEventListener('click', () => {
-          tabs.forEach(t => t.classList.remove('active'));
-          tab.classList.add('active');
-
-          const tabName = tab.dataset.tab;
-          panel.querySelectorAll('.sam-panel').forEach(p => p.classList.remove('active'));
-          panel.querySelector(`.${tabName}-panel`).classList.add('active');
-
-          this.renderTab(tabName);
+      const tabs = Array.from(panel.querySelectorAll('.sam-tab'));
+      const activateTab = (tab, { moveFocus = false } = {}) => {
+        if (!tab) return;
+        tabs.forEach(t => {
+          const isCurrent = t === tab;
+          t.classList.toggle('active', isCurrent);
+          t.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+          t.setAttribute('tabindex', isCurrent ? '0' : '-1');
+        });
+        if (moveFocus) {
+          tab.focus();
+        }
+        const tabName = tab.dataset.tab;
+        panel.querySelectorAll('.sam-panel').forEach(p => p.classList.remove('active'));
+        const targetPanel = panel.querySelector(`.${tabName}-panel`);
+        if (targetPanel) targetPanel.classList.add('active');
+        this.renderTab(tabName);
+      };
+      tabs.forEach((tab, index) => {
+        tab.setAttribute('tabindex', tab.classList.contains('active') ? '0' : '-1');
+        tab.addEventListener('click', () => activateTab(tab));
+        tab.addEventListener('keydown', (event) => {
+          if (!tabs.length) return;
+          let nextIndex = null;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          if (nextIndex === null) return;
+          event.preventDefault();
+          activateTab(tabs[nextIndex], { moveFocus: true });
         });
       });
       this.bindButtonTooltips(panel);
@@ -590,12 +628,12 @@ Object.assign(window.Jukebox, {
                       const action = this.data.actions[actionId];
                       if (!action) return '';
                       const isDefault = song.defaultAction === actionId;
-                      const format = action.format || 'vmd';
+                      const format = this.normalizeActionFormat(action?.format);
                       const titleText = isDefault
                         ? `${window.t('Jukebox.defaultAction', '默认动画')} - ${window.t('Jukebox.clickSetDefault', '点击设为默认')}\n${window.t('Jukebox.format', '格式')}: ${format.toUpperCase()}`
                         : `${window.t('Jukebox.clickSetDefault', '点击设为默认')}\n${window.t('Jukebox.format', '格式')}: ${format.toUpperCase()}`;
                       const actionIdJs = Jukebox.escapeJsAttr(actionId);
-                      return `<span class="sam-binding-tag sam-action-tag sam-action-tag-${format.toLowerCase()} ${isDefault ? 'sam-action-tag-default' : ''}"
+                      return `<span class="sam-binding-tag sam-action-tag sam-action-tag-${format} ${isDefault ? 'sam-action-tag-default' : ''}"
                                    data-neko-marquee
                                    data-tooltip="${Jukebox.escapeAttr(titleText)}"
                                    onclick="Jukebox.SongActionManager.setDefaultAction('${idJs}', '${actionIdJs}')"
@@ -637,7 +675,7 @@ Object.assign(window.Jukebox, {
               actions.map(([id, action]) => {
                 const idAttr = Jukebox.escapeAttr(id);
                 const idJs = Jukebox.escapeJsAttr(id);
-                const format = action.format || 'vmd';
+                const format = this.normalizeActionFormat(action?.format);
                 const formatColor = this.getFormatColor(format);
                 return `
                 <div class="sam-item ${action.visible === false ? 'sam-item-hidden' : ''} ${this.selectedActions?.has(id) ? 'sam-item-selected' : ''}" data-id="${idAttr}" draggable="true">
@@ -726,7 +764,7 @@ Object.assign(window.Jukebox, {
                       const action = this.data.actions[actionId];
                       const isActionSelected = this.bindingSelectedActions.has(actionId);
                       const isDefault = song.defaultAction === actionId;
-                      const format = action?.format || 'vmd';
+                      const format = this.normalizeActionFormat(action?.format);
                       const formatColor = this.getFormatColor(format);
                       const offset = this.data.bindings[id]?.[actionId]?.offset || 0;
                       const titleText = isDefault
@@ -734,7 +772,7 @@ Object.assign(window.Jukebox, {
                         : `${window.t('Jukebox.clickSetDefault', '点击设为默认')}\n${window.t('Jukebox.offset', '偏移')}: ${offset}${window.t('Jukebox.frame', '帧')}\n${window.t('Jukebox.format', '格式')}: ${format.toUpperCase()}`;
                       const actionIdJs = Jukebox.escapeJsAttr(actionId);
                       return action ? `
-                        <span class="sam-binding-tag-small sam-action-tag-small sam-action-tag-small-${format.toLowerCase()} ${isActionSelected ? 'sam-tag-selected' : ''} ${isDefault ? 'sam-action-tag-small-default' : ''}"
+                        <span class="sam-binding-tag-small sam-action-tag-small sam-action-tag-small-${format} ${isActionSelected ? 'sam-tag-selected' : ''} ${isDefault ? 'sam-action-tag-small-default' : ''}"
                               onclick="Jukebox.SongActionManager.setDefaultAction('${idJs}', '${actionIdJs}')"
                               data-tooltip="${Jukebox.escapeAttr(titleText)}">
                           <span class="sam-format-dot" style="background-color: ${formatColor};"></span>
@@ -761,7 +799,7 @@ Object.assign(window.Jukebox, {
                 visibleActions.map(([id, action], index) => {
                   const boundSongs = this.getActionBindings(id);
                   const isSelected = this.bindingSelectedActions.has(id);
-                  const format = action.format || 'vmd';
+                  const format = this.normalizeActionFormat(action?.format);
                   const formatColor = this.getFormatColor(format);
                   const actionIndex = index + 1;
                   const idAttr = Jukebox.escapeAttr(id);
@@ -1181,6 +1219,11 @@ Object.assign(window.Jukebox, {
         ? this.formatActionDeleteTooltip(state.mode, state.ids)
         : this.formatSongDeleteTooltip(state.mode, state.ids);
       tooltip.style.display = 'block';
+      // 按钮在最右边，说明按它居中会伸出窗口：量一下，挪回来
+      tooltip.style.marginLeft = '';
+      const rect = tooltip.getBoundingClientRect();
+      const shift = Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
+      if (shift) tooltip.style.marginLeft = shift + 'px';
     },
 
     hideManagerDeleteTooltip() {
@@ -2184,8 +2227,10 @@ Object.assign(window.Jukebox, {
         </div>`
       ).join('');
 
-      // 将下拉列表添加到输入框下方
+      // 列表留在输入框旁边（点它不算点外面、收起输入框时一起走），用 popover 画到最上层：
+      // 这一行标签和外面的列表都会裁切，留在原来那一层一个像素都露不出来
       inputWrapper.style.position = 'relative';
+      if (typeof dropdown.showPopover === 'function') dropdown.setAttribute('popover', 'manual');
       inputWrapper.appendChild(dropdown);
 
       const input = inputWrapper.querySelector('.sam-add-binding-input');
@@ -2194,7 +2239,54 @@ Object.assign(window.Jukebox, {
       Jukebox.setupTooltipOnce(confirmBtn, () => confirmBtn.dataset.tooltip || window.t('Jukebox.confirm', '确认'));
       Jukebox.setupTooltipOnce(cancelBtn, () => cancelBtn.dataset.tooltip || window.t('Jukebox.cancel', '取消'));
 
-      input.focus();
+      // 列表开在输入框下面；下面放不下而上面更宽裕就开在上面，高度不超过那一边剩下的
+      const placeDropdown = () => {
+        const rect = input.getBoundingClientRect();
+        const below = window.innerHeight - rect.bottom - 14;
+        const above = rect.top - 14;
+        dropdown.style.maxHeight = '';
+        const wanted = Math.min(dropdown.scrollHeight + 2, 200);
+        const up = below < wanted && above > below;
+        dropdown.style.maxHeight = Math.max(0, Math.min(200, up ? above : below)) + 'px';
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - dropdown.offsetWidth - 8));
+        dropdown.style.left = left + 'px';
+        dropdown.style.top = (up ? rect.top - dropdown.offsetHeight - 6 : rect.bottom + 6) + 'px';
+      };
+      const onOutside = (e) => {
+        if (!inputWrapper.isConnected || !inputWrapper.contains(e.target)) closeDropdown();
+      };
+      // 输入框还露着没有：滚出外面的列表、被标题栏盖住都算没露着
+      const inputInSight = () => {
+        const rect = input.getBoundingClientRect();
+        return inputWrapper.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      };
+      // 外面一滚，输入框就挪了地方：跟着挪；输入框看不见了就收起，别浮在别的按钮上面。列表自己滚不管
+      const onScroll = (e) => {
+        if (e.type !== 'resize' && dropdown.contains(e.target)) return;
+        // 先跟过去再看：输入框可能正好滚到列表原来的位置底下
+        if (inputWrapper.isConnected) placeDropdown();
+        if (!inputWrapper.isConnected || !inputInSight()) closeDropdown();
+      };
+      const openDropdown = () => {
+        if (dropdown.style.display === 'block' || !filteredItems.length) return;
+        dropdown.style.display = 'block';
+        if (dropdown.hasAttribute('popover')) dropdown.showPopover();
+        placeDropdown();
+        document.addEventListener('pointerdown', onOutside, true);
+        window.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onScroll);
+      };
+      const closeDropdown = () => {
+        dropdown.style.display = 'none';
+        if (dropdown.hasAttribute('popover') && dropdown.isConnected && dropdown.matches(':popover-open')) dropdown.hidePopover();
+        document.removeEventListener('pointerdown', onOutside, true);
+        window.removeEventListener('scroll', onScroll, true);
+        window.removeEventListener('resize', onScroll);
+      };
+      inputWrapper._closeDropdown = closeDropdown;
+
+      input.focus({ preventScroll: true });
+      openDropdown();
 
       // 通过序号、ID或名称查找项目
       const findItemByIndexOrName = (query, filteredItems, allItemsWithIndex) => {
@@ -2269,21 +2361,24 @@ Object.assign(window.Jukebox, {
       // 输入时过滤下拉列表
       input.oninput = () => {
         const query = input.value.trim().toLowerCase();
+        let matched = 0;
         dropdown.querySelectorAll('.sam-add-binding-option').forEach(option => {
           const index = option.querySelector('.sam-add-binding-option-index').textContent;
           const name = option.querySelector('.sam-add-binding-option-name').textContent.toLowerCase();
           if (index === query || name.includes(query)) {
             option.style.display = 'flex';
+            matched++;
           } else {
             option.style.display = 'none';
           }
         });
+        if (!matched) { closeDropdown(); return; }   // 一个都对不上：不留一条空框
+        openDropdown();
+        placeDropdown();
       };
 
       // 点击输入框显示下拉列表
-      input.onclick = () => {
-        dropdown.style.display = 'block';
-      };
+      input.onclick = () => input.oninput();
 
       confirmBtn.onclick = doBind;
       cancelBtn.onclick = () => this.hideAddBindingInput(btn, inputWrapper);
@@ -2292,17 +2387,10 @@ Object.assign(window.Jukebox, {
         if (e.key === 'Enter') doBind();
         if (e.key === 'Escape') this.hideAddBindingInput(btn, inputWrapper);
       };
-
-      // 点击外部关闭下拉列表
-      document.addEventListener('click', function closeDropdown(e) {
-        if (!inputWrapper.contains(e.target)) {
-          dropdown.style.display = 'none';
-          document.removeEventListener('click', closeDropdown);
-        }
-      });
     },
 
     hideAddBindingInput: function(btn, wrapper) {
+      wrapper._closeDropdown?.();
       wrapper.remove();
       btn.style.display = 'flex';
     },
@@ -2637,9 +2725,9 @@ Object.assign(window.Jukebox, {
           clearTimeout(this._statusHintTimer);
         }
 
-        // 设置恢复定时器
+        // 设置恢复定时器：清除内联 display 让样式表（如 flex 布局）重新生效
         this._statusHintTimer = setTimeout(() => {
-          normalEl.style.display = 'inline';
+          normalEl.style.display = '';
           statusEl.style.display = 'none';
         }, duration);
       } else {
@@ -3500,6 +3588,7 @@ Object.assign(window.Jukebox, {
           cursor: grab;
           transition: all 0.3s;
           min-height: 66px;
+          flex: none;
           display: flex;
           flex-direction: column;
           gap: 6px;
@@ -3684,11 +3773,15 @@ Object.assign(window.Jukebox, {
           transform: translateY(-1px);
         }
 
+        /* 位置由 showAddBindingInput 按输入框算；inset、margin 这几项是盖掉浏览器给 popover 的默认样子 */
         .sam-add-binding-dropdown {
-          position: absolute;
-          top: 100%;
-          left: 0;
+          position: fixed;
+          inset: auto;
+          margin: 0;
+          padding: 0;
+          box-sizing: border-box;
           min-width: 200px;
+          max-width: min(320px, calc(100vw - 16px));
           max-height: 200px;
           overflow-y: auto;
           background: ${C.functional.dropdownBg};
@@ -3696,7 +3789,6 @@ Object.assign(window.Jukebox, {
           border-radius: 10px;
           z-index: 1000;
           display: none;
-          margin-top: 6px;
           box-shadow: 0 12px 26px rgba(78, 153, 190, 0.18);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
@@ -4272,7 +4364,7 @@ Object.assign(window.Jukebox, {
           z-index: 30;
           display: none;
           width: max-content;
-          max-width: 320px;
+          max-width: min(320px, calc(100vw - 16px));
           padding: 8px 10px;
           border-radius: 8px;
           background: linear-gradient(160deg, rgba(255,255,255,0.96), rgba(232,247,255,0.92));

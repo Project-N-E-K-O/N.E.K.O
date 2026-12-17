@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Mapping
 
+from .numeric_v2_action_projection import normalize_player_departure_state
 from .numeric_v2_json import strip_single_json_fence
 from .numeric_v2_performance import mixed_performance_blocks, valid_mixed_performance_policy
 from .numeric_v2_transition_text import is_placeholder_accept_input
@@ -123,6 +124,32 @@ def _require_block_types(
         raise NumericV2ActorOutputError("numeric_v2_actor_dialogue_required")
 
 
+def _close_unclosed_actions(text: str) -> str:
+    """Close a micro-action the model left open before the next one starts.
+
+    Models occasionally write "(action one ... (action two) dialogue": the first parenthesis
+    is never closed, so the whole draft was rejected. When an opener appears
+    while another is still open, the open one ends right there. Nothing else is
+    rewritten; anything still unbalanced stays invalid.
+    """
+    pairs = {"（": "）", "(": ")"}
+    out: list[str] = []
+    expected = ""
+    for char in text:
+        if expected and char in pairs:
+            out.append(expected)
+            expected = ""
+        if char in pairs:
+            expected = pairs[char]
+        elif expected and char == expected:
+            expected = ""
+        out.append(char)
+    if expected:
+        # An unclosed final action runs to the end of the text.
+        out.append(expected)
+    return "".join(out)
+
+
 def _parse_mixed_performance(
     value: Any,
     *,
@@ -135,6 +162,9 @@ def _parse_mixed_performance(
         raise NumericV2ActorOutputError("numeric_v2_actor_performance_invalid")
     text = _strip_inline_markdown(value.strip())
     blocks = mixed_performance_blocks(text)
+    if not blocks:
+        text = _close_unclosed_actions(text)
+        blocks = mixed_performance_blocks(text)
     if not blocks:
         raise NumericV2ActorOutputError("numeric_v2_actor_performance_invalid")
     if dialogue_policy not in {"required", "optional", "forbidden"}:
@@ -441,7 +471,11 @@ def _parse_output(
     if combined_evaluation:
         evaluation = payload.pop("turn_evaluation", None)
         required = {"scene_complete", "metric_changes", "fact_candidates"}
-        allowed = required | ({"history_query"} if combined_history_lookup else set())
+        allowed = (
+            required
+            | {"departure_attempt_quote", "player_departure_state"}
+            | ({"history_query"} if combined_history_lookup else set())
+        )
         if (not isinstance(evaluation, dict)
                 or not required <= set(evaluation) <= allowed
                 or not isinstance(evaluation.get("history_query", ""), str)
@@ -449,6 +483,14 @@ def _parse_output(
                 or not isinstance(evaluation["metric_changes"], dict)
                 or not isinstance(evaluation["fact_candidates"], list)):
             raise NumericV2ActorOutputError("numeric_v2_actor_turn_evaluation_invalid")
+        # Normalize malformed optional departure metadata instead of discarding a valid Actor body.
+        evaluation = dict(evaluation)
+        if "departure_attempt_quote" in evaluation and not isinstance(evaluation["departure_attempt_quote"], str):
+            evaluation["departure_attempt_quote"] = ""
+        if "player_departure_state" in evaluation:
+            evaluation["player_departure_state"] = normalize_player_departure_state(
+                evaluation["player_departure_state"]
+            )
     if reinvitation_only:
         # 先严格核对模型原始字段再归一化，不能删除越权建议/状态后把违规输出当作成功。
         if set(payload) != {"performance", "transition_offered"}:

@@ -49,11 +49,11 @@ Results never expose internal transport names and never echo the message body or
 
 ### The two axes
 
-**`visibility`** — where the plugin's parts are rendered verbatim to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
+**`visibility`** — where the plugin's parts are displayed to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
 
 | Value | Meaning |
 |---|---|
-| `"chat"` | Parts render **verbatim** in the chat window as a chat bubble |
+| `"chat"` | The chat window shows the plugin's parts in a source-labeled bubble |
 | `"hud"`  | Parts show in the agent UI / HUD notification panel |
 | `[]` (default) | The user does **not** see the parts directly; with `ai_behavior="respond"` they see the AI's reply |
 
@@ -98,6 +98,8 @@ Inline `data: bytes` is base64-encoded by the SDK. To extend push_message, add a
 - `audio` / `video` have no realtime injection channel today (`stream_audio` is for live PCM microphone input, and there is no video API), so both are warn-dropped. For now, use them only with `ai_behavior="blind"` + a `ui_action` for frontend-only presentation; a Hosted UI panel can also play media itself.
 
 ### Size limits
+
+The text sent from a push to the character is capped at 1,000 model tokens per callback. Batched callback instructions have a shared 3,000-token cap. HUD previews use a separate 200-token limit. Chat and cards keep their original parts.
 
 Inline parts travel over ZMQ through the message plane. The whole payload is capped by `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 (512 **KiB** = 512×1024, not decimal 512 KB). That is the shipped default; a deployment can override it with the `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` environment variable, and every figure below assumes the default. The limit applies to the **packed** envelope, not the raw image: inline images are base64 in `parts[].binary_base64`, i.e. 4/3 of the raw bytes (+33%). The raw ceiling for one inline image is therefore 512 KiB × 3/4 ≈ **384 KiB**, minus a few hundred bytes of envelope and any text parts. Measured: a 256 KiB image plus a short sentence packs to 341.8 KiB, leaving about 170 KiB of headroom; the raw size that exactly fills the 524288-byte cap is about 383.6 KiB. The local check (below) holds back a further 227 bytes of headroom, so the practical cutoff for that shape sits about 0.2 KiB lower — size against roughly 383 KiB, not the last decimal.
 
@@ -301,11 +303,19 @@ return await self.finish(
 
 Resolution order is runtime `meta.agent` > static entry `metadata` > default `task_result`. `expires_in_s` applies only to `event` results; expired receipts no longer reach the main AI. The host only lets a successful `user_plugin task_result` downgrade to `event`; a `proactive_message` cannot masquerade as a task completion. `result_kind` is orthogonal to `visibility` / `ai_behavior` / `delivery` and only changes the outer prompt wording.
 
+## Character replies and plugin display
+
+Give the character facts, a scene, feelings or a suggested line through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character can use a suitable line as written or deliver it in its own voice. Use a plugin chat message, HUD notification or card for information the user should see directly. See [Writing for the character](./character-dialogue.md) for examples.
+
+When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
+
+With any `ai_behavior`, `push_message()` text shown in chat or HUD toasts expands `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. Task HUD summaries and card highlights derived from `finish()` can show the literal tokens. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
+
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 
-Plugins put strings into the conversation LLM context through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels (or straight into TTS / chat bubbles with `direct_reply`). **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
+Plugins send facts to the conversation model through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels. **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
 
-- **Awkward voice**: the AI reads "report to the user…" literally instead of using the actual `master_name`.
+- **Session-specific names**: placeholders let the host insert the names chosen for the current conversation.
 - **Multi-character drift**: each `LLMSessionManager` has its own `lanlan_name`; when a plugin broadcasts to several characters, hardcoded text makes all of them use the same wording.
 
 | Placeholder | Replaced with |
@@ -318,7 +328,7 @@ The host expands them per target session at the LLM injection point (`main_logic
 ```python
 # ✅ Recommended: let the host expand per session
 await self.finish(data={
-    "summary": "Immediately describe what just happened on screen to {MASTER_NAME}",
+    "summary": "{MASTER_NAME}'s screen recording finished with 2 clips.",
 })
 
 self.push_message(parts=[{
@@ -327,7 +337,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ Not recommended: hardcoded, generic voice + multi-character drift
-await self.finish(data={"summary": "Immediately describe to the user..."})
+await self.finish(data={"summary": "The user's screen recording finished with 2 clips."})
 ```
 
 Implementation details:
@@ -342,7 +352,6 @@ Scope:
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` into LLM context | ✅ |
-| `task_result` + `direct_reply=True` (straight to TTS, bypassing the LLM) | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` straight into a chat bubble | ✅ |
 | `push_message(visibility=["hud"])` HUD toast text | ✅ |
 | Static description fields (`description` in `plugin.toml`, entry `name`, etc.) | ❌ not expanded (for developers / UI, not conversation channels) |

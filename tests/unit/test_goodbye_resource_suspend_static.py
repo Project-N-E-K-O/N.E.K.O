@@ -112,7 +112,7 @@ def test_goodbye_resource_suspend_waits_for_cat_transition_and_uses_token_snapsh
     assert "restoreGoodbyeResourceSuspend(reason);" in source
 
     goodbye_handler_start = source.index("window.addEventListener('live2d-goodbye-click'")
-    token_start = source.index("const goodbyeResourceToken = beginGoodbyeResourceSuspend", goodbye_handler_start)
+    token_start = source.index("const goodbyeResourceToken = rt.beginGoodbyeResourceSuspend", goodbye_handler_start)
     hide_timer_start = source.index("window._goodbyeHideTimerId = setTimeout", token_start)
     complete_start = source.index("completeGoodbyeResourceSuspend(goodbyeResourceToken);", hide_timer_start)
     delay_start = source.index("NEKO_MODEL_CAT_TRANSITION_DURATION_MS", complete_start)

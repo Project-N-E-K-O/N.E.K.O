@@ -149,6 +149,7 @@ def test_record_anthropic_usage_maps_messages_usage_fields():
         completion_tokens=25,
         total_tokens=225,
         cached_tokens=80,
+        cache_write_tokens=20,
         call_type="conversation",
     )
 

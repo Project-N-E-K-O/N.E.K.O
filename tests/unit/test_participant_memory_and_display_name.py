@@ -780,11 +780,15 @@ async def test_scoped_forget_serializes_with_archive_sweep(tmp_path):
         await save_task
         stats = await forget_task
 
+    from memory.archive_shards import read_fact_archive_sync
+
     assert stats == {"facts": 0, "facts_archive": 1}
     assert [row["id"] for row in json.loads(
         facts_path.read_text(encoding="utf-8")
     )] == ["other"]
-    assert json.loads(archive_path.read_text(encoding="utf-8")) == []
+    assert read_fact_archive_sync(
+        str(tmp_path), strict=True, legacy_path=str(archive_path)
+    ) == []
 
 
 @pytest.mark.asyncio
@@ -1776,16 +1780,24 @@ async def test_scoped_forget_waits_for_subject_restore_transaction():
 @pytest.mark.asyncio
 async def test_reload_shares_subject_forget_fences_with_old_components():
     from app.memory_server import runtime
+    from memory._store_state import (
+        FactStoreSharedState,
+        PersonaSharedState,
+        ReflectionSharedState,
+    )
     from memory.persona import PersonaManager
     from memory.reflection import ReflectionEngine
 
     old_store = FactStore(time_indexed_memory=None)
-    new_store = FactStore(time_indexed_memory=None)
     old_store._facts["Neko"] = [{"id": "old"}]
     old_fact_lock = old_store._get_lock("Neko")
     old_persist_lock = old_store._get_persist_alock("Neko")
-    runtime._share_subject_forget_state(old_store, new_store)
-    runtime._share_fact_store_write_state(old_store, new_store)
+    new_store = FactStore(
+        time_indexed_memory=None,
+        shared_state=runtime._resolve_shared_state(
+            old_store, FactStoreSharedState, FactStoreSharedState(),
+        ),
+    )
     subject = MemorySubject.participant("qq", "1001")
     old_generation = old_store._subject_forget_generation("Neko", subject)
 
@@ -1805,10 +1817,14 @@ async def test_reload_shares_subject_forget_fences_with_old_components():
     assert old_store._facts["Neko"] == [{"id": "forgotten"}]
 
     old_reflection = ReflectionEngine(old_store, MagicMock())
-    new_reflection = ReflectionEngine(new_store, MagicMock())
     old_reflection_lock = old_reflection._get_alock("Neko")
-    runtime._share_subject_forget_state(old_reflection, new_reflection)
-    runtime._share_reflection_write_locks(old_reflection, new_reflection)
+    new_reflection = ReflectionEngine(
+        new_store,
+        MagicMock(),
+        shared_state=runtime._resolve_shared_state(
+            old_reflection, ReflectionSharedState, ReflectionSharedState(),
+        ),
+    )
     old_epoch = old_reflection._subject_forget_epoch("Neko", subject)
 
     await new_reflection.abegin_subject_forget("Neko", subject)
@@ -1819,11 +1835,14 @@ async def test_reload_shares_subject_forget_fences_with_old_components():
     assert new_reflection._alocks_guard is old_reflection._alocks_guard
 
     old_persona = PersonaManager()
-    new_persona = PersonaManager()
     old_persona._personas["Neko"] = {"stale": True}
     old_data_lock = old_persona._get_alock("Neko")
     old_resolve_lock = old_persona._get_resolve_alock("Neko")
-    runtime._share_persona_write_state(old_persona, new_persona)
+    new_persona = PersonaManager(
+        shared_state=runtime._resolve_shared_state(
+            old_persona, PersonaSharedState, PersonaSharedState(),
+        ),
+    )
 
     assert new_persona._get_alock("Neko") is old_data_lock
     assert new_persona._get_resolve_alock("Neko") is old_resolve_lock

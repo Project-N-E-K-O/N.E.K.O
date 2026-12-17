@@ -43,7 +43,19 @@ CORRUPT_IDS = ["broken-json", "array", "null", "bad-encoding"]
 
 class _FakeRequest:
     def __init__(self, payload):
+        from types import SimpleNamespace
+        from starlette.datastructures import Headers
+        from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
         self._payload = payload
+        self.method = "POST"
+        self.base_url = "http://testserver/"
+        self.url = SimpleNamespace(path="/api/config/core_api")
+        self.headers = Headers({
+            "content-type": "application/json",
+            "origin": "http://testserver",
+            "x-csrf-token": AUTOSTART_CSRF_TOKEN,
+        })
 
     async def json(self):
         return self._payload
@@ -401,6 +413,7 @@ def core_config_router(monkeypatch):
     monkeypatch.setattr(core_config, "get_session_manager", lambda: {})
     monkeypatch.setattr(core_config, "get_initialize_character_data", lambda: _noop)
     monkeypatch.setattr(core_config, "ensure_default_yui_voice_for_free_api", _noop)
+    monkeypatch.setattr(core_config, "_notify_memory_server_config_changed", _noop)
     monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
     monkeypatch.setattr(core_config, "_core_api_save_lock", asyncio.Lock())
 
@@ -565,7 +578,10 @@ async def test_slow_request_body_does_not_hold_off_other_core_api_saves(
     body_started = asyncio.Event()
     release_body = asyncio.Event()
 
-    class _SlowBodyRequest:
+    class _SlowBodyRequest(_FakeRequest):
+        def __init__(self):
+            super().__init__(CORE_API_PAYLOAD)
+
         async def json(self):
             body_started.set()
             await release_body.wait()

@@ -49,11 +49,12 @@ from utils.file_utils import (
 # fail while staging even though the final path would have fitted.
 _MIGRATION_STAGING_DIR = ".mig-staging"
 
-# Two threads can enter the migration: config_manager/__init__.py notes that
-# ``_config_manager_migrated`` is not thread-safe. Without this they share a
-# workspace parent, and one run's cleanup deletes the other's live copy.
-# Serialising is cheaper than making every step concurrency-safe, and this
-# runs once per process.
+# Outer singleton initialization now serialises ``get_config_manager(migrate=True)``
+# via ``_config_manager_migration_lock``, and ``_MIGRATION_LOCK`` remains as
+# defense-in-depth plus protection for direct ``migrate_memory_files()`` calls.
+# Without serialisation two runs would share a workspace parent, and one run's
+# cleanup would delete the other's live copy. Serialising is cheaper than making
+# every step concurrency-safe, and this runs once per process.
 # A workspace nothing has touched for this long is not a live migration,
 # it is what a run killed outright left behind. Generous on purpose: the
 # cost of being wrong is deleting a concurrent run's live copy, and the
@@ -210,7 +211,7 @@ def _copy_with_heartbeat(beat):
 
 
 def _force_rmtree(path):
-    """Remove a tree even when Windows made part of it read-only.
+    """Remove a staging tree even when a packaged seed was read-only.
 
     ``copy2`` preserves a seed's mode, so a staged tree can hold
     read-only files -- and Windows refuses to unlink those, which
@@ -225,6 +226,24 @@ def _force_rmtree(path):
     """
     def _clear_read_only(_func, target, _exc):
         try:
+            if os.name == "posix":
+                # Removing an entry needs access to its parent. Never chmod
+                # the leaf (it may be a link) or the staging root's parent.
+                if _func not in (os.unlink, os.remove, os.rmdir):
+                    return
+                root = os.path.abspath(path)
+                parent = os.path.dirname(os.path.abspath(target))
+                if os.path.commonpath((root, parent)) != root:
+                    return
+                # Some systems lack chmod(follow_symlinks=False). Pin the
+                # directory for both the permission change and the retry.
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
+                    _func(os.path.basename(target), dir_fd=fd)
+                finally:
+                    os.close(fd)
+                return
             # ADD the write bit; do not replace the mode with it. Setting
             # S_IWRITE alone is 0o200, which on POSIX takes read and execute
             # off a directory and leaves it untraversable -- so the retry
@@ -240,7 +259,7 @@ def _force_rmtree(path):
                 # Traversal, which is what an unwritable parent was blocking.
                 os.chmod(target, os.stat(target).st_mode | stat.S_IEXEC)
             _func(target)
-        except OSError:
+        except (OSError, NotImplementedError):
             # The caller checks whether the tree actually went; a
             # cleanup that raises would replace the real failure.
             pass
@@ -1333,11 +1352,12 @@ class MigrationsMixin:
     def migrate_memory_files(self):
         """Migrate seeded memory into the runtime root, once, serialised.
 
-        Two threads can reach this: config_manager/__init__.py notes that
-        ``_config_manager_migrated`` is not thread-safe. Unserialised they
-        share the staging parent, and one run cleans up while the other
-        is still copying. It runs once per process, so a lock is cheaper
-        than making every step concurrency-safe.
+        ``get_config_manager(migrate=True)`` now serialises outer migrations with
+        ``_config_manager_migration_lock``, and ``_MIGRATION_LOCK`` stays as
+        defense-in-depth for direct ``migrate_memory_files()`` callers.
+        Unserialised they would share the staging parent, and one run would clean
+        up while another was still copying. A lock is cheaper than making every
+        step concurrency-safe.
         """
         with _MIGRATION_LOCK:
             self._migrate_memory_files_unlocked()

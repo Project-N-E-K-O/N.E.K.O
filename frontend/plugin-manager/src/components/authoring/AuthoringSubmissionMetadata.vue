@@ -25,7 +25,7 @@
           {{ tagLabel(tag) }}
         </el-check-tag>
       </div>
-      <p class="authoring-muted authoring-small">
+      <p class="authoring-submission-tags__count authoring-muted authoring-small">
         {{ t('authoring.submissionTagsCount', { count: tags.length, max: SUBMISSION_TAGS_MAX }) }}
       </p>
     </el-form-item>
@@ -88,12 +88,73 @@ function toggleTag(tag: string) {
 </script>
 
 <style scoped>
+.authoring-submission-metadata {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+}
+
 .authoring-submission-metadata .el-select {
   width: 100%;
+  max-width: 420px;
 }
+
 .authoring-submission-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+}
+
+.authoring-submission-tags :deep(.el-check-tag) {
+  padding: 5px 12px;
+  border: 1px solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs) / 1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+.authoring-submission-tags :deep(.el-check-tag:hover:not(.is-disabled)) {
+  border-color: var(--nk-edge-strong);
+  background: var(--nk-surface);
+  color: var(--nk-ink);
+}
+
+.authoring-submission-tags :deep(.el-check-tag.is-checked) {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.authoring-submission-tags :deep(.el-check-tag.is-checked:hover:not(.is-disabled)) {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.authoring-submission-tags :deep(.el-check-tag.is-disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.authoring-submission-tags :deep(.el-check-tag:focus-visible) {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.authoring-submission-tags__count {
+  margin: var(--nk-s-2) 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authoring-submission-tags :deep(.el-check-tag) {
+    transition: none;
+  }
 }
 </style>

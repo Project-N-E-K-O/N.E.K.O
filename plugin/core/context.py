@@ -8,9 +8,12 @@ import base64
 import contextlib
 import contextvars
 import copy
+import inspect
+import math
 import queue
 import threading
 import time
+from collections import deque
 
 try:
     import tomllib
@@ -18,7 +21,7 @@ except ImportError:
     import tomli as tomllib
 import functools
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,13 +37,20 @@ try:
 except ImportError:  # pragma: no cover
     zmq = None
 
-from plugin.core.rpc import RpcPeer
-from plugin.settings import (
-    EXPORT_INLINE_BINARY_MAX_BYTES,
-    PLUGIN_LOG_CTX_STATUS_UPDATE,
-    PLUGIN_LOG_SYNC_CALL_WARNINGS,
-    SYNC_CALL_IN_HANDLER_POLICY,
+from plugin.core.child_settings import (
+    get_export_inline_binary_max_bytes,
+    get_message_plane_payload_max_bytes,
+    get_message_plane_validate_payload_bytes,
+    get_plugin_log_ctx_status_update,
+    get_plugin_log_sync_call_warnings,
+    get_sync_call_in_handler_policy,
 )
+from plugin.core.rpc import RpcPeer
+
+EXPORT_INLINE_BINARY_MAX_BYTES = get_export_inline_binary_max_bytes()
+PLUGIN_LOG_CTX_STATUS_UPDATE = get_plugin_log_ctx_status_update()
+PLUGIN_LOG_SYNC_CALL_WARNINGS = get_plugin_log_sync_call_warnings()
+SYNC_CALL_IN_HANDLER_POLICY = get_sync_call_in_handler_policy()
 
 if TYPE_CHECKING:
     # Used only for type annotations on PluginContext.app; importing at runtime would pull all of fastapi/starlette into every plugin subprocess.
@@ -56,6 +66,7 @@ if TYPE_CHECKING:
 
     # ⚠ Never import loguru. The actual type of the logger field is plugin.logging_config.PluginLoggerAdapter.
     from plugin.logging_config import PluginLoggerAdapter as LoguruLogger
+    from plugin.sdk.shared.core.call_chain_view import CallChainView
     from plugin.sdk.shared.core.types import PushMessageRejected, PushMessageResult
 
 
@@ -63,6 +74,46 @@ _IN_HANDLER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plu
 
 _CURRENT_RUN_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_run_id", default=None)
 _CURRENT_LANLAN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_lanlan", default=None)
+_DOWNLINK_PUMP_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar("plugin_downlink_pump_active", default=False)
+
+
+async def _wait_for_downlink_ready(
+    ready: Any,
+    *,
+    deadline: float,
+    timeout_message: str,
+    now_fn: Any,
+) -> None:
+    """Wait for the downlink gate to open, raising ``TimeoutError`` at ``deadline``.
+
+    The tenant gate wakes waiters when it is set (``wait_async``); other flag objects
+    keep the old short timed look.
+    """
+    wait_async = getattr(ready, "wait_async", None)
+    while not ready.is_set():
+        remaining = deadline - now_fn()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        if callable(wait_async):
+            await wait_async(remaining)
+        elif isinstance(ready, asyncio.Event):
+            try:
+                async with asyncio.timeout(remaining):
+                    await ready.wait()
+            except TimeoutError:
+                # Gate did not open within remaining budget; loop re-checks and raises.
+                pass
+        else:
+            await asyncio.sleep(min(0.02, remaining))
+
+
+def _attach_parent_request_id(payload: Dict[str, Any]) -> None:
+    """Let the host attribute this push to the invocation that made it."""
+    from plugin.core.rpc import current_request_id
+
+    parent = current_request_id()
+    if parent is not None:
+        payload["_rpc_parent_request_id"] = parent
 
 
 def _is_submission_backpressure(error: BaseException) -> bool:
@@ -265,6 +316,15 @@ class PluginContext:
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
     _rpc_closed: bool = field(default=False, init=False, repr=False)
     _conversation_watchers: Dict[str, Any] = field(default_factory=dict, init=False, repr=False)
+    _messenger_outbound_handlers: list[Callable[[Dict[str, Any]], Any]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _messenger_outbound_queue: deque[Dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=256), init=False, repr=False
+    )
+    _messenger_outbound_tasks: set[asyncio.Task[Any]] = field(
+        default_factory=set, init=False, repr=False
+    )
     _runtime_lock: Any = field(
         default_factory=threading.Lock,
         init=False,
@@ -276,6 +336,13 @@ class PluginContext:
     _model_gateway_token: str = field(default="", repr=False)
     _model_gateway_closed: bool = field(default=False, init=False, repr=False)
     _models: Optional[Any] = field(default=None, init=False, repr=False)
+    _service_enabled: bool = field(default=False, repr=False)
+    _service_websocket: bool = field(default=False, repr=False)
+    _service_token: str = field(default="", repr=False)
+    _service_host_base_url: str = field(default="", repr=False)
+    _service_public_path: str = field(default="", repr=False)
+    _service_permission_checks_disabled: bool = field(default=False, repr=False)
+    _service_startup_ok: bool = field(default=False, init=False, repr=False)
     _image_uploads_blocked: bool = False
     _entry_map: Optional[Dict[str, Any]] = None  # Entry-point mapping (for handling commands)
     _entry_meta_map: Optional[Dict[str, Any]] = None  # entry_id -> EventMeta
@@ -283,8 +350,12 @@ class PluginContext:
     _bus_hub: Optional[Any] = None
     _restored_from_freeze: bool = False  # Whether restored from frozen state
     _effective_config: Optional[Dict[str, Any]] = None
-    _effective_config_uncertain: bool = False
+    _config_rev: int = 0
+    _last_notified_config_rev: int = 0
+    _config_lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
+    _config_notify_lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
     _current_lanlan: Optional[str] = None
+    _permissions: Optional[Any] = field(default=None, init=False, repr=False)
 
     @property
     def bus(self) -> "BusHubProtocol":
@@ -311,6 +382,18 @@ class PluginContext:
         return images
 
     @property
+    def permissions(self) -> Any:
+        """This plugin's permission states as the host last sent them (``get`` / ``on_change``)."""
+        with self._runtime_lock:
+            permissions = self._permissions
+            if permissions is None:
+                from plugin.sdk.shared.permissions.runtime import PluginPermissions
+
+                permissions = PluginPermissions(self.logger)
+                self._permissions = permissions
+            return permissions
+
+    @property
     def models(self) -> Any:
         with self._runtime_lock:
             models = self._models
@@ -329,11 +412,13 @@ class PluginContext:
             raise ValueError("image upload timeout must be positive")
         deadline = deadline if deadline is not None else asyncio.get_running_loop().time() + timeout
         ready = getattr(self, "_downlink_ready", None)
-        while ready is not None and not ready.is_set():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError(f"image upload timed out after {timeout}s (plugin downlink not ready)")
-            await asyncio.sleep(min(0.02, remaining))
+        if ready is not None and not ready.is_set():
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=f"image upload timed out after {timeout}s (plugin downlink not ready)",
+                now_fn=asyncio.get_running_loop().time,
+            )
         try:
             # SDK image normalization uses the caller loop's clock. Transfer
             # its remaining budget, never that loop's arbitrary clock epoch.
@@ -375,8 +460,132 @@ class PluginContext:
                 "request_id": request["request_id"],
             }, timeout=0.1)
 
+    def on_messenger_outbound(
+        self, handler: Callable[[Dict[str, Any]], Any]
+    ) -> Callable[[], None]:
+        """Register a push callback for host-delivered ``MESSENGER_OUTBOUND`` frames.
+
+        Any outbound frames pushed before a handler registered are buffered
+        (bounded FIFO) and flushed immediately when the first handler subscribes.
+        Registering a coroutine function (or flushing buffered frames through a
+        handler returning an awaitable) requires a running asyncio event loop;
+        otherwise ``RuntimeError`` is raised without modifying subscription state
+        or dropping buffered frames. Returns an unsubscribe callable.
+        """
+        if not callable(handler):
+            raise TypeError("messenger outbound handler must be callable")
+        is_async_handler = inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
+            getattr(handler, "__call__", None)
+        )
+        if is_async_handler:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError as exc:
+                raise RuntimeError("Async messenger outbound handler requires a running event loop") from exc
+        with self._runtime_lock:
+            if self._rpc_closed:
+                raise RuntimeError("Plugin context is closed")
+            self._messenger_outbound_handlers.append(handler)
+            backlog = list(self._messenger_outbound_queue)
+            self._messenger_outbound_queue.clear()
+        undelivered: list[Dict[str, Any]] = []
+        for idx, item in enumerate(backlog):
+            if not self._invoke_messenger_outbound_handler(handler, item):
+                undelivered = backlog[idx:]
+                break
+        if undelivered:
+            with self._runtime_lock:
+                with contextlib.suppress(ValueError):
+                    self._messenger_outbound_handlers.remove(handler)
+                if not self._rpc_closed:
+                    for item in reversed(undelivered):
+                        self._messenger_outbound_queue.appendleft(item)
+            raise RuntimeError("Async messenger outbound handler requires a running event loop")
+
+        def _unsubscribe() -> None:
+            with self._runtime_lock:
+                with contextlib.suppress(ValueError):
+                    self._messenger_outbound_handlers.remove(handler)
+
+        return _unsubscribe
+
+    def drain_messenger_outbound(self) -> list[Dict[str, Any]]:
+        """Pop and return any buffered ``MESSENGER_OUTBOUND`` push payloads."""
+        with self._runtime_lock:
+            items = list(self._messenger_outbound_queue)
+            self._messenger_outbound_queue.clear()
+        return items
+
+    def _invoke_messenger_outbound_handler(
+        self, handler: Callable[[Dict[str, Any]], Any], payload: Dict[str, Any]
+    ) -> bool:
+        try:
+            outcome = handler(dict(payload))
+        except Exception as exc:  # noqa: BLE001 - isolate plugin handler errors from downlink loop
+            self.logger.warning("Messenger outbound handler raised {}", type(exc).__name__)
+            return True
+        if not inspect.isawaitable(outcome):
+            return True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(outcome):
+                outcome.close()
+            self.logger.warning("Async messenger outbound handler invoked without a running event loop")
+            return False
+
+        async def _await_outcome(awaitable: Any) -> Any:
+            return await awaitable
+
+        coro = outcome if inspect.iscoroutine(outcome) else _await_outcome(outcome)
+        try:
+            task = loop.create_task(coro)
+        except Exception as exc:  # noqa: BLE001 - isolate scheduling failures from other subscribers
+            if inspect.iscoroutine(coro):
+                coro.close()
+            self.logger.warning("Scheduling messenger outbound handler failed ({})", type(exc).__name__)
+            return False
+        with self._runtime_lock:
+            if self._rpc_closed:
+                task.cancel()
+                return True
+            self._messenger_outbound_tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            with self._runtime_lock:
+                self._messenger_outbound_tasks.discard(done_task)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                self.logger.warning("Async messenger outbound handler failed ({})", type(exc).__name__)
+
+        task.add_done_callback(_on_done)
+        return True
+
+    def _dispatch_messenger_outbound(self, payload: Dict[str, Any]) -> None:
+        item = dict(payload)
+        with self._runtime_lock:
+            if self._rpc_closed:
+                return
+            handlers = tuple(self._messenger_outbound_handlers)
+            if not handlers:
+                self._messenger_outbound_queue.append(item)
+                return
+        for handler in handlers:
+            self._invoke_messenger_outbound_handler(handler, item)
+
     def _dispatch_rpc_response(self, response: Any) -> bool:
-        if not isinstance(response, dict) or response.get("type") not in ("IMAGE_UPLOAD_RESULT", "PLUGIN_TO_PLUGIN_RESPONSE"):
+        if not isinstance(response, dict):
+            return False
+        msg_type = response.get("type")
+        if msg_type == "MESSENGER_OUTBOUND":
+            payload = response.get("payload")
+            if not isinstance(payload, dict):
+                return False
+            self._dispatch_messenger_outbound(payload)
+            return True
+        if msg_type not in ("IMAGE_UPLOAD_RESULT", "PLUGIN_TO_PLUGIN_RESPONSE"):
             return False
         request_id = response.get("request_id")
         with self._runtime_lock:
@@ -410,6 +619,13 @@ class PluginContext:
             peer = self._rpc_peer
             watchers = tuple(self._conversation_watchers.items())
             self._conversation_watchers.clear()
+            self._messenger_outbound_handlers.clear()
+            self._messenger_outbound_queue.clear()
+            outbound_tasks = tuple(self._messenger_outbound_tasks)
+            self._messenger_outbound_tasks.clear()
+        for task in outbound_tasks:
+            if not task.done():
+                task.cancel()
         for sid, watcher in watchers:
             _watcher_pop(sid)
             try:
@@ -423,13 +639,31 @@ class PluginContext:
             models.close()
 
     def _register_conversation_watcher(self, sub_id: str, watcher: object) -> None:
-        from plugin.core.bus.rev import _watcher_set
+        from plugin.core.bus.rev import _close_watcher_sink_best_effort, _watcher_set
 
+        rejected = False
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
-            _watcher_set(sub_id, watcher)
-            self._conversation_watchers[sub_id] = watcher
+            raw_gen = getattr(self, "_shared_watcher_gen", None)
+            watcher_gen = raw_gen if isinstance(raw_gen, int) and raw_gen > 0 else None
+            registered = _watcher_set(
+                sub_id,
+                watcher,
+                plugin_id=self.plugin_id,
+                generation=watcher_gen,
+                close_on_reject=False,
+            )
+            if not registered:
+                rejected = True
+            else:
+                self._conversation_watchers[sub_id] = watcher
+        if rejected:
+            # Close outside _runtime_lock so _on_host_closed() -> unregister_watcher()
+            # never deadlocks on the non-reentrant _runtime_lock, then raise so the
+            # SDK's rollback path unsubscribes on the host.
+            _close_watcher_sink_best_effort(watcher)
+            raise RuntimeError("Plugin tenant watcher registration fenced during teardown")
 
     def _unregister_conversation_watcher(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop
@@ -446,6 +680,7 @@ class PluginContext:
             pass
 
     def _refresh_instance_runtime_config(self, effective_config: Dict[str, Any]) -> None:
+        """Invoke the plugin instance's ``refresh_runtime_config`` callback."""
         instance = getattr(self, "_instance", None)
         refresh = getattr(instance, "refresh_runtime_config", None)
         if not callable(refresh):
@@ -463,56 +698,117 @@ class PluginContext:
             except Exception:
                 pass
 
-    def _set_effective_config_cache(self, config_obj: object) -> Dict[str, Any] | None:
-        if not isinstance(config_obj, dict):
-            self._effective_config = None
-            self._effective_config_uncertain = False
-            return None
-        config_copy = copy.deepcopy(config_obj)
-        self._effective_config = config_copy
-        self._effective_config_uncertain = False
-        self._refresh_instance_runtime_config(config_copy)
-        return config_copy
+    @staticmethod
+    def _normalize_config_timeout(timeout: float) -> float:
+        if isinstance(timeout, bool):
+            raise TypeError("timeout must be a real number, not bool")
+        value = float(timeout)
+        if not math.isfinite(value):
+            raise ValueError("timeout must be finite")
+        return value
 
     @staticmethod
-    def _merge_config_copy(base: object, updates: Dict[str, Any]) -> Dict[str, Any]:
-        merged = copy.deepcopy(base) if isinstance(base, dict) else {}
-        for key, value in updates.items():
-            if not isinstance(key, str):
-                continue
-            if value == "__DELETE__":
-                merged.pop(key, None)
-                continue
-            if isinstance(value, Mapping):
-                value_mapping = {
-                    nested_key: nested_value
-                    for nested_key, nested_value in value.items()
-                    if isinstance(nested_key, str)
-                }
-                if value_mapping.get("__replace__") is True:
-                    merged[key] = {
-                        nested_key: copy.deepcopy(nested_value)
-                        for nested_key, nested_value in value_mapping.items()
-                        if nested_key != "__replace__"
-                    }
-                    continue
-                current = merged.get(key)
-                if isinstance(current, Mapping):
-                    current_mapping = {
-                        nested_key: nested_value
-                        for nested_key, nested_value in current.items()
-                        if isinstance(nested_key, str)
-                    }
-                    merged[key] = (
-                        PluginContext._merge_config_copy(current_mapping, value_mapping)
-                        if value_mapping
-                        else {}
-                    )
-                else:
-                    merged[key] = copy.deepcopy(value_mapping)
-            else:
-                merged[key] = copy.deepcopy(value)
-        return merged
+    def _extract_config_rev(payload: object) -> int | None:
+        if not isinstance(payload, Mapping):
+            return None
+        raw = payload.get("config_rev")
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+        return None
+
+    def get_effective_config_copy(self) -> Optional[Dict[str, Any]]:
+        """Return a deep copy of the cached effective config under ``_config_lock``."""
+        with self._config_lock:
+            if isinstance(self._effective_config, dict):
+                return copy.deepcopy(self._effective_config)
+            return None
+
+    def _apply_config_snapshot(
+        self,
+        config_obj: Mapping[str, Any],
+        *,
+        config_rev: int | None = None,
+        allow_equal_rev: bool = False,
+        force: bool = False,
+        only_if_uninitialized: bool = False,
+        notify: bool = True,
+    ) -> tuple[bool, Dict[str, Any], Dict[str, Any]]:
+        """Atomically install a host-authoritative config snapshot when rev is monotonic.
+
+        Returns ``(applied, old_config, current_config)``.
+        """
+        incoming_copy = copy.deepcopy(dict(config_obj))
+        with self._config_lock:
+            old_config = (
+                copy.deepcopy(self._effective_config)
+                if isinstance(self._effective_config, dict)
+                else {}
+            )
+            current_rev = self._config_rev
+            if only_if_uninitialized and (
+                current_rev != 0 or isinstance(self._effective_config, dict)
+            ):
+                return False, old_config, old_config
+            if not force and config_rev is not None:
+                if allow_equal_rev:
+                    if config_rev < current_rev:
+                        return False, old_config, old_config
+                elif config_rev <= current_rev:
+                    return False, old_config, old_config
+            self._effective_config = incoming_copy
+            if config_rev is not None:
+                self._config_rev = config_rev
+            effective_rev = self._config_rev
+            snapshot_for_notify = copy.deepcopy(incoming_copy)
+        if notify:
+            with self._config_notify_lock:
+                notify_rev = config_rev if config_rev is not None else effective_rev
+                if notify_rev < self._last_notified_config_rev:
+                    return True, old_config, snapshot_for_notify
+                if notify_rev > self._last_notified_config_rev:
+                    self._last_notified_config_rev = notify_rev
+                self._refresh_instance_runtime_config(snapshot_for_notify)
+        return True, old_config, snapshot_for_notify
+
+    def _rollback_config_snapshot(
+        self,
+        old_config: Mapping[str, Any],
+        *,
+        expected_rev: int | None = None,
+        notify: bool = True,
+    ) -> bool:
+        """Restore ``old_config`` after a failed temporary ``config_change`` handler.
+
+        Skips rollback if a newer ``_config_rev`` has already been installed.
+        """
+        restored = copy.deepcopy(dict(old_config))
+        with self._config_lock:
+            if expected_rev is not None and self._config_rev != expected_rev:
+                return False
+            self._effective_config = restored
+            rollback_rev = self._config_rev
+            snapshot_for_notify = copy.deepcopy(restored)
+        if notify:
+            with self._config_notify_lock:
+                with self._config_lock:
+                    current_rev = self._config_rev
+                if expected_rev is not None:
+                    if current_rev != expected_rev:
+                        return True
+                elif rollback_rev < self._last_notified_config_rev:
+                    return True
+                if rollback_rev > self._last_notified_config_rev:
+                    self._last_notified_config_rev = rollback_rev
+                self._refresh_instance_runtime_config(snapshot_for_notify)
+        return True
+
+    @contextlib.contextmanager
+    def _downlink_pump_scope(self):
+        token = _DOWNLINK_PUMP_ACTIVE.set(True)
+        try:
+            yield
+        finally:
+            _DOWNLINK_PUMP_ACTIVE.reset(token)
 
     def _get_sync_call_in_handler_policy(self) -> str:
         """Get the synchronous-call policy, preferring the plugin's own setting and then the global setting.
@@ -593,6 +889,13 @@ class PluginContext:
         return _CURRENT_LANLAN.get()
 
     @property
+    def call_chain(self) -> "CallChainView":
+        """Read-only view of how this invocation was reached; never None (see CallChainView)."""
+        from plugin.sdk.shared.core.call_chain_view import current_call_chain
+
+        return current_call_chain(self.plugin_id)
+
+    @property
     def handler_ctx(self) -> Optional[str]:
         return _IN_HANDLER.get()
 
@@ -615,7 +918,7 @@ class PluginContext:
         entry_meta_map = getattr(self, "_entry_meta_map", None)
         if isinstance(entry_meta_map, dict):
             entry_meta = entry_meta_map.get(entry_id)
-            if entry_meta is not None:
+            if entry_meta is not None and (getattr(entry_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
                 return entry_meta
 
         instance = getattr(self, "_instance", None)
@@ -626,8 +929,9 @@ class PluginContext:
             except Exception:
                 return None
             if isinstance(collected, dict):
-                handler_obj = collected.get(entry_id)
-                return getattr(handler_obj, "meta", None)
+                entry_meta = getattr(collected.get(entry_id), "meta", None)
+                if (getattr(entry_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
+                    return entry_meta
         return None
 
     @property
@@ -1245,8 +1549,11 @@ class PluginContext:
             already returned ``{"submitted": True}``, so the author's only trace
             is a throttled line in someone else's log.  Measuring the same
             expression here turns that into a synchronous verdict the caller can
-            branch on.  Both processes import the constant from plugin.settings,
-            so the CONSTANT cannot drift apart -- but the OBJECT being measured
+            branch on.  The host reads the limit from plugin.settings and spawned
+            child processes resolve the same env-backed default via
+            plugin.core.child_settings (verified in lockstep by
+            test_child_import_hygiene.py), so the CONSTANT cannot drift apart --
+            but the OBJECT being measured
             can, and does: the host normalizes the record before it writes the
             plane (``_forward_message`` fills ``message_id`` / rewrites a
             non-string ``time``, and ``fast_mode`` sends a float timestamp the
@@ -1288,12 +1595,7 @@ class PluginContext:
             # close a silent-loss hole is not a trade that needs thinking about.
             if ormsgpack is None:
                 return None
-            from plugin.settings import (
-                MESSAGE_PLANE_PAYLOAD_MAX_BYTES,
-                MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES,
-            )
-
-            if not bool(MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES):
+            if not get_message_plane_validate_payload_bytes():
                 return None
             try:
                 size = len(ormsgpack.packb(payload))
@@ -1303,7 +1605,7 @@ class PluginContext:
             # setting the limit below this overhead does not make everything get rejected.
             limit = max(
                 1,
-                int(MESSAGE_PLANE_PAYLOAD_MAX_BYTES) - _HOST_ENVELOPE_HEADROOM_BYTES,
+                get_message_plane_payload_max_bytes() - _HOST_ENVELOPE_HEADROOM_BYTES,
             )
             if size <= limit:
                 return None
@@ -1437,6 +1739,9 @@ class PluginContext:
                 oversized = _reject_if_payload_too_large(authenticated_payload)
                 if oversized is not None:
                     return oversized
+                # After the size check, so the local verdict is unchanged; the
+                # host removes it before the record is stored or published.
+                _attach_parent_request_id(authenticated_payload)
                 fast_put = getattr(
                     self.message_queue,
                     "put_fast_nowait",
@@ -1526,10 +1831,27 @@ class PluginContext:
 
     async def _send_request_and_wait_async(self, *, method_name: str, request_type: str,
                                             request_data: Dict[str, Any], timeout: float, wrap_result: bool = True) -> Any:
+        timeout_val = float(timeout)
+        ready = getattr(self, "_downlink_ready", None)
+        if ready is not None and not _DOWNLINK_PUMP_ACTIVE.get():
+            deadline = time.monotonic() + timeout_val
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=(
+                    f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
+                ),
+                now_fn=time.monotonic,
+            )
+            timeout_val = max(0.0, deadline - time.monotonic())
+            if timeout_val <= 0.0:
+                raise TimeoutError(
+                    f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
+                )
         payload = dict(request_data)
         for key in ("type", "from_plugin", "request_id", "timeout"):
             payload.pop(key, None)
-        result = await self._get_rpc_peer().request(request_type, payload, timeout=timeout)
+        result = await self._get_rpc_peer().request(request_type, payload, timeout=timeout_val)
         return (result if isinstance(result, dict) else {"result": result}) if wrap_result else result
     
     def trigger_plugin_event_sync(
@@ -1662,94 +1984,46 @@ class PluginContext:
             return self.query_plugins_async(filters=filters, timeout=timeout)
         return self.query_plugins_sync(filters=filters, timeout=timeout)
 
-    async def _get_local_config_payload(
-        self,
-        *,
-        payload_type: str,
-        profile_name: Optional[str] = None,
-        timeout: float = 5.0,
-    ) -> Optional[Dict[str, Any]]:
-        try:
-            from plugin.server.application.config import ConfigQueryService
-
-            service = ConfigQueryService()
-            if payload_type == "config":
-                cached = getattr(self, "_effective_config", None)
-                uncertain = getattr(self, "_effective_config_uncertain", False)
-                if isinstance(cached, dict) and not uncertain:
-                    return {
-                        "plugin_id": self.plugin_id,
-                        "config": copy.deepcopy(cached),
-                        "config_path": str(self.config_path),
-                    }
-                payload = await asyncio.wait_for(
-                    service.get_plugin_config(plugin_id=self.plugin_id),
-                    timeout=timeout,
-                )
-                config_obj = payload.get("config")
-                if isinstance(config_obj, dict):
-                    self._set_effective_config_cache(config_obj)
-                return payload
-            if payload_type == "base":
-                return await asyncio.wait_for(
-                    service.get_plugin_base_config(plugin_id=self.plugin_id),
-                    timeout=timeout,
-                )
-            if payload_type == "profiles":
-                return await asyncio.wait_for(
-                    service.get_plugin_profiles_state(plugin_id=self.plugin_id),
-                    timeout=timeout,
-                )
-            if payload_type == "profile":
-                if not isinstance(profile_name, str) or not profile_name.strip():
-                    return None
-                return await asyncio.wait_for(
-                    service.get_plugin_profile_config(
-                        plugin_id=self.plugin_id,
-                        profile_name=profile_name.strip(),
-                    ),
-                    timeout=timeout,
-                )
-            if payload_type == "effective":
-                return await asyncio.wait_for(
-                    service.get_plugin_effective_config(
-                        plugin_id=self.plugin_id,
-                        profile_name=profile_name.strip() if isinstance(profile_name, str) and profile_name.strip() else None,
-                    ),
-                    timeout=timeout,
-                )
-        except Exception as exc:
-            try:
-                self.logger.debug(
-                    "[PluginContext] local config read fallback failed: plugin_id={}, payload_type={}, err_type={}, err={}",
-                    self.plugin_id,
-                    payload_type,
-                    type(exc).__name__,
-                    str(exc),
-                )
-            except Exception:
-                pass
-        return None
-
     async def get_own_config(self, timeout: float = 5.0) -> Dict[str, Any]:
-        local_payload = await self._get_local_config_payload(payload_type="config", timeout=timeout)
-        if isinstance(local_payload, dict):
-            return local_payload
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin config get timed out after {timeout}s")
+        with self._config_lock:
+            if isinstance(self._effective_config, dict):
+                return {
+                    "plugin_id": self.plugin_id,
+                    "config": copy.deepcopy(self._effective_config),
+                    "config_path": str(self.config_path),
+                    "config_rev": self._config_rev,
+                }
+        request_deadline = time.monotonic() + request_timeout
         try:
-            return await self._send_request_and_wait_async(
+            payload = await self._send_request_and_wait_async(
                 method_name="get_own_config",
                 request_type="PLUGIN_CONFIG_GET",
-                request_data={"plugin_id": self.plugin_id},
-                timeout=timeout,
+                request_data={
+                    "plugin_id": self.plugin_id,
+                    "_request_deadline_monotonic": request_deadline,
+                },
+                timeout=request_timeout,
                 wrap_result=True,
             )
+            config_obj = payload.get("config") if isinstance(payload, dict) else None
+            if isinstance(config_obj, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    config_obj,
+                    config_rev=incoming_rev,
+                    allow_equal_rev=(incoming_rev == 1),
+                    force=(incoming_rev is None),
+                    only_if_uninitialized=(incoming_rev is None),
+                    notify=True,
+                )
+            return payload
         except TimeoutError as e:
             raise TimeoutError(f"Plugin config get timed out after {timeout}s") from e
 
     async def get_own_base_config(self, timeout: float = 5.0) -> Dict[str, Any]:
-        local_payload = await self._get_local_config_payload(payload_type="base", timeout=timeout)
-        if isinstance(local_payload, dict):
-            return local_payload
         try:
             return await self._send_request_and_wait_async(
                 method_name="get_own_base_config",
@@ -1762,9 +2036,6 @@ class PluginContext:
             raise TimeoutError(f"Plugin base config get timed out after {timeout}s") from e
 
     async def get_own_profiles_state(self, timeout: float = 5.0) -> Dict[str, Any]:
-        local_payload = await self._get_local_config_payload(payload_type="profiles", timeout=timeout)
-        if isinstance(local_payload, dict):
-            return local_payload
         try:
             return await self._send_request_and_wait_async(
                 method_name="get_own_profiles_state",
@@ -1779,13 +2050,6 @@ class PluginContext:
     async def get_own_profile_config(self, profile_name: str, timeout: float = 5.0) -> Dict[str, Any]:
         if not isinstance(profile_name, str) or not profile_name.strip():
             raise ValueError("profile_name must be a non-empty string")
-        local_payload = await self._get_local_config_payload(
-            payload_type="profile",
-            profile_name=profile_name,
-            timeout=timeout,
-        )
-        if isinstance(local_payload, dict):
-            return local_payload
         try:
             return await self._send_request_and_wait_async(
                 method_name="get_own_profile_config",
@@ -1810,24 +2074,13 @@ class PluginContext:
         - profile_name is None: returns active profile overlay (same as get_own_config).
         - profile_name is a string: returns base + that profile overlay.
         """
-
+        if profile_name is None:
+            return await self.get_own_config(timeout=timeout)
         request_data: Dict[str, Any] = {
             "plugin_id": self.plugin_id,
         }
         if isinstance(profile_name, str) and profile_name.strip():
             request_data["profile_name"] = profile_name.strip()
-
-        local_payload = await self._get_local_config_payload(
-            payload_type="effective",
-            profile_name=profile_name,
-            timeout=timeout,
-        )
-        if isinstance(local_payload, dict):
-            effective_obj = local_payload.get("config")
-            if isinstance(effective_obj, dict) and profile_name is None:
-                self._set_effective_config_cache(effective_obj)
-            return local_payload
-
         try:
             return await self._send_request_and_wait_async(
                 method_name="get_own_effective_config",
@@ -1896,105 +2149,184 @@ class PluginContext:
     async def update_own_config(self, updates: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
         if not isinstance(updates, dict):
             raise TypeError("updates must be a dict")
-        old_effective_config = copy.deepcopy(getattr(self, "_effective_config", None))
-        old_effective_config_uncertain = getattr(
-            self,
-            "_effective_config_uncertain",
-            False,
-        )
-        optimistic_config = self._merge_config_copy(old_effective_config, updates)
-        self._set_effective_config_cache(optimistic_config)
-        # Keep config writes from blocking plugin actions; timeouts fall back to the optimistic in-memory config.
-        request_timeout = min(float(timeout), 4.5)
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin config update timed out after {timeout}s")
         request_deadline = time.monotonic() + request_timeout
-        try:
-            payload = await self._send_request_and_wait_async(
-                method_name="update_own_config",
-                request_type="PLUGIN_CONFIG_UPDATE",
-                request_data={
-                    "plugin_id": self.plugin_id,
-                    "updates": updates,
-                    "_request_deadline_monotonic": request_deadline,
-                },
-                timeout=request_timeout,
-                wrap_result=True,
-            )
-            config_obj = payload.get("config") if isinstance(payload, dict) else None
-            if isinstance(config_obj, dict):
-                if payload.get("persisted") is False:
-                    self._set_effective_config_cache(optimistic_config)
-                    payload = dict(payload)
-                    payload["config"] = copy.deepcopy(optimistic_config)
-                else:
-                    self._set_effective_config_cache(config_obj)
-            return payload
-        except TimeoutError:
-            self._effective_config_uncertain = True
-            return {
-                "success": False,
+        payload = await self._send_request_and_wait_async(
+            method_name="update_own_config",
+            request_type="PLUGIN_CONFIG_UPDATE",
+            request_data={
                 "plugin_id": self.plugin_id,
-                "config": copy.deepcopy(optimistic_config),
-                "requires_reload": False,
-                "persisted": None,
-                "message": "Config persistence response timed out; final persistence status is unknown",
-            }
-        except asyncio.CancelledError:
-            # The request may already have crossed the atomic commit point.
-            # Keep the optimistic view instead of restoring a known-stale one.
-            self._effective_config_uncertain = True
-            raise
-        except Exception:
-            if isinstance(old_effective_config, dict):
-                self._set_effective_config_cache(old_effective_config)
-            else:
-                self._effective_config = None
-                self._refresh_instance_runtime_config({})
-            self._effective_config_uncertain = old_effective_config_uncertain
-            raise
+                "updates": copy.deepcopy(updates),
+                "_request_deadline_monotonic": request_deadline,
+            },
+            timeout=request_timeout,
+            wrap_result=True,
+        )
+        if isinstance(payload, dict):
+            full_config = payload.get("full_config")
+            if not isinstance(full_config, dict):
+                full_config = payload.get("config")
+            if isinstance(full_config, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    full_config,
+                    config_rev=incoming_rev,
+                    force=(incoming_rev is None),
+                    notify=True,
+                )
+        return payload
 
     async def replace_own_config(self, config: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
         if not isinstance(config, dict):
             raise TypeError("config must be a dict")
-        old_effective_config = copy.deepcopy(getattr(self, "_effective_config", None))
-        old_effective_config_uncertain = getattr(
-            self,
-            "_effective_config_uncertain",
-            False,
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin config replace timed out after {timeout}s")
+        request_deadline = time.monotonic() + request_timeout
+        payload = await self._send_request_and_wait_async(
+            method_name="replace_own_config",
+            request_type="PLUGIN_CONFIG_REPLACE",
+            request_data={
+                "plugin_id": self.plugin_id,
+                "config": copy.deepcopy(config),
+                "_request_deadline_monotonic": request_deadline,
+            },
+            timeout=request_timeout,
+            wrap_result=True,
         )
-        optimistic_config = copy.deepcopy(config)
-        self._set_effective_config_cache(optimistic_config)
-        request_timeout = float(timeout)
+        if isinstance(payload, dict):
+            full_config = payload.get("full_config")
+            if not isinstance(full_config, dict):
+                full_config = payload.get("config")
+            if isinstance(full_config, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    full_config,
+                    config_rev=incoming_rev,
+                    force=(incoming_rev is None),
+                    notify=True,
+                )
+        return payload
+
+    async def upsert_own_profile_config(
+        self,
+        profile_name: str,
+        config: Dict[str, Any],
+        *,
+        make_active: bool = False,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        if not isinstance(profile_name, str) or not profile_name.strip():
+            raise ValueError("profile_name must be a non-empty string")
+        if not isinstance(config, dict):
+            raise TypeError("config must be a dict")
+        normalized_name = profile_name.strip()
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin profile config upsert timed out after {timeout}s")
         request_deadline = time.monotonic() + request_timeout
         try:
             payload = await self._send_request_and_wait_async(
-                method_name="replace_own_config",
-                request_type="PLUGIN_CONFIG_REPLACE",
+                method_name="upsert_own_profile_config",
+                request_type="PLUGIN_CONFIG_PROFILE_UPSERT",
                 request_data={
                     "plugin_id": self.plugin_id,
+                    "profile_name": normalized_name,
                     "config": config,
+                    "make_active": bool(make_active),
                     "_request_deadline_monotonic": request_deadline,
                 },
                 timeout=request_timeout,
                 wrap_result=True,
             )
-            config_obj = payload.get("config") if isinstance(payload, dict) else None
-            if isinstance(config_obj, dict):
-                self._set_effective_config_cache(config_obj)
-            return payload
-        except TimeoutError:
-            # No response does not prove that the atomic replace lost its
-            # deadline race.  Keep the requested view; the next successful
-            # config read will replace it with the persisted effective config.
-            self._effective_config_uncertain = True
-            raise
-        except asyncio.CancelledError:
-            self._effective_config_uncertain = True
-            raise
-        except Exception:
-            if isinstance(old_effective_config, dict):
-                self._set_effective_config_cache(old_effective_config)
-            else:
-                self._effective_config = None
-                self._refresh_instance_runtime_config({})
-            self._effective_config_uncertain = old_effective_config_uncertain
-            raise
+        except TimeoutError as e:
+            raise TimeoutError(f"Plugin profile config upsert timed out after {timeout}s") from e
+        if isinstance(payload, dict):
+            full_config = payload.get("full_config")
+            if isinstance(full_config, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    full_config,
+                    config_rev=incoming_rev,
+                    force=(incoming_rev is None),
+                    notify=True,
+                )
+        return payload
+
+    async def delete_own_profile_config(
+        self,
+        profile_name: str,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        if not isinstance(profile_name, str) or not profile_name.strip():
+            raise ValueError("profile_name must be a non-empty string")
+        normalized_name = profile_name.strip()
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin profile config delete timed out after {timeout}s")
+        request_deadline = time.monotonic() + request_timeout
+        try:
+            payload = await self._send_request_and_wait_async(
+                method_name="delete_own_profile_config",
+                request_type="PLUGIN_CONFIG_PROFILE_DELETE",
+                request_data={
+                    "plugin_id": self.plugin_id,
+                    "profile_name": normalized_name,
+                    "_request_deadline_monotonic": request_deadline,
+                },
+                timeout=request_timeout,
+                wrap_result=True,
+            )
+        except TimeoutError as e:
+            raise TimeoutError(f"Plugin profile config delete timed out after {timeout}s") from e
+        if isinstance(payload, dict):
+            full_config = payload.get("full_config")
+            if isinstance(full_config, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    full_config,
+                    config_rev=incoming_rev,
+                    force=(incoming_rev is None),
+                    notify=True,
+                )
+        return payload
+
+    async def set_own_active_profile(
+        self,
+        profile_name: str,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        if not isinstance(profile_name, str) or not profile_name.strip():
+            raise ValueError("profile_name must be a non-empty string")
+        normalized_name = profile_name.strip()
+        request_timeout = self._normalize_config_timeout(timeout)
+        if request_timeout <= 0.0:
+            raise TimeoutError(f"Plugin active profile update timed out after {timeout}s")
+        request_deadline = time.monotonic() + request_timeout
+        try:
+            payload = await self._send_request_and_wait_async(
+                method_name="set_own_active_profile",
+                request_type="PLUGIN_CONFIG_PROFILE_ACTIVATE",
+                request_data={
+                    "plugin_id": self.plugin_id,
+                    "profile_name": normalized_name,
+                    "_request_deadline_monotonic": request_deadline,
+                },
+                timeout=request_timeout,
+                wrap_result=True,
+            )
+        except TimeoutError as e:
+            raise TimeoutError(f"Plugin active profile update timed out after {timeout}s") from e
+        if isinstance(payload, dict):
+            full_config = payload.get("full_config")
+            if isinstance(full_config, dict):
+                incoming_rev = self._extract_config_rev(payload)
+                self._apply_config_snapshot(
+                    full_config,
+                    config_rev=incoming_rev,
+                    force=(incoming_rev is None),
+                    notify=True,
+                )
+        return payload

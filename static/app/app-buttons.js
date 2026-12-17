@@ -190,23 +190,14 @@
             window.isRecording = false;
             window.isMicStarting = false;
 
-            var micButton = document.getElementById('micButton');
-            if (micButton) {
-                micButton.classList.remove('active');
-                micButton.classList.remove('recording');
-                micButton.disabled = false;
+            if (window.nekoSessionControl && typeof window.nekoSessionControl.patch === 'function') {
+                window.nekoSessionControl.patch({
+                    mic: { active: false, recording: false, disabled: false },
+                    screen: { active: false, disabled: true },
+                    mute: { disabled: true },
+                    stop: { disabled: true }
+                }, 'avatar-drop-voice-cleanup');
             }
-            var screenButton = document.getElementById('screenButton');
-            if (screenButton) {
-                screenButton.classList.remove('active');
-                screenButton.disabled = true;
-            }
-            var muteButton = document.getElementById('muteButton');
-            if (muteButton) muteButton.disabled = true;
-            var stopButton = document.getElementById('stopButton');
-            if (stopButton) stopButton.disabled = true;
-            var textInputArea = document.getElementById('text-input-area');
-            if (textInputArea) textInputArea.classList.remove('hidden');
             if (typeof window.syncVoiceChatComposerHidden === 'function') {
                 window.syncVoiceChatComposerHidden(false);
             }
@@ -667,11 +658,19 @@
         return normalized;
     };
 
+    function getActiveScreenshotItems() {
+        var screenshotsList = S.dom.screenshotsList;
+        if (!screenshotsList) return [];
+        return Array.from(screenshotsList.children).filter(function (item) {
+            return !item.dataset || item.dataset.removing !== '1';
+        });
+    }
+
     mod.normalizeAllPendingComposerAttachments = async function normalizeAllPendingComposerAttachments() {
         var screenshotsList = S.dom.screenshotsList;
         if (!screenshotsList) return [];
 
-        var items = Array.from(screenshotsList.children);
+        var items = getActiveScreenshotItems();
         var urls = [];
         var changed = false;
         for (var i = 0; i < items.length; i += 1) {
@@ -693,6 +692,17 @@
 
     // ======================== Screenshot helpers ========================
 
+    function ensureScreenshotsList() {
+        if (S.dom.screenshotsList) return S.dom.screenshotsList;
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            var fallback = document.createElement('div');
+            fallback.id = 'screenshots-list';
+            S.dom.screenshotsList = fallback;
+            return fallback;
+        }
+        return null;
+    }
+
     /**
      * Add a screenshot thumbnail to the pending list.
      * @param {string} dataUrl - image data URL
@@ -701,7 +711,7 @@
         options = options || {};
         S.screenshotCounter++;
 
-        const screenshotsList = S.dom.screenshotsList;
+        const screenshotsList = ensureScreenshotsList();
         const screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
 
         // Create screenshot item container
@@ -754,21 +764,129 @@
         item.appendChild(indexLabel);
 
         // Add to list
-        screenshotsList.appendChild(item);
+        if (screenshotsList) {
+            screenshotsList.appendChild(item);
+        }
 
         // Update count and show container
         mod.updateScreenshotCount();
-        screenshotThumbnailContainer.classList.add('show');
+        if (screenshotThumbnailContainer) {
+            screenshotThumbnailContainer.classList.add('show');
+        }
         mod.syncPendingComposerAttachments();
 
         // Auto-scroll to latest screenshot
-        setTimeout(function () {
-            screenshotsList.scrollLeft = screenshotsList.scrollWidth;
-        }, 100);
+        if (screenshotsList) {
+            setTimeout(function () {
+                screenshotsList.scrollLeft = screenshotsList.scrollWidth;
+            }, 100);
+        }
         return item;
     };
     // Backward compat
     window.addScreenshotToList = mod.addScreenshotToList;
+
+    /**
+     * Persist a captured screenshot to the local Pictures folder.
+     * Failures are non-fatal: the screenshot stays in the pending list.
+     * @param {string} dataUrl
+     * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
+     */
+    var screenshotSaveAvailable = null;
+    var screenshotSaveProbeSeq = 0;
+
+    mod.resetScreenshotSaveAvailability = function resetScreenshotSaveAvailability() {
+        screenshotSaveProbeSeq += 1;
+        screenshotSaveAvailable = null;
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        var settingsChangeEventName = (window.NekoSettingsStore && window.NekoSettingsStore.CHANGE_EVENT)
+            || 'neko:settings-changed';
+        window.addEventListener(settingsChangeEventName, function (event) {
+            var detail = event && event.detail;
+            if (detail && detail.key === 'screenshotLocalSave' && (detail.ok !== false || detail.value === false)) {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
+        window.addEventListener('storage', function (event) {
+            if (event && event.key === 'nekoScreenshotLocalSaveSync') {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
+    }
+
+    mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string') {
+            return Promise.resolve({ status: 'failed', reason: 'invalid payload' });
+        }
+        // Ask once per page whether this client may write to the server's
+        // Pictures folder, so remote clients never upload an unsent capture.
+        var probeSeq = screenshotSaveProbeSeq;
+        var availability = screenshotSaveAvailable === null
+            ? fetch('/api/screenshot/available', { credentials: 'same-origin', cache: 'no-store' })
+                .then(function (response) {
+                    return response.json().catch(function () { return null; });
+                })
+                .then(function (parsed) {
+                    var usable = !!(parsed && parsed.available && parsed.enabled);
+                    // Keep only the positive result; re-probe after the user
+                    // enables the setting instead of caching "off" forever.
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = usable ? true : null;
+                    }
+                    return usable;
+                })
+                .catch(function () {
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = null;
+                    }
+                    return false;
+                })
+            : Promise.resolve(screenshotSaveAvailable);
+        return availability.then(function (available) {
+            if (!available || probeSeq !== screenshotSaveProbeSeq) {
+                return {
+                    status: 'unavailable',
+                    reason: probeSeq !== screenshotSaveProbeSeq ? 'stale_probe' : 'remote_client'
+                };
+            }
+            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+            return fetch('/api/screenshot/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ data: dataUrl }),
+                signal: controller ? controller.signal : undefined
+            }).then(function (response) {
+                return response.json().catch(function () { return null; }).then(function (parsed) {
+                    if (response.ok && parsed && parsed.success) {
+                        console.info('[screenshot] saved locally', parsed.path || '');
+                        return { status: 'saved', path: parsed.path || '' };
+                    }
+                    var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
+                    if (response.status === 403) {
+                        // The probe passed but the write was rejected (for
+                        // example the setting was turned off or a proxy
+                        // rewrote the peer): re-probe on the next capture.
+                        screenshotSaveAvailable = null;
+                        return { status: 'unavailable', reason: reason };
+                    }
+                    console.warn('[screenshot] local save failed', reason);
+                    return { status: 'failed', reason: reason };
+                });
+            }).catch(function (error) {
+                console.warn('[screenshot] local save failed', error);
+                return {
+                    status: 'failed',
+                    reason: error && error.message ? error.message : String(error)
+                };
+            }).finally(function () {
+                if (timer) clearTimeout(timer);
+            });
+        });
+    };
 
     // 按钮截图与多窗口/F4 代理回传共用同一条入列路径，保证都在裁剪完成后才压缩，
     // 也避免独立 Chat 把全分辨率 data URL 长期留在附件列表中。
@@ -777,30 +895,121 @@
         var avatarPos = result.dataUrl === result.originalDataUrl ? result.avatarPos : null;
         var compactDataUrl = await mod.compressScreenshotDataUrlTo720p(result.dataUrl);
         mod.addScreenshotToList(compactDataUrl, avatarPos, { source: 'screenshot' });
+        var message = window.t
+            ? window.t('app.screenshotAdded')
+            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001';
         if (typeof window.showStatusToast === 'function') {
-            window.showStatusToast(
-                window.t ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
-                3000
-            );
+            window.showStatusToast(message, 3000);
         }
+        // The local save is best-effort and runs after this path returns, so
+        // it never delays the button re-enable or the "click send" hint. The
+        // same toast is updated once the save resolves.
+        mod.saveScreenshotToDisk(result.dataUrl).then(function (save) {
+            if (!save || save.status === 'unavailable') return;
+            var suffix = save.status === 'saved'
+                ? (window.t ? window.t('app.screenshotSavedShort') : 'Saved locally (cleaned while the app runs)')
+                : (window.t ? window.t('app.screenshotSaveFailedShort') : 'Local save failed');
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(message + ' \u00B7 ' + suffix, 4000);
+            }
+        });
         return true;
     };
+
+    // Migrated from legacy templates/chat.html inline script: receive screenshot
+    // results captured by the Pet window proxy in multi-window Electron mode and
+    // route through the shared 720p compression + React attachment pipeline.
+    mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
+        var body = typeof document !== 'undefined' ? document.body : null;
+        var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
+        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+            return;
+        }
+        if (
+            !isElectronChatPage
+            && !window.nekoChatWindow
+            && !(window.nekoDesktopHost && window.nekoDesktopHost.chatSurface)
+        ) {
+            return;
+        }
+        var result = event && event.detail;
+        if (!result || typeof result !== 'object') return;
+        if (result.dataUrl) {
+            if (typeof mod.enqueueCapturedScreenshotResult === 'function') {
+                Promise.resolve(mod.enqueueCapturedScreenshotResult(result)).catch(function (error) {
+                    console.warn('[Screenshot] proxy result queue failed:', error);
+                    if (typeof window.showStatusToast === 'function') {
+                        window.showStatusToast(
+                            typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25',
+                            5000
+                        );
+                    }
+                });
+                return;
+            }
+            if (
+                window.reactChatWindowHost
+                && typeof window.reactChatWindowHost.getState === 'function'
+                && typeof window.reactChatWindowHost.setComposerAttachments === 'function'
+            ) {
+                var state = window.reactChatWindowHost.getState();
+                var attachments = (state && state.composerAttachments) ? state.composerAttachments.slice() : [];
+                attachments.push({
+                    id: 'screenshot-' + Date.now(),
+                    url: result.dataUrl,
+                    alt: (typeof window.t === 'function'
+                        ? window.t('chat.pendingImageAlt', { index: attachments.length + 1 })
+                        : '') || ('\u56FE\u7247 ' + (attachments.length + 1))
+                });
+                window.reactChatWindowHost.setComposerAttachments(attachments);
+                if (typeof window.showStatusToast === 'function') {
+                    window.showStatusToast(
+                        typeof window.t === 'function'
+                            ? window.t('app.screenshotAdded')
+                            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
+                        3000
+                    );
+                }
+            }
+        } else if (result.error) {
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(
+                    (typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25')
+                        + (result.error ? ': ' + result.error : ''),
+                    5000
+                );
+            }
+        }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:screenshot-result', mod.handleProxyScreenshotResult);
+    }
 
     /**
      * Remove a screenshot item from the list with animation.
      * @param {HTMLElement} item
      */
     mod.removeScreenshotFromList = function removeScreenshotFromList(item) {
-        var screenshotsList = S.dom.screenshotsList;
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
+        if (!item || (item.dataset && item.dataset.removing === '1')) return;
 
-        item.style.animation = 'slideOut 0.3s ease';
+        if (item.dataset) {
+            item.dataset.removing = '1';
+        }
+        if (item.style) {
+            item.style.pointerEvents = 'none';
+            item.style.animation = 'slideOut 0.3s ease';
+        }
+        mod.updateScreenshotCount();
+        mod.syncPendingComposerAttachments();
+
         setTimeout(function () {
             item.remove();
             mod.updateScreenshotCount();
             mod.syncPendingComposerAttachments();
 
-            if (screenshotsList.children.length === 0) {
+            if (getActiveScreenshotItems().length === 0 && screenshotThumbnailContainer) {
                 screenshotThumbnailContainer.classList.remove('show');
             }
         }, 300);
@@ -811,18 +1020,16 @@
      * Update the displayed screenshot count badge.
      */
     mod.updateScreenshotCount = function updateScreenshotCount() {
-        var screenshotsList = S.dom.screenshotsList;
         var screenshotCountEl = S.dom.screenshotCount;
-        var count = screenshotsList.children.length;
-        screenshotCountEl.textContent = count;
+        var count = getActiveScreenshotItems().length;
+        if (screenshotCountEl) {
+            screenshotCountEl.textContent = count;
+        }
     };
     window.updateScreenshotCount = mod.updateScreenshotCount;
 
     mod.getPendingComposerAttachments = function getPendingComposerAttachments() {
-        var screenshotsList = S.dom.screenshotsList;
-        if (!screenshotsList) return [];
-
-        return Array.from(screenshotsList.children).map(function (item, index) {
+        return getActiveScreenshotItems().map(function (item, index) {
             var img = item.querySelector('.screenshot-thumbnail');
             if (!img || !img.src) return null;
             var translatedAlt = window.t ? window.t('chat.pendingImageAlt', { index: index + 1 }) : '';
@@ -957,9 +1164,7 @@
 
     mod.removePendingAttachmentById = function removePendingAttachmentById(attachmentId) {
         if (!attachmentId) return;
-        var screenshotsList = S.dom.screenshotsList;
-        if (!screenshotsList) return;
-        var items = Array.from(screenshotsList.children);
+        var items = getActiveScreenshotItems();
         var target = items.find(function (item) {
             return item.dataset.attachmentId === String(attachmentId);
         });
@@ -971,12 +1176,14 @@
     function refreshPendingComposerAttachmentList() {
         var screenshotsList = S.dom.screenshotsList;
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
-        if (!screenshotsList || !screenshotThumbnailContainer) return;
+        if (!screenshotsList) return;
         mod.updateScreenshotCount();
-        if (screenshotsList.children.length > 0) {
-            screenshotThumbnailContainer.classList.add('show');
-        } else {
-            screenshotThumbnailContainer.classList.remove('show');
+        if (screenshotThumbnailContainer) {
+            if (getActiveScreenshotItems().length > 0) {
+                screenshotThumbnailContainer.classList.add('show');
+            } else {
+                screenshotThumbnailContainer.classList.remove('show');
+            }
         }
         mod.syncPendingComposerAttachments();
     }
@@ -1087,7 +1294,9 @@
         var existingItems = Array.from(screenshotsList.children);
         var detachedExistingItems = [];
         existingItems.forEach(function (item) {
-            detachedExistingItems.push(item);
+            if (!item.dataset || item.dataset.removing !== '1') {
+                detachedExistingItems.push(item);
+            }
             item.remove();
         });
         refreshPendingComposerAttachmentList();
@@ -1095,8 +1304,12 @@
         var addedItems = [];
         function restoreExistingItems() {
             addedItems.forEach(function (item) {
-                if (item && item.isConnected) {
-                    item.remove();
+                if (item && (item.parentNode === screenshotsList || item.isConnected)) {
+                    if (typeof item.remove === 'function') {
+                        item.remove();
+                    } else if (item.parentNode && typeof item.parentNode.removeChild === 'function') {
+                        item.parentNode.removeChild(item);
+                    }
                 }
             });
             detachedExistingItems.forEach(function (item) {
@@ -1191,6 +1404,34 @@
     window.analyzeEmotion = mod.analyzeEmotion;
 
     /**
+     * Collect a reaction the analysis answered as pending (its emoji comes after the avatar emotion).
+     * @param {string} token
+     * @returns {Promise<Object|null>} the reaction ({emoji, author}) or null
+     */
+    mod.fetchEmotionReaction = async function fetchEmotionReaction(token) {
+        if (!token) return null;
+        try {
+            var headers = { 'Content-Type': 'application/json' };
+            var sec = window.nekoLocalMutationSecurity;
+            if (sec && typeof sec.getMutationHeaders === 'function') {
+                try { Object.assign(headers, await sec.getMutationHeaders()); } catch (_) { }
+            }
+            var response = await fetch('/api/emotion/reaction', {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ token: token })
+            });
+            if (!response.ok) return null;
+            var result = await response.json();
+            return (result && result.reaction) || null;
+        } catch (error) {
+            console.warn('[Emotion] reaction fetch failed', error);
+            return null;
+        }
+    };
+    window.fetchEmotionReaction = mod.fetchEmotionReaction;
+
+    /**
      * Apply an emotion to the Live2D model.
      * @param {string} emotion
      */
@@ -1245,6 +1486,15 @@
                 }),
                 acceptsTouchZone: true,
                 booleanField: Object.freeze({ input: 'easterEgg', output: 'easter_egg' }),
+                roundChoice: false
+            }),
+            // 不拿道具直接连点模型（static/avatar/avatar-click-shake.js）
+            tap: Object.freeze({
+                actions: Object.freeze({
+                    poke: Object.freeze(['normal', 'rapid', 'angry'])
+                }),
+                acceptsTouchZone: false,
+                booleanField: null,
                 roundChoice: false
             }),
             rps: Object.freeze({
@@ -1375,11 +1625,36 @@
             && !!avatarInteractionTextContinuationState.interactionId;
     }
 
-    function queueDeferredTextSubmission(text, options) {
+    function queueDeferredTextSubmission(text, options, settle) {
         avatarInteractionTextContinuationState.deferredTextSubmissions.push({
             text: String(text || ''),
-            options: Object.assign({}, options || {})
+            options: Object.assign({}, options || {}),
+            // 可选：发送最终成功 / 放弃时回调（语音消息据此保留或清除草稿）
+            settle: typeof settle === 'function' ? settle : null
         });
+    }
+
+    // 语音消息只属于普通聊天：小剧场进行中时不能把它发进普通会话，也不能当成演绎台词。
+    // 串门不在这里拦：串门接管时语音改走串门台词（rerouteToVisit / AUDIO_MESSAGE_VISIT_REROUTE）
+    function isTheaterOwningChat() {
+        var theaterRuntime = window.nekoTheaterRuntime;
+        return !!(theaterRuntime && typeof theaterRuntime.isActive === 'function' && theaterRuntime.isActive());
+    }
+
+    // 带 expectedLanlanName 的提交（语音消息）在角色切换后再也不可能发出：
+    // 视为永久取消，不能放回队列重试（否则会立即重刷，形成不让出主线程的死循环）
+    function isDeferredSubmissionForStaleTarget(options) {
+        var expected = options && options.expectedLanlanName;
+        if (typeof expected !== 'string' || !expected) return false;
+        if (!(window.lanlan_config && window.lanlan_config.lanlan_name === expected)) return true;
+        // 排队期间开始了小剧场的语音消息同样作废（发送链路也会拒绝它）；串门的交给发送链路改道
+        return options.audioMessage === true && isTheaterOwningChat();
+    }
+
+    function settleDeferredSubmission(submission, sent) {
+        if (submission && typeof submission.settle === 'function') {
+            try { submission.settle(sent); } catch (_) { /* 回调方自行处理 */ }
+        }
     }
 
     function flushDeferredTextSubmissions() {
@@ -1409,11 +1684,25 @@
             for (var index = 0; index < pending.length; index += 1) {
                 nextPendingIndex = index;
                 var submission = pending[index];
+                if (isDeferredSubmissionForStaleTarget(submission.options)) {
+                    // 已作废的语音消息不进发送链路：不出气泡、不开文本会话
+                    settleDeferredSubmission(submission, false);
+                    nextPendingIndex = index + 1;
+                    continue;
+                }
                 var sent = await sendHandler(submission.text, Object.assign({}, submission.options, {
                     skipAvatarInteractionDeferral: true
                 }));
                 if (sent === false) {
-                    queueDeferredTextSubmission(submission.text, submission.options);
+                    // 角色已换的语音文本永久作废；其他等结果的调用方也直接收到失败，
+                    // 由它保留草稿让用户重发，而不是在队列里无限重试
+                    if (submission.settle || isDeferredSubmissionForStaleTarget(submission.options)) {
+                        settleDeferredSubmission(submission, false);
+                    } else {
+                        queueDeferredTextSubmission(submission.text, submission.options, submission.settle);
+                    }
+                } else {
+                    settleDeferredSubmission(submission, sent);
                 }
                 nextPendingIndex = index + 1;
             }
@@ -1856,7 +2145,10 @@
         return normalized;
     }
 
-    async function sendAvatarInteractionPayload(payload) {
+    // options.isStillValid（可选）：等待 WebSocket 重连后、真正发送前再确认一次这条互动是否还该发
+    // （例如等待期间已切换角色）。不传时行为不变。
+    async function sendAvatarInteractionPayload(payload, options) {
+        var isStillValid = options && typeof options.isStillValid === 'function' ? options.isStillValid : null;
         var normalized = normalizeAvatarInteractionPayload(payload);
         if (!normalized) {
             return false;
@@ -1886,6 +2178,13 @@
 
         try {
             await window.ensureWebSocketOpen();
+            if (isStillValid && !isStillValid()) {
+                console.debug('[AvatarInteraction] dropped stale interaction after reconnect wait:', normalized.interaction_id);
+                if (avatarInteractionTextContinuationState.interactionId === normalized.interaction_id) {
+                    releaseDeferredTextAfterAvatarInteraction();
+                }
+                return false;
+            }
             if (!S.socket || S.socket.readyState !== WebSocket.OPEN) {
                 throw new Error('WEBSOCKET_NOT_CONNECTED');
             }
@@ -1914,6 +2213,275 @@
     mod.ensureAvatarInteractionTextContinuationLifecycle = bindAvatarInteractionTextContinuationLifecycle;
     mod.normalizeAvatarInteractionPayload = normalizeAvatarInteractionPayload;
     mod.sendAvatarInteractionPayload = sendAvatarInteractionPayload;
+
+    // ===== 语音消息：录音 -> 离线 ASR 转写 -> 按普通文字消息发送（不保存原音） =====
+    var AUDIO_MESSAGE_API = '/api/audio-message';
+    // 后端返回这些错误码时，当前线路在用户改配置前都不会成功：收起麦克风按钮
+    var AUDIO_MESSAGE_ROUTE_ERRORS = {
+        ASR_OFFLINE_NOT_SUPPORTED: true,
+        ASR_CREDENTIALS_MISSING: true,
+        ASR_CREDENTIALS_REJECTED: true,
+        ASR_DEPENDENCY_MISSING: true,
+        ASR_BACKEND_BLOCKED: true,
+        ASR_UNKNOWN_CORE: true,
+        ASR_INVALID_CONFIG: true
+    };
+    var audioMessageAvailabilitySeq = 0;
+    var audioMessageCheckedTarget = null;
+    // 期望交给聊天窗的目标，以及聊天窗实际接受的目标（有草稿时收起会被推迟）
+    var audioMessageDesiredTarget = null;
+    var audioMessageAppliedTarget = null;
+    // 状态查询确认能转写的目标；实时语音期间不交给聊天窗
+    var audioMessageSupportedTarget = '';
+    var audioMessageRealtimeBusy = false;
+
+    // 串门接管了输入框：语音消息的转写文本只能作为串门台词发出
+    function visitOwnsComposerForAudioMessage() {
+        var visitChat = window.nekoVisitChat;
+        return !!(visitChat && typeof visitChat.isActive === 'function' && visitChat.isActive()
+            && typeof visitChat.submitAudioTranscript === 'function');
+    }
+
+    // 普通文字链路发现串门已接管输入框（排队或开会话期间才开始的）时，不发出、返回这个值，
+    // 由语音消息改走串门链路
+    var AUDIO_MESSAGE_VISIT_REROUTE = 'visit_reroute';
+
+    function audioMessageRejection(message) {
+        var error = new Error(message || 'failed');
+        error.name = 'AudioMessageRejected';
+        return error;
+    }
+
+    // 实时语音开着或正在启动时不提供语音消息：两路同时采集麦克风，实时识别会把这段录音
+    // 也当成语音输入，有的手机上新开的采集还会让实时那一路没声音。桌面端此时整个输入框
+    // 已经隐藏，这里主要防移动端（移动端开实时语音时输入框保持可见）。
+    function isRealtimeVoiceBusy() {
+        var state = window.appState;
+        return !!((state && (state.isRecording || state.voiceChatActive || state.voiceStartPending))
+            || window.isMicStarting === true);
+    }
+
+    function applyAudioMessageTarget(target, options) {
+        var host = window.reactChatWindowHost;
+        if (!host || typeof host.setAudioMessageTarget !== 'function') return;
+        audioMessageDesiredTarget = target;
+        // 角色没变、只是线路不可用时保留草稿：用户改好设置后可以直接重发这条录音。
+        // 实时语音开始时只停掉正在采集的录音（stopCapture），试听 / 发送中的草稿留到请求结束
+        var stopCapture = !!(options && options.stopCapture);
+        var keepDraft = !target && !stopCapture && !!audioMessageAppliedTarget
+            && audioMessageAppliedTarget === currentAudioMessageTarget();
+        if (host.setAudioMessageTarget(target, { keepDraft: keepDraft, stopCapture: stopCapture }) !== false) {
+            audioMessageAppliedTarget = target;
+        }
+    }
+
+    function applySupportedAudioMessageTarget() {
+        audioMessageRealtimeBusy = isRealtimeVoiceBusy();
+        applyAudioMessageTarget(
+            audioMessageRealtimeBusy ? '' : audioMessageSupportedTarget,
+            { stopCapture: audioMessageRealtimeBusy }
+        );
+    }
+
+    function currentAudioMessageTarget() {
+        var config = window.lanlan_config;
+        return config && typeof config.lanlan_name === 'string' ? config.lanlan_name.trim() : '';
+    }
+
+    async function audioMessageMutationHeaders(forceRefresh) {
+        var headers = { 'Content-Type': 'application/json' };
+        var security = window.nekoLocalMutationSecurity;
+        if (security && typeof security.getMutationHeaders === 'function') {
+            try {
+                if (forceRefresh && typeof security.refreshToken === 'function') {
+                    await security.refreshToken();
+                }
+                Object.assign(headers, await security.getMutationHeaders());
+            } catch (_) { /* 被拒时后端返回 csrf_validation_failed，下面重试一次 */ }
+        }
+        return headers;
+    }
+
+    async function requestAudioMessageTranscript(payload) {
+        var body = JSON.stringify({
+            requestId: payload.requestId,
+            target: payload.target,
+            audio: payload.audio,
+            sampleRateHz: payload.sampleRateHz
+        });
+        for (var attempt = 0; attempt < 2; attempt++) {
+            var response = await fetch(AUDIO_MESSAGE_API + '/transcribe', {
+                method: 'POST',
+                headers: await audioMessageMutationHeaders(attempt > 0),
+                body: body
+            });
+            var data = null;
+            try { data = await response.json(); } catch (_) { data = null; }
+            if (attempt === 0 && data && data.error_code === 'csrf_validation_failed') continue;
+            return { ok: !!(response.ok && data && data.ok === true), data: data || {} };
+        }
+        return { ok: false, data: { error_code: 'csrf_validation_failed' } };
+    }
+
+    // 聊天窗 onComposerAudioMessage 的实现。成功（含"没识别到语音"）时 resolve，草稿随之清除；
+    // 拒绝时 message 为 'busy' 提示稍后重试，其余为一般失败。重试沿用同一 requestId，
+    // 后端据此合并进行中的转写、复用已出的转写结果，不会重复计费。
+    async function sendAudioMessagePayload(payload) {
+        if (!payload || typeof payload.requestId !== 'string' || typeof payload.audio !== 'string') {
+            throw audioMessageRejection('invalid');
+        }
+        if (payload.target !== currentAudioMessageTarget()) {
+            refreshAudioMessageAvailability();
+            throw audioMessageRejection('stale_target');
+        }
+        var result;
+        try {
+            result = await requestAudioMessageTranscript(payload);
+        } catch (error) {
+            console.warn('[AudioMessage] 转写请求失败:', error);
+            throw audioMessageRejection('network');
+        }
+        if (!result.ok) {
+            var code = String(result.data.error_code || 'failed');
+            console.warn('[AudioMessage] 转写失败:', code);
+            if (code === 'ASR_RATE_LIMITED') throw audioMessageRejection('busy');
+            if (AUDIO_MESSAGE_ROUTE_ERRORS[code]) {
+                // 收起麦克风（草稿还在时推迟到草稿结束）；后端记住了被拒的 key，换 key 前状态查询不会再报可用
+                audioMessageSupportedTarget = '';
+                applyAudioMessageTarget('');
+                refreshAudioMessageAvailability();
+            }
+            throw audioMessageRejection(code);
+        }
+        // 转写期间切换了角色：文本不能发到新角色的会话里
+        if (payload.target !== currentAudioMessageTarget()) {
+            refreshAudioMessageAvailability();
+            throw audioMessageRejection('stale_target');
+        }
+        // 转写期间开始了实时语音：发文字会开文本会话、顶掉刚开的语音会话。草稿留着，之后再发
+        if (isRealtimeVoiceBusy()) throw audioMessageRejection('busy');
+        var text = typeof result.data.text === 'string' ? result.data.text.trim() : '';
+        if (!text) {
+            showAudioMessageNoSpeech();
+            return true;
+        }
+        // 串门接管了输入框（转写期间才开始的也算）：和打字一样作为亲人句发给选中的收件人。
+        // 普通文字链路会被串门运行时以 VISIT_INPUT_REFUSED_SOURCE 拒收
+        if (visitOwnsComposerForAudioMessage()) {
+            return sendAudioTranscriptAsVisitLine(text, payload);
+        }
+        var accepted = await mod.sendTextPayload(text, {
+            source: 'react-chat-window',
+            requestId: payload.requestId,
+            // 语音消息只发转写文本，不带走输入框里待发送的图片
+            ignoreComposerAttachments: true,
+            // 发送链路在开会话之后、真正发出前再核对一次角色
+            expectedLanlanName: payload.target,
+            // 标明是语音消息：小剧场期间不会被当作演绎输入
+            audioMessage: true,
+            // 头像互动进行中时文字会先排队：等真正发出（或因换角色被放弃）的结果再决定草稿去留
+            awaitDeferredSend: true,
+            // 排队或开会话期间串门接管了输入框：不按普通文字发出，交回来改走串门链路
+            rerouteToVisit: true
+        });
+        if (accepted === AUDIO_MESSAGE_VISIT_REROUTE) {
+            return sendAudioTranscriptAsVisitLine(text, payload);
+        }
+        if (accepted === false) {
+            throw audioMessageRejection(
+                payload.target !== currentAudioMessageTarget() ? 'stale_target' : 'busy'
+            );
+        }
+        return true;
+    }
+
+    function showAudioMessageNoSpeech() {
+        window.showStatusToast(
+            window.t ? window.t('chat.audioMessageNoSpeech') : 'No speech was recognised in the recording.',
+            4000
+        );
+    }
+
+    // 作为串门台词发出（visit-chat.js 等到回显或拒收才结算）：被拒以 busy 拒绝，草稿保留。
+    // 转写只属于录音时的角色：排队期间换了角色再开始串门，不能发进新角色的串门；
+    // 发送链路等开会话之后也按 expectedLanlanName 再核对一次
+    async function sendAudioTranscriptAsVisitLine(text, payload) {
+        if (payload.target !== currentAudioMessageTarget()) {
+            refreshAudioMessageAvailability();
+            throw audioMessageRejection('stale_target');
+        }
+        var outcome = await window.nekoVisitChat.submitAudioTranscript({
+            text: text, requestId: payload.requestId, expectedLanlanName: payload.target
+        });
+        if (outcome === 'empty') {
+            showAudioMessageNoSpeech();
+            return true;
+        }
+        if (outcome !== 'sent') {
+            throw audioMessageRejection(
+                payload.target !== currentAudioMessageTarget() ? 'stale_target' : 'busy'
+            );
+        }
+        return true;
+    }
+
+    // 只有当前线路能离线转写时才把目标角色交给聊天窗（聊天窗据此显示麦克风按钮）
+    async function refreshAudioMessageAvailability() {
+        var host = window.reactChatWindowHost;
+        if (!host || typeof host.setAudioMessageTarget !== 'function') return;
+        var target = currentAudioMessageTarget();
+        var seq = ++audioMessageAvailabilitySeq;
+        audioMessageCheckedTarget = target;
+        var supported = false;
+        if (target) {
+            try {
+                var response = await fetch(
+                    AUDIO_MESSAGE_API + '/status?target=' + encodeURIComponent(target),
+                    { cache: 'no-store' }
+                );
+                var data = response.ok ? await response.json() : null;
+                supported = !!(data && data.supported === true);
+            } catch (error) {
+                console.warn('[AudioMessage] 查询可用性失败:', error);
+            }
+        }
+        if (seq !== audioMessageAvailabilitySeq) return;
+        audioMessageSupportedTarget = supported ? target : '';
+        applySupportedAudioMessageTarget();
+    }
+
+    function bindAudioMessageHost(host) {
+        if (typeof host.setOnComposerAudioMessage !== 'function'
+                || typeof host.setAudioMessageTarget !== 'function') {
+            return;
+        }
+        host.setOnComposerAudioMessage(sendAudioMessagePayload);
+        refreshAudioMessageAvailability();
+        if (mod._audioMessageWatchBound) return;
+        mod._audioMessageWatchBound = true;
+        // 切换角色、开关实时语音都不发事件：每秒本地比对一次，角色名变了才去查状态；
+        // 回到窗口时也查一次，覆盖在设置页刚填好 key 的情况
+        window.setInterval(function () {
+            if (currentAudioMessageTarget() !== audioMessageCheckedTarget) {
+                refreshAudioMessageAvailability();
+            } else if (isRealtimeVoiceBusy() !== audioMessageRealtimeBusy) {
+                // 实时语音开始：停掉正在进行的录音并收起；结束：恢复麦克风
+                applySupportedAudioMessageTarget();
+            } else if (audioMessageDesiredTarget !== null
+                    && audioMessageDesiredTarget !== audioMessageAppliedTarget) {
+                // 被推迟的收起：草稿结束后再试
+                applyAudioMessageTarget(audioMessageDesiredTarget, {
+                    stopCapture: audioMessageRealtimeBusy && !audioMessageDesiredTarget
+                });
+            }
+        }, 1000);
+        window.addEventListener('focus', function () {
+            refreshAudioMessageAvailability();
+        });
+    }
+
+    mod.sendAudioMessagePayload = sendAudioMessagePayload;
+    mod.refreshAudioMessageAvailability = refreshAudioMessageAvailability;
 
     function clearReactChatWindowHostBindingPoll() {
         if (!mod._reactChatWindowHostBindingPollId) {
@@ -1972,6 +2540,8 @@
             return mod.sendAvatarInteractionPayload(payload);
         });
 
+        bindAudioMessageHost(host);
+
         mod._boundReactChatWindowHost = host;
         mod.syncPendingComposerAttachments();
         if (typeof host.setHomeTutorialInteractionLocked === 'function') {
@@ -2025,6 +2595,13 @@
         return false;
     }
 
+    function isAssistantSpeakingForSticker() {
+        if (isAssistantTextResponseInFlight()) return true;
+        if (S.activeAudioSpeechGenerationId) return true;
+        return false;
+    }
+    mod.isAssistantSpeakingForSticker = isAssistantSpeakingForSticker;
+
     // 常驻诊断：切语音卡 15s 时，靠这个快照看清是哪个 in-flight 标志没被清。
     // 只含布尔/时间戳，无对话内容。
     function snapshotInFlightFlags() {
@@ -2049,12 +2626,14 @@
     }
 
     function waitForAssistantTurnEnd(timeoutMs) {
-        // 不监听 neko-assistant-speech-cancel：response_discarded 即使 will_retry=true
-        // 也会 emit speech-cancel，过早 resolve 会让 end_session 掐掉 retry 那次的
-        // LLM 流，复发 ReadError。改成轮询 isAssistantTextResponseInFlight()——
-        // turn-end 事件做主信号、200ms 轮询兜 "无 event 的真完成"（如 final
-        // discard），15s timeout 防卡死。retry 期间由 response_discarded 里
-        // will_retry 分支刷新 pendingTextTurnSubmitAt 保持 in-flight 为真。
+        // 事件与 AssistantTurnPipeline 驱动（零 200ms 轮询）：
+        // - neko-assistant-turn-end 作为主完成信号立即 resolve；
+        // - AssistantTurnPipeline.subscribe + 生命周期事件在微任务后重查
+        //   isAssistantTextResponseInFlight()，确保 response_discarded(will_retry=true)
+        //   同步刷新 pendingTextTurnSubmitAt 后不会误判空闲，而 final discard /
+        //   断线 / 切角能零延迟收口；
+        // - pendingTextTurnSubmitAt 的 15s 新鲜度窗口用单次 one-shot setTimeout
+        //   精准到期触发，外加整体 timeoutMs 防卡死。
         return new Promise(function (resolve) {
             if (!isAssistantTextResponseInFlight()) {
                 resolve('not_in_flight');
@@ -2063,22 +2642,97 @@
             var startedAt = Date.now();
             console.log('[VoiceSwitch] wait start — in-flight flags:', JSON.stringify(snapshotInFlightFlags()));
             var settled = false;
+            var freshnessTimer = null;
+            var unsubscribePipeline = null;
+
+            function clearFreshnessTimer() {
+                if (freshnessTimer !== null) {
+                    clearTimeout(freshnessTimer);
+                    freshnessTimer = null;
+                }
+            }
+
+            function armFreshnessTimer() {
+                clearFreshnessTimer();
+                if (settled) return;
+                if (!S.pendingTextTurnSubmitAt) return;
+                var remaining = 15000 - (Date.now() - S.pendingTextTurnSubmitAt);
+                if (remaining <= 0) {
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('not_in_flight_event');
+                    }
+                    return;
+                }
+                freshnessTimer = setTimeout(function () {
+                    freshnessTimer = null;
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('submit_window_expired');
+                        return;
+                    }
+                    armFreshnessTimer();
+                }, Math.max(1, remaining + 1));
+            }
+
+            function checkIdleAfterTick(reason) {
+                if (settled) return;
+                Promise.resolve().then(function () {
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done(reason || 'not_in_flight_event');
+                        return;
+                    }
+                    armFreshnessTimer();
+                });
+            }
+
             function done(reason) {
                 if (settled) return;
                 settled = true;
                 window.removeEventListener('neko-assistant-turn-end', onEnd);
-                clearInterval(pollTimer);
+                window.removeEventListener('neko-assistant-speech-end', onStateEvent);
+                window.removeEventListener('neko-assistant-speech-cancel', onStateEvent);
+                window.removeEventListener('neko-realistic-queue-idle', onStateEvent);
+                window.removeEventListener('neko:websocket-disconnected', onStateEvent);
+                window.removeEventListener('neko-sticker-turn-state', onStateEvent);
+                window.removeEventListener('neko-character-switch-settled', onStateEvent);
+                if (typeof unsubscribePipeline === 'function') {
+                    try { unsubscribePipeline(); } catch (_) {}
+                    unsubscribePipeline = null;
+                }
+                clearFreshnessTimer();
                 clearTimeout(timeoutTimer);
                 console.log('[VoiceSwitch] wait done reason=' + reason
                     + ' elapsed=' + (Date.now() - startedAt) + 'ms — flags now:',
                     JSON.stringify(snapshotInFlightFlags()));
                 resolve(reason);
             }
-            function onEnd() { done('turn_end'); }
-            window.addEventListener('neko-assistant-turn-end', onEnd, { once: true });
-            var pollTimer = setInterval(function () {
-                if (!isAssistantTextResponseInFlight()) done('not_in_flight_polled');
-            }, 200);
+
+            function onEnd(event) {
+                if (event && event.detail && event.detail.will_retry) {
+                    checkIdleAfterTick('not_in_flight_event');
+                    return;
+                }
+                done('turn_end');
+            }
+            function onStateEvent() { checkIdleAfterTick('not_in_flight_event'); }
+
+            window.addEventListener('neko-assistant-turn-end', onEnd);
+            window.addEventListener('neko-assistant-speech-end', onStateEvent);
+            window.addEventListener('neko-assistant-speech-cancel', onStateEvent);
+            window.addEventListener('neko-realistic-queue-idle', onStateEvent);
+            window.addEventListener('neko:websocket-disconnected', onStateEvent);
+            window.addEventListener('neko-sticker-turn-state', onStateEvent);
+            window.addEventListener('neko-character-switch-settled', onStateEvent);
+
+            var pipeline = window.AssistantTurnPipeline;
+            if (pipeline && typeof pipeline.subscribe === 'function') {
+                unsubscribePipeline = pipeline.subscribe(function () {
+                    checkIdleAfterTick('pipeline_idle');
+                });
+            }
+
+            armFreshnessTimer();
             var timeoutTimer = setTimeout(function () { done('timeout'); }, timeoutMs);
         });
     }
@@ -2088,19 +2742,13 @@
     mod.init = function init() {
         mod.ensureAvatarInteractionTextContinuationLifecycle();
 
-        // Cache DOM references
-        var micButton            = S.dom.micButton            = document.getElementById('micButton');
-        var muteButton           = S.dom.muteButton           = document.getElementById('muteButton');
-        var screenButton         = S.dom.screenButton         = document.getElementById('screenButton');
-        var stopButton           = S.dom.stopButton           = document.getElementById('stopButton');
-        var resetSessionButton   = S.dom.resetSessionButton   = document.getElementById('resetSessionButton');
-        var returnSessionButton  = S.dom.returnSessionButton  = document.getElementById('returnSessionButton');
+        // Cache DOM references (detached fallback screenshotsList stays active for React composer queueing)
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
-        var screenshotsList      = S.dom.screenshotsList      = document.getElementById('screenshots-list');
+        S.dom.screenshotsList = document.getElementById('screenshots-list') || ensureScreenshotsList();
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
-        var screenshotCountEl    = S.dom.screenshotCount      = document.getElementById('screenshot-count');
+        S.dom.screenshotCount = document.getElementById('screenshot-count');
         var clearAllScreenshots  = S.dom.clearAllScreenshots   = document.getElementById('clear-all-screenshots');
         var textInputComposing = false;
         var lastTextCompositionEndAt = 0;
@@ -2159,10 +2807,19 @@
         }
 
         // ----------------------------------------------------------------
-        // Mic button click
+        // Start voice action (registered on SessionControlStore)
         // ----------------------------------------------------------------
-        micButton.addEventListener('click', async function () {
-            if (micButton.disabled || S.isRecording) return;
+        async function handleStartVoiceAction() {
+            // A host-mediated (mini-game) start offers a receipt right before it
+            // dispatches. Take it before any early return so it can only ever
+            // describe THIS dispatch; a user's own press finds the slot empty.
+            var voiceStartReceipt = typeof window.takeVoiceStartReceipt === 'function'
+                ? window.takeVoiceStartReceipt()
+                : null;
+            var sessionControl = window.nekoSessionControl;
+            var micDisabled = !!(sessionControl && typeof sessionControl.isMicDisabled === 'function'
+                && sessionControl.isMicDisabled());
+            if (micDisabled || S.isRecording) return;
             // 邀请等待也已占用串门输入通道，在修改启动状态或结束文本会话前直接提示。
             if (typeof window.isNekoVisitVoiceBlocked === 'function' && window.isNekoVisitVoiceBlocked()) {
                 var visitVoiceBlockReason = window.getNekoVisitVoiceBlockReason();
@@ -2192,15 +2849,31 @@
                 );
                 return;
             }
-            if (micButton.classList.contains('active')) return;
+            var micActive = !!(sessionControl && typeof sessionControl.isMicActive === 'function'
+                && sessionControl.isMicActive());
+            if (micActive) return;
 
             // Immediately activate
-            micButton.classList.add('active');
+            if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                sessionControl.setMicState({ active: true }, 'voice-start-activate');
+            }
             if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);
             window.isMicStarting = true;
             S.voiceStartPending = true;
             var voiceStartEpoch = (S.voiceSessionStartEpoch || 0) + 1;
             S.voiceSessionStartEpoch = voiceStartEpoch;
+            // Accepted synchronously, before the first await: from here this
+            // press is the receipt's start, identified by its epoch. The
+            // receipt only records facts -- it never steers this flow.
+            if (voiceStartReceipt) {
+                voiceStartReceipt.accepted = true;
+                voiceStartReceipt.voiceStartEpoch = voiceStartEpoch;
+            }
+            function settleVoiceStartReceipt(outcome) {
+                if (voiceStartReceipt && voiceStartReceipt.outcome === 'pending') {
+                    voiceStartReceipt.outcome = outcome;
+                }
+            }
             function ensureVoiceStartCurrent() {
                 if (S.voiceSessionStartEpoch !== voiceStartEpoch
                         || window.isMicStarting !== true
@@ -2210,7 +2883,9 @@
                         : new Error('Voice start cancelled'));
                 }
             }
-            micButton.disabled = true;
+            if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                sessionControl.setMicState({ disabled: true }, 'voice-start-disable-mic');
+            }
 
             // Show preparing toast
             window.showVoicePreparingToast(window.t ? window.t('app.voiceSystemPreparing') : '\u8BED\u97F3\u7CFB\u7EDF\u51C6\u5907\u4E2D...');
@@ -2245,7 +2920,7 @@
 
             // Hide text input area (desktop only) + React composer + IPC
             var textInputArea = document.getElementById('text-input-area');
-            if (!U.isMobile()) {
+            if (!U.isMobile() && textInputArea) {
                 textInputArea.classList.add('hidden');
             }
             if (!U.isMobile() && typeof window.syncVoiceChatComposerHidden === 'function') {
@@ -2253,11 +2928,15 @@
             }
 
             // Disable all voice buttons
-            muteButton.disabled = true;
-            screenButton.disabled = true;
-            stopButton.disabled = true;
-            resetSessionButton.disabled = true;
-            returnSessionButton.disabled = true;
+            if (sessionControl && typeof sessionControl.patch === 'function') {
+                sessionControl.patch({
+                    mute: { disabled: true },
+                    screen: { disabled: true },
+                    stop: { disabled: true },
+                    reset: { disabled: true },
+                    returnSession: { disabled: true }
+                }, 'voice-start-disable-controls');
+            }
 
             window.showStatusToast(window.t ? window.t('app.initializingVoice') : '\u6B63\u5728\u521D\u59CB\u5316\u8BED\u97F3\u5BF9\u8BDD...', 3000);
             window.showVoicePreparingToast(window.t ? window.t('app.connectingToServer') : '\u6B63\u5728\u8FDE\u63A5\u670D\u52A1\u5668...');
@@ -2281,6 +2960,13 @@
                             && S._pendingSessionStartMode !== 'audio')) {
                     return false;
                 }
+                // Every path below stands this start down. Settle its receipt
+                // now: an automatic audio restart takes over WITHOUT moving
+                // the epoch (app-websocket.js), so while it holds the
+                // lifecycle flags the bridge could not tell this exited start
+                // from one still running and would keep reporting 'pending'.
+                // A no-op when the catch already settled it.
+                settleVoiceStartReceipt('cancelled');
                 if (!window.supersededByAudioStart(micStartOwner)) {
                     // This flow may have set S.isSwitchingMode when it began
                     // from a live text session, and standing down returns past
@@ -2397,6 +3083,11 @@
                 await window.ensureWebSocketOpen();
                 ensureVoiceStartCurrent();
                 if (micStartMustStandDown()) return;
+                if (window.nekoVoiceCaptureReadiness) {
+                    await window.nekoVoiceCaptureReadiness.prepareCapture();
+                    ensureVoiceStartCurrent();
+                    if (micStartMustStandDown()) return;
+                }
                 S.socket.send(JSON.stringify({
                     action: 'start_session',
                     input_type: 'audio',
@@ -2496,10 +3187,18 @@
                         // enabled and failed to start). Do not open the mic;
                         // unwind the starting-voice UI so the button is usable
                         // again, and let the ASR failure toast stand.
+                        settleVoiceStartReceipt('cancelled');
                         if (typeof window.abortVoiceStartForBlockedRoute === 'function') {
                             window.abortVoiceStartForBlockedRoute();
                         }
                         return;
+                    }
+                    // startMicCapture takes the receipt synchronously on entry and
+                    // binds it to its own capture generation.
+                    if (voiceStartReceipt
+                            && typeof window.offerVoiceStartReceipt === 'function'
+                            && typeof window.startMicCapture === 'function') {
+                        window.offerVoiceStartReceipt(voiceStartReceipt);
                     }
                     var microphoneStarted = await window.startMicCapture();
                     if (microphoneStarted !== true) {
@@ -2543,7 +3242,9 @@
                 try {
                     var tutorialHoldsVision = typeof window.isNekoHomeTutorialProactiveSuppressed === 'function'
                         && window.isNekoHomeTutorialProactiveSuppressed() === true;
-                    if (S.proactiveVisionEnabled && !tutorialHoldsVision) {
+                    var speechVisionAllowed = typeof window.canProactiveVisionRunDuringSpeech === 'function'
+                        && window.canProactiveVisionRunDuringSpeech() === true;
+                    if (speechVisionAllowed && !tutorialHoldsVision) {
                         if (typeof window.acquireProactiveVisionStream === 'function') {
                             await window.acquireProactiveVisionStream();
                         }
@@ -2580,6 +3281,12 @@
 
                 window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
 
+                // Settled before the lifecycle flags clear. A start that
+                // reached here without committing its own capture handed over
+                // to a capture that something else owns.
+                settleVoiceStartReceipt(
+                    voiceStartReceipt && voiceStartReceipt.committed === true ? 'started' : 'superseded'
+                );
                 S.voiceStartPending = false;
                 window.isMicStarting = false;
                 S.isSwitchingMode = false;
@@ -2589,6 +3296,9 @@
                 var isVoiceStartCancelled = !!(error && error.voiceStartCancelled);
                 var isMicrophoneStartCancelled = !!(
                     error && error.microphoneStartCancelled
+                );
+                settleVoiceStartReceipt(
+                    (isVoiceStartCancelled || isMicrophoneStartCancelled) ? 'cancelled' : 'failed'
                 );
                 var preserveGoodbyeUi = isVoiceStartCancelled
                     && typeof window.isNekoGoodbyeModeActive === 'function'
@@ -2636,8 +3346,9 @@
                 }
                 window.stopRecording();
 
-                micButton.classList.remove('active');
-                micButton.classList.remove('recording');
+                if (sessionControl && typeof sessionControl.setMicState === 'function') {
+                    sessionControl.setMicState({ active: false, recording: false }, 'voice-start-failed-clear');
+                }
 
                 S.isRecording = false;
                 S.voiceChatActive = false;
@@ -2649,16 +3360,25 @@
                 window.syncFloatingMicButtonState(false);
                 window.syncFloatingScreenButtonState(false);
 
-                micButton.disabled = preserveGoodbyeUi ? true : false;
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = preserveGoodbyeUi ? true : false;
-                returnSessionButton.disabled = preserveGoodbyeUi ? false : returnSessionButton.disabled;
-                if (preserveGoodbyeUi) {
-                    textInputArea.classList.add('hidden');
-                } else {
-                    textInputArea.classList.remove('hidden');
+                if (sessionControl && typeof sessionControl.patch === 'function') {
+                    var failedControlsPatch = {
+                        mic: { disabled: !!preserveGoodbyeUi },
+                        mute: { disabled: true },
+                        screen: { disabled: true, active: false },
+                        stop: { disabled: true },
+                        reset: { disabled: !!preserveGoodbyeUi }
+                    };
+                    if (preserveGoodbyeUi) {
+                        failedControlsPatch.returnSession = { disabled: false };
+                    }
+                    sessionControl.patch(failedControlsPatch, 'voice-start-failed-restore');
+                }
+                if (textInputArea) {
+                    if (preserveGoodbyeUi) {
+                        textInputArea.classList.add('hidden');
+                    } else {
+                        textInputArea.classList.remove('hidden');
+                    }
                 }
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(preserveGoodbyeUi);
@@ -2670,30 +3390,31 @@
                 } else if (!isMicrophoneStartCancelled) {
                     window.showStatusToast(window.t ? window.t('app.startFailed', { error: voiceStartErrorMessage }) : '\u542F\u52A8\u5931\u8D25: ' + voiceStartErrorMessage, 5000);
                 }
-
-                screenButton.classList.remove('active');
             }
-        });
+        }
+
+        function handleStartScreenShareAction() {
+            if (typeof window.startScreenSharing === 'function') {
+                return window.startScreenSharing();
+            }
+        }
+
+        function handleStopScreenShareAction(triggerOpts) {
+            if (typeof window.stopScreenSharing === 'function') {
+                return window.stopScreenSharing(!!(triggerOpts && triggerOpts.forceRelease === true));
+            }
+        }
+
+        function handleStopVoiceAction() {
+            if (typeof window.stopMicCapture === 'function') {
+                return window.stopMicCapture();
+            }
+        }
 
         // ----------------------------------------------------------------
-        // Screen button click
+        // Reset session action (registered on SessionControlStore)
         // ----------------------------------------------------------------
-        screenButton.addEventListener('click', window.startScreenSharing);
-
-        // ----------------------------------------------------------------
-        // Stop button click
-        // ----------------------------------------------------------------
-        stopButton.addEventListener('click', window.stopScreenSharing);
-
-        // ----------------------------------------------------------------
-        // Mute button click
-        // ----------------------------------------------------------------
-        muteButton.addEventListener('click', window.stopMicCapture);
-
-        // ----------------------------------------------------------------
-        // Reset session button click
-        // ----------------------------------------------------------------
-        resetSessionButton.addEventListener('click', function () {
+        function handleResetSessionAction() {
             console.log(window.t('console.resetButtonClicked'));
             if (typeof window.cancelPendingSessionStart === 'function') {
                 window.cancelPendingSessionStart('Voice start cancelled by goodbye');
@@ -2758,12 +3479,17 @@
 
             S.isTextSessionActive = false;
 
-            micButton.classList.remove('active');
-            screenButton.classList.remove('active');
+            var resetSessionControl = window.nekoSessionControl;
+            if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                resetSessionControl.patch({
+                    mic: { active: false },
+                    screen: { active: false }
+                }, 'reset-session-clear-active');
+            }
 
             // Clear all screenshots
-            screenshotsList.innerHTML = '';
-            screenshotThumbnailContainer.classList.remove('show');
+            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
             mod.updateScreenshotCount();
             mod.syncPendingComposerAttachments();
             S.screenshotCounter = 0;
@@ -2779,22 +3505,25 @@
 
                 var textInputArea = document.getElementById('text-input-area');
                 S.voiceChatActive = false;
-                textInputArea.classList.remove('hidden');
+                if (textInputArea) textInputArea.classList.remove('hidden');
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(false);
                 }
 
-                micButton.disabled = false;
-                textSendButton.disabled = false;
-                textInputBox.disabled = false;
-                screenshotButton.disabled = false;
+                if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                    resetSessionControl.patch({
+                        mic: { disabled: false },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        reset: { disabled: true },
+                        returnSession: { disabled: true }
+                    }, 'reset-session-normal');
+                }
+                if (textSendButton) textSendButton.disabled = false;
+                if (textInputBox) textInputBox.disabled = false;
+                if (screenshotButton) screenshotButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
-
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = true;
-                returnSessionButton.disabled = true;
 
                 window.showStatusToast(window.t ? window.t('app.sessionEnded') : '\u4F1A\u8BDD\u5DF2\u7ED3\u675F', 3000);
             } else {
@@ -2802,20 +3531,24 @@
                 console.log('[App] \u6267\u884C\u201C\u8BF7\u5979\u79BB\u5F00\u201D\u6A21\u5F0F\u903B\u8F91');
 
                 var textInputArea = document.getElementById('text-input-area');
-                textInputArea.classList.add('hidden');
+                if (textInputArea) textInputArea.classList.add('hidden');
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(true);
                 }
 
-                micButton.disabled = true;
-                textSendButton.disabled = true;
-                textInputBox.disabled = true;
-                screenshotButton.disabled = true;
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                resetSessionButton.disabled = true;
-                returnSessionButton.disabled = false;
+                if (resetSessionControl && typeof resetSessionControl.patch === 'function') {
+                    resetSessionControl.patch({
+                        mic: { disabled: true },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        reset: { disabled: true },
+                        returnSession: { disabled: false }
+                    }, 'reset-session-goodbye');
+                }
+                if (textSendButton) textSendButton.disabled = true;
+                if (textInputBox) textInputBox.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
 
                 window.stopProactiveChatSchedule();
                 if (typeof window.stopProactiveVisionDuringSpeech === 'function') {
@@ -2828,12 +3561,12 @@
             setTimeout(function () {
                 S.isSwitchingMode = false;
             }, 500);
-        });
+        }
 
         // ----------------------------------------------------------------
-        // Return session button click ("ask her back")
+        // Return session action ("ask her back")
         // ----------------------------------------------------------------
-        returnSessionButton.addEventListener('click', async function () {
+        async function handleReturnSessionAction() {
             S.isSwitchingMode = true;
 
             try {
@@ -2862,9 +3595,13 @@
                     }));
                 }
 
-                micButton.classList.remove('recording');
-                micButton.classList.remove('active');
-                screenButton.classList.remove('active');
+                var returnSessionControl = window.nekoSessionControl;
+                if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                    returnSessionControl.patch({
+                        mic: { recording: false, active: false },
+                        screen: { active: false }
+                    }, 'return-session-clear-active');
+                }
 
                 S.isRecording = false;
                 S.voiceChatActive = false;
@@ -2936,48 +3673,21 @@
 
                 await window.showCurrentModel();
 
-                // Restore chat container if minimized
-                var chatContainerEl = document.getElementById('chat-container');
-                if (chatContainerEl && (chatContainerEl.classList.contains('minimized') || chatContainerEl.classList.contains('mobile-collapsed'))) {
-                    console.log('[App] \u81EA\u52A8\u6062\u590D\u5BF9\u8BDD\u533A');
-                    chatContainerEl.classList.remove('minimized');
-                    chatContainerEl.classList.remove('mobile-collapsed');
-
-                    var chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    var chatHeader = document.getElementById('chat-header');
-                    var tia = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.display = '';
-                    if (chatHeader) chatHeader.style.display = '';
-                    if (tia) tia.style.display = '';
-
-                    var toggleChatBtn = document.getElementById('toggle-chat-btn');
-                    if (toggleChatBtn) {
-                        var iconImg = toggleChatBtn.querySelector('img');
-                        if (iconImg) {
-                            iconImg.src = '/static/icons/expand_icon_off.png';
-                            iconImg.alt = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-                        }
-                        toggleChatBtn.title = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-
-                        if (typeof window.scrollToBottom === 'function') {
-                            setTimeout(window.scrollToBottom, 300);
-                        }
-                    }
+                // Enable basic input buttons and disable voice control buttons
+                if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                    returnSessionControl.patch({
+                        mic: { disabled: false },
+                        reset: { disabled: false },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true },
+                        returnSession: { disabled: true }
+                    }, 'return-session-started');
                 }
-
-                // Enable basic input buttons
-                micButton.disabled = false;
-                textSendButton.disabled = false;
-                textInputBox.disabled = false;
-                screenshotButton.disabled = false;
-                resetSessionButton.disabled = false;
+                if (textSendButton) textSendButton.disabled = false;
+                if (textInputBox) textInputBox.disabled = false;
+                if (screenshotButton) screenshotButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
-
-                // Disable voice control buttons
-                muteButton.disabled = true;
-                screenButton.disabled = true;
-                stopButton.disabled = true;
-                returnSessionButton.disabled = true;
 
                 // Reset proactive chat
                 if (S.proactiveChatEnabled && window.hasAnyChatModeEnabled()) {
@@ -2999,7 +3709,9 @@
                 if (error && error.sessionStartCancelled
                         && !window.sessionStartIsCurrent(textStartOwner)) {
                     window.hideVoicePreparingToast();
-                    returnSessionButton.disabled = false;
+                    if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
+                        window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-cancelled');
+                    }
                     return;
                 }
 
@@ -3023,13 +3735,30 @@
                     window.releaseSessionStart(textStartOwner);
                 }
 
-                returnSessionButton.disabled = false;
+                if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
+                    window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-failed');
+                }
             } finally {
                 setTimeout(function () {
                     S.isSwitchingMode = false;
                 }, 500);
             }
-        });
+        }
+
+        // Register explicit actions on SessionControlStore (pure JS, no hidden DOM buttons)
+        var initSessionControl = window.nekoSessionControl;
+        if (initSessionControl && typeof initSessionControl.registerAction === 'function') {
+            initSessionControl.registerAction('startVoice', handleStartVoiceAction);
+            initSessionControl.registerAction('startScreenShare', handleStartScreenShareAction);
+            initSessionControl.registerAction('stopScreenShare', handleStopScreenShareAction);
+            initSessionControl.registerAction('stopVoice', handleStopVoiceAction);
+            initSessionControl.registerAction('resetSession', handleResetSessionAction);
+            initSessionControl.registerAction('returnSession', handleReturnSessionAction);
+            // One-shot reconciliation after DOM ready so any early patches stay synced.
+            if (typeof initSessionControl.syncToDom === 'function') {
+                initSessionControl.syncToDom();
+            }
+        }
 
         function markFirstUserInputForAchievement() {
             if (window.appChat && typeof window.appChat.isFirstUserInput === 'function' && window.appChat.isFirstUserInput()) {
@@ -3056,12 +3785,33 @@
 
         async function sendTextPayloadInternal(rawText, options) {
             options = options || {};
+            // 语音消息排在头像互动队列里时串门开始了：普通文字会被串门拒收，交回去改走串门链路
+            if (options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()) {
+                return AUDIO_MESSAGE_VISIT_REROUTE;
+            }
+            // 语音消息排队期间开始了实时语音：不发（开文本会话会顶掉语音会话），由宿主保留草稿
+            if (options.rerouteToVisit === true && isRealtimeVoiceBusy()) {
+                return false;
+            }
             var text = String(typeof rawText === 'string' ? rawText : '').trim();
+            var stickerItems = Array.isArray(options.stickerItems) ? options.stickerItems : [];
+            var isStickerPayload = stickerItems.length > 0;
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
-            var ignoreComposerAttachments = options.ignoreComposerAttachments === true;
-            var hasScreenshots = !ignoreComposerAttachments && screenshotsList.children.length > 0;
-            if (!text && !hasScreenshots && !hasExtraImages) return false;
+            var ignoreComposerAttachments = options.ignoreComposerAttachments === true || isStickerPayload;
+            var hasScreenshots = !ignoreComposerAttachments && getActiveScreenshotItems().length > 0;
+            if (!text && !hasScreenshots && !hasExtraImages && !isStickerPayload) return false;
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (options.optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(String(options.optimisticMessageId));
+                }
+                return false;
+            }
             if (isHomeTutorialInteractionLocked()) {
                 showHomeTutorialLockedToast();
                 return false;
@@ -3085,7 +3835,7 @@
             if (hasScreenshots) {
                 try {
                     await mod.normalizeAllPendingComposerAttachments();
-                    hasScreenshots = screenshotsList.children.length > 0;
+                    hasScreenshots = getActiveScreenshotItems().length > 0;
                 } catch (error) {
                     console.error('[Chat] 待发送图片处理失败:', error);
                     window.showStatusToast(
@@ -3114,13 +3864,20 @@
 
             // Store last submitted text for rollback on RESPONSE_TOO_LONG.
             // Clear stale text for pure-screenshot submissions.
-            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态
-            if (options.visitLine !== true) {
+            // 串门台词走自己的拒绝 / 恢复路径（visit-chat.js），不写普通回复轮的回滚状态；
+            // 贴纸不占用文字草稿回滚状态
+            if (options.visitLine !== true && !isStickerPayload) {
                 window._lastSubmittedText = typeof options.rollbackText === 'string' ? options.rollbackText : text;
                 window._lastSubmittedRequestId = window._lastSubmittedText ? requestId : '';
             }
             var isReactWindowSource = options.source === 'react-chat-window';
             var messageSource = typeof options.source === 'string' ? options.source.trim() : '';
+            // While music is audible: observe the avatar's listening pose before this
+            // reply starts and retires it. Resolves to null at once otherwise.
+            var listeningContext = text && options.visitLine !== true
+                && ['', 'react-chat-window', 'legacy-text-button'].indexOf(messageSource) !== -1
+                && window.nekoListeningContext
+                ? await window.nekoListeningContext.capture(requestId) : null;
             var reactOptimisticMessageId = '';
             var reactOptimisticMessageAppended = null;
             var sentUserContent = false;
@@ -3129,7 +3886,10 @@
             window.lastUserInputTime = Date.now();
             window.resetProactiveChatBackoff();
 
-            if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
+            if (isStickerPayload && typeof options.optimisticMessageId === 'string' && options.optimisticMessageId) {
+                reactOptimisticMessageId = options.optimisticMessageId;
+                reactOptimisticMessageAppended = true;
+            } else if ((isReactWindowSource || forceReactOptimisticMessage) && window.appChat && typeof window.appChat.appendReactUserMessage === 'function') {
                 reactOptimisticMessageId = 'user-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
                 reactOptimisticMessageAppended = window.appChat.appendReactUserMessage({
                     id: reactOptimisticMessageId,
@@ -3160,12 +3920,34 @@
                 return !isVisitLine && !isReactWindowSource && !(forceReactOptimisticMessage && reactOptimisticMessageAppended !== null);
             }
 
-            function updateReactOptimisticMessageStatus(status) {
+            function buildReactUserBlocks(displayTextValue, imageUrls) {
+                var trimmedText = String(displayTextValue || '').trim();
+                var urls = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : [];
+                var blocks = [];
+                if (trimmedText) {
+                    blocks.push({
+                        type: 'text',
+                        text: trimmedText
+                    });
+                }
+                urls.forEach(function (url, index) {
+                    var translatedAlt = window.t ? window.t('chat.pendingImageAlt', { index: index + 1 }) : '';
+                    blocks.push({
+                        type: 'image',
+                        url: String(url),
+                        alt: (typeof translatedAlt === 'string' && translatedAlt ? translatedAlt : '图片 ' + (index + 1))
+                    });
+                });
+                return blocks;
+            }
+
+            function updateReactOptimisticMessageStatus(status, extraPatch) {
                 if (reactOptimisticMessageAppended === null || !reactOptimisticMessageId) return;
                 if (window.reactChatWindowHost && typeof window.reactChatWindowHost.updateMessage === 'function') {
-                    window.reactChatWindowHost.updateMessage(reactOptimisticMessageId, {
-                        status: status
-                    });
+                    window.reactChatWindowHost.updateMessage(
+                        reactOptimisticMessageId,
+                        Object.assign({ status: status }, extraPatch || {})
+                    );
                 }
             }
 
@@ -3173,10 +3955,12 @@
             var startedTextSessionHere = false;
             if (!S.isTextSessionActive) {
                 startedTextSessionHere = true;
-                textSendButton.disabled = true;
-                textInputBox.disabled = true;
-                screenshotButton.disabled = true;
-                resetSessionButton.disabled = false;
+                if (textSendButton) textSendButton.disabled = true;
+                if (textInputBox) textInputBox.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
+                if (window.nekoSessionControl && typeof window.nekoSessionControl.setResetState === 'function') {
+                    window.nekoSessionControl.setResetState({ disabled: false }, 'text-session-start');
+                }
 
                 var composerStartOwner = null;
                 try {
@@ -3238,9 +4022,9 @@
                             S.isTextSessionActive = true;
                             await window.showCurrentModel();
 
-                            textSendButton.disabled = false;
-                            textInputBox.disabled = false;
-                            screenshotButton.disabled = false;
+                            if (textSendButton) textSendButton.disabled = false;
+                            if (textInputBox) textInputBox.disabled = false;
+                            if (screenshotButton) screenshotButton.disabled = false;
                             refreshHomeTutorialLockedControls(false);
 
                             window.showStatusToast(window.t ? window.t('app.textChattingShort') : '\u6B63\u5728\u6587\u672C\u804A\u5929\u4E2D', 2000);
@@ -3286,14 +4070,75 @@
                         window.releaseSessionStart(composerStartOwner);
                     }
 
-                    textSendButton.disabled = false;
-                    textInputBox.disabled = false;
-                    screenshotButton.disabled = false;
+                    if (textSendButton) textSendButton.disabled = false;
+                    if (textInputBox) textInputBox.disabled = false;
+                    if (screenshotButton) screenshotButton.disabled = false;
                     refreshHomeTutorialLockedControls(false);
 
                     updateReactOptimisticMessageStatus('failed');
                     return false; // Don't send if session start failed
                 }
+            }
+
+            // 语音消息转写出的文本只属于录音时的角色：开会话、连 WebSocket 的等待期间若切换了角色，
+            // 就不发进新角色的会话。其他调用方不传 expectedLanlanName，不受影响
+            // 下面两种拒绝都发生在已记下「回复在途」之后：这句没发出，撤掉它自己的记录
+            // （只撤本次请求的，别的请求的记录不动），否则会被当成还在等回复
+            function forgetRefusedSubmission() {
+                if (requestId && window._lastSubmittedRequestId === requestId) {
+                    window._lastSubmittedText = '';
+                    window._lastSubmittedRequestId = '';
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
+                }
+            }
+            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                forgetRefusedSubmission();
+                updateReactOptimisticMessageStatus('failed');
+                return false;
+            }
+            // 开会话等待期间串门接管了输入框：撤掉普通用户气泡，交回去改走串门链路（串门那边会出自己的气泡）
+            if (options.rerouteToVisit === true && visitOwnsComposerForAudioMessage()) {
+                if (reactOptimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                }
+                // 这句没发出：撤掉它记下的「回复在途」（只撤自己的，别的请求的记录不动）并通知等待者
+                if (requestId && window._lastSubmittedRequestId === requestId) {
+                    window._lastSubmittedText = '';
+                    window._lastSubmittedRequestId = '';
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
+                }
+                // 这次开会话时串门已在接管：那多半只是串门路由的 ack、并没起普通会话（同 markTextSubmissionRefused）。
+                // 撤回标记，串门句会自己发开会话请求并由 visit-chat 记下、串门结束时撤掉，之后普通聊天照常显式开会话
+                if (startedTextSessionHere && S.isTextSessionActive === true) {
+                    S.isTextSessionActive = false;
+                }
+                return AUDIO_MESSAGE_VISIT_REROUTE;
+            }
+            // 等待期间开始了小剧场：语音消息属于普通聊天，不能送进普通会话（串门由上面改道）。
+            // 延迟队列直接调用本函数、不经过 sendTextPayload 的入口检查，也由这里拦下
+            if (options.audioMessage === true && isTheaterOwningChat()) {
+                forgetRefusedSubmission();
+                updateReactOptimisticMessageStatus('failed');
+                return false;
+            }
+
+            if (isStickerPayload && isRealtimeVoiceBusy()) {
+                forgetRefusedSubmission();
+                window.showStatusToast(
+                    window.t ? window.t('chat.stickerDisabledInVoice') : 'Stickers are paused during voice calls',
+                    3000
+                );
+                if (reactOptimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                }
+                return false;
             }
 
             // Send message
@@ -3303,46 +4148,51 @@
 
                     // Send screenshots first
                     if (hasScreenshots) {
-                        var screenshotItems = Array.from(screenshotsList.children);
-                        for (var i = 0; i < screenshotItems.length; i++) {
-                            var img = screenshotItems[i].querySelector('.screenshot-thumbnail');
-                            if (img && img.src) {
-                                sentImageUrls.push(img.src);
-                                var msg = {
-                                    action: 'stream_data',
-                                    data: img.src,
-                                    input_type: getPendingAttachmentInputType(screenshotItems[i]),
-                                    request_id: requestId
-                                };
-                                // Attach paired avatar position metadata (captured at screenshot time)
-                                var storedPos = screenshotItems[i].dataset.avatarPosition;
-                                if (storedPos) {
-                                    try { msg.avatar_position = JSON.parse(storedPos); } catch (e) { /* ignore */ }
+                        var screenshotItems = getActiveScreenshotItems();
+                        if (screenshotItems.length > 0) {
+                            var sentScreenshotCount = 0;
+                            for (var i = 0; i < screenshotItems.length; i++) {
+                                var img = screenshotItems[i].querySelector('.screenshot-thumbnail');
+                                if (img && img.src) {
+                                    sentImageUrls.push(img.src);
+                                    sentScreenshotCount += 1;
+                                    var msg = {
+                                        action: 'stream_data',
+                                        data: img.src,
+                                        input_type: getPendingAttachmentInputType(screenshotItems[i]),
+                                        request_id: requestId
+                                    };
+                                    // Attach paired avatar position metadata (captured at screenshot time)
+                                    var storedPos = screenshotItems[i].dataset.avatarPosition;
+                                    if (storedPos) {
+                                        try { msg.avatar_position = JSON.parse(storedPos); } catch (e) { /* ignore */ }
+                                    }
+                                    S.socket.send(JSON.stringify(msg));
                                 }
-                                S.socket.send(JSON.stringify(msg));
                             }
-                        }
 
-                        if (!isReactWindowSource) {
-                            var screenshotItemCount = screenshotItems.length;
-                            window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + screenshotItemCount + '\u5F20\u622A\u56FE]', 'user', true, {
-                                skipReactSync: true
-                            });
-                        }
-                        sentUserContent = true;
+                            if (sentScreenshotCount > 0) {
+                                if (!isReactWindowSource) {
+                                    window.appendMessage('\uD83D\uDCF8 [\u5DF2\u53D1\u9001' + sentScreenshotCount + '\u5F20\u622A\u56FE]', 'user', true, {
+                                        skipReactSync: true
+                                    });
+                                }
+                                sentUserContent = true;
 
-                        // Achievement: send image
-                        if (window.unlockAchievement) {
-                            window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err) {
-                                console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
-                            });
-                        }
+                                // Achievement: send image
+                                if (window.unlockAchievement) {
+                                    window.unlockAchievement('ACH_SEND_IMAGE').catch(function (err) {
+                                        console.error('\u89E3\u9501\u53D1\u9001\u56FE\u7247\u6210\u5C31\u5931\u8D25:', err);
+                                    });
+                                }
+                            }
 
-                        // Clear screenshot list
-                        screenshotsList.innerHTML = '';
-                        screenshotThumbnailContainer.classList.remove('show');
-                        mod.updateScreenshotCount();
-                        mod.syncPendingComposerAttachments();
+                            // Clear screenshot list
+                            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
+                            mod.updateScreenshotCount();
+                            mod.syncPendingComposerAttachments();
+                        }
                     }
 
                     if (hasExtraImages) {
@@ -3370,13 +4220,30 @@
                         }
                     }
 
-                    // Then send text (if any)
-                    if (text) {
-                        if (!isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
+                    // Then send text (if any) or sticker batch through the single stream_data sender
+                    if (text || isStickerPayload) {
+                        if (isStickerPayload
+                                && typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                                && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                            if (reactOptimisticMessageId && window.reactChatWindowHost
+                                    && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                                window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                            } else {
+                                updateReactOptimisticMessageStatus('failed');
+                            }
+                            return false;
+                        }
+                        if (text && !isReactWindowSource && window.appChat && typeof window.appChat.ensureUserDisplayName === 'function') {
                             try {
                                 await window.appChat.ensureUserDisplayName();
                             } catch (nameError) {
                                 console.warn('[Chat] preload user display name failed:', nameError);
+                            }
+                            // 等用户名期间切换了角色（串门句会走到这里）：录音时角色的转写不再发出
+                            if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
+                                    && !(window.lanlan_config && window.lanlan_config.lanlan_name === options.expectedLanlanName)) {
+                                updateReactOptimisticMessageStatus('failed');
+                                return false;
                             }
                         }
 
@@ -3386,30 +4253,43 @@
                             input_type: 'text',
                             request_id: requestId
                         };
-                        if (memoryText) {
-                            textMessage.memory_text = memoryText;
-                        }
-                        if (messageSource) {
-                            textMessage.source = messageSource;
-                        }
-                        // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
-                        if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
-                            textMessage.visit_id = options.visitId;
+                        if (isStickerPayload) {
+                            textMessage.input_kind = 'sticker';
+                            textMessage.sticker_items = stickerItems;
+                            textMessage.source = messageSource || 'react-chat-window';
+                        } else {
+                            if (memoryText) {
+                                textMessage.memory_text = memoryText;
+                            }
+                            var currentListeningContext = window.nekoListeningContext
+                                ? window.nekoListeningContext.forMessage(listeningContext) : null;
+                            if (currentListeningContext) {
+                                textMessage.listening_context = currentListeningContext;
+                            }
+                            if (messageSource) {
+                                textMessage.source = messageSource;
+                            }
+                            // 串门台词带上发起时的场次：后端对不上当前那一场就拒，不会发给另一场的客人
+                            if (isVisitLine && typeof options.visitId === 'string' && options.visitId) {
+                                textMessage.visit_id = options.visitId;
+                            }
                         }
                         S.socket.send(JSON.stringify(textMessage));
 
-                        if (!options.preserveInputValue) {
-                            textInputBox.value = '';
-                        }
-                        if (shouldAppendLegacyUserMessage()) {
-                            window.appendMessage(displayText, 'user', true, {
-                                skipReactSync: sentImageUrls.length > 0
-                            });
+                        if (text) {
+                            if (!options.preserveInputValue && textInputBox) {
+                                textInputBox.value = '';
+                            }
+                            if (shouldAppendLegacyUserMessage()) {
+                                window.appendMessage(displayText, 'user', true, {
+                                    skipReactSync: sentImageUrls.length > 0
+                                });
+                            }
                         }
                         sentUserContent = true;
 
                         // Achievement: meow detection
-                        if (window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
+                        if (text && window.incrementAchievementCounter && options.countTextForMeowAchievement !== false) {
                             var meowPattern = /\u55B5|miao|meow|nya[no]?|\u306B\u3083|\uB0E5|\u043C\u044F\u0443/i;
                             if (meowPattern.test(text)) {
                                 try {
@@ -3431,7 +4311,28 @@
                         });
                     }
 
-                    updateReactOptimisticMessageStatus('sent');
+                    if (!sentUserContent) {
+                        if (reactOptimisticMessageAppended !== null && reactOptimisticMessageId) {
+                            if (window.reactChatWindowHost && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                                window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
+                            } else {
+                                updateReactOptimisticMessageStatus('failed');
+                            }
+                        }
+                        return false;
+                    }
+
+                    var sentPatch = null;
+                    var imagesChanged = sentImageUrls.length !== optimisticImageUrls.length
+                        || sentImageUrls.some(function (url, idx) {
+                            return optimisticImageUrls[idx] !== url;
+                        });
+                    if (imagesChanged) {
+                        sentPatch = {
+                            blocks: buildReactUserBlocks(displayText, sentImageUrls)
+                        };
+                    }
+                    updateReactOptimisticMessageStatus('sent', sentPatch);
                     rememberSentTextSubmission(requestId, reactOptimisticMessageAppended !== null ? reactOptimisticMessageId : '', !isVisitLine, startedTextSessionHere);
 
                     if (sentUserContent) {
@@ -3449,7 +4350,12 @@
                         // 首 chunk 进来后会被 clearPendingAssistantTurnStart 在 turn-end 路径清零；
                         // 同时有 15s freshness ceiling 防止漏清永远卡 true。
                         // 串门台词不开普通回复轮：不标「回复在途」
-                        if (!isVisitLine) S.pendingTextTurnSubmitAt = Date.now();
+                        if (!isVisitLine && (!isStickerPayload || !isAssistantSpeakingForSticker())) {
+                            S.pendingTextTurnSubmitAt = Date.now();
+                        }
+                        try {
+                            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                        } catch (_) { /* noop */ }
                     }
 
                     // Reset proactive chat timer
@@ -3484,13 +4390,17 @@
 
         async function sendTextPayload(rawText, options) {
             options = options || {};
+            // 转写期间开始了小剧场：语音消息不再发送（串门由 sendAudioMessagePayload 改走串门台词）
+            if (options.audioMessage === true && isTheaterOwningChat()) return false;
             var text = String(typeof rawText === 'string' ? rawText : '').trim();
             var extraImageDataUrls = normalizeExternalImageDataUrls(options.extraImageDataUrls);
             var hasExtraImages = extraImageDataUrls.length > 0;
-            var hasScreenshots = options.ignoreComposerAttachments === true ? false : screenshotsList.children.length > 0;
+            var hasScreenshots = options.ignoreComposerAttachments === true ? false : getActiveScreenshotItems().length > 0;
 
             var theaterRuntime = window.nekoTheaterRuntime;
             if (theaterRuntime && typeof theaterRuntime.isActive === 'function' && theaterRuntime.isActive()) {
+                // 语音消息是普通聊天的录音：转写期间进了小剧场，就不能把它当成演绎台词提交
+                if (options.audioMessage === true) return false;
                 if (options.source !== 'react-chat-window' && options.source !== 'legacy-text-button') return false;
                 if (!text) return false;
                 // 剧场启动前遗留的普通附件在界面中已隐藏，不属于本次演绎输入；仅拒绝显式附带的新图片。
@@ -3523,10 +4433,18 @@
                         && requestChatAutoCollapseAfterAcceptedEnter(deferredOptions, deferredOptions.requestId)) {
                     deferredOptions.autoCollapseAfterEnterRequested = true;
                 }
-                queueDeferredTextSubmission(text, deferredOptions);
-                textInputBox.value = '';
+                if (textInputBox) {
+                    textInputBox.value = '';
+                }
                 textInputComposing = false;
                 lastTextCompositionEndAt = 0;
+                if (deferredOptions.awaitDeferredSend === true) {
+                    // 调用方（语音消息）要等真正发出的结果，而不是"已排队"
+                    return new Promise(function (resolve) {
+                        queueDeferredTextSubmission(text, deferredOptions, resolve);
+                    });
+                }
+                queueDeferredTextSubmission(text, deferredOptions);
                 return true;
             }
 
@@ -3537,6 +4455,57 @@
 
         mod.sendTextPayload = sendTextPayload;
         window.sendTextPayload = sendTextPayload;
+
+        async function sendStickerBatchPayload(detail) {
+            var optimisticMessageId = detail && detail.messageId ? String(detail.messageId) : '';
+            function discardEarlyOptimistic() {
+                if (optimisticMessageId && window.reactChatWindowHost
+                        && typeof window.reactChatWindowHost.removeMessage === 'function') {
+                    window.reactChatWindowHost.removeMessage(optimisticMessageId);
+                }
+            }
+            if (!detail || !Array.isArray(detail.items) || detail.items.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
+            var normalized = detail.items.slice(0, 16).map(function (item) {
+                return {
+                    id: String(item.id || '').trim(),
+                    label: String(item.label || '').trim(),
+                    description: String(item.description || '').trim()
+                };
+            }).filter(function (item) {
+                return Boolean(item.id || item.label || item.description);
+            });
+            if (normalized.length === 0) {
+                discardEarlyOptimistic();
+                return false;
+            }
+            if (isOrdinaryChatBlockedByTheater()) {
+                showTheaterChatUnavailableToast();
+                discardEarlyOptimistic();
+                return false;
+            }
+            if (isHomeTutorialInteractionLocked()) {
+                showHomeTutorialLockedToast();
+                discardEarlyOptimistic();
+                return false;
+            }
+            var expectedLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name)
+                ? String(window.lanlan_config.lanlan_name) : '';
+            return sendTextPayloadInternal('', {
+                source: 'react-chat-window',
+                requestId: detail.requestId ? String(detail.requestId) : undefined,
+                optimisticMessageId: optimisticMessageId || undefined,
+                expectedLanlanName: expectedLanlanName || undefined,
+                stickerItems: normalized,
+                ignoreComposerAttachments: true,
+                skipAvatarInteractionDeferral: true,
+                autoCollapseAfterEnterRequested: true
+            });
+        }
+        mod.sendStickerBatchPayload = sendStickerBatchPayload;
+        window.sendStickerBatchPayload = sendStickerBatchPayload;
 
         // 已发出的普通句：request_id → 乐观气泡 id（只留最近几条）。后端事后拒了这句（串门期间未授权等）时据此收尾
         var sentTextSubmissions = [];
@@ -3573,15 +4542,23 @@
                 window.reactChatWindowHost.updateMessage(record.messageId, { status: 'failed' });
             }
             // 「回复在途」按开轮的那句认（头像拖放这类 rollbackText 为空的提交不写 _lastSubmittedRequestId）
+            var clearedInFlight = false;
             if (lastTurnRequestId === id) {
                 lastTurnRequestId = '';
                 S.pendingTextTurnSubmitAt = 0;
+                clearedInFlight = true;
             }
             if (window._lastSubmittedRequestId === id) {
                 var legacyInput = document.getElementById('textInputBox');
                 if (legacyInput && !legacyInput.value && window._lastSubmittedText) legacyInput.value = window._lastSubmittedText;
                 window._lastSubmittedText = '';
                 window._lastSubmittedRequestId = '';
+                clearedInFlight = true;
+            }
+            if (clearedInFlight) {
+                try {
+                    window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                } catch (_) { /* noop */ }
             }
             return true;
         };
@@ -3636,36 +4613,44 @@
         // ----------------------------------------------------------------
         // Text send button click
         // ----------------------------------------------------------------
-        textSendButton.addEventListener('click', async function () {
-            await sendTextPayload(textInputBox.value, { source: 'legacy-text-button' });
-        });
+        if (textSendButton) {
+            textSendButton.addEventListener('click', async function () {
+                await sendTextPayload(textInputBox ? textInputBox.value : '', { source: 'legacy-text-button' });
+            });
+        }
 
-        // 中文输入法候选确认时，Enter 也会参与组合输入流程；这里单独跟踪，避免误发消息。
-        textInputBox.addEventListener('compositionstart', function () {
-            textInputComposing = true;
-        });
+        if (textInputBox) {
+            // 中文输入法候选确认时，Enter 也会参与组合输入流程；这里单独跟踪，避免误发消息。
+            textInputBox.addEventListener('compositionstart', function () {
+                textInputComposing = true;
+            });
 
-        textInputBox.addEventListener('compositionend', function () {
-            textInputComposing = false;
-            lastTextCompositionEndAt = Date.now();
-        });
+            textInputBox.addEventListener('compositionend', function () {
+                textInputComposing = false;
+                lastTextCompositionEndAt = Date.now();
+            });
 
-        // ----------------------------------------------------------------
-        // Enter key sends text (Shift+Enter for newline)
-        // ----------------------------------------------------------------
-        textInputBox.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                var isImeEnter = e.isComposing || e.keyCode === 229 || textInputComposing;
-                var justEndedComposition = lastTextCompositionEndAt > 0 && (Date.now() - lastTextCompositionEndAt) < 80;
+            // ----------------------------------------------------------------
+            // Enter key sends text (Shift+Enter for newline)
+            // ----------------------------------------------------------------
+            textInputBox.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    var isImeEnter = e.isComposing || e.keyCode === 229 || textInputComposing;
+                    var justEndedComposition = lastTextCompositionEndAt > 0 && (Date.now() - lastTextCompositionEndAt) < 80;
 
-                if (isImeEnter || justEndedComposition) {
-                    return;
+                    if (isImeEnter || justEndedComposition) {
+                        return;
+                    }
+
+                    e.preventDefault();
+                    if (textSendButton) {
+                        textSendButton.click();
+                    } else {
+                        sendTextPayload(textInputBox.value, { source: 'legacy-text-button' });
+                    }
                 }
-
-                e.preventDefault();
-                textSendButton.click();
-            }
-        });
+            });
+        }
 
         // 手动截图链路在捕获/裁剪阶段一律保留原始分辨率，不再实时压缩，让裁剪在全分辨率上
         // 进行、保住细节；720p / 0.8 JPEG 的压缩在裁剪结束、入待发送列表前统一做
@@ -4331,8 +5316,28 @@
                 showHomeTutorialLockedToast();
                 return false;
             }
+            if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
+                return false;
+            }
+            if ((window.nekoReadonlyLock && typeof window.nekoReadonlyLock.isLocked === 'function' && window.nekoReadonlyLock.isLocked())
+                || (window.nekoTerminalControl && (
+                    (typeof window.nekoTerminalControl.isReadonly === 'function' && window.nekoTerminalControl.isReadonly())
+                    || (typeof window.nekoTerminalControl.isHandoverPending === 'function' && window.nekoTerminalControl.isHandoverPending())
+                ))) {
+                return false;
+            }
+            // Keep parity with syncVoiceChatComposerHidden: desktop hides composer during voice
+            // sessions, while mobile intentionally keeps the composer/camera button active.
+            var isMobile = typeof U !== 'undefined' && U && typeof U.isMobile === 'function' && U.isMobile();
+            if (!isMobile && ((typeof S !== 'undefined' && S && S.isRecording) || window.isRecording === true)) {
+                return false;
+            }
+            if (mod._textSessionStartPromise || mod._captureScreenshotToPendingListBusy) {
+                return false;
+            }
+            mod._captureScreenshotToPendingListBusy = true;
             try {
-                screenshotButton.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
                 window.showStatusToast(window.t ? window.t('app.capturing') : '\u6B63\u5728\u622A\u56FE...', 2000);
 
                 var result = await mod.captureScreenshotDataUrl();
@@ -4384,9 +5389,10 @@
 
                 window.showStatusToast(errorMsg, 5000);
             } finally {
+                mod._captureScreenshotToPendingListBusy = false;
                 if (isHomeTutorialInteractionLocked()) {
                     refreshHomeTutorialLockedElement(screenshotButton, false);
-                } else {
+                } else if (screenshotButton) {
                     screenshotButton.disabled = false;
                 }
             }
@@ -4395,7 +5401,9 @@
         // ----------------------------------------------------------------
         // Screenshot button click
         // ----------------------------------------------------------------
-        screenshotButton.addEventListener('click', mod.captureScreenshotToPendingList);
+        if (screenshotButton) {
+            screenshotButton.addEventListener('click', mod.captureScreenshotToPendingList);
+        }
         // F4 由 PC 主进程直接触发 React Chat 的截图入口。页面 URL 已加载并不代表
         // app-buttons 已完成初始化；显式标记能力就绪，避免首轮 F4 误回退到旧的 Pet 路径。
         window.__NEKO_SCREENSHOT_CAPTURE_READY__ = true;
@@ -4404,20 +5412,22 @@
         // ----------------------------------------------------------------
         // Clear all screenshots button
         // ----------------------------------------------------------------
-        clearAllScreenshots.addEventListener('click', async function () {
-            if (screenshotsList.children.length === 0) return;
+        if (clearAllScreenshots) {
+            clearAllScreenshots.addEventListener('click', async function () {
+                if (getActiveScreenshotItems().length === 0) return;
 
-            if (await window.showConfirm(
-                window.t ? window.t('dialogs.clearScreenshotsConfirm') : '\u786E\u5B9A\u8981\u6E05\u7A7A\u6240\u6709\u5F85\u53D1\u9001\u7684\u622A\u56FE\u5417\uFF1F',
-                window.t ? window.t('dialogs.clearScreenshots') : '\u6E05\u7A7A\u622A\u56FE',
-                { danger: true }
-            )) {
-                screenshotsList.innerHTML = '';
-                screenshotThumbnailContainer.classList.remove('show');
-                mod.updateScreenshotCount();
-                mod.syncPendingComposerAttachments();
-            }
-        });
+                if (await window.showConfirm(
+                    window.t ? window.t('dialogs.clearScreenshotsConfirm') : '\u786E\u5B9A\u8981\u6E05\u7A7A\u6240\u6709\u5F85\u53D1\u9001\u7684\u622A\u56FE\u5417\uFF1F',
+                    window.t ? window.t('dialogs.clearScreenshots') : '\u6E05\u7A7A\u622A\u56FE',
+                    { danger: true }
+                )) {
+                    if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                    if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
+                    mod.updateScreenshotCount();
+                    mod.syncPendingComposerAttachments();
+                }
+            });
+        }
 
         ensureReactChatWindowHostCallbacks();
 

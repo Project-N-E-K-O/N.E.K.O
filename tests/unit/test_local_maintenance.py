@@ -28,9 +28,33 @@ def extract_archive(archive, destination):
 
 
 class MaintenanceTests(unittest.TestCase):
+    def _write_policy(self, relative, marker):
+        policy = self.repo / relative
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(
+            json.dumps(
+                {
+                    "suites": [
+                        {
+                            "name": "marker",
+                            "command": [
+                                sys.executable,
+                                "-c",
+                                f"print({marker!r})",
+                            ],
+                        }
+                    ]
+                }
+            )
+        )
+
+    def _verify_log(self):
+        report = max(maintain.state_dir(self.repo).glob("verify-*"))
+        return (report / "marker.log").read_text().strip()
+
     def test_verify_uses_portable_example_without_a_personal_policy(self):
-        policy = self.repo / "local-desktop-ui/regression.example.json"
-        policy.parent.mkdir()
+        policy = self.repo / "scripts/local_maintenance/regression.example.json"
+        policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_text(
             json.dumps(
                 {
@@ -51,6 +75,19 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(receipt["commit"], self.git("rev-parse", "HEAD"))
         self.assertTrue(receipt["source_unchanged"])
         self.assertEqual(receipt["results"][0]["returncode"], 0)
+
+    def test_verify_falls_back_to_legacy_policy_path(self):
+        self._write_policy("local-desktop-ui/regression.json", "legacy")
+        self.commit("add legacy policy")
+        maintain.verify(self.repo)
+        self.assertEqual(self._verify_log(), "legacy")
+
+    def test_verify_prefers_new_policy_path_over_legacy(self):
+        self._write_policy("local-desktop-ui/regression.json", "legacy")
+        self._write_policy("scripts/local_maintenance/regression.json", "current")
+        self.commit("add both policies")
+        maintain.verify(self.repo)
+        self.assertEqual(self._verify_log(), "current")
 
     def test_explicit_failing_policy_cannot_mark_source_verified(self):
         maintain.verify(self.repo, self.policy())
@@ -496,7 +533,7 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_example_checks_history_index_and_worktree_whitespace(self):
         policy = json.loads(
-            (_ROOT / "local-desktop-ui/regression.example.json").read_text()
+            (_ROOT / "scripts/local_maintenance/regression.example.json").read_text()
         )
         suites = [
             suite
@@ -605,6 +642,100 @@ class MaintenanceTests(unittest.TestCase):
         receipt = self.assert_failed_verification(policy)
         self.assertFalse(receipt["source_unchanged"])
 
+    def test_official_identity_accepts_equivalent_ssh_and_https_forms(self):
+        for url in (
+            maintain.OFFICIAL_URL,
+            "https://github.com/Project-N-E-K-O/N.E.K.O",
+            "https://github.com/Project-N-E-K-O/N.E.K.O/",
+            "https://github.com/Project-N-E-K-O/N.E.K.O.git/",
+            "https://user@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "https://GitHub.com/project-n-e-k-o/n.e.k.o.GIT",
+            "git@github.com:Project-N-E-K-O/N.E.K.O.git",
+            "git@github.com:Project-N-E-K-O/N.E.K.O",
+            "github.com:Project-N-E-K-O/N.E.K.O.git",
+            "ssh://git@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "ssh://git@github.com:22/Project-N-E-K-O/N.E.K.O",
+            "git+ssh://git@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "ssh+git://git@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com:443/Project-N-E-K-O/N.E.K.O.git",
+        ):
+            with self.subTest(url=url):
+                self.git("remote", "set-url", "origin", url)
+                maintain.official_required(self.repo)
+
+    def test_official_identity_rejects_other_repositories(self):
+        for url in (
+            "https://github.com/other/N.E.K.O.git",
+            "git@github.com:other/N.E.K.O.git",
+            "ssh://git@github.com/other/N.E.K.O.git",
+            "git@github.com:Project-N-E-K-O/N.E.K.O.-PC.git",
+            "git@gitlab.com:Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com.evil.example/Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com/Project-N-E-K-O/N.E.K.O/extra",
+            "https://github.com:8443/Project-N-E-K-O/N.E.K.O.git",
+            "http://github.com/Project-N-E-K-O/N.E.K.O.git",
+            "git://github.com/Project-N-E-K-O/N.E.K.O.git",
+            "file:///srv/github.com/Project-N-E-K-O/N.E.K.O.git",
+            "/srv/Project-N-E-K-O/N.E.K.O.git",
+            "../N.E.K.O",
+            "https://evil.example\\@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "ssh://evil.example\\@github.com/Project-N-E-K-O/N.E.K.O",
+            "https://a@evil.example@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com//Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com/Project-N-E-K-O/N.E.K.O..git",
+            "ssh://git%40evil.example%2F@github.com/Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com/Project-N-E-K-O%2FN.E.K.O.git",
+            " https://github.com/Project-N-E-K-O/N.E.K.O.git",
+            "https://github.com/Project-N-E-K-O/N.E.K.O.git ",
+            "\tgit@github.com:Project-N-E-K-O/N.E.K.O.git",
+            "ssh://git@github.com/Project-N-E-K-O/N.E.K.O.git?",
+            "https://github.com/Project-N-E-K-O/N.E.K.O.git#",
+            "git@github.com:Project-N-E-K-O/N.E.K.O.git?",
+            "https://github.com/Project-N-E-K-O/N.E.\u212aO.git",
+            "git@github.com:Project-N-E-\u212a-O/N.E.K.O.git",
+        ):
+            with self.subTest(url=url):
+                self.git("remote", "set-url", "origin", url)
+                with self.assertRaisesRegex(ValueError, "not the configured") as ctx:
+                    maintain.official_required(self.repo)
+                self.assertIn(
+                    f"git remote set-url origin {maintain.OFFICIAL_URL}",
+                    str(ctx.exception),
+                )
+
+    def test_official_identity_rejects_configured_value_with_trailing_newline(self):
+        for suffix in ("\n", "\r\n", "\n\n"):
+            with self.subTest(suffix=suffix):
+                self.git(
+                    "config",
+                    "--replace-all",
+                    "remote.origin.url",
+                    maintain.OFFICIAL_URL + suffix,
+                )
+                with self.assertRaisesRegex(ValueError, "not the configured"):
+                    maintain.official_required(self.repo)
+
+    def test_missing_origin_is_reported_readably(self):
+        import io
+        from contextlib import redirect_stdout
+
+        self.git("remote", "remove", "origin")
+        with self.assertRaisesRegex(ValueError, "origin is not configured") as ctx:
+            maintain.official_required(self.repo)
+        self.assertIn(
+            f"git remote add origin {maintain.OFFICIAL_URL}", str(ctx.exception)
+        )
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            maintain.status(self.repo)
+        self.assertIsNone(json.loads(stream.getvalue())["origin"])
+
+    def test_origin_urls_surfaces_git_config_errors(self):
+        # Exit codes other than "key not set" must not read as a missing origin.
+        (self.repo / ".git" / "config").write_text("[broken\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            maintain.origin_urls(self.repo)
+
     def test_official_identity_rejects_multiple_origin_urls(self):
         self.git(
             "config",
@@ -629,7 +760,7 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_staged_whitespace_does_not_attribute_upstream_errors_to_local_merge(self):
         policy = json.loads(
-            (_ROOT / "local-desktop-ui/regression.example.json").read_text()
+            (_ROOT / "scripts/local_maintenance/regression.example.json").read_text()
         )
         command = next(
             suite["command"]

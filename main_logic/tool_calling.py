@@ -38,6 +38,8 @@ import asyncio
 import base64
 import binascii
 import json
+import re
+import threading
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -200,6 +202,26 @@ class ToolResult:
     # model at all, and empties the list when it cannot -- so anything
     # downstream may treat a non-empty list as "these are going out".
     images: List["ToolImage"] = field(default_factory=list)
+    # Host-only memory ids returned by ``recall_memory`` after render budget
+    # trimming; never serialized into ``output``. ``OmniOfflineClient``
+    # anchors them strictly to persisted tool-result messages in live history.
+    recalled_memory_ids: Tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # Host-only: the result is evidence for the running reply alone. The
+    # offline client replaces it with an expiry receipt when the reply ends,
+    # so it never becomes context of later turns.
+    expires_with_reply: bool = field(default=False, repr=False, compare=False)
+    # Host-only capture ownership; never serialized into the model-facing
+    # output. Keyword-only, so positional construction is unchanged.
+    screen_capture_owner: Any = field(default=None, repr=False, kw_only=True)
+    # Host-only: the result came from the built-in screen reader (e.g.
+    # ``toolkit`` ``screen`` component) and must receive screen-evidence
+    # handling (turn-scoped release receipts, consent rechecks, image budget).
+    screen_evidence: bool = field(default=False, repr=False, kw_only=True)
+    # Host-only: a tool of another source ran under the built-in screen
+    # reader's name. The offline client then keeps it an ordinary result (no
+    # screen receipt, redaction or image budget). Unset means the built-in's
+    # handling, the stricter side, so a result never marked stays covered.
+    not_screen_evidence: bool = field(default=False, repr=False, kw_only=True)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /
@@ -536,6 +558,71 @@ class ToolRegistryError(Exception):
     pass
 
 
+# Decides whether the tool currently holding a name may be replaced or
+# removed by the caller (e.g. "same ``metadata.source``").
+ToolOwnerCheck = Callable[["ToolDefinition"], bool]
+
+
+class ToolOwnershipError(ToolRegistryError):
+    """A conditional register/unregister found the name held by a tool the
+    caller does not own; the registry was left unchanged."""
+
+    def __init__(self, name: str, existing: "ToolDefinition") -> None:
+        self.name = name
+        self.existing = existing
+        super().__init__(f"tool '{name}' is owned by another source")
+
+
+_LOG_TOKEN_WHITESPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def _safe_log_token(value: Any, *, default: str = "-") -> str:
+    """Sanitize a metadata identifier for single-line structured logging."""
+    if value is None:
+        return default
+    text = _LOG_TOKEN_WHITESPACE_RE.sub("_", str(value)).strip("_")
+    if not text:
+        return default
+    return text[:128]
+
+
+def _log_tool_exec(
+    *,
+    tool_name: str,
+    source: str,
+    kind: str,
+    risk_tier: str,
+    outcome: str,
+    duration_ms: float,
+    call_id: str,
+    error_type: str = "",
+) -> None:
+    """Emit a privacy-safe observation log line for one ``ToolRegistry.execute`` call."""
+    if error_type:
+        logger.info(
+            "[tool_exec] tool=%s source=%s kind=%s risk_tier=%s outcome=%s duration_ms=%.1f call_id=%s error_type=%s",
+            tool_name,
+            source,
+            kind,
+            risk_tier,
+            outcome,
+            duration_ms,
+            call_id,
+            error_type,
+        )
+        return
+    logger.info(
+        "[tool_exec] tool=%s source=%s kind=%s risk_tier=%s outcome=%s duration_ms=%.1f call_id=%s",
+        tool_name,
+        source,
+        kind,
+        risk_tier,
+        outcome,
+        duration_ms,
+        call_id,
+    )
+
+
 class ToolRegistry:
     """Process-local tool registry.
 
@@ -552,6 +639,11 @@ class ToolRegistry:
     ) -> None:
         self._tools: Dict[str, ToolDefinition] = {}
         self._lock = asyncio.Lock()
+        # Serializes writes, so an ownership check and the write it permits
+        # are one step (register/unregister ``owner_check``) with respect to
+        # every other write. Reads do not take it: the registry is used from
+        # the event loop, where no write can run while a read iterates.
+        self._write_lock = threading.RLock()
         self._remote_dispatcher = remote_dispatcher
         # Telemetry: last execution timing for each tool. Useful for
         # surface-level observability without having to plumb full tracing.
@@ -559,12 +651,30 @@ class ToolRegistry:
 
     # ---- registration ---------------------------------------------------
 
-    def register(self, tool: ToolDefinition, *, replace: bool = True) -> None:
+    def register(
+        self,
+        tool: ToolDefinition,
+        *,
+        replace: bool = True,
+        owner_check: Optional[ToolOwnerCheck] = None,
+    ) -> None:
+        """Add ``tool``, replacing a same-name tool when ``replace`` is set.
+
+        With ``owner_check``, a same-name tool is only replaced if
+        ``owner_check(existing)`` is true; otherwise ``ToolOwnershipError`` is
+        raised. The check and the write happen under one lock, so no other
+        write can land between them.
+        """
         if not tool.name:
             raise ToolRegistryError("ToolDefinition.name must be non-empty")
-        if not replace and tool.name in self._tools:
-            raise ToolRegistryError(f"tool '{tool.name}' already registered")
-        self._tools[tool.name] = tool
+        with self._write_lock:
+            existing = self._tools.get(tool.name)
+            if existing is not None:
+                if not replace:
+                    raise ToolRegistryError(f"tool '{tool.name}' already registered")
+                if owner_check is not None and not owner_check(existing):
+                    raise ToolOwnershipError(tool.name, existing)
+            self._tools[tool.name] = tool
         logger.info(
             "ToolRegistry: registered '%s' (handler=%s, source=%s)",
             tool.name,
@@ -572,8 +682,21 @@ class ToolRegistry:
             tool.metadata.get("source", "unknown"),
         )
 
-    def unregister(self, name: str) -> bool:
-        existed = self._tools.pop(name, None) is not None
+    def unregister(self, name: str, *, owner_check: Optional[ToolOwnerCheck] = None) -> bool:
+        """Remove the tool called ``name``; return whether one was removed.
+
+        With ``owner_check``, the tool is only removed if
+        ``owner_check(existing)`` is true; otherwise ``ToolOwnershipError`` is
+        raised. The check and the removal happen under one lock, so no other
+        write can land between them.
+        """
+        with self._write_lock:
+            existing = self._tools.get(name)
+            if existing is not None:
+                if owner_check is not None and not owner_check(existing):
+                    raise ToolOwnershipError(name, existing)
+                del self._tools[name]
+        existed = existing is not None
         if existed:
             logger.info("ToolRegistry: unregistered '%s'", name)
         return existed
@@ -585,7 +708,8 @@ class ToolRegistry:
         return list(self._tools.keys())
 
     def all(self) -> List[ToolDefinition]:
-        return list(self._tools.values())
+        """Return registered tools sorted by name for deterministic wire tool prefixes."""
+        return [self._tools[name] for name in sorted(self._tools.keys())]
 
     def clear(self, *, source: Optional[str] = None) -> int:
         """Remove all tools, or only those with a matching ``metadata.source``.
@@ -593,14 +717,15 @@ class ToolRegistry:
         Returns the number removed. Callers like ``unregister_plugin_tools``
         use ``source="plugin:<id>"`` to drop just that plugin's tools.
         """
-        if source is None:
-            n = len(self._tools)
-            self._tools.clear()
-            return n
-        to_drop = [k for k, t in self._tools.items() if t.metadata.get("source") == source]
-        for k in to_drop:
-            self._tools.pop(k, None)
-        return len(to_drop)
+        with self._write_lock:
+            if source is None:
+                n = len(self._tools)
+                self._tools.clear()
+                return n
+            to_drop = [k for k, t in self._tools.items() if t.metadata.get("source") == source]
+            for k in to_drop:
+                self._tools.pop(k, None)
+            return len(to_drop)
 
     # ---- execution ------------------------------------------------------
 
@@ -609,10 +734,22 @@ class ToolRegistry:
         ``ToolResult(is_error=True)`` so the calling client can still feed
         a structured response back to the model (model sees the error as
         a normal tool result string, often recoverable)."""
+        start = time.monotonic()
+        tool_token = _safe_log_token(call.name)
+        call_id_token = _safe_log_token(call.call_id)
         tool = self._tools.get(call.name)
         if tool is None:
             msg = f"tool '{call.name}' is not registered"
             logger.warning("ToolRegistry.execute: %s", msg)
+            _log_tool_exec(
+                tool_name=tool_token,
+                source="-",
+                kind="unknown",
+                risk_tier="-",
+                outcome="not_registered",
+                duration_ms=(time.monotonic() - start) * 1000.0,
+                call_id=call_id_token,
+            )
             return ToolResult(
                 call_id=call.call_id,
                 name=call.name,
@@ -621,7 +758,12 @@ class ToolRegistry:
                 error_message=msg,
             )
 
-        start = time.time()
+        meta = tool.metadata if isinstance(tool.metadata, dict) else {}
+        source_token = _safe_log_token(meta.get("source"), default="unknown")
+        kind_token = "local" if tool.handler is not None else "remote"
+        risk_tier_token = _safe_log_token(meta.get("risk_tier"))
+        outcome = "error"
+        error_type = ""
         try:
             if tool.handler is not None:
                 result_value = tool.handler(call.arguments or {})
@@ -635,22 +777,26 @@ class ToolRegistry:
                     "is_error" in result_value
                     or ("output" in result_value and "images" in result_value)
                 ):
-                    return await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         tool_result_from_envelope,
                         call,
                         result_value,
                     )
-                return ToolResult(
-                    call_id=call.call_id,
-                    name=call.name,
-                    output=result_value,
-                    is_error=False,
-                )
+                else:
+                    result = ToolResult(
+                        call_id=call.call_id,
+                        name=call.name,
+                        output=result_value,
+                        is_error=False,
+                    )
+                outcome = "error" if result.is_error else "ok"
+                return result
 
             # Remote tool — delegate to the dispatcher (plugin/agent_server).
             if self._remote_dispatcher is None:
                 msg = f"tool '{call.name}' is remote but no dispatcher is bound"
                 logger.error("ToolRegistry.execute: %s", msg)
+                outcome = "no_dispatcher"
                 return ToolResult(
                     call_id=call.call_id,
                     name=call.name,
@@ -658,9 +804,16 @@ class ToolRegistry:
                     is_error=True,
                     error_message=msg,
                 )
-            return await self._remote_dispatcher(call, tool.metadata)
+            result = await self._remote_dispatcher(call, tool.metadata)
+            outcome = "error" if result.is_error else "ok"
+            return result
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         except Exception as e:
-            err_text = f"{type(e).__name__}: {e}"
+            outcome = "exception"
+            error_type = type(e).__name__
+            err_text = f"{error_type}: {e}"
             logger.exception("ToolRegistry.execute: '%s' raised: %s", call.name, err_text)
             return ToolResult(
                 call_id=call.call_id,
@@ -670,7 +823,18 @@ class ToolRegistry:
                 error_message=err_text,
             )
         finally:
-            self._last_invocation_ms[call.name] = (time.time() - start) * 1000.0
+            duration_ms = (time.monotonic() - start) * 1000.0
+            self._last_invocation_ms[call.name] = duration_ms
+            _log_tool_exec(
+                tool_name=tool_token,
+                source=source_token,
+                kind=kind_token,
+                risk_tier=risk_tier_token,
+                outcome=outcome,
+                duration_ms=duration_ms,
+                call_id=call_id_token,
+                error_type=error_type,
+            )
 
     # ---- export ---------------------------------------------------------
 
@@ -679,16 +843,18 @@ class ToolRegistry:
 
         ``dialect`` ∈ {"openai_chat", "openai_realtime", "gemini"}.
         Provider adapters in the clients call this to fill the wire
-        ``tools`` field at session-config time.
+        ``tools`` field at session-config time. Sorted by tool name so
+        registration/re-registration order never churns the cached tool prefix.
         """
         if not self._tools:
             return []
+        ordered = self.all()
         if dialect == "openai_chat":
-            return [t.to_openai_chat() for t in self._tools.values()]
+            return [t.to_openai_chat() for t in ordered]
         if dialect == "openai_realtime":
-            return [t.to_openai_realtime() for t in self._tools.values()]
+            return [t.to_openai_realtime() for t in ordered]
         if dialect == "gemini":
-            return [t.to_gemini_function_declaration() for t in self._tools.values()]
+            return [t.to_gemini_function_declaration() for t in ordered]
         raise ToolRegistryError(f"unknown dialect: {dialect}")
 
     def gemini_tools_config(self) -> List[Any]:
@@ -704,7 +870,7 @@ class ToolRegistry:
             from google.genai import types as genai_types  # noqa: WPS433
         except Exception as e:
             raise ToolRegistryError(f"google-genai SDK unavailable: {e}")
-        decls = [t.to_gemini_function_declaration() for t in self._tools.values()]
+        decls = [t.to_gemini_function_declaration() for t in self.all()]
         return [genai_types.Tool(function_declarations=decls)]
 
 

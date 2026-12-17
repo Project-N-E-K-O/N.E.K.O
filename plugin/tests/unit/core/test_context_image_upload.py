@@ -556,7 +556,9 @@ def test_upload_bounds_the_wait_for_a_decode_slot(tmp_path: Path) -> None:
     assert images_mod.normalize_image_to_jpeg(_png_bytes())
 
 
-def test_host_side_normalize_waits_indefinitely_for_a_slot() -> None:
+def test_host_side_normalize_waits_indefinitely_for_a_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`slot_timeout=None` is the host default and must never time out.
 
     character_runtime calls this synchronously with no deadline of its own, so
@@ -564,21 +566,100 @@ def test_host_side_normalize_waits_indefinitely_for_a_slot() -> None:
     """
     from plugin.sdk.shared.core import images as images_mod
 
-    released = threading.Event()
-    images_mod._normalize_gate.acquire()
-    images_mod._normalize_gate.acquire()
+    slots = images_mod.MAX_CONCURRENT_NORMALIZATIONS
+    real_gate = threading.BoundedSemaphore(slots)
+    acquire_entered = threading.Event()
+    state_changed = threading.Event()
+    observed_lock = threading.Lock()
+    observed_acquires: list[tuple[bool, float | None]] = []
 
-    def _release_later() -> None:
-        time.sleep(0.4)
-        images_mod._normalize_gate.release()
-        images_mod._normalize_gate.release()
-        released.set()
+    class _TrackingGate:
+        def acquire(
+            self,
+            blocking: bool = True,
+            timeout: float | None = None,
+        ) -> bool:
+            with observed_lock:
+                observed_acquires.append((blocking, timeout))
+            acquire_entered.set()
+            state_changed.set()
+            return real_gate.acquire(blocking=blocking, timeout=timeout)
 
-    threading.Thread(target=_release_later, daemon=True).start()
-    # Blocks ~0.4s rather than raising; far longer than any default timeout.
-    payload = images_mod.normalize_image_to_jpeg(_png_bytes())
-    assert released.is_set()
-    assert payload
+        def release(self, n: int = 1) -> None:
+            real_gate.release(n)
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self.release()
+
+    monkeypatch.setattr(images_mod, "_normalize_gate", _TrackingGate())
+
+    for _ in range(slots):
+        assert real_gate.acquire(blocking=False) is True
+
+    payload_in = _png_bytes()
+    finished = threading.Event()
+    results: list[bytes] = []
+    errors: list[Exception] = []
+
+    def _worker() -> None:
+        try:
+            results.append(images_mod.normalize_image_to_jpeg(payload_in))
+        except Exception as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+        finally:
+            finished.set()
+            state_changed.set()
+
+    worker = threading.Thread(target=_worker, daemon=True)
+    worker.start()
+    slots_released = False
+    try:
+        # Wait until the worker enters `_normalize_gate.acquire(...)` (or exits
+        # early if a regression bypasses the gate).
+        assert state_changed.wait(5.0), (
+            "normalize_image_to_jpeg neither waited on _normalize_gate nor exited"
+        )
+        assert acquire_entered.is_set(), (
+            "normalize_image_to_jpeg did not wait on _normalize_gate "
+            f"(finished={finished.is_set()}, errors={errors!r})"
+        )
+        with observed_lock:
+            acquires_snapshot = list(observed_acquires)
+        assert acquires_snapshot == [(True, None)], (
+            f"host-side normalize must acquire without a timeout, got {acquires_snapshot!r}"
+        )
+        # While every slot stays held, the worker remains blocked instead of
+        # returning early or raising TimeoutError.
+        assert not finished.wait(0.05), (
+            f"normalize_image_to_jpeg returned before any slot was freed (errors={errors!r})"
+        )
+
+        real_gate.release(slots)
+        slots_released = True
+        assert finished.wait(5.0), (
+            "normalize_image_to_jpeg did not resume after decode slots were released"
+        )
+    finally:
+        try:
+            if not slots_released:
+                real_gate.release(slots)
+        finally:
+            worker.join(5.0)
+
+    assert not worker.is_alive()
+    assert not errors, errors
+    assert len(results) == 1
+    payload = results[0]
+    assert payload.startswith(b"\xff\xd8")
+    # Every slot acquired by the worker must be returned on completion, with
+    # neither a leaked slot nor an extra release.
+    for _ in range(slots):
+        assert real_gate.acquire(blocking=False) is True
+    assert real_gate.acquire(blocking=False) is False
+    real_gate.release(slots)
 
 
 def _stub_child_transport():
@@ -792,34 +873,91 @@ def test_an_upload_proceeds_once_the_loop_marks_the_downlink_ready(tmp_path):
     assert sent, "the upload never reached the transport after the loop came up"
 
 
-def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
+@pytest.mark.asyncio
+async def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
     """Keep image uploads gated throughout configuration changes.
 
-    The temporary lifecycle reader now delivers control replies during this
-    interval, but the image-upload gate retains its existing clear/finally/set
-    contract.
-
-    Asserted on the source because the alternative is standing up the whole
-    plugin host process; what matters is the ordering of clear/await/set and
-    that the restore is in a finally, which a slow-handler test could pass
-    without.
+    Exercises ``TenantCommandKernel.dispatch_message`` directly with an
+    ``asyncio.Event``-paused config callback so regressions such as spawning
+    config handling into a background task are caught immediately, for both
+    normal completion and handler failure.
     """
     import inspect
-    import re
+    from unittest.mock import MagicMock
 
-    from plugin.core import host as host_mod
+    from plugin.core import child_runner as runner_mod
+    from plugin.core import shared_worker as worker_mod
+    from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD
 
-    src = inspect.getsource(host_mod)
-    block = src[src.index('if msg_type == "CONFIG_UPDATE":'):]
-    block = block[: block.index('if msg_type == "TRIGGER_CUSTOM":')]
+    ctx = MagicMock()
+    ctx._downlink_ready = asyncio.Event()
+    ctx._downlink_ready.set()
 
-    clear_at = block.index("ctx._downlink_ready.clear()")
-    await_at = block.index("_handle_config_update_command(")
-    set_at = block.index("ctx._downlink_ready.set()")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    should_fail = False
 
-    assert clear_at < await_at < set_at, "flag must fall before the await and rise after"
-    # Restored even if the handler raises: otherwise one bad config_change
-    # blocks every later upload for the life of the process.
-    assert re.search(r"finally:\s*\n\s*ctx\._downlink_ready\.set\(\)", block), (
-        "the restore must be in a finally"
+    async def _paused_config_handler(_msg: dict[str, object]) -> None:
+        entered.set()
+        await release.wait()
+        if should_fail:
+            raise RuntimeError("simulated config failure")
+
+    async def _run_downlink(aw: object, _handler: str) -> object:
+        return await aw  # type: ignore[misc]
+
+    kernel = TenantCommandKernel(
+        plugin_id="cfg_gate_plug",
+        ctx=ctx,
+        instance=MagicMock(),
+        logger=MagicMock(),
+        res_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _inst: (),
+        ui_context_budget_fn=lambda _t: 1.0,
+        await_within_budget_fn=lambda _aw, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=lambda _i, _k, _r: asyncio.sleep(0),
+        run_with_downlink_fn=_run_downlink,
+        handle_config_update_fn=_paused_config_handler,
+        send_response_via_thread=False,
+    )
+
+    # 1. Normal completion: gate stays cleared while awaiting handler, restored after.
+    task_ok = asyncio.create_task(
+        kernel.dispatch_message(CH_CMD, {"type": "CONFIG_UPDATE", "req_id": "cfg-1"})
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    assert not ctx._downlink_ready.is_set(), "gate must remain closed while config handler runs"
+    release.set()
+    assert await asyncio.wait_for(task_ok, timeout=2.0) is True
+    assert ctx._downlink_ready.is_set(), "gate must reopen after normal config update"
+
+    # 2. Handler raises: gate stays closed while awaiting handler, still restored in finally.
+    entered.clear()
+    release.clear()
+    should_fail = True
+    task_err = asyncio.create_task(
+        kernel.dispatch_message(CH_CMD, {"type": "CONFIG_UPDATE", "req_id": "cfg-2"})
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    assert not ctx._downlink_ready.is_set(), "gate must remain closed while failing config handler runs"
+    release.set()
+    with pytest.raises(RuntimeError, match="simulated config failure"):
+        await asyncio.wait_for(task_err, timeout=2.0)
+    assert ctx._downlink_ready.is_set(), "gate must reopen even if config handler raises"
+
+    # Both dedicated and shared workers must delegate command dispatch through TenantCommandKernel.
+    assert "TenantCommandKernel(" in inspect.getsource(runner_mod._plugin_process_runner)
+    assert "TenantCommandKernel(" in inspect.getsource(
+        worker_mod._SharedWorkerRuntime._build_tenant_command_kernel
     )

@@ -23,6 +23,7 @@ from tests.node_harness import run_node_script
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
 ASR_RUNTIME_PATH = REPO_ROOT / "main_logic" / "core" / "asr_runtime.py"
+ASR_TURN_DISPATCH_PATH = REPO_ROOT / "main_logic" / "core" / "asr_turn_dispatch.py"
 
 PREVIEW_BRANCH_MARKER = "} else if (response.type === 'user_transcript_preview') {"
 TRANSCRIPT_BRANCH_MARKER = "// -------- user_transcript --------"
@@ -63,9 +64,11 @@ def test_user_transcript_removal_is_repaired_backend_side():
     assert "_restore_core_asr_preview_after_final" in final_block
 
     runtime_source = ASR_RUNTIME_PATH.read_text(encoding="utf-8")
+    dispatch_source = ASR_TURN_DISPATCH_PATH.read_text(encoding="utf-8")
     assert "async def _restore_core_asr_preview_after_final(" in runtime_source
+    assert "async def _restore_core_asr_preview_after_final(" in dispatch_source
     # The clear message carries the key the frontend compares against.
-    assert '"asr_turn_id": turn_id,' in runtime_source
+    assert '"asr_turn_id": turn_id,' in dispatch_source
 
 
 def _run_preview_node_harness(script: str) -> subprocess.CompletedProcess[str]:

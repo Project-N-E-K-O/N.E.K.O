@@ -17,8 +17,12 @@ _DEPENDENCY_SCHEMA_VERSION = "1.0"
 _PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def validate_source_dependency_layout(source: PluginSource) -> None:
-    """Validate dependency packaging rules for a plugin source directory."""
+def validate_source_dependency_layout(source: PluginSource, *, vendored: bool = True) -> None:
+    """Validate dependency packaging rules for a plugin source directory.
+
+    ``vendored=False``: the plugin is packed with its uv.lock instead of
+    vendor/ (checked by lock_pack_checks), so vendor/ is not required.
+    """
 
     collect_simple_plugin_dependency_ids(source.plugin_toml, plugin_id=source.plugin_id)
 
@@ -32,9 +36,8 @@ def validate_source_dependency_layout(source: PluginSource) -> None:
 
     python_requirements = collect_project_python_requirements(source.pyproject_toml)
     external_requirements, _host_requirements = split_host_provided_requirements(python_requirements)
-    if not external_requirements:
+    if not external_requirements or not vendored:
         return
-
 
     vendor_dir = source.plugin_dir / "vendor"
     if not vendor_dir.is_dir():
@@ -125,7 +128,8 @@ def write_dependency_manifest(sources: list[PluginSource], payload_dir: Path) ->
             plugin_id=source.plugin_id,
         )
         advanced_dependencies = collect_advanced_plugin_dependencies(source.plugin_toml)
-        vendor_dir = source.plugin_dir / "vendor"
+        # What the package ships: a plugin packed with its uv.lock has none.
+        vendor_dir = payload_dir / "plugins" / source.plugin_id / "vendor"
 
         lines.extend(
             [
@@ -184,6 +188,11 @@ def validate_payload_dependency_layout(payload_dir: Path, plugin_ids: Iterable[s
             continue
 
         vendor_dir = plugin_dir / "vendor"
+        vendored = vendor_dir.is_dir() and any(path.is_file() for path in vendor_dir.rglob("*"))
+        if not vendored and (plugin_dir / "uv.lock").is_file():
+            # Locked instead of vendored: the host installs them from uv.lock
+            # (as archive_utils accepts on install).
+            continue
         if not vendor_dir.is_dir():
             raise ValueError(
                 f"plugin '{plugin_id}' package payload declares Python runtime dependencies "

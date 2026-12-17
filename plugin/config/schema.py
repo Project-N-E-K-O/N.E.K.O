@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, StrictBool, StrictStr, TypeAdapter, ValidationError, field_validator, model_validator
@@ -21,6 +22,8 @@ from plugin._types.plugin_types import (
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
 _PLUGIN_INSTALL_KIND_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+_PLUGIN_TOOLBAR_ENTRY_ID_PATTERN = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
+_PLUGIN_TOOLBAR_MOTIF_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 ModelCapability = Literal["text", "image_input", "tool_calling", "streaming"]
 PluginModelUsageId = Annotated[
@@ -80,6 +83,12 @@ class PluginStoreSchema(BaseModel):
     backend: Optional[str] = None
 
 
+class PluginServiceSchema(BaseModel):
+    """Plugin local HTTP/SSE/WebSocket service proxy schema"""
+    enabled: bool = False
+    websocket: bool = False
+
+
 class PluginConfigProfilesFilesSchema(BaseModel):
     """Profile file-mapping schema"""
     model_config = {"extra": "allow"}  # Allow arbitrary profile names as keys
@@ -89,6 +98,49 @@ class PluginConfigProfilesSchema(BaseModel):
     """Profile configuration schema"""
     active: Optional[str] = None
     files: Optional[Dict[str, str]] = None
+
+
+ToolbarDefaultAction = Literal["auto", "quick_actions", "panel", "toggle", "entry"]
+
+
+class PluginToolbarSchema(BaseModel):
+    """Optional chat-toolbar recommendation declared under ``[plugin.toolbar]``."""
+
+    model_config = {"extra": "forbid"}
+
+    default_action: Optional[ToolbarDefaultAction] = None
+    entry_id: Optional[StrictStr] = None
+    motif: Optional[StrictStr] = None
+
+    @field_validator("entry_id")
+    @classmethod
+    def validate_entry_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value.strip() != value or not _PLUGIN_TOOLBAR_ENTRY_ID_PATTERN.fullmatch(value):
+            raise ValueError(
+                "toolbar.entry_id must match ^[A-Za-z0-9._-]{1,128}$ without dot-only segments or padding"
+            )
+        return value
+
+    @field_validator("motif")
+    @classmethod
+    def validate_motif(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value.strip() != value or not _PLUGIN_TOOLBAR_MOTIF_PATTERN.fullmatch(value):
+            raise ValueError(
+                "toolbar.motif must match ^[a-z0-9][a-z0-9-]{0,63}$ without normalization"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_entry_action(self) -> "PluginToolbarSchema":
+        if self.default_action == "entry" and not self.entry_id:
+            raise ValueError("toolbar.entry_id is required when toolbar.default_action is 'entry'")
+        if self.entry_id and self.default_action != "entry":
+            raise ValueError("toolbar.entry_id is only allowed when toolbar.default_action is 'entry'")
+        return self
 
 
 class PluginSafetySchema(BaseModel):
@@ -197,12 +249,32 @@ class PluginDependencySchema(BaseModel):
     untested: Optional[str] = None
     conflicts: Optional[Union[List[str], bool]] = None
 
+    @field_validator("providers", "conflicts", mode="before")
+    @classmethod
+    def normalize_scalar_string_list(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            stripped = v.strip()
+            return [stripped] if stripped else None
+        return v
+
     @model_validator(mode="after")
     def validate_dependency(self) -> "PluginDependencySchema":
-        if not any([self.id, self.entry, self.custom_event, self.providers]):
+        has_id = isinstance(self.id, str) and bool(self.id.strip())
+        has_entry = isinstance(self.entry, str) and bool(self.entry.strip())
+        has_custom_event = isinstance(self.custom_event, str) and bool(self.custom_event.strip())
+        has_providers = isinstance(self.providers, list) and any(
+            isinstance(item, str) and bool(item.strip()) for item in self.providers
+        )
+        if not any([has_id, has_entry, has_custom_event, has_providers]):
             raise ValueError("依赖配置至少需要提供 id、entry、custom_event 或 providers 中的一个")
         if self.entry is not None and self.custom_event is not None:
             raise ValueError("entry 和 custom_event 不能同时使用")
+        if self.conflicts is True:
+            if not has_id:
+                raise ValueError("dependency with conflicts=true requires 'id' field")
+            return self
+        if self.untested is None:
+            raise ValueError("使用依赖配置时必须提供 untested 版本范围")
         return self
 
 
@@ -217,16 +289,46 @@ class PluginSectionSchema(BaseModel):
     type: PluginType = "plugin"
     description: str = ""
     version: str = Field(default="0.1.0", pattern=r'^\d+\.\d+\.\d+.*$')
+    isolation: Optional[Literal["auto", "shared", "dedicated"]] = None
     
     # Nested configuration
     author: Optional[PluginAuthorSchema] = None
     sdk: Optional[PluginSdkSchema] = None
     store: Optional[PluginStoreSchema] = None
+    service: Optional[PluginServiceSchema] = None
     config_profiles: Optional[PluginConfigProfilesSchema] = None
     safety: Optional[PluginSafetySchema] = None
+    toolbar: Optional[PluginToolbarSchema] = None
     install: Optional[PluginInstallSchema] = None
     models: Dict[PluginModelUsageId, PluginModelRequirementSchema] = Field(default_factory=dict)
-    dependencies: Optional[List[PluginDependencySchema]] = None
+    dependencies: Optional[List[StrictStr]] = None
+    dependency: Optional[List[PluginDependencySchema]] = None
+
+    @field_validator("dependency", mode="before")
+    @classmethod
+    def wrap_single_dependency_table(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            return [v]
+        return v
+
+    @field_validator("dependencies")
+    @classmethod
+    def validate_dependencies(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return None
+        cleaned: List[str] = []
+        for item in v:
+            stripped = item.strip()
+            if not stripped:
+                raise ValueError("plugin.dependencies 条目不能为空")
+            cleaned.append(stripped)
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_dependencies_not_self(self) -> "PluginSectionSchema":
+        if self.dependencies and self.id in self.dependencies:
+            raise ValueError("plugin.dependencies 不能包含插件自身")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -250,6 +352,17 @@ class PluginSectionSchema(BaseModel):
             raise ValueError("plugin.id 不能包含路径遍历字符")
         return v.strip()
 
+    @field_validator("isolation", mode="before")
+    @classmethod
+    def validate_isolation(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"auto", "shared", "dedicated"}:
+                return normalized
+        raise ValueError("plugin.isolation must be one of: auto, shared, dedicated")
+
     @field_validator('entry')
     @classmethod
     def validate_entry(cls, v: str) -> str:
@@ -268,6 +381,42 @@ class PluginRuntimeSchema(BaseModel):
     priority: Optional[int] = None
     timeout: Optional[float] = None
     startup_failure: Literal["warn", "fail", "ignore"] = "warn"
+    isolation: Literal["auto", "shared", "dedicated"] = "auto"
+    activation: Literal["always", "on_demand"] = "always"
+    idle_freeze_seconds: Optional[int] = None
+
+    @field_validator("isolation", mode="before")
+    @classmethod
+    def validate_isolation(cls, value: object) -> object:
+        if value is None:
+            return "auto"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"auto", "shared", "dedicated"}:
+                return normalized
+        raise ValueError("plugin_runtime.isolation must be one of: auto, shared, dedicated")
+
+    @field_validator("activation", mode="before")
+    @classmethod
+    def validate_activation(cls, value: object) -> object:
+        if value is None:
+            return "always"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"always", "on_demand"}:
+                return normalized
+        raise ValueError("plugin_runtime.activation must be one of: always, on_demand")
+
+    @field_validator("idle_freeze_seconds", mode="before")
+    @classmethod
+    def validate_idle_freeze_seconds(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        if value < 10 or value > 86400:
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        return value
 
     @field_validator("timeout", mode="before")
     @classmethod
@@ -571,6 +720,33 @@ def _translate_error_message(msg: str, error_type: str) -> str:
 
 # ============ Convenience functions ============
 
+def extract_isolation_preference(config: Mapping[str, Any]) -> Literal["auto", "shared", "dedicated"]:
+    """Resolve the effective isolation preference across ``[plugin_runtime]`` and ``[plugin]``.
+
+    ``dedicated`` declared in either section always takes precedence so neither
+    table can weaken an explicit dedicated-process isolation requirement.
+    """
+    runtime_sec = config.get("plugin_runtime")
+    plugin_sec = config.get("plugin")
+    runtime_iso = (
+        str(runtime_sec.get("isolation") or "").strip().lower()
+        if isinstance(runtime_sec, Mapping)
+        else ""
+    )
+    plugin_iso = (
+        str(plugin_sec.get("isolation") or "").strip().lower()
+        if isinstance(plugin_sec, Mapping)
+        else ""
+    )
+    if runtime_iso == "dedicated" or plugin_iso == "dedicated":
+        return "dedicated"
+    if runtime_iso in {"auto", "shared"}:
+        return runtime_iso  # type: ignore[return-value]
+    if plugin_iso in {"auto", "shared"}:
+        return plugin_iso  # type: ignore[return-value]
+    return "auto"
+
+
 def is_valid_plugin_id(plugin_id: str) -> bool:
     """Check plugin ID validity"""
     import re
@@ -597,6 +773,7 @@ __all__ = [
     "PluginAuthorSchema",
     "PluginSdkSchema",
     "PluginStoreSchema",
+    "PluginServiceSchema",
     "PluginInstallKindSchema",
     "PluginInstallSchema",
     "PluginModelRequirementSchema",
@@ -613,6 +790,7 @@ __all__ = [
     # Exceptions
     "ConfigValidationError",
     # Convenience functions
+    "extract_isolation_preference",
     "is_valid_plugin_id",
     "is_valid_entry_point",
 ]

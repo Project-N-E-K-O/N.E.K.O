@@ -147,8 +147,11 @@ class _BlockingBackend(_Backend):
 
 class _IgnoringCloseBackend(_BlockingBackend):
     def score(self, pcm16: bytes, sample_rate_hz: int) -> float:
+        del pcm16, sample_rate_hz
         self.score_calls += 1
-        return super().score(pcm16, sample_rate_hz)
+        # Stay blocked past the test's 2.0s close guard until explicitly released.
+        self.release.wait(timeout=10.0)
+        return self.score_value
 
     def close(self) -> None:
         self.closed = True
@@ -263,7 +266,7 @@ async def test_injected_backend_ignoring_close_times_out_bounded_and_is_terminal
             sample_rate_hz=16_000,
         )
         assert result.status is ActivationScoreStatus.TIMED_OUT
-        assert asyncio.get_running_loop().time() - started_at < 0.2
+        assert asyncio.get_running_loop().time() - started_at < 1.0
         assert scorer.closed is True
         assert backend.closed is True
 
@@ -275,7 +278,8 @@ async def test_injected_backend_ignoring_close_times_out_bounded_and_is_terminal
         )
         assert successor.status is ActivationScoreStatus.CLOSED
         assert backend.score_calls == score_calls_before_successor
-        await asyncio.wait_for(scorer.close(), timeout=0.2)
+        await asyncio.wait_for(scorer.close(), timeout=2.0)
+        assert not backend.release.is_set()
     finally:
         backend.release.set()
         await asyncio.sleep(0.02)

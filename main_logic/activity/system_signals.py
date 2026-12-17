@@ -109,7 +109,7 @@ class SystemSnapshot:
     truncated versions).
     """
     timestamp: float
-    idle_seconds: float                # OS-wide keyboard/mouse idle
+    idle_seconds: float | None         # OS-wide keyboard/mouse idle (None when unknown)
     cpu_avg_30s: float                 # rolling avg of last six 5s samples
     cpu_instant: float                 # latest poll
     window_title: str | None           # raw title (None if no foreground window)
@@ -166,7 +166,7 @@ class SystemSignalCollector:
         # defer the right value until then via __post_init__-like update.
         self._latest = SystemSnapshot(
             timestamp=0.0,
-            idle_seconds=0.0,
+            idle_seconds=None,
             cpu_avg_30s=0.0,
             cpu_instant=0.0,
             window_title=None,
@@ -175,6 +175,7 @@ class SystemSignalCollector:
         )
         self._task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
+        self._lifecycle_lock = asyncio.Lock()
 
         # GPU polling state — sticky last-good value, refreshed on every
         # _GPU_POLL_EVERY_N_TICKS-th tick. ``_gpu_available`` becomes
@@ -256,6 +257,12 @@ class SystemSignalCollector:
         query); GPU polling deliberately skips the first tick anyway,
         so no nvidia-smi subprocess is added to start latency.
         """
+        # The initial tick yields before the poll task exists. Other characters
+        # and stop() must wait for that transition before inspecting _task.
+        async with self._lifecycle_lock:
+            await self._start_locked()
+
+    async def _start_locked(self) -> None:
         if self._task is not None and not self._task.done():
             return
         self._stop_event = asyncio.Event()
@@ -288,6 +295,10 @@ class SystemSignalCollector:
 
     async def stop(self) -> None:
         """Cancel the background task and wait for it to wind down."""
+        async with self._lifecycle_lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
         if self._task is None:
             return
         if self._stop_event is not None:
@@ -335,7 +346,7 @@ class SystemSignalCollector:
 
     async def _tick(self) -> None:
         """Read all signals on the executor, then publish one snapshot."""
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         # Degraded mode: skip the syscalls entirely. On a Windows-remote
         # backend the APIs would happily return data about the *server*,
@@ -344,7 +355,7 @@ class SystemSignalCollector:
         if not self._os_signals_available:
             self._latest = SystemSnapshot(
                 timestamp=time.time(),
-                idle_seconds=0.0,
+                idle_seconds=None,
                 cpu_avg_30s=0.0,
                 cpu_instant=0.0,
                 window_title=None,
@@ -381,7 +392,7 @@ class SystemSignalCollector:
 
         self._latest = SystemSnapshot(
             timestamp=time.time(),
-            idle_seconds=idle if idle is not None else 0.0,
+            idle_seconds=idle,
             cpu_avg_30s=cpu_avg,
             cpu_instant=cpu_now if cpu_now is not None else 0.0,
             window_title=title,

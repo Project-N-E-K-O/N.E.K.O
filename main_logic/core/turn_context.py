@@ -64,12 +64,18 @@ class TurnContextMixin:
             started = None
             if isinstance(ingress_time, (int, float)):
                 started = time.monotonic() - max(time.time() - float(ingress_time), 0.0)
+            exclude_memory_ids = (
+                session.excluded_turn_context_memory_ids()
+                if hasattr(session, "excluded_turn_context_memory_ids")
+                else ()
+            )
             job = _providers.start_turn_context(
                 port=self.memory_server_port,
                 lanlan_name=self.lanlan_name,
                 text=text,
                 language=getattr(self, "user_language", None),
                 exclude_card_ids=session.resident_turn_context_ids(),
+                exclude_memory_ids=exclude_memory_ids,
                 knowledge_available=public_knowledge.tool_available(),
                 session_started_at=started_at.timestamp() if started_at else None,
                 settings_loader=_core_facade.aload_global_conversation_settings,
@@ -102,16 +108,19 @@ class TurnContextMixin:
                 "[%s] turn context collection failed: %s", self.lanlan_name, type(exc).__name__,
             )
             return None
-        elapsed_ms = int((time.monotonic() - job.started) * 1000)
         if self.session is not job.session or not still_current():
             # Another turn took over while the providers ran: whatever came
             # back answers a message that is no longer the one being replied to.
             logger.info(
                 "[%s] turn context dropped: turn superseded after %dms",
-                self.lanlan_name, elapsed_ms,
+                self.lanlan_name, int((time.monotonic() - job.started) * 1000),
             )
             return None
-        context = _providers.build_turn_context(results, job.language)
+        context = await _providers.abuild_turn_context(results, job.language)
+        if self.session is not job.session or not still_current():
+            # Tokenization can yield while the user starts another turn.
+            return None
+        elapsed_ms = int((time.monotonic() - job.started) * 1000)
         logger.info(
             "[%s] turn context %s (%dms)",
             self.lanlan_name, _providers.describe(results, context), elapsed_ms,

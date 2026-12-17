@@ -8,8 +8,6 @@
     // --- 集中配置中心 ---
     const MUSIC_CONFIG = {
         dom: {
-            containerId: 'chat-container',
-            insertBeforeId: 'text-input-area',
             barId: 'music-player-bar'
         },
         assets: {
@@ -18,9 +16,6 @@
             uiCssPath: '/static/css/music_ui.css',
             defaultCoverPath: '/static/assets/music/music-cover-placeholder.png'
         },
-        themeColors: ['#667eea', '#764ba2', '#f093fb', '#f5576c', '#4facfe', '#00f2fe', '#a8edea', '#fed6e3'],
-        primaryColor: '#667eea',
-        secondaryColor: '#764ba2',
         // 主动分享音乐的兜底默认音量：刻意放得很低，避免突然冒出来的歌吓到人。
         // 用户手动调过的音量由 APlayer 自己持久化（aplayer-setting），会覆盖这个默认值。
         defaultVolume: 0.2,
@@ -29,7 +24,8 @@
         timeouts: {
             ended: 21000,  // 自然播放结束
             idle: 24000,   // AI推荐未播放 (或被拦截)
-            paused: 71000  // 用户点击暂停
+            paused: 71000, // 用户点击暂停
+            stalled: 15000 // 播放中途断流：这么久没有任何进展才判定加载超时
         },
         // 标题超过「容器宽 × 该比例」时启用横向滚动（0.9~1 可调，便于微调观感）
         titleOverflowRatio: 1,
@@ -96,6 +92,81 @@
         if (!musicBar) return;
         musicBar.classList.remove('is-playing', 'is-paused', 'is-loading', 'is-error');
         musicBar.classList.add(`is-${state}`);
+    };
+
+    const MUSIC_UI_ICONS = {
+        play: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>',
+        pause: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg>',
+        volumeHigh: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
+        volumeLow: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
+        volumeMute: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
+        close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+    };
+
+    const getVolumeIconSvg = (vol) => {
+        if (vol === 0) return MUSIC_UI_ICONS.volumeMute;
+        if (vol < 0.5) return MUSIC_UI_ICONS.volumeLow;
+        return MUSIC_UI_ICONS.volumeHigh;
+    };
+
+    const setMusicPlayButtonState = (musicBar, isPlaying) => {
+        if (!musicBar) return;
+        const apBtn = musicBar.querySelector('.music-bar-play');
+        if (apBtn) {
+            const tText = musicT(isPlaying ? 'music.pause' : 'music.play', isPlaying ? 'Pause' : 'Play');
+            apBtn.innerHTML = isPlaying ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
+            apBtn.setAttribute('title', tText);
+            apBtn.setAttribute('aria-label', tText);
+        }
+        setMusicBarVisualState(musicBar, isPlaying ? 'playing' : 'paused');
+    };
+
+    // The canonical NetEase play route carries the song id; explicit ids win.
+    const NETEASE_PLAY_PATH = /^\/api\/music\/play\/netease\/(\d{1,20})$/;
+
+    function toNeteaseSongId(value) {
+        const text = typeof value === 'number' ? String(value) : String(value || '').trim();
+        if (!/^\d{1,20}$/.test(text)) return null;
+        const id = Number(text);
+        return Number.isSafeInteger(id) && id > 0 ? id : null;
+    }
+
+    function resolveNeteaseTrackId(track) {
+        if (!track || typeof track !== 'object') return null;
+        const explicit = toNeteaseSongId(track.neteaseId !== undefined ? track.neteaseId : track.netease_id);
+        if (explicit) return explicit;
+        const rawUrl = String(track.url || '');
+        try {
+            // Only this server's own play route counts, never a lookalike path elsewhere.
+            const url = new URL(rawUrl, window.location.href);
+            const match = url.origin === window.location.origin && url.pathname.match(NETEASE_PLAY_PATH);
+            if (match) return toNeteaseSongId(match[1]);
+        } catch (_) { /* not a URL: fall back to an explicit source/id */ }
+        return String(track.source || '').toLowerCase() === 'netease' ? toNeteaseSongId(track.id) : null;
+    }
+
+    const escapeAPlayerHtml = (text) => {
+        if (text === null || text === undefined) return '';
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
+
+    const syncAPlayerListText = (player, tracks) => {
+        const container = player && player.container;
+        if (!container || typeof container.querySelectorAll !== 'function' || !Array.isArray(tracks)) return;
+        const rows = container.querySelectorAll('.aplayer-list li');
+        for (let i = 0; i < rows.length && i < tracks.length; i += 1) {
+            const row = rows[i];
+            const track = tracks[i] || {};
+            const titleEl = typeof row.querySelector === 'function' ? row.querySelector('.aplayer-list-title') : null;
+            const authorEl = typeof row.querySelector === 'function' ? row.querySelector('.aplayer-list-author') : null;
+            if (titleEl) titleEl.textContent = track.name === null || track.name === undefined ? '' : String(track.name);
+            if (authorEl) authorEl.textContent = track.artist === null || track.artist === undefined ? '' : String(track.artist);
+        }
     };
 
     // --- CSS 注入（独立于 APlayer 库加载，follower 镜像 bar 也需要） ---
@@ -278,6 +349,8 @@
             && previousContext.url === String(track.url || '');
         return {
             playbackId: playbackId || '',
+            characterName: currentMusicCharacterName(),
+            neteaseId: resolveNeteaseTrackId(track),
             token: token,
             lifecycleStartedAt: getMusicLifecycleTimestamp(),
             mediaReady: false,
@@ -303,6 +376,8 @@
     }
 
     function reportRecommendationPlaybackState(state, evidenceContext, failureReason) {
+        // Buffering is a transport state of the same playback, not recommendation evidence.
+        if (state === 'buffering') return;
         try {
             // Recommendation evidence is independent of the conversational socket.
             // Only the owning player carries this immutable recommendation id.
@@ -317,6 +392,9 @@
                         observeRecommendationPlayback(evidenceContext, audio, kind, false));
                     return;
                 }
+                // Recovering from buffering or re-confirming after a reconnect repeats
+                // the same state; only real transitions are recommendation evidence.
+                if (kind === evidenceContext.recommendationLastState) return;
                 let listened = 0;
                 const played = audio && audio.played;
                 if (played) {
@@ -340,9 +418,16 @@
         }
     }
 
+    function currentMusicCharacterName() {
+        return String((window.lanlan_config && window.lanlan_config.lanlan_name) || '');
+    }
+
     function reportMusicPlaybackState(state, track, playbackContext, failureReason) {
         reportRecommendationPlaybackState(state, playbackContext, failureReason);
         try {
+            // After a character switch the old playback's receipts must not reach
+            // the new character's socket. Local playback handling is unaffected.
+            if (playbackContext && playbackContext.characterName !== currentMusicCharacterName()) return;
             const appState = window.appState;
             const socket = appState && appState.socket;
             if (!socket || typeof socket.send !== 'function') return;
@@ -354,6 +439,11 @@
                 latestMusicRequestToken
             );
             const currentTrack = track || context.track || {};
+            const reportedTrack = {
+                name: String(currentTrack.name || '').slice(0, 120),
+                artist: String(currentTrack.artist || '').slice(0, 120)
+            };
+            if (context.neteaseId) reportedTrack.netease_id = context.neteaseId;
             socket.send(JSON.stringify({
                 action: 'music_playback_state',
                 state: state,
@@ -364,10 +454,7 @@
                 reason: state === 'error'
                     ? String(failureReason || 'unknown').slice(0, 32)
                     : '',
-                track: {
-                    name: String(currentTrack.name || '').slice(0, 120),
-                    artist: String(currentTrack.artist || '').slice(0, 120)
-                }
+                track: reportedTrack
             }));
             context.lastReportedState = state;
         } catch (_) { /* best-effort playback awareness */ }
@@ -377,7 +464,7 @@
         if (!playbackContext || playbackContext.lastReportedState === 'error') return;
         if (
             deferFailureUi
-            && !['playing', 'paused'].includes(playbackContext.lastReportedState)
+            && !['playing', 'buffering', 'paused'].includes(playbackContext.lastReportedState)
         ) return;
         reportMusicPlaybackState('error', null, playbackContext, failureReason);
     }
@@ -398,6 +485,141 @@
         if (state === 'ended' && !audio.ended) return null;
         return context;
     }
+
+    // --- 播放中途断流 ---
+    // waiting / stalled 只说明数据暂时跟不上。网络 stalled 但已缓冲的数据还够
+    // 往下放（readyState >= HAVE_FUTURE_DATA）不算断流；真断流先报 buffering，
+    // 计时到点时再看一次媒体状态和播放进度，确实毫无进展才报 load_timeout。
+    // 计时挂在播放器实例上，只认 _musicBuffering：回执没送达、重连补报都不会
+    // 让它失效；暂停、结束、出错、销毁都会把它清掉。
+    const MEDIA_HAVE_FUTURE_DATA = 3;
+
+    // A same-track request reuses the sounding player and gets a fresh report
+    // context. That player never sees another 'play', so carry over whether
+    // playback started, and report buffering rather than playing while starved.
+    function adoptActiveMusicPlayback(player, context) {
+        const previous = player._musicPlaybackReportContext;
+        context.mediaReady = true;
+        context.playbackStarted = !!(previous && previous.playbackStarted)
+            || !!(player.audio && !player.audio.paused);
+        player._latestToken = latestMusicRequestToken;
+        player._musicPlaybackReportContext = context;
+        return player._musicBuffering ? 'buffering' : 'playing';
+    }
+
+    function stopMusicStallWatch(player) {
+        if (!player) return;
+        if (player._musicStallTimer) clearTimeout(player._musicStallTimer);
+        player._musicStallTimer = null;
+        player._musicBuffering = false;
+    }
+
+    function musicBufferedEnd(audio) {
+        try {
+            const ranges = audio && audio.buffered;
+            return ranges && ranges.length ? ranges.end(ranges.length - 1) : 0;
+        } catch (_) { return 0; }
+    }
+
+    function enterMusicBuffering(player, forceReport) {
+        const audio = player && player.audio;
+        const context = localPlayer === player && getOwnedMusicPlaybackReportContext(player, 'buffering');
+        if (!context || !context.playbackStarted || player._loadError) return false;
+        if (context.lastReportedState === 'error') return false;
+        if (audio.paused || audio.ended || audio.readyState >= MEDIA_HAVE_FUTURE_DATA) return false;
+        const wasBuffering = player._musicBuffering === true;
+        player._musicBuffering = true;
+        if (forceReport || context.lastReportedState !== 'buffering') {
+            reportMusicPlaybackState('buffering', null, context);
+        }
+        if (!wasBuffering) {
+            setMusicBarVisualState(localMusicBar, 'loading');
+            emitBarState();
+        }
+        if (!player._musicStallTimer) armMusicStallTimer(player, audio.currentTime, musicBufferedEnd(audio));
+        return true;
+    }
+
+    function leaveMusicBuffering(player) {
+        if (!player || !player._musicBuffering) return;
+        stopMusicStallWatch(player);
+        const context = localPlayer === player && getOwnedMusicPlaybackReportContext(player, 'playing');
+        if (!context) return;
+        reportMusicPlaybackState('playing', null, context);
+        setMusicBarVisualState(localMusicBar, 'playing');
+        emitBarState();
+    }
+
+    function armMusicStallTimer(player, positionAtArm, bufferedAtArm) {
+        player._musicStallTimer = setTimeout(() => {
+            player._musicStallTimer = null;
+            if (localPlayer !== player || !player._musicBuffering || player._loadError) return;
+            const context = getOwnedMusicPlaybackReportContext(player, 'buffering');
+            const audio = player.audio;
+            // Ownership moved on, or playback stopped: this watch has nothing left to judge.
+            if (!context || audio.paused || audio.ended) {
+                stopMusicStallWatch(player);
+                return;
+            }
+            if (audio.readyState >= MEDIA_HAVE_FUTURE_DATA) {
+                leaveMusicBuffering(player);
+                return;
+            }
+            // Playhead movement or still-arriving data is progress: keep waiting from there.
+            const bufferedEnd = musicBufferedEnd(audio);
+            if (audio.currentTime !== positionAtArm || bufferedEnd > bufferedAtArm) {
+                armMusicStallTimer(player, audio.currentTime, bufferedEnd);
+                return;
+            }
+            failStalledMusicPlayback(player, context);
+        }, MUSIC_CONFIG.timeouts.stalled);
+    }
+
+    function failStalledMusicPlayback(player, context) {
+        stopMusicStallWatch(player);
+        player._loadError = true;
+        playbackStartedAt = 0;
+        reportMusicPlaybackFailureIfNeeded(context, 'load_timeout', false);
+        // The pause handler skips a playback already reported as failed.
+        try { player.audio.pause(); } catch (_) { /* best effort */ }
+        if (!context.failureUiHandled) {
+            context.failureUiHandled = true;
+            showErrorToast('music.loadTimeout', 'Music loading timed out');
+            setMusicPlayButtonState(localMusicBar, false);
+            setMusicBarVisualState(localMusicBar, 'error');
+            updateMusicCard('error', currentPlayingTrack);
+        }
+        const tokenAtFailure = player._latestToken;
+        if (autoDestroyTimer) clearTimeout(autoDestroyTimer);
+        autoDestroyTimer = setTimeout(() => {
+            if (localPlayer === player && player._latestToken === tokenAtFailure) {
+                destroyMusicPlayer(true, true, true);
+            }
+        }, 3000);
+        emitBarState();
+    }
+
+    // 重连后补报一次当前状态：断线期间的回执都丢了。缓冲中就照实报 buffering
+    // （并保证断流计时在跑），不能凭 paused 推断成 playing。
+    window.addEventListener('voice-input-socket-open', (event) => {
+        const socket = event && event.detail && event.detail.socket;
+        const player = localPlayer;
+        if (!player || !socket || socket !== (window.appState && window.appState.socket)) return;
+        const context = player._musicPlaybackReportContext;
+        const audio = player.audio;
+        if (!context || !audio || !context.playbackStarted || player._loadError || player._destroying) return;
+        if (context.lastReportedState === 'error') return;
+        if (enterMusicBuffering(player, true)) return;
+        // Data came back while the socket was down and 'playing' has not fired yet.
+        if (player._musicBuffering && !audio.paused && !audio.ended) {
+            leaveMusicBuffering(player);
+            return;
+        }
+        const state = audio.ended ? 'ended' : audio.paused ? 'paused' : 'playing';
+        if (getOwnedMusicPlaybackReportContext(player, state) === context) {
+            reportMusicPlaybackState(state, null, context);
+        }
+    });
 
     // --- 竞态保护：dispatch 入口的"加载中"标记 ---
     // sendMusicMessage 的 URL 校验/库加载阶段对外暴露，避免并发 dispatch 在
@@ -463,6 +685,7 @@
                     if (sid === mirrorBarLeaderSender && !isCurrentMirrorPlayback(data)) return;
                     remoteMusicSenders.delete(sid);
                 }
+                notifyMusicPlaybackChange();
             };
             // 窗口关闭时通告一声 music_ended 并关闭 channel，避免对端等 30s TTL 才意识到我退出
             window.addEventListener('pagehide', (event) => {
@@ -537,89 +760,26 @@
         return currentMusicPlaybackId || '';
     }
 
-    // --- 跨窗口 React 聊天镜像：把本窗口写入 reactChatWindowHost 的
-    // append/update 动作同步广播给其他窗口，解决 PR #780 之后的问题 ——
-    // proactive 聊天只在 leader（通常是 Pet/index.html）触发，后端下发的
-    // 音乐卡片 / meme 气泡只会出现在 leader 的 React chat 里，chat.html
-    // 作为 follower 不再发 /api/proactive_chat 也就收不到响应，它的 React
-    // chat 里只能看到 WS 推的纯文字消息。通过这里的 mirror 把 leader 的
-    // 卡片/气泡广播到 follower，让 chat.html 也能同步渲染。
-    //
-    // 不走 'neko_music_coord' 是为了职责分离：那个 channel 仅用于
-    // "谁在播音乐/是否占用"的互斥协调，这里是 UI 层消息镜像，语义不同。
-    const CHAT_MIRROR_CHANNEL_NAME = 'neko_chat_ui_mirror';
-    function applyChatMirror(data) {
-        if (!data || typeof data !== 'object') return;
-        if (data.target && data.target !== MUSIC_COORD_SENDER_ID) return;
-        if (data.type === 'recommendation_request' || data.type === 'recommendation_snapshot' || data.type === 'recommendation_reset') {
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-            return;
-        }
-        const host = window.reactChatWindowHost;
-        if (!host) return;
-        try {
-            if (data.type === 'append' && typeof host.appendMessage === 'function' && data.message) {
-                host.appendMessage(data.message);
-            } else if (data.type === 'update' && typeof host.updateMessage === 'function' && data.messageId) {
-                host.updateMessage(data.messageId, data.patch || {});
-            } else return;
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-        } catch (e) {
-            console.warn('[Music UI] 镜像 React chat 消息失败:', e);
-        }
-    }
-    let chatMirrorChannel = null;
-    try {
-        if (typeof BroadcastChannel !== 'undefined') {
-            chatMirrorChannel = new BroadcastChannel(CHAT_MIRROR_CHANNEL_NAME);
-            chatMirrorChannel.onmessage = (event) => {
-                const data = event && event.data;
-                if (!data || typeof data !== 'object') return;
-                if (!data.sender || data.sender === MUSIC_COORD_SENDER_ID) return;
-                applyChatMirror(data);
-            };
-            window.addEventListener('pagehide', (event) => {
-                if (event.persisted) return;
-                try {
-                    if (chatMirrorChannel) { chatMirrorChannel.close(); chatMirrorChannel = null; }
-                } catch (_) { /* ignore */ }
-            });
-        }
-    } catch (e) {
-        console.log('[Music UI] chat mirror channel 不可用:', e);
-    }
-
-    const broadcastChatMirror = (payload) => {
-        if (getMusicIpcBridge()) {
-            postMusicPlayerBridgeEvent('chat_mirror', payload);
-            return;
-        }
-        if (!chatMirrorChannel) return;
-        try {
-            chatMirrorChannel.postMessage(Object.assign({ sender: MUSIC_COORD_SENDER_ID, ts: Date.now() }, payload));
-        } catch (_) { /* ignore */ }
-    };
-    window.__nekoBroadcastChatMirror = broadcastChatMirror;
-
-    // 对外暴露的"本地 append + 广播镜像"两合一 helper —— 供 app-proactive.js
-    // 等下游在想让一条消息同时落到所有窗口的 React chat 时使用。
-    // 下游不要直接调 reactChatWindowHost.appendMessage，否则就只在本窗口显示。
+    // 跨窗口 React 聊天镜像总线已独立到 static/app/cross-window-chat-mirror.js；
+    // 这里仅保留消费侧薄封装，在未加载总线脚本的隔离单测中回退到本地 host 写入。
     const mirrorHostAppend = (host, message) => {
-        if (!message) return;
-        if (host && typeof host.appendMessage === 'function') {
+        if (typeof window.__nekoMirrorChatAppend === 'function') {
+            window.__nekoMirrorChatAppend(host, message);
+            return;
+        }
+        if (message && host && typeof host.appendMessage === 'function') {
             host.appendMessage(message);
         }
-        broadcastChatMirror({ type: 'append', message: message });
     };
     const mirrorHostUpdate = (host, messageId, patch) => {
-        if (!messageId) return;
-        if (host && typeof host.updateMessage === 'function') {
+        if (typeof window.__nekoMirrorChatUpdate === 'function') {
+            window.__nekoMirrorChatUpdate(host, messageId, patch);
+            return;
+        }
+        if (messageId && host && typeof host.updateMessage === 'function') {
             host.updateMessage(messageId, patch || {});
         }
-        broadcastChatMirror({ type: 'update', messageId: messageId, patch: patch || {} });
     };
-    window.__nekoMirrorChatAppend = mirrorHostAppend;
-    window.__nekoMirrorChatUpdate = mirrorHostUpdate;
 
     // --- 跨窗口 player bar 镜像 ---
     // 继承 PR #780 "leader 独占 audio" 的设计：只有一个窗口持有 APlayer 实例
@@ -800,10 +960,15 @@
                 name: currentPlayingTrack.name,
                 artist: currentPlayingTrack.artist,
                 cover: currentPlayingTrack.cover,
-                url: currentPlayingTrack.url
+                url: currentPlayingTrack.url,
+                // Same source as the receipts: a same-track reuse may bring a newly known id.
+                neteaseId: (localPlayer._musicPlaybackReportContext
+                    && localPlayer._musicPlaybackReportContext.neteaseId)
+                    || resolveNeteaseTrackId(currentPlayingTrack)
             } : null,
             paused: audio ? !!audio.paused : true,
             ended: audio ? !!audio.ended : false,
+            buffering: !!localPlayer._musicBuffering,
             currentTime: audio ? (audio.currentTime || 0) : 0,
             duration: audio && isFinite(audio.duration) ? (audio.duration || 0) : 0,
             volume: (typeof localPlayer.volume === 'function') ? (localPlayer.volume() || 0) : 0,
@@ -816,7 +981,60 @@
         const state = computeCurrentBarState();
         if (!state) return;
         broadcastBarState(state);
+        notifyMusicPlaybackChange();
     };
+
+    // --- 对外的播放快照（听歌上下文等读者用）---
+    // 本窗口持有播放器就读本地状态，否则读镜像条收到的 owner 状态。「能听见」
+    // 要求真在出声：没暂停、没结束、没出错、不在缓冲；镜像还要求 owner 心跳没过期。
+    function getMusicPlaybackSnapshot() {
+        const local = !!localPlayer;
+        const state = local ? computeCurrentBarState() : mirrorBarLastState;
+        if (!state) {
+            return { track: null, playbackId: '', paused: true, ended: false,
+                buffering: false, audible: false, volume: null, muted: false, source: 'none' };
+        }
+        const track = state.track ? {
+            name: String(state.track.name || ''),
+            artist: String(state.track.artist || ''),
+            neteaseId: toNeteaseSongId(state.track.neteaseId)
+        } : null;
+        const paused = state.paused !== false;
+        const ended = !!state.ended;
+        const buffering = !!state.buffering && !paused && !ended;
+        const ownerAlive = local || (!!mirrorBarLeaderSender
+            && (remoteMusicSenders.get(mirrorBarLeaderSender) || 0) > Date.now());
+        const audible = !!track && ownerAlive && !state.initial && !paused && !ended
+            && !state.loadError && !buffering;
+        // 音量单独给出：audible 只表示「在播放」，音量拉到 0 时也为真；
+        // 需要「真能听见」的读者（如听歌律动）自己再看 muted。
+        const volume = typeof state.volume === 'number' && isFinite(state.volume)
+            ? Math.max(0, Math.min(1, state.volume)) : null;
+        const muted = volume !== null && volume <= 0;
+        return { track, playbackId: String(state.playbackId || ''), paused, ended,
+            buffering, audible, volume, muted, source: local ? 'local' : 'mirror' };
+    }
+
+    // Fires only when something a reader cares about changes, not on every progress tick.
+    let lastMusicPlaybackSignature = '';
+    let mirrorOwnerExpiryTimer = null;
+    function notifyMusicPlaybackChange() {
+        const snapshot = getMusicPlaybackSnapshot();
+        // Heartbeat expiry has no event of its own: re-check when it would lapse.
+        if (mirrorOwnerExpiryTimer) clearTimeout(mirrorOwnerExpiryTimer);
+        mirrorOwnerExpiryTimer = null;
+        if (snapshot.source === 'mirror' && snapshot.audible) {
+            const expiresAt = remoteMusicSenders.get(mirrorBarLeaderSender) || 0;
+            mirrorOwnerExpiryTimer = setTimeout(notifyMusicPlaybackChange,
+                Math.max(0, expiresAt - Date.now()) + 1);
+        }
+        // 音量只在「静音 / 不静音」翻转时算变化，拖音量条不会连发事件。
+        const signature = JSON.stringify([snapshot.source, snapshot.playbackId, snapshot.track,
+            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible, snapshot.muted]);
+        if (signature === lastMusicPlaybackSignature) return;
+        lastMusicPlaybackSignature = signature;
+        window.dispatchEvent(new CustomEvent('neko-music-playback-change'));
+    }
 
     // timeupdate 会以 ~4Hz 触发，限速到 500ms 一条，避免 IPC 噪声
     let lastBarTickTs = 0;
@@ -838,7 +1056,8 @@
                 name: trackInfo.name,
                 artist: trackInfo.artist,
                 cover: trackInfo.cover,
-                url: trackInfo.url
+                url: trackInfo.url,
+                neteaseId: resolveNeteaseTrackId(trackInfo)
             },
             paused: true,
             ended: false,
@@ -1090,7 +1309,7 @@
     function getPreferredMusicMountTarget(options = {}) {
         const renderHere = shouldRenderMusicBarInThisSurface();
         const allowInactiveOwner = !!options.allowInactiveOwner;
-        if (!renderHere && !allowInactiveOwner) return { mountTarget: null, insertBeforeEl: null };
+        if (!renderHere && !allowInactiveOwner) return { mountTarget: null };
 
         const mode = getChatMusicSurfaceMode();
         let reactMount = null;
@@ -1099,13 +1318,7 @@
 
         if (!reactMount && mode !== 'compact') reactMount = getFullMusicMountTarget();
         if (!reactMount && mode !== 'full') reactMount = getCompactMusicMountTarget();
-        if (reactMount) return { mountTarget: reactMount, insertBeforeEl: null };
-
-        const legacyMount = document.getElementById(MUSIC_CONFIG.dom.containerId);
-        return {
-            mountTarget: legacyMount,
-            insertBeforeEl: legacyMount ? document.getElementById(MUSIC_CONFIG.dom.insertBeforeId) : null
-        };
+        return { mountTarget: reactMount || null };
     }
 
     function requestCompactMusicGeometrySync() {
@@ -1161,11 +1374,7 @@
             requestCompactMusicGeometrySync();
             return true;
         }
-        if (target.insertBeforeEl && target.insertBeforeEl.parentNode === target.mountTarget) {
-            target.mountTarget.insertBefore(musicBar, target.insertBeforeEl);
-        } else {
-            target.mountTarget.appendChild(musicBar);
-        }
+        target.mountTarget.appendChild(musicBar);
         requestCompactMusicGeometrySync();
         return true;
     }
@@ -1360,9 +1569,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    if (per === 0) volumeBtn.textContent = '🔇';
-                    else if (per < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    volumeBtn.innerHTML = getVolumeIconSvg(per);
                 }
             };
             const adjustVolume = (clientY) => {
@@ -1495,6 +1702,7 @@
         if (!state) return false;
         if (mirrorBarDestroyTimer) { clearTimeout(mirrorBarDestroyTimer); mirrorBarDestroyTimer = null; }
         mirrorBarLastState = state;
+        notifyMusicPlaybackChange();
 
         const track = state.track || {};
 
@@ -1520,11 +1728,6 @@
             mirrorBarElement = musicBar;
             if (!mountMusicBar(musicBar)) return false;
 
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
-
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
                     <span class="music-bar-equalizer">
@@ -1548,9 +1751,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -1558,7 +1761,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
             ensureTitleMarqueeObserver(musicBar);
@@ -1597,15 +1800,15 @@
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const playing = !state.paused && !state.loadError;
-            const icon = playing ? '⏸' : '▶';
             const tText = musicT(playing ? 'music.pause' : 'music.play', playing ? 'Pause' : 'Play');
-            apBtn.textContent = icon;
+            apBtn.innerHTML = playing ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
         setMusicBarVisualState(
             musicBar,
-            state.loadError ? 'error' : (state.initial ? 'loading' : (state.paused ? 'paused' : 'playing'))
+            state.loadError ? 'error'
+                : (state.initial || (state.buffering && !state.paused) ? 'loading' : (state.paused ? 'paused' : 'playing'))
         );
 
         // 音量 UI
@@ -1617,9 +1820,7 @@
             if (volumeFill) volumeFill.style.height = per + '%';
             if (volumeHandle) volumeHandle.style.bottom = per + '%';
             if (volumeBtn) {
-                if (state.volume === 0) volumeBtn.textContent = '🔇';
-                else if (state.volume < 0.5) volumeBtn.textContent = '🔉';
-                else volumeBtn.textContent = '🔊';
+                volumeBtn.innerHTML = getVolumeIconSvg(state.volume);
             }
         }
         return true;
@@ -1631,6 +1832,7 @@
         mirrorBarElement = null;
         mirrorBarTrackSig = null;
         mirrorBarLastState = null;
+        notifyMusicPlaybackChange();
         clearMusicMountRelocationRetry();
         if (!musicBar || musicBar.dataset.mirror !== 'true') return;
         musicBar.dataset.skipMountRelocation = 'true';
@@ -1741,6 +1943,7 @@
             if (sender === mirrorBarLeaderSender && !isCurrentMirrorPlayback(payload)) return;
             remoteMusicSenders.delete(sender);
         }
+        notifyMusicPlaybackChange();
     }
 
     function applyMusicPlayerBridgeEvent(event) {
@@ -1749,10 +1952,7 @@
         if (!sender || sender === MUSIC_COORD_SENDER_ID) return false;
         const payload = event.payload || {};
         try {
-            if (event.type === 'chat_mirror') {
-                applyChatMirror(Object.assign({}, payload, { sender }));
-                return true;
-            } else if (event.type === 'coord') {
+            if (event.type === 'coord') {
                 if (payload.coordType === 'request_state') {
                     // 晚加入的窗口请求当前 owner 状态：我是 owner 就立即补发一帧 bar_state，
                     // 让它无需等下一次 timeupdate / 心跳就能镜像出播放器条。
@@ -1924,7 +2124,7 @@
     // --- 主动推荐频率限流 ---
     // 用户反馈"推荐太频繁"，加一层硬性最小间隔：任意一次 proactive 推荐
     // 成功派发后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
-    // 非 proactive 来源（用户主动点播、插件直推、[play_music:] 指令）不受影响。
+    // 非 proactive 来源（用户主动点播、插件直推、对话里的 toolkit 点歌）不受影响。
     const RECOMMEND_COOLDOWN_MS = 18000;
     let lastProactiveRecommendAt = 0;
 
@@ -2429,6 +2629,7 @@
 
     function releaseMusicPlayerInstance(player) {
         if (!player) return;
+        stopMusicStallWatch(player);
         player._destroying = true;
         try {
             // The async factory may install globals after a close. Use its
@@ -2467,7 +2668,7 @@
         if (
             fullTeardown
             && terminalReportContext
-            && (['playing', 'paused'].includes(terminalReportContext.lastReportedState)
+            && (['playing', 'buffering', 'paused'].includes(terminalReportContext.lastReportedState)
                 || ['playing', 'paused'].includes(terminalReportContext.recommendationLastState))
         ) {
             reportMusicPlaybackState('ended', null, terminalReportContext);
@@ -2514,6 +2715,7 @@
         if (!fullTeardown) clearManagedListeners();
         releaseMusicPlayerInstance(localPlayer);
         localPlayer = null;
+        notifyMusicPlaybackChange();
 
         if (removeDOM) {
             disconnectTitleMarqueeObserver();
@@ -2648,7 +2850,7 @@
 
         // --- 1. DOM 基础架构 ---
         if (isFirstRender) {
-            // 优先使用紧凑历史目标，其次 React composer 挂载点，最后回退旧 chat-container。
+            // 优先使用紧凑表面挂载点，其次 React composer 挂载点。
             const mountTarget = getPreferredMusicMountTarget({ allowInactiveOwner: true }).mountTarget;
             if (!mountTarget) return musicPlayResult(false, 'player_error');
 
@@ -2656,11 +2858,6 @@
             musicBar.id = MUSIC_CONFIG.dom.barId;
             musicBar.className = 'music-player-bar';
             mountMusicBar(musicBar);
-
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
 
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
@@ -2685,9 +2882,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -2695,7 +2892,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
                 <div class="aplayer-internal-container" style="display: none;"></div>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
@@ -2828,15 +3025,7 @@
         // --- 3. APlayer 实例管理 (复用或创建) ---
         try {
             const apBtn = musicBar.querySelector('.music-bar-play');
-            const updatePlayBtnState = (isPlaying) => {
-                const icon = isPlaying ? '⏸' : '▶';
-                const text = isPlaying ? 'Pause' : 'Play';
-                const tText = musicT(isPlaying ? 'music.pause' : 'music.play', text);
-                apBtn.textContent = icon;
-                apBtn.setAttribute('title', tText);
-                apBtn.setAttribute('aria-label', tText);
-                setMusicBarVisualState(musicBar, isPlaying ? 'playing' : 'paused');
-            };
+            const updatePlayBtnState = (isPlaying) => setMusicPlayButtonState(musicBar, isPlaying);
 
             let needsInit = isFirstRender || !localPlayer;
             let autoplayBlocked = false;
@@ -2845,7 +3034,7 @@
                 const container = musicBar.querySelector('.aplayer-internal-container');
                 const playerConfig = {
                     container: container,
-                    theme: MUSIC_CONFIG.primaryColor,
+                    theme: 'var(--nk-primary)',
                     loop: 'none',
                     preload: shouldAutoPlay ? 'auto' : 'metadata',
                     // Playback starts below, only after validating this request.
@@ -2853,7 +3042,12 @@
                     isCurrentRequest: () => currentToken === latestMusicRequestToken && !getMusicPlaybackCancellationReason(playbackOptions),
                     mutex: true, volume: MUSIC_CONFIG.defaultVolume,
                     listFolded: true, order: 'normal',
-                    audio: [{ name: trackInfo.name, artist: trackInfo.artist, url: trackInfo.url, cover: displayCoverUrl }]
+                    audio: [{
+                        name: escapeAPlayerHtml(trackInfo.name || ''),
+                        artist: escapeAPlayerHtml(trackInfo.artist || ''),
+                        url: trackInfo.url,
+                        cover: displayCoverUrl
+                    }]
                 };
 
                 let aplayerInstance = null;
@@ -2874,6 +3068,7 @@
                 if (!aplayerInstance) throw new Error("APlayer init failed");
 
                 localPlayer = aplayerInstance;
+                syncAPlayerListText(localPlayer, [{ name: trackInfo.name || '', artist: trackInfo.artist || '' }]);
                 localPlayer._latestToken = currentToken;
                 localPlayer._musicPlaybackReportContext = playbackReportContext;
                 window.aplayer = localPlayer;
@@ -2903,10 +3098,18 @@
                     startMusicHeartbeat();
                     emitBarState();
                 });
+                // 'play' 只是开始尝试；缓冲结束、真正出声时浏览器发 'playing'。
+                boundPlayer.on('playing', () => leaveMusicBuffering(boundPlayer));
+                boundPlayer.on('waiting', () => enterMusicBuffering(boundPlayer, false));
+                boundPlayer.on('stalled', () => enterMusicBuffering(boundPlayer, false));
                 boundPlayer.on('pause', () => {
+                    stopMusicStallWatch(boundPlayer);
                     const playbackState = boundPlayer.audio && boundPlayer.audio.ended ? 'ended' : 'paused';
                     const reportContext = getOwnedMusicPlaybackReportContext(boundPlayer, playbackState);
                     if (!reportContext) return;
+                    // A failed playback is silenced by its own failure handling; the
+                    // (possibly asynchronous) pause must not turn it into a user pause.
+                    if (boundPlayer._loadError || reportContext.lastReportedState === 'error') return;
                     if (!reportContext.mediaReady && reportContext.hasNextCandidate) return;
                     updatePlayBtnState(false);
                     const tokenAtEvent = boundPlayer._latestToken;
@@ -2925,6 +3128,7 @@
                     emitBarState();
                 });
                 boundPlayer.on('ended', () => {
+                    stopMusicStallWatch(boundPlayer);
                     const reportContext = getOwnedMusicPlaybackReportContext(boundPlayer, 'ended');
                     if (!reportContext) return;
                     updatePlayBtnState(false);
@@ -2979,6 +3183,7 @@
                         if (boundPlayer._destroying) return;
 
                         console.error('[Music UI] APlayer error:', err);
+                        stopMusicStallWatch(boundPlayer);
                         playbackStartedAt = 0;
                         boundPlayer._loadError = true;
 
@@ -3043,9 +3248,7 @@
                     volumeFill.style.height = percent + '%';
                     volumeHandle.style.bottom = percent + '%';
 
-                    if (vol === 0) volumeBtn.textContent = '🔇';
-                    else if (vol < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    volumeBtn.innerHTML = getVolumeIconSvg(vol);
 
                     const volText = musicT('music.volume', 'Volume: ') + Math.round(percent) + '%';
                     volumeBtn.setAttribute('title', volText);
@@ -3296,13 +3499,21 @@
                 localPlayer._loadError = false;
                 if (localPlayer.list) {
                     localPlayer.list.clear();
-                    localPlayer.list.add([{ name: trackInfo.name, artist: trackInfo.artist, url: trackInfo.url, cover: displayCoverUrl }]);
+                    localPlayer.list.add([{
+                        name: escapeAPlayerHtml(trackInfo.name || ''),
+                        artist: escapeAPlayerHtml(trackInfo.artist || ''),
+                        url: trackInfo.url,
+                        cover: displayCoverUrl
+                    }]);
                     localPlayer.list.switch(0);
+                    syncAPlayerListText(localPlayer, [{ name: trackInfo.name || '', artist: trackInfo.artist || '' }]);
                 }
                 updatePlayBtnState(false);
                 setMusicBarVisualState(musicBar, 'loading');
             }
 
+            // A reused player switching tracks fires no 'pause': drop the old track's stall watch.
+            stopMusicStallWatch(localPlayer);
             // 【核心修复】同步更新实例的最新 Token，确保复用模式下事件回调中的 Token 校验依然有效
             localPlayer._latestToken = currentToken;
             localPlayer._musicPlaybackReportContext = playbackReportContext;
@@ -3515,10 +3726,8 @@
                     trackInfo,
                     latestMusicRequestToken
                 );
-                duplicateReportContext.mediaReady = true;
-                duplicatePlayer._latestToken = latestMusicRequestToken;
-                duplicatePlayer._musicPlaybackReportContext = duplicateReportContext;
-                reportMusicPlaybackState('playing', null, duplicateReportContext);
+                const duplicateState = adoptActiveMusicPlayback(duplicatePlayer, duplicateReportContext);
+                reportMusicPlaybackState(duplicateState, null, duplicateReportContext);
                 console.log('[Music UI] 5秒内相同音乐且已在播放中，跳过播发请求:', trackInfo.name);
                 releasePending();
                 return musicPlayResult(true, 'duplicate');
@@ -3552,16 +3761,14 @@
                     trackInfo,
                     latestMusicRequestToken
                 );
-                playbackReportContext.mediaReady = true;
-                player._latestToken = latestMusicRequestToken;
-                player._musicPlaybackReportContext = playbackReportContext;
+                const activeState = adoptActiveMusicPlayback(player, playbackReportContext);
                 if (shouldAutoPlay && player && player.audio && player.audio.paused) {
                     if (typeof window.setMusicUserDriven === 'function')
                         window.setMusicUserDriven();
                     player.play();
                     showNowPlayingToast(trackInfo.name);
                 } else if (player && player.audio && !player.audio.paused) {
-                    reportMusicPlaybackState('playing', null, playbackReportContext);
+                    reportMusicPlaybackState(activeState, null, playbackReportContext);
                 }
                 releasePending();
                 return musicPlayResult(true, 'already_playing');
@@ -3750,6 +3957,9 @@
     window.getMusicPlayerInstance = getMusicPlayerInstance;
     window.isMusicPlaying = isMusicPlaying;
     window.isMusicOccupied = isMusicOccupied;
+    // 「占用」包括暂停中和加载中的 owner；「能听见」只算真在出声。
+    window.isMusicAudible = () => getMusicPlaybackSnapshot().audible;
+    window.getMusicPlaybackSnapshot = getMusicPlaybackSnapshot;
     window.isMusicCooldown = isInMusicCooldown;
     window.getMusicCurrentTrack = getMusicCurrentTrack;
     window.MusicPluginAPI = MusicPluginAPI;

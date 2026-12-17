@@ -7,6 +7,8 @@ from tests.unit.websocket_static._scenarios import (
 
 APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
+APP_CHAT_ADAPTER_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js"
+
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
 
 pytestmark = pytest.mark.frontend_contract
@@ -91,6 +93,7 @@ def test_goodbye_blocks_stale_audio_session_started():
 
 def test_session_ended_by_server_stops_assistant_text_output():
     source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    adapter_source = APP_CHAT_ADAPTER_PATH.read_text(encoding="utf-8")
     app_state = APP_STATE_PATH.read_text(encoding="utf-8")
 
     assert "suppressAssistantStreamUntilNextSession: false," in app_state
@@ -99,16 +102,27 @@ def test_session_ended_by_server_stops_assistant_text_output():
         1,
     )[0]
     assert "S.suppressAssistantStreamUntilNextSession = true;" in helper_block
-    assert "window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;" in helper_block
-    assert "window._realisticGeminiQueue = [];" in helper_block
-    assert "window._realisticGeminiBuffer = '';" in helper_block
-    assert "window._geminiTurnFullText = '';" in helper_block
-    assert "window._isProcessingRealisticQueue = false;" in helper_block
-    assert "window._realisticProcessingOwner = null;" in helper_block
-    assert "window.setReactMessageStatus(bubble, 'assistant', 'sent');" in helper_block
-    assert "window._clearPendingHostMessagesByIds(currentBubbleIds);" in helper_block
-    assert "window.currentGeminiMessage = null;" in helper_block
-    assert "window.currentTurnGeminiBubbles = [];" in helper_block
+    assert "window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'session_end');" in helper_block
+
+    pipeline_stop_block = adapter_source.split("function stopOutputOnSessionEnd(source)", 1)[1].split(
+        "function discardCurrentTurn(",
+        1,
+    )[0]
+    assert "_state.version += 1;" in pipeline_stop_block
+    assert "_state.queue = [];" in pipeline_stop_block
+    assert "_state.buffer = '';" in pipeline_stop_block
+    assert "_state.fullText = '';" in pipeline_stop_block
+    assert "_state.isProcessingQueue = false;" in pipeline_stop_block
+    assert "_state.processingOwner = null;" in pipeline_stop_block
+    assert "_finalizeStreamingBubble(bubble);" in pipeline_stop_block
+    finalize_helper_block = adapter_source.split("function _finalizeStreamingBubble(element)", 1)[1].split(
+        "function setReactMessageStatus(",
+        1,
+    )[0]
+    assert "setReactMessageStatus(element, 'assistant', 'sent');" in finalize_helper_block
+    assert "_clearPendingHostMessagesByIds(currentBubbleIds);" in pipeline_stop_block
+    assert "_state.activeBubble = null;" in pipeline_stop_block
+    assert "_state.turnBubbles = [];" in pipeline_stop_block
 
     rollback_helper = source.split("function clearPendingRollbackForRequest(requestId)", 1)[1].split(
         "function isNewUserIcebreakerMirrorTurnEnd(response)",
@@ -151,8 +165,12 @@ def test_session_ended_by_server_stops_assistant_text_output():
     )[0]
     assert "if (S.suppressAssistantStreamUntilNextSession)" in discard_block
     assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
-        "// Fallback: clear trailing gemini bubbles not tracked"
+        "emitAssistantSpeechCancel('response_discarded');"
     )
+    assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
+        "window.AssistantTurnPipeline.discardCurrentTurn"
+    )
+    assert "// Fallback: clear trailing gemini bubbles not tracked" not in discard_block
     assert "return;" in discard_block.split("if (S.suppressAssistantStreamUntilNextSession)", 1)[1].split(
         "emitAssistantSpeechCancel('response_discarded');",
         1,
@@ -188,6 +206,75 @@ def test_session_ended_by_server_stops_assistant_text_output():
     assert turn_end_block.index("clearPendingRollbackForRequest(response.request_id);") < turn_end_block.index(
         "clearPendingAssistantTurnStart();"
     )
+
+
+def test_new_socket_open_clears_session_end_suppression():
+    """A fresh socket must not inherit the ended session's suppression latch.
+
+    The backend can serve a new socket from a text session it reuses without
+    sending session_started (greeting on an existing OmniOfflineClient after a
+    reconnect or character switch), so session_started cannot be the only
+    place the latch is cleared. The clear sits behind onopen's stale-socket
+    guard so a replaced socket opening late cannot lift it.
+    """
+    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    onopen_block = source.split("S.socket.onopen = function () {", 1)[1].split(
+        "// ---- onmessage ----",
+        1,
+    )[0]
+    stale_guard = "if (S.socket !== _thisSocket) return;"
+    reset = "S.suppressAssistantStreamUntilNextSession = false;"
+    assert stale_guard in onopen_block
+    assert reset in onopen_block
+    assert onopen_block.index(stale_guard) < onopen_block.index(reset)
+
+    # The old socket's late frames are still dropped by onmessage's own guard.
+    onmessage_head = source.split("S.socket.onmessage = function (event) {", 1)[1].split(
+        "stale onmessage skipped",
+        1,
+    )[0]
+    assert "if (S.socket !== _thisSocket) {" in onmessage_head
+
+
+def test_character_switch_opens_a_new_socket_for_the_latch_reset():
+    """The runtime test replays handleCatgirlSwitch's socket steps by hand.
+
+    Pin that the real switch still closes the old socket and reconnects, so the
+    new socket's onopen (which clears the session-end latch) runs. If the switch
+    ever reused an open socket instead, this fails rather than the replay
+    staying green.
+    """
+    character = (APP_WEBSOCKET_PATH.parent / "app-character.js").read_text(encoding="utf-8")
+    switch_block = character.split("if (S.socket) S.socket.close();", 1)
+    assert len(switch_block) == 2, "handleCatgirlSwitch no longer closes the old socket"
+    tail = switch_block[1]
+    assert "window.lanlan_config.lanlan_name = newCatgirl;" in tail
+    flag = "S._pendingGreetingSwitch = true;"
+    assert flag in tail
+    assert tail.index("window.lanlan_config.lanlan_name = newCatgirl;") < tail.index(flag)
+    assert tail.index(flag) < tail.index("connectWebSocket();")
+
+def test_session_end_suppression_reset_runtime():
+    """Drive the real app-websocket.js in a node vm (see the .cjs file)."""
+    import shutil
+
+    from tests.node_harness import run_node_script
+
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("node not found")
+
+    root = Path(__file__).resolve().parents[3]
+    test_path = root / "tests" / "frontend" / "session_end_suppression_reset.test.cjs"
+    result = run_node_script(
+        node_path,
+        test_path.read_text(encoding="utf-8"),
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 def test_only_server_identified_visit_homecoming_messages_bypass_session_end_suppression():

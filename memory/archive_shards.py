@@ -45,7 +45,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from config import ARCHIVE_FILE_MAX_ENTRIES
 from utils.file_utils import (
@@ -63,6 +63,8 @@ logger = get_module_logger(__name__, "Memory")
 # two can never point at different directories.
 REFLECTION_ARCHIVE_DIRNAME = "reflection_archive"
 PERSONA_ARCHIVE_DIRNAME = "persona_archive"
+FACT_ARCHIVE_DIRNAME = "fact_archive"
+FACT_ARCHIVE_LEGACY_FILENAME = "facts_archive.json"
 
 # Shard filename: <YYYY-MM-DD>_<uuid8>.json
 # uuid8 captured for migration uniqueness assertions; date captured to
@@ -397,8 +399,10 @@ def ensure_entry_in_named_shard_sync(
     here so the entry is reconstructed from the event payload's
     ``entry_snapshot`` (coderabbit PR #934 round-2 Major #3).
 
-    Returns True if a write happened (entry was missing or shard was
-    absent); False if the entry was already present.
+    Returns True if a write happened (archived copy was missing or shard was
+    absent); False if the same archived copy (matching ``id``,
+    ``archive_copy_fingerprint``, and ``entity_key`` when present) was already
+    present.
 
     Corruption posture (coderabbit PR #934 round-3 Major): if the named
     shard exists but is corrupt (non-JSON / not list), we raise
@@ -439,9 +443,24 @@ def ensure_entry_in_named_shard_sync(
                 shard_path, f"top-level is {type(data).__name__}, not list"
             )
         existing = [x for x in data if isinstance(x, dict)]
+        target_fp = archive_copy_fingerprint(entry)
+        raw_target_subject = entry.get('entity_key')
+        target_subject = (
+            raw_target_subject
+            if isinstance(raw_target_subject, str) and raw_target_subject
+            else None
+        )
         for e in existing:
-            if e.get('id') == eid:
-                return False  # Already present → idempotent no-op.
+            raw_subject = e.get('entity_key')
+            existing_subject = (
+                raw_subject if isinstance(raw_subject, str) and raw_subject else None
+            )
+            if (
+                e.get('id') == eid
+                and archive_copy_fingerprint(e) == target_fp
+                and existing_subject == target_subject
+            ):
+                return False  # Exact archived copy already present -> idempotent no-op.
     merged = existing + [dict(entry)]
     atomic_write_json(shard_path, merged, indent=2, ensure_ascii=False)
     return True
@@ -519,10 +538,12 @@ def shard_filename_for(now: datetime) -> str:
 
 def _entries_grouped_by_archived_date(
     entries: Iterable[dict],
+    *,
+    date_fields: tuple[str, ...] = ("archived_at",),
 ) -> dict[str, list[dict]]:
-    """Group archive entries by their `archived_at` ISO-date prefix.
+    """Group archive entries by their first parseable ISO-date prefix.
 
-    Entries with missing / unparsable `archived_at` fall under today's
+    Entries with missing / unparsable date fields fall under today's
     bucket (best-effort: better to keep the data than drop it).
     """
     today_str = datetime.now().date().isoformat()
@@ -530,15 +551,15 @@ def _entries_grouped_by_archived_date(
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        archived_at = entry.get("archived_at")
-        date_str: str
-        if isinstance(archived_at, str) and archived_at:
-            try:
-                date_str = datetime.fromisoformat(archived_at).date().isoformat()
-            except ValueError:
-                date_str = today_str
-        else:
-            date_str = today_str
+        date_str = today_str
+        for field in date_fields:
+            raw_ts = entry.get(field)
+            if isinstance(raw_ts, str) and raw_ts:
+                try:
+                    date_str = datetime.fromisoformat(raw_ts).date().isoformat()
+                    break
+                except ValueError:
+                    continue
         buckets.setdefault(date_str, []).append(entry)
     return buckets
 
@@ -569,7 +590,10 @@ def _write_shards_for_date(
 
 
 def migrate_flat_archive_to_shards_sync(
-    flat_path: str, archive_dir: str,
+    flat_path: str,
+    archive_dir: str,
+    *,
+    date_fields: tuple[str, ...] = ("archived_at",),
 ) -> tuple[bool, int, int]:
     """Migrate a legacy flat archive file into the sharded directory.
 
@@ -611,7 +635,7 @@ def migrate_flat_archive_to_shards_sync(
         return False, 0, 0
 
     os.makedirs(archive_dir, exist_ok=True)
-    buckets = _entries_grouped_by_archived_date(data)
+    buckets = _entries_grouped_by_archived_date(data, date_fields=date_fields)
     total_entries = sum(len(v) for v in buckets.values())
     total_shards = 0
     for date_str, group in sorted(buckets.items()):
@@ -645,7 +669,10 @@ def migrate_flat_archive_to_shards_sync(
 
 
 async def amigrate_flat_archive_to_shards(
-    flat_path: str, archive_dir: str,
+    flat_path: str,
+    archive_dir: str,
+    *,
+    date_fields: tuple[str, ...] = ("archived_at",),
 ) -> tuple[bool, int, int]:
     """Async twin — see `migrate_flat_archive_to_shards_sync` docstring.
 
@@ -653,5 +680,343 @@ async def amigrate_flat_archive_to_shards(
     truly async implementation, so we just hop to a worker thread.
     """
     return await asyncio.to_thread(
-        migrate_flat_archive_to_shards_sync, flat_path, archive_dir,
+        migrate_flat_archive_to_shards_sync,
+        flat_path,
+        archive_dir,
+        date_fields=date_fields,
     )
+
+
+# ── sharded searchable fact archive helpers ────────────────────────────
+
+FACT_ARCHIVE_DATE_FIELDS: tuple[str, ...] = (
+    "archived_at", "weak_archived_at", "created_at",
+)
+
+
+def fact_archive_dir(character_dir: str) -> str:
+    """Return the sharded fact-archive directory under a character folder."""
+    return os.path.join(str(character_dir), FACT_ARCHIVE_DIRNAME)
+
+
+def fact_archive_legacy_path(character_dir: str) -> str:
+    """Return the legacy flat ``facts_archive.json`` path under a character folder."""
+    return os.path.join(str(character_dir), FACT_ARCHIVE_LEGACY_FILENAME)
+
+
+def fact_archive_shard_paths(character_dir: str) -> list[str]:
+    """Return all valid shard paths under ``fact_archive/`` sorted oldest first."""
+    folder = fact_archive_dir(character_dir)
+    return [os.path.join(folder, fn) for fn, _, _ in _list_shard_files(folder)]
+
+
+def is_fact_archive_relative(relative: str) -> bool:
+    """Return whether a character-relative posix path points to a ``fact_archive/`` shard."""
+    if not isinstance(relative, str) or "\\" in relative or "/" not in relative:
+        return False
+    prefix, sep, filename = relative.partition("/")
+    if not sep or prefix != FACT_ARCHIVE_DIRNAME or "/" in filename:
+        return False
+    return bool(_SHARD_RE.match(filename))
+
+
+def fact_archive_shard_relatives(character_dir: str) -> list[str]:
+    """Return posix relative paths for all existing ``fact_archive/`` shards."""
+    folder = fact_archive_dir(character_dir)
+    return [f"{FACT_ARCHIVE_DIRNAME}/{fn}" for fn, _, _ in _list_shard_files(folder)]
+
+
+def fact_archive_file_paths(character_dir: str, *, legacy_path: str | None = None) -> list[str]:
+    """Return existing archive paths: legacy flat file (if any) followed by shards."""
+    paths: list[str] = []
+    flat = legacy_path or fact_archive_legacy_path(character_dir)
+    if os.path.exists(flat):
+        paths.append(flat)
+    paths.extend(fact_archive_shard_paths(character_dir))
+    return paths
+
+
+def fact_archive_latest_mtime(character_dir: str, *, legacy_path: str | None = None) -> float | None:
+    """Return the newest mtime across legacy ``facts_archive.json`` and ``fact_archive/`` shards."""
+    latest: float | None = None
+    for path in fact_archive_file_paths(character_dir, legacy_path=legacy_path):
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if latest is None or mtime > latest:
+            latest = mtime
+    return latest
+
+
+def _dedupe_rows_by_identity(
+    rows: list[dict],
+    identity_fn: Callable[[dict], object] | None,
+) -> list[dict]:
+    """Keep the latest copy for each non-None identity while preserving insertion order."""
+    if identity_fn is None:
+        return list(rows)
+    merged: list[dict] = []
+    positions: dict[object, int] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity = identity_fn(row)
+        if identity is not None and identity in positions:
+            merged[positions[identity]] = row
+            continue
+        if identity is not None:
+            positions[identity] = len(merged)
+        merged.append(row)
+    return merged
+
+
+def read_fact_archive_sync(
+    character_dir: str,
+    *,
+    strict: bool = False,
+    identity_fn: Callable[[dict], object] | None = None,
+    legacy_path: str | None = None,
+) -> list[dict]:
+    """Read searchable archived facts from legacy flat file and ``fact_archive/`` shards.
+
+    When ``strict`` is True, any unreadable file or non-list JSON payload raises
+    ``RuntimeError``. When ``strict`` is False, unreadable files are logged and
+    skipped best-effort so recall never crashes on a single damaged shard.
+    """
+    paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path)
+    if not paths:
+        return []
+    combined: list[dict] = []
+    for path in paths:
+        try:
+            data = read_json_tolerating_replace(path)
+        except FileNotFoundError:
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
+            if strict:
+                raise RuntimeError(
+                    f"facts_archive unreadable ({os.path.basename(path)}): {exc}"
+                ) from exc
+            logger.warning(
+                "[ArchiveShard] 读取 fact archive 失败，跳过 %s: %s",
+                os.path.basename(path), exc,
+            )
+            continue
+        if not isinstance(data, list):
+            if strict:
+                raise RuntimeError(
+                    f"facts_archive is not a list ({os.path.basename(path)})"
+                )
+            logger.warning(
+                "[ArchiveShard] fact archive 顶层非列表，跳过 %s",
+                os.path.basename(path),
+            )
+            continue
+        for row in data:
+            if isinstance(row, dict):
+                combined.append(row)
+    return _dedupe_rows_by_identity(combined, identity_fn)
+
+
+def append_fact_archive_sync(
+    character_dir: str,
+    entries: list[dict],
+    *,
+    today: datetime | None = None,
+    identity_fn: Callable[[dict], object] | None = None,
+    write_fn: Callable[..., Any] | None = None,
+) -> list[str]:
+    """Append archived fact rows into today's shard under ``fact_archive/``.
+
+    Idempotent against partial two-file commits: rows sharing an identity with an
+    existing entry in today's open shard replace that copy in place instead of
+    appending duplicates. Only today's shard is read and written, keeping steady-
+    state archival O(today) regardless of historical archive size.
+    """
+    rows = [dict(row) for row in entries if isinstance(row, dict)]
+    if not rows:
+        return []
+    writer = write_fn or atomic_write_json
+    archive_dir = fact_archive_dir(character_dir)
+    os.makedirs(archive_dir, exist_ok=True)
+    today_str = (today or datetime.now()).date().isoformat()
+    all_shards = _list_shard_files(archive_dir)
+    today_shards = [fn for fn, date_str, _ in all_shards if date_str == today_str]
+    size_by_fn: dict[str, int] = {}
+    cached_today: dict[str, list[dict]] = {}
+    for fn in today_shards:
+        path = os.path.join(archive_dir, fn)
+        try:
+            loaded = read_json_tolerating_replace(path)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
+            raise ShardCorruptError(
+                path, f"fact archive shard unreadable ({fn}): {exc}"
+            ) from exc
+        if not isinstance(loaded, list):
+            raise ShardCorruptError(path, f"fact archive shard is not a list ({fn})")
+        dict_rows = [item for item in loaded if isinstance(item, dict)]
+        cached_today[fn] = dict_rows
+        size_by_fn[fn] = len(dict_rows)
+
+    written_paths: list[str] = []
+    remaining = _dedupe_rows_by_identity(rows, identity_fn)
+
+    # First pass: update any matching identity across ALL of today's existing
+    # shards (including full shards) in place before allocating new capacity.
+    # Otherwise a retry of an entry inside a full shard ``bbbbbbbb`` would be
+    # appended to a fresh shard ``aaaaaaaa``, and lexical-order reading would
+    # let the stale copy in ``bbbbbbbb`` overwrite the newer retry.
+    if identity_fn is not None and today_shards and remaining:
+        ident_locations: dict[object, list[tuple[str, int]]] = {}
+        for fn in today_shards:
+            for idx, item in enumerate(cached_today[fn]):
+                ident = identity_fn(item)
+                if ident is not None:
+                    ident_locations.setdefault(ident, []).append((fn, idx))
+        dirty_shards: set[str] = set()
+        unmatched: list[dict] = []
+        for item in remaining:
+            ident = identity_fn(item)
+            locs = ident_locations.get(ident) if ident is not None else None
+            if locs:
+                for fn, idx in locs:
+                    cached_today[fn][idx] = item
+                    dirty_shards.add(fn)
+            else:
+                unmatched.append(item)
+        for fn in today_shards:
+            if fn in dirty_shards:
+                shard_path = os.path.join(archive_dir, fn)
+                deduped_shard = _dedupe_rows_by_identity(cached_today[fn], identity_fn)
+                cached_today[fn] = deduped_shard
+                writer(shard_path, deduped_shard, indent=2, ensure_ascii=False)
+                size_by_fn[fn] = len(deduped_shard)
+                written_paths.append(shard_path)
+        remaining = unmatched
+
+    while remaining:
+        target_path = _pick_shard_path_for_today(archive_dir, today_str, size_by_fn)
+        target_fn = os.path.basename(target_path)
+        existing = list(cached_today.get(target_fn, ()))
+        room = max(0, ARCHIVE_FILE_MAX_ENTRIES - len(existing))
+        if room == 0:
+            size_by_fn[target_fn] = len(existing)
+            continue
+        take = remaining[:room]
+        remaining = remaining[room:]
+        merged = existing + take
+        writer(target_path, merged, indent=2, ensure_ascii=False)
+        cached_today[target_fn] = merged
+        size_by_fn[target_fn] = len(merged)
+        written_paths.append(target_path)
+    return written_paths
+
+
+def rewrite_fact_archive_sync(
+    character_dir: str,
+    mutator: Callable[[list[dict]], tuple[list[dict], bool]],
+    *,
+    assert_writable: Callable[[str], None] | None = None,
+    strict: bool = True,
+    legacy_path: str | None = None,
+    write_fn: Callable[..., Any] | None = None,
+) -> bool:
+    """Apply ``mutator`` across legacy ``facts_archive.json`` and ``fact_archive/`` shards.
+
+    Only files where ``mutator(rows)`` returns ``changed=True`` are written.
+    Empty shards after rewrite are unlinked; a legacy flat file is written back
+    as ``[]`` when emptied to keep backward compatibility with legacy callers.
+    """
+    paths = fact_archive_file_paths(character_dir, legacy_path=legacy_path)
+    if not paths:
+        return False
+    writer = write_fn or atomic_write_json
+    flat = legacy_path or fact_archive_legacy_path(character_dir)
+    planned: list[tuple[str, list[dict], bool]] = []
+    for path in paths:
+        try:
+            loaded = read_json_tolerating_replace(path)
+        except FileNotFoundError:
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
+            if strict:
+                raise RuntimeError(
+                    f"facts_archive unreadable ({os.path.basename(path)}): {exc}"
+                ) from exc
+            logger.warning(
+                "[ArchiveShard] 读取 fact archive 失败，跳过改写 %s: %s",
+                os.path.basename(path), exc,
+            )
+            continue
+        if not isinstance(loaded, list):
+            if strict:
+                raise RuntimeError(
+                    f"facts_archive is not a list ({os.path.basename(path)})"
+                )
+            continue
+        updated, changed = mutator(loaded)
+        if changed:
+            planned.append((path, updated, os.path.abspath(path) == os.path.abspath(flat)))
+
+    if not planned:
+        return False
+    for path, updated, is_legacy in planned:
+        if assert_writable is not None:
+            assert_writable(path)
+        if not updated and not is_legacy:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        else:
+            writer(path, updated, indent=2, ensure_ascii=False)
+    return True
+
+
+def migrate_fact_archive_to_shards_sync(
+    character_dir: str,
+    *,
+    legacy_path: str | None = None,
+) -> tuple[bool, int, int]:
+    """Migrate a character's legacy flat ``facts_archive.json`` into ``fact_archive/`` shards."""
+    flat = legacy_path or fact_archive_legacy_path(character_dir)
+    archive_dir = fact_archive_dir(character_dir)
+    return migrate_flat_archive_to_shards_sync(
+        flat, archive_dir, date_fields=FACT_ARCHIVE_DATE_FIELDS,
+    )
+
+
+async def amigrate_fact_archive_to_shards(
+    character_dir: str,
+    *,
+    legacy_path: str | None = None,
+) -> tuple[bool, int, int]:
+    """Async twin of :func:`migrate_fact_archive_to_shards_sync`."""
+    return await asyncio.to_thread(
+        migrate_fact_archive_to_shards_sync,
+        character_dir,
+        legacy_path=legacy_path,
+    )
+
+
+def clear_fact_archive_shards_sync(character_dir: str) -> None:
+    """Remove all ``fact_archive/`` shard files and migration sentinel for a character."""
+    folder = fact_archive_dir(character_dir)
+    if not os.path.isdir(folder):
+        return
+    for fn, _, _ in _list_shard_files(folder):
+        try:
+            os.remove(os.path.join(folder, fn))
+        except FileNotFoundError:
+            pass
+    sentinel = os.path.join(folder, MIGRATION_SENTINEL_FILENAME)
+    try:
+        os.remove(sentinel)
+    except FileNotFoundError:
+        pass
+    try:
+        if not os.listdir(folder):
+            os.rmdir(folder)
+    except OSError:
+        pass

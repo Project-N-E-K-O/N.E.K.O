@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
-_BRIDGE = _REPO_ROOT / "plugin" / "server" / "routes" / "market_bridge.py"
+_BRIDGE_DIR = _REPO_ROOT / "plugin" / "server" / "routes"
+_BRIDGE = _BRIDGE_DIR / "market_bridge.py"
 _LOCALE_DIR = _REPO_ROOT / "frontend" / "plugin-manager" / "src" / "i18n" / "locales"
 
 # Stages the frontend sets on its own, with no backend producer:
@@ -49,28 +50,30 @@ def _string_constants(node: ast.AST) -> set[str]:
 def _backend_stages() -> set[str]:
     """Every stage value market_bridge can publish on a task."""
 
-    tree = ast.parse(_BRIDGE.read_text(encoding="utf-8"))
+    bridge_files = (_BRIDGE, *sorted(_BRIDGE_DIR.glob("_market_bridge_*.py")))
     stages: set[str] = set()
 
-    for node in ast.walk(tree):
-        # _set_task_stage(..., stage="download", ...)
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name == "_set_task_stage":
-                for keyword in node.keywords:
-                    if keyword.arg == "stage":
-                        stages |= _string_constants(keyword.value)
+    for bridge_path in bridge_files:
+        tree = ast.parse(bridge_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            # _set_task_stage(..., stage="download", ...)
+            if isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name == "_set_task_stage":
+                    for keyword in node.keywords:
+                        if keyword.arg == "stage":
+                            stages |= _string_constants(keyword.value)
 
-        # task["stage"] = "completed"  /  task.get("stage") or "failed"
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Subscript)
-                    and isinstance(target.slice, ast.Constant)
-                    and target.slice.value == "stage"
-                ):
-                    stages |= _string_constants(node.value)
+            # task["stage"] = "completed"  /  task.get("stage") or "failed"
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if (
+                        isinstance(target, ast.Subscript)
+                        and isinstance(target.slice, ast.Constant)
+                        and target.slice.value == "stage"
+                    ):
+                        stages |= _string_constants(node.value)
 
     return {stage for stage in stages if stage}
 

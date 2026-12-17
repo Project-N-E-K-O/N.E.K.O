@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+
 from ._shared import (
     _answered_chunk,
     _generation_check,
@@ -24,8 +26,6 @@ from ._shared import (
     SystemMessage,
     ToolCall,
     ToolResult,
-    _GENAI_NATIVE_BASE_URL_HINTS,
-    _GENAI_NATIVE_MODEL_HINTS,
     json,
     log_tool_leak_filtered,
     logger,
@@ -38,6 +38,16 @@ _genai = None
 _genai_types = None
 
 _GENAI_AVAILABLE: bool | None = None  # None = import not yet attempted
+
+def _genai_reason_str(value: Any) -> Optional[str]:
+    """Extract readable enum value/name from google-genai FinishReason/BlockedReason."""
+    if value is None:
+        return None
+    enum_val = getattr(value, "value", None)
+    if isinstance(enum_val, str) and enum_val.strip():
+        return enum_val.strip()
+    return str(value)
+
 
 def _ensure_genai() -> bool:
     """Import google-genai on first call and cache the result (success or failure).
@@ -325,15 +335,14 @@ def _genai_parts_from_content(content: Any) -> list:
         return parts or [types.Part(text="")]
     return [types.Part(text=str(content))]
 
-def _should_use_genai_sdk(model: str, base_url: str | None) -> bool:
+def _should_use_genai_sdk(model: str, base_url: str | None, *, dialect: str | None) -> bool:
     """Decide whether to route this Gemini-flavoured offline call through
     the native google-genai SDK instead of the OpenAI-compat endpoint.
 
     Returns True only when:
       1. ``google-genai`` is importable in the running env, AND
-      2. base_url points at Google's native Gemini endpoint OR
-         the model name contains "gemini" AND base_url is empty/None
-         (i.e. caller wants direct genai with no proxy).
+      2. the slot's request dialect is Google's own Gemini one (the named
+         provider or the custom ``gemini`` protocol).
 
     This is a transport choice, not a capability one: both paths carry
     ``tools`` to the model, so callers never have to ask which one they
@@ -344,19 +353,157 @@ def _should_use_genai_sdk(model: str, base_url: str | None) -> bool:
     # Cheap route-string checks precede native Gemini SDK import,
     # keeping ordinary OpenAI-compatible/greeting client construction off heavyweight genai
     # imports; actual native users need it immediately afterward anyway.
-    bl = (base_url or "").lower()
-    ml = (model or "").lower()
-    native = (
-        any(h in bl for h in _GENAI_NATIVE_BASE_URL_HINTS)
-        or (not bl and any(h in ml for h in _GENAI_NATIVE_MODEL_HINTS))
-    )
-    if not native:
+    from utils.genai_route import is_native_genai_route
+
+    if not is_native_genai_route(model, base_url, dialect=dialect):
         return False
     # Route checks need only availability booleans; respect known/forced flags, including tests
     # forcing _GENAI_AVAILABLE without google-genai, and import lazily only when unknown.
     if _GENAI_AVAILABLE is None:
         return _ensure_genai()
     return bool(_GENAI_AVAILABLE)
+
+
+def _extract_genai_thinking_config(types: Any, extra_body: Any) -> Any:
+    """Translate provider extra_body thinking config into google-genai ThinkingConfig."""
+    if not isinstance(extra_body, dict) or not extra_body:
+        return None
+    inner = extra_body.get("extra_body")
+    google_cfg = inner.get("google") if isinstance(inner, dict) else extra_body.get("google")
+    tc = google_cfg.get("thinking_config") if isinstance(google_cfg, dict) else extra_body.get("thinking_config")
+    if not isinstance(tc, dict) or not tc:
+        return None
+    thinking_cls = getattr(types, "ThinkingConfig", None)
+    if thinking_cls is None:
+        return None
+    kwargs: dict[str, Any] = {}
+    if tc.get("thinking_budget") is not None:
+        kwargs["thinking_budget"] = int(tc["thinking_budget"])
+    if tc.get("thinking_level") is not None:
+        kwargs["thinking_level"] = tc["thinking_level"]
+    if tc.get("include_thoughts") is not None:
+        kwargs["include_thoughts"] = bool(tc["include_thoughts"])
+    if not kwargs:
+        return None
+    try:
+        return thinking_cls(**kwargs)
+    except Exception as exc:
+        logger.debug("genai ThinkingConfig build skipped: %s", exc)
+        return None
+
+
+def _resolve_genai_extra_body(
+    client: Any,
+    *,
+    has_override: bool,
+    override_extra_body: Any,
+) -> Any:
+    """Resolve effective extra_body for a google-genai call iteration."""
+    if has_override:
+        return override_extra_body
+    llm = getattr(client, "llm", None)
+    if llm is not None and hasattr(llm, "extra_body"):
+        llm_eb = llm.extra_body
+        if isinstance(llm_eb, (dict, type(None))):
+            return llm_eb
+    from config.providers import get_extra_body
+
+    return get_extra_body(
+        getattr(client, "model", "") or "",
+        getattr(client, "api_protocol", None),
+    )
+
+
+def _extract_genai_usage_dict(usage_meta: Any) -> dict[str, int]:
+    """Extract normalized token counts from a google-genai usage_metadata object."""
+    if usage_meta is None:
+        return {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+        }
+    prompt_tokens = int(getattr(usage_meta, "prompt_token_count", 0) or 0)
+    candidates_tokens = int(getattr(usage_meta, "candidates_token_count", 0) or 0)
+    thoughts_tokens = int(getattr(usage_meta, "thoughts_token_count", 0) or 0)
+    completion_tokens = candidates_tokens + thoughts_tokens
+    total_tokens = int(getattr(usage_meta, "total_token_count", 0) or (prompt_tokens + completion_tokens))
+    cached_tokens = int(getattr(usage_meta, "cached_content_token_count", 0) or 0)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "cached_tokens": cached_tokens,
+    }
+
+
+def _record_genai_usage(
+    model: str,
+    usage_meta: Any,
+    *,
+    success: bool = True,
+    source: str = "main_logic/omni_offline_client",
+) -> None:
+    """Record one native google-genai API call into TokenTracker."""
+    try:
+        from utils.token_tracker import TokenTracker, _current_call_type
+
+        counts = _extract_genai_usage_dict(usage_meta)
+        TokenTracker.get_instance().record(
+            model=model or "unknown",
+            prompt_tokens=counts["prompt_tokens"],
+            completion_tokens=counts["completion_tokens"],
+            total_tokens=counts["total_tokens"],
+            cached_tokens=counts["cached_tokens"],
+            call_type=_current_call_type.get("unknown"),
+            source=source,
+            success=success,
+        )
+    except Exception as exc:
+        logger.debug("genai TokenTracker record skipped: %s", exc)
+
+
+# Google's own Gemini API hosts. The genai SDK talks to its default endpoint on
+# its own; a slot URL on these hosts names that service, which is why it was
+# never passed before. Any other host is a proxy the user set up for the
+# Gemini API, and requests must go there.
+_GENAI_SDK_HOSTS = frozenset({"generativelanguage.googleapis.com"})
+# Vertex AI regional hosts: <region>-aiplatform.googleapis.com.
+_GENAI_SDK_HOST_SUFFIX = "aiplatform.googleapis.com"
+
+
+# Trailing API path the slot URL may end with (the OpenAI-compatible route the
+# other calls of the slot use, or a bare API version): the SDK appends its own
+# ``/v1beta/...``, so these are dropped and anything before them is kept.
+_GENAI_TRAILING_API_PATH = re.compile(r"(?:/v\d+(?:alpha|beta)?\d*)?(?:/openai)?/*$", re.IGNORECASE)
+# Sent to a proxy when the slot has no key, as the OpenAI-compatible path does:
+# with no key the SDK would read GOOGLE_API_KEY / GEMINI_API_KEY from the
+# environment and send it to the proxy.
+_GENAI_PROXY_PLACEHOLDER_KEY = "sk-placeholder"
+
+
+def _genai_client_base_url(base_url: str | None) -> str:
+    """Base URL for the SDK on a Gemini-API proxy, or '' for Google's own hosts / no URL.
+
+    The proxy's path prefix is kept (``https://gw.example/tenant/google``);
+    only a trailing API version / ``/openai`` route is dropped, and so are
+    credentials in the authority part."""
+    from urllib.parse import urlsplit
+
+    raw = str(base_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    if not parts.scheme or not host:
+        return ""
+    if host in _GENAI_SDK_HOSTS or host.endswith(_GENAI_SDK_HOST_SUFFIX):
+        return ""
+    prefix = _GENAI_TRAILING_API_PATH.sub("", parts.path or "")
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{prefix}"
 
 
 class _GenaiMixin:
@@ -372,7 +519,16 @@ class _GenaiMixin:
         if self._genai_client is not None:
             return
         try:
-            self._genai_client = _genai.Client(api_key=self.api_key or None)
+            # A proxy URL (custom ``gemini`` protocol) receives the requests; on
+            # Google's own hosts the SDK default endpoint is used as before.
+            proxy = _genai_client_base_url(getattr(self, "base_url", None))
+            if proxy:
+                self._genai_client = _genai.Client(
+                    api_key=self.api_key or _GENAI_PROXY_PLACEHOLDER_KEY,
+                    http_options=_genai_types.HttpOptions(base_url=proxy),
+                )
+            else:
+                self._genai_client = _genai.Client(api_key=self.api_key or None)
         except Exception as e:
             raise _GenaiToolsUnsupported(f"genai.Client init failed: {e}") from e
 
@@ -397,7 +553,23 @@ class _GenaiMixin:
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
+        proposal = getattr(_instruction, "proposal", None)
+        # Loop rounds this attempt completed, read by an OpenAI fallback: it
+        # counts rounds that executed nothing (nameless fragments) too.
+        rounds_used = overrides.pop("_tool_rounds_used", None)
+        if rounds_used is None:
+            rounds_used = {}
         response_generation = overrides.pop("_response_generation", None)
+        has_extra_body_override = "extra_body" in overrides
+        override_extra_body = overrides.pop("extra_body", None)
+        token_limit = overrides.pop("max_completion_tokens", None)
+        if token_limit is None:
+            token_limit = overrides.pop("max_tokens", None)
+        if token_limit is None and self.llm is not None:
+            token_limit = (
+                getattr(self.llm, "max_completion_tokens", None)
+                or getattr(self.llm, "max_tokens", None)
+            )
 
         generation_is_active = _generation_check(self, response_generation)
 
@@ -411,13 +583,13 @@ class _GenaiMixin:
         # across iterations within one stream_text call).
         tools_payload: list = []
         if self.has_tools():
-            decls = [t.to_gemini_function_declaration() for t in self._tool_definitions]
+            decls = [t.to_gemini_function_declaration() for t in self._request_tool_definitions()]
             tools_payload = [types.Tool(function_declarations=decls)]
 
         # max_completion_tokens semantics: same intent as OpenAI path.
         gen_config_kw: dict = {}
-        if self.llm is not None and self.llm.max_completion_tokens:
-            gen_config_kw["max_output_tokens"] = int(self.llm.max_completion_tokens)
+        if token_limit:
+            gen_config_kw["max_output_tokens"] = int(token_limit)
         if tools_payload:
             gen_config_kw["tools"] = tools_payload
 
@@ -427,9 +599,19 @@ class _GenaiMixin:
         # Track early exit after zero execution with already streamed text, so logs do not
         # falsely claim iteration exhaustion when cap=3 may stop in round 1.
         zero_exec_break = False
-        for tool_iter in range(self.max_tool_iterations):
+        # The cap that ended the loop, for its log line: the round count at the
+        # break, taken then (a later look at the request may see a released image).
+        round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
+        for tool_iter in range(round_cap):
+            rounds_used["count"] = tool_iter
             if not generation_is_active():
                 return
+            await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+            if not generation_is_active():
+                return
+            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
+                round_cap = tool_iter
+                break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
                 _slop_reduced_for_genai(request_view(messages))
@@ -437,11 +619,20 @@ class _GenaiMixin:
             cfg_kw = dict(gen_config_kw)
             if system_instruction:
                 cfg_kw["system_instruction"] = system_instruction
+            effective_extra_body = _resolve_genai_extra_body(
+                self,
+                has_override=has_extra_body_override,
+                override_extra_body=override_extra_body,
+            )
+            thinking_cfg = _extract_genai_thinking_config(types, effective_extra_body)
+            if thinking_cfg is not None:
+                cfg_kw["thinking_config"] = thinking_cfg
             try:
                 config = types.GenerateContentConfig(**cfg_kw)
             except Exception as e:
                 raise _GenaiToolsUnsupported(f"GenerateContentConfig rejected: {e}") from e
 
+            request_model = getattr(self, "model", None) or "unknown"
             try:
                 stream = await self._genai_client.aio.models.generate_content_stream(
                     model=self.model,
@@ -449,6 +640,11 @@ class _GenaiMixin:
                     config=config,
                 )
             except Exception as e:
+                _record_genai_usage(
+                    request_model,
+                    None,
+                    success=False,
+                )
                 # Never wrap all exceptions as _GenaiToolsUnsupported.
                 # Catching it in _astream_with_tools permanently sets
                 # _genai_tools_unsupported=True, making transient
@@ -493,6 +689,8 @@ class _GenaiMixin:
             # their own words, causing repeats/reversals.
             streamed_text_buffer = ""
             usage_emitted = False
+            last_usage_meta = None
+            stream_errored = False
             # Empty-completion diagnostics: latest finish_reason and prompt_feedback.
             # block_reason expose Gemini SAFETY/RECITATION/MAX_TOKENS.
             # Compatibility routes lose these details, so read directly from raw SDK
@@ -507,8 +705,8 @@ class _GenaiMixin:
                 async for chunk in stream:
                     if not tool_frames_published:
                         tool_frames_published = True
-                        self._publish_pending_tool_frames(
-                            tool_bus_frames, turn_id=tool_frames_turn_id
+                        await self._publish_answered_tool_frames(
+                            tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                         )
                     if not generation_is_active():
                         # Answered, then cancelled: what the request carried was
@@ -522,14 +720,17 @@ class _GenaiMixin:
                     if pf is not None:
                         br = getattr(pf, "block_reason", None)
                         if br:
-                            iter_block_reason = str(br)
+                            iter_block_reason = _genai_reason_str(br)
+                    usage_meta = getattr(chunk, "usage_metadata", None)
+                    if usage_meta is not None:
+                        last_usage_meta = usage_meta
                     candidates = getattr(chunk, "candidates", None) or []
                     if not candidates:
                         continue
                     cand = candidates[0]
                     fr = getattr(cand, "finish_reason", None)
                     if fr:
-                        iter_finish_reason = str(fr)
+                        iter_finish_reason = _genai_reason_str(fr)
                     cand_content = getattr(cand, "content", None)
                     parts = getattr(cand_content, "parts", None) or []
                     for part in parts:
@@ -541,6 +742,8 @@ class _GenaiMixin:
                         # OpenAI-compat reasoning_content path). The thought TEXT
                         # itself is still dropped.
                         if getattr(part, "thought", False):
+                            if proposal is not None:
+                                proposal.thought(getattr(part, "text", None) or "")
                             await self._notify_reasoning_active()
                             if not generation_is_active():
                                 # Thought parts are never yielded, so callers
@@ -551,6 +754,8 @@ class _GenaiMixin:
                         text = getattr(part, "text", None) or ""
                         fn_call = getattr(part, "function_call", None)
                         if fn_call is not None:
+                            if proposal is not None:
+                                proposal.invalidate()
                             saw_tool_call_fragment = True
                             tc_name = (getattr(fn_call, "name", "") or "").strip()
                             if not tc_name:
@@ -582,6 +787,8 @@ class _GenaiMixin:
                                 ),
                             ))
                         elif text:
+                            if proposal is not None:
+                                text = proposal.feed(text)
                             if tool_leak_filter is not None:
                                 text = self._filter_tool_leak_content(
                                     text, tool_leak_filter, provider=tool_leak_provider,
@@ -597,13 +804,13 @@ class _GenaiMixin:
                     # Usage metadata may arrive on the chunk.
                     if not generation_is_active():
                         return
-                    usage_meta = getattr(chunk, "usage_metadata", None)
                     if usage_meta is not None and not usage_emitted:
                         try:
+                            counts = _extract_genai_usage_dict(usage_meta)
                             usage_dict = {
-                                "prompt_tokens": getattr(usage_meta, "prompt_token_count", 0) or 0,
-                                "completion_tokens": getattr(usage_meta, "candidates_token_count", 0) or 0,
-                                "total_tokens": getattr(usage_meta, "total_token_count", 0) or 0,
+                                "prompt_tokens": counts["prompt_tokens"],
+                                "completion_tokens": counts["completion_tokens"],
+                                "total_tokens": counts["total_tokens"],
                             }
                             # Empty-completion diagnostics: store prompt_tokens on self,
                             # for upper stream_text fallback warnings, symmetric with OpenAI.
@@ -624,6 +831,12 @@ class _GenaiMixin:
                                 usage_err,
                             )
             except Exception as e:
+                stream_errored = True
+                _record_genai_usage(
+                    request_model,
+                    last_usage_meta,
+                    success=False,
+                )
                 err_msg = str(e).lower()
                 # Match generate_content_stream's own exception handling:
                 # only messages explicitly combining tool/function with not_support/unsupported/
@@ -636,9 +849,37 @@ class _GenaiMixin:
                 ):
                     raise _GenaiToolsUnsupported(f"genai stream rejected tools: {e}") from e
                 raise
+            finally:
+                if not stream_errored and last_usage_meta is not None:
+                    _record_genai_usage(
+                        request_model,
+                        last_usage_meta,
+                        success=True,
+                    )
 
             if not generation_is_active():
                 return
+            if proposal is not None and (tail := proposal.end(iter_finish_reason, iter_block_reason)):
+                streamed_text_buffer += tail
+                yield LLMStreamChunk(content=tail)
+            if last_usage_meta is not None and not usage_emitted:
+                try:
+                    counts = _extract_genai_usage_dict(last_usage_meta)
+                    usage_dict = {
+                        "prompt_tokens": counts["prompt_tokens"],
+                        "completion_tokens": counts["completion_tokens"],
+                        "total_tokens": counts["total_tokens"],
+                    }
+                    if usage_dict["prompt_tokens"]:
+                        self._last_prompt_tokens = usage_dict["prompt_tokens"]
+                    yield LLMStreamChunk(
+                        content="",
+                        usage_metadata=usage_dict,
+                        response_metadata={"token_usage": usage_dict},
+                    )
+                    usage_emitted = True
+                except Exception as usage_err:
+                    logger.debug("genai usage_metadata emit skipped: %s", usage_err)
             # Empty-completion diagnostics persist self fields and emit dedicated INFO logs,
             # symmetric with OpenAI; either finish_reason/block_reason may arrive first, and whichever
             # arrives wins; stream_text/prompt_ephemeral fallback warnings read both fields.
@@ -654,7 +895,7 @@ class _GenaiMixin:
                     getattr(self, "_last_prompt_tokens", None),
                 )
 
-            if saw_tool_call_fragment and self.on_tool_call is not None:
+            if saw_tool_call_fragment and self._has_tool_handler():
                 # Ordering invariant, symmetric with OpenAI _tools.py's finalize/yield-tail-before-notify:
                 # emit every leak-filter-held pretool fragment before
                 # round-start callbacks. Buffered callers clear reply_chunks
@@ -689,7 +930,7 @@ class _GenaiMixin:
             if (
                 saw_tool_call_fragment
                 and not collected_tool_calls
-                and self.on_tool_call is not None
+                and self._has_tool_handler()
             ):
                 # Zero-execution rounds with all empty-name calls dropped leave messages
                 # unchanged. Retrying provides no new information and repeats
@@ -716,7 +957,7 @@ class _GenaiMixin:
                     zero_exec_break = True
                     break
                 continue
-            if collected_tool_calls and self.on_tool_call is not None:
+            if collected_tool_calls and self._has_tool_handler():
                 if not generation_is_active():
                     return
                 # Execute tools, append a unified assistant + tool history (dict shape
@@ -786,6 +1027,9 @@ class _GenaiMixin:
                 # model a chance to follow up after seeing tool results.
                 continue
             return
+        # Every loop round ran: the cap, or the round that broke off after
+        # streaming text (the spent-budget break set round_cap to its count).
+        rounds_used["count"] = tool_iter + 1 if zero_exec_break else round_cap
         if not generation_is_active():
             return
         if executed_tool_calls == 0:
@@ -796,7 +1040,7 @@ class _GenaiMixin:
                 "(dropped nameless function_call parts); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self.max_tool_iterations} reached",
+                else f"tool iteration cap {round_cap} reached",
             )
         elif zero_exec_break:
             # Prior successful calls followed by a zero-execution visible-text round do not
@@ -807,7 +1051,7 @@ class _GenaiMixin:
                 "tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self.max_tool_iterations == 1:
+        elif round_cap == 1:
             # cap=1 is the intended QQ single-round budget; normal recall necessarily
             # exhausts it, so log INFO, symmetric with OpenAI.
             logger.info(
@@ -817,7 +1061,7 @@ class _GenaiMixin:
         else:
             logger.warning(
                 "OmniOfflineClient(genai): tool iteration cap %d reached; forcing final answer without tools",
-                self.max_tool_iterations,
+                round_cap,
             )
         # Forced-finalize matches OpenAI: remove tools and regenerate final text
         # from accumulated results, preventing total silence at caps.
@@ -826,22 +1070,44 @@ class _GenaiMixin:
         # Converting failures to warnings disguises them as empty replies, potentially
         # restoring postcap silence for weak models, contrary to this fallback's purpose.
         # Loop-exit checks already cover cancellation; only synchronous logging intervenes.
+        # Same consent check as every loop round, before the final request is built:
+        # consent may have been revoked while the last round's sentinel was consumed.
+        await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+        if not generation_is_active():
+            return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
         final_system_instruction, final_contents = _genai_messages_to_contents(
             _slop_reduced_for_genai(request_view(messages))
         )
         if final_system_instruction:
             final_cfg_kw["system_instruction"] = final_system_instruction
+        final_extra_body = _resolve_genai_extra_body(
+            self,
+            has_override=has_extra_body_override,
+            override_extra_body=override_extra_body,
+        )
+        final_thinking_cfg = _extract_genai_thinking_config(types, final_extra_body)
+        if final_thinking_cfg is not None:
+            final_cfg_kw["thinking_config"] = final_thinking_cfg
         final_config = types.GenerateContentConfig(**final_cfg_kw)
         # Same reason as inside the loop: the forced finalize is reached after
         # the tool iterations, so a switch_model that happened in one of them
         # has already dropped the client.
         self._ensure_genai_client()
-        final_stream = await self._genai_client.aio.models.generate_content_stream(
-            model=self.model,
-            contents=final_contents,
-            config=final_config,
-        )
+        final_request_model = getattr(self, "model", None) or "unknown"
+        try:
+            final_stream = await self._genai_client.aio.models.generate_content_stream(
+                model=self.model,
+                contents=final_contents,
+                config=final_config,
+            )
+        except Exception:
+            _record_genai_usage(
+                final_request_model,
+                None,
+                success=False,
+            )
+            raise
         # Safe to return here: the forced final call carries no tools, and
         # without tools the SDK is lazy, so nothing was sent yet.
         if not generation_is_active():
@@ -850,56 +1116,79 @@ class _GenaiMixin:
         final_block_reason: Optional[str] = None
         final_prompt_tokens: Optional[int] = None
         final_had_text = False
+        final_last_usage_meta = None
+        final_stream_errored = False
         # Match OpenAI by retaining unreleased tool images for forced finalization too.
         tool_frames_published = False
-        async for chunk in final_stream:
-            if not tool_frames_published:
-                tool_frames_published = True
-                self._publish_pending_tool_frames(
-                    tool_bus_frames, turn_id=tool_frames_turn_id
-                )
-            if not generation_is_active():
-                # Answered, then cancelled: see the tool-loop stream above.
-                yield _answered_chunk()
-                return
-            # Collect block_reason/finish_reason/prompt_tokens symmetrically with normal genai,
-            # or safety/recitation/max-token suppression during forced finalization
-            # makes upper diagnostics cite the previous tool iteration's
-            # stale finish reason.
-            pf = getattr(chunk, "prompt_feedback", None)
-            if pf is not None:
-                br = getattr(pf, "block_reason", None)
-                if br:
-                    final_block_reason = str(br)
-            usage_meta = getattr(chunk, "usage_metadata", None)
-            if usage_meta is not None:
-                pt = getattr(usage_meta, "prompt_token_count", 0) or 0
-                if pt:
-                    final_prompt_tokens = pt
-            candidates = getattr(chunk, "candidates", None) or []
-            if not candidates:
-                continue
-            cand = candidates[0]
-            fr = getattr(cand, "finish_reason", None)
-            if fr:
-                final_finish_reason = str(fr)
-            cand_content = getattr(cand, "content", None)
-            for part in (getattr(cand_content, "parts", None) or []):
+        try:
+            async for chunk in final_stream:
+                if not tool_frames_published:
+                    tool_frames_published = True
+                    await self._publish_answered_tool_frames(
+                        tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
+                    )
                 if not generation_is_active():
+                    # Answered, then cancelled: see the tool-loop stream above.
+                    yield _answered_chunk()
                     return
-                if getattr(part, "thought", False):
+                # Collect block_reason/finish_reason/prompt_tokens symmetrically with normal genai,
+                # or safety/recitation/max-token suppression during forced finalization
+                # makes upper diagnostics cite the previous tool iteration's
+                # stale finish reason.
+                pf = getattr(chunk, "prompt_feedback", None)
+                if pf is not None:
+                    br = getattr(pf, "block_reason", None)
+                    if br:
+                        final_block_reason = _genai_reason_str(br)
+                usage_meta = getattr(chunk, "usage_metadata", None)
+                if usage_meta is not None:
+                    final_last_usage_meta = usage_meta
+                    pt = getattr(usage_meta, "prompt_token_count", 0) or 0
+                    if pt:
+                        final_prompt_tokens = pt
+                candidates = getattr(chunk, "candidates", None) or []
+                if not candidates:
                     continue
-                text = getattr(part, "text", None) or ""
-                if text:
-                    if tool_leak_filter is not None:
-                        text = self._filter_tool_leak_content(
-                            text, tool_leak_filter, provider=tool_leak_provider,
-                        )
-                    final_had_text = True
-                    chunk_out = LLMStreamChunk(content=text)
-                    if tool_leak_filter is not None:
-                        setattr(chunk_out, "_tool_leak_filtered", True)
-                    yield chunk_out
+                cand = candidates[0]
+                fr = getattr(cand, "finish_reason", None)
+                if fr:
+                    final_finish_reason = _genai_reason_str(fr)
+                cand_content = getattr(cand, "content", None)
+                for part in (getattr(cand_content, "parts", None) or []):
+                    if not generation_is_active():
+                        return
+                    if getattr(part, "thought", False):
+                        continue
+                    text = getattr(part, "text", None) or ""
+                    if text:
+                        if proposal is not None:
+                            text = proposal.feed(text)
+                        if tool_leak_filter is not None:
+                            text = self._filter_tool_leak_content(
+                                text, tool_leak_filter, provider=tool_leak_provider,
+                            )
+                        final_had_text = True
+                        chunk_out = LLMStreamChunk(content=text)
+                        if tool_leak_filter is not None:
+                            setattr(chunk_out, "_tool_leak_filtered", True)
+                        yield chunk_out
+        except Exception:
+            final_stream_errored = True
+            _record_genai_usage(
+                final_request_model,
+                final_last_usage_meta,
+                success=False,
+            )
+            raise
+        finally:
+            if not final_stream_errored and final_last_usage_meta is not None:
+                _record_genai_usage(
+                    final_request_model,
+                    final_last_usage_meta,
+                    success=True,
+                )
+        if proposal is not None and (tail := proposal.end(final_finish_reason, final_block_reason)):
+            yield LLMStreamChunk(content=tail)
         # Persist this forced-finalize call's own diagnostics, including prompt_tokens.
         # Keep prompt_tokens local and assign unconditionally after streaming; blocked/missing usage writes None,
         # never prior iteration values that contaminate INFO/LLM_NO_RESPONSE diagnostics.

@@ -74,6 +74,9 @@ class _ScopedSynthesisHarness(SynthesisMixin):
         self._fact_store.aload_facts = AsyncMock(return_value=facts)
         self.seen: list[MemorySubject] = []
 
+    async def aload_reflections(self, *args, **kwargs):
+        return getattr(self, 'reflections', [])
+
     async def synthesize_reflections(self, lanlan_name, *, subject=None):
         self.seen.append(subject)
         return [{"scope": subject.scope}]
@@ -827,7 +830,10 @@ async def test_scoped_synthesis_runs_when_legacy_synthesis_raises():
         if sleeps["n"] >= 2:
             raise asyncio.CancelledError()
 
-    with patch.object(refine_loops, "runtime", runtime, create=True),          patch.object(refine_loops.asyncio, "sleep", _sleep):
+    # The periodic-write gate re-reads the roster through review.runtime.
+    with patch.object(refine_loops, "runtime", runtime, create=True), \
+         patch.object(refine_loops.review, "runtime", runtime), \
+         patch.object(refine_loops.asyncio, "sleep", _sleep):
         with pytest.raises(asyncio.CancelledError):
             await refine_loops._periodic_reflection_synthesis_loop()
     scoped.assert_awaited_once()
@@ -1577,12 +1583,25 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
             await fs.extract_facts([msg], "Neko", fail_closed=True)
         assert await fs.extract_facts([msg], "Neko") == []
 
-        async def _malformed(prompt, lanlan_name, **kwargs):
+        # Exact empty wrapper {"facts": []} is an explicit no-facts reply and
+        # succeeds as [] even under fail_closed=True, whereas malformed wrapper
+        # shapes (blank-only entries or extra top-level keys) still fail closed.
+        async def _empty_wrapper(prompt, lanlan_name, **kwargs):
             return {"facts": []}
 
-        fs._allm_call_with_retries = _malformed
-        with pytest.raises(FactExtractionFailed):
-            await fs.extract_facts([msg], "Neko", fail_closed=True)
+        fs._allm_call_with_retries = _empty_wrapper
+        assert await fs.extract_facts([msg], "Neko", fail_closed=True) == []
+
+        for bad_wrapper in (
+            {"facts": [{"text": ""}]},
+            {"facts": [], "error": "partial"},
+        ):
+            async def _malformed(prompt, lanlan_name, _payload=bad_wrapper, **kwargs):
+                return _payload
+
+            fs._allm_call_with_retries = _malformed
+            with pytest.raises(FactExtractionFailed):
+                await fs.extract_facts([msg], "Neko", fail_closed=True)
 
         # A NON-EMPTY array of malformed elements (e.g. bare strings) would
         # be silently skipped by persist and read as a genuine empty
@@ -2362,10 +2381,13 @@ def test_persisted_fact_fields_matches_what_persist_actually_reads():
     not yet read slightly relaxes the guard without false failures."""  # noqa: DOCSTRING_CJK
     import ast
     import inspect
+    import textwrap
 
     import memory.facts as facts_module
 
-    tree = ast.parse(inspect.getsource(facts_module))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(
+        facts_module.FactStore._apersist_new_facts_locked
+    )))
     target = next(
         node for node in ast.walk(tree)
         if isinstance(node, ast.AsyncFunctionDef)
@@ -3956,9 +3978,9 @@ def test_persona_view_authorizes_scoped_entries_per_entry():
 
 
 def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
-    """Scoped group/participant text is deliberately kept out of the
-    ordinary Memory log; the character-card rejection line must record
-    lengths, not excerpts. (The module logger does not propagate, so the
+    """Character-card rejection logs record text lengths rather than raw
+    excerpts for both scoped and private paths, with ``redact_text=True``
+    keeping the scoped prefix. (The module logger does not propagate, so the
     log line is captured at the logger itself rather than via caplog.)"""
     from memory.persona import facts as facts_mod
     from memory.persona.manager import PersonaManager
@@ -3975,13 +3997,38 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[], redact_text=True,
     )
     assert code == PersonaManager.FACT_REJECTED_CARD
-    assert lines and "她不讨厌咖啡" not in lines[-1]
-    assert "她讨厌咖啡" not in lines[-1]
-    assert "new_len=" in lines[-1] and "card_len=" in lines[-1]
+    assert lines == [
+        "[Persona] Neko: scoped/常驻区新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
 
-    # The legacy private path keeps its excerpts (unchanged behaviour).
+    # The legacy private path also redacts raw text, without the scoped prefix.
     lines.clear()
-    mixin._evaluate_fact_contradiction(
+    code, _ = mixin._evaluate_fact_contradiction(
         "Neko", "她不讨厌咖啡", card, stop_names=[],
     )
-    assert lines and "她不讨厌咖啡" in lines[-1]
+    assert code == PersonaManager.FACT_REJECTED_CARD
+    assert lines == [
+        "[Persona] Neko: 新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_scoped_scheduler_allows_receipt_recovery_below_synthesis_threshold(partial):
+    from memory._reflection.schema import reflection_id_from_facts
+
+    owner = MemorySubject.group_chat("qq", "paper")
+    row = {"id": "f", "entity": "master", "importance": 7, **owner.as_entry_fields()}
+    harness = _ScopedSynthesisHarness([row])
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    receipt = {"id": reflection_id_from_facts(["f"]), "source_fact_ids": ["f"], **owner.as_entry_fields()}
+    if partial:
+        receipt["_sync_metadata"] = {"synthesisBatchId": "partial:v2:abc", "evidenceReview": "supported"}
+    else:
+        receipt["_synthesis_sources"] = [["master", "f", "digest"]]
+    harness.reflections = [dict(receipt, voided_at="2026-09-01")]
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    assert harness.seen == []
+    harness.reflections = [receipt]
+    await harness.synthesize_scoped_reflections("Neko")
+    assert harness.seen == [owner]

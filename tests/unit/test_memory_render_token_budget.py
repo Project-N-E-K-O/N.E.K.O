@@ -47,6 +47,13 @@ def _entry(eid: str, text: str, *, rein: float = 0.0, importance: int = 0,
     return entry
 
 
+# One creation time for every fixture reflection. Reinforcement above
+# EVIDENCE_REINFORCEMENT_CAP scores the same, so ties fall to recency; stamping
+# each entry with its own datetime.now() let a clock tick between two entries
+# reorder them, and the tests here failed or passed with the clock.
+_REFLECTION_CREATED_AT = datetime.now().isoformat()
+
+
 def _reflection(rid: str, text: str, *, rein: float = 0.0, subject=None) -> dict:
     entry = {
         'id': rid, 'text': text, 'entity': 'master', 'status': 'confirmed',
@@ -54,7 +61,7 @@ def _reflection(rid: str, text: str, *, rein: float = 0.0, subject=None) -> dict
         'rein_last_signal_at': None, 'disp_last_signal_at': None,
         'sub_zero_days': 0, 'user_fact_reinforce_count': 0,
         'temporal_scope': 'pattern',
-        'created_at': datetime.now().isoformat(),
+        'created_at': _REFLECTION_CREATED_AT,
     }
     if subject is not None:
         entry.update(subject.as_entry_fields())

@@ -14,52 +14,52 @@
 
 """The two task tools of the main dialogue model: dispatch and query.
 
-Their definitions are sent with every request of a session that has NekoClaw
+Their definitions are sent with every request of a session that has NekoPower
 switched on, so every word here is paid for on every turn. The opening
 sentence of such a session (``SESSION_INIT_PROMPT_AGENT``) plus these two
 definitions stay within a fixed budget in Chinese; the test
 ``tests/unit/test_task_tools_budget.py`` holds them to it.
 
-Both tools take one sentence and no identifier. Which task a sentence is about
-is worked out by the task brain (``nekoclaw/host/task_brain.py``), which keeps
-the record; the main dialogue's session is replaced every few turns and would
-lose any number it was given.
+``dispatch_task`` takes one sentence and no identifier: which task a sentence
+is about is worked out by the task brain (``nekopower/host/task_brain.py``).
+``query_tasks`` accepts an optional short ``id`` (printed in multi-item or
+truncated lists) to inspect a single task's full details without listing others.
 """
 
 DISPATCH_TOOL_NAME = "dispatch_task"
 QUERY_TOOL_NAME = "query_tasks"
 
 DISPATCH_TOOL_DESCRIPTION = {
-    'zh': '把对话之外要动手的事交给任务系统去办（查资料、看状态也算；你本来就知道的直接答）；补充、改主意、叫停、转达用户的回答也用它。',
-    'zh-TW': '把對話以外要動手的事交給任務系統去辦（查資料、看狀態也算；你本來就知道的直接答）；補充、改主意、叫停、轉達使用者的回答也用它。',
-    'en': "Hand what is to be done outside the conversation to the task system (looking something up or checking a state counts; what you already know, answer yourself); also use it to add to a task, change it, stop it, or pass on the user's answer.",
-    'ja': '会話の外で実際に手を動かす用件（調べ物・状態確認も含む。既知なら自分で答える）をタスクシステムに任せます。追加、変更、中止、ユーザーの回答の伝達にも使います。',
-    'ko': '대화 밖에서 실제로 해야 하는 일(자료 찾기, 상태 확인 포함, 이미 아는 것은 직접 답하기)을 작업 시스템에 맡깁니다. 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
-    'ru': 'Передать системе задач то, что нужно сделать вне диалога (в том числе найти что-то или проверить состояние; что и так знаете, отвечайте сами); также для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
-    'es': 'Encarga al sistema de tareas lo que haya que hacer fuera de la conversación (buscar algo o comprobar un estado también cuenta; lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
-    'pt': 'Encarrega o sistema de tarefas do que precisar ser feito fora da conversa (procurar algo ou ver um estado também conta; o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
+    'zh': '把没有对应工具的外部操作、查资料或看状态交给任务系统去办（已知的直接答）；补充、改主意、叫停、转达用户的回答也用它。',
+    'zh-TW': '把沒有對應工具的外部操作、查資料或看狀態交給任務系統去辦（已知的直接答）；補充、改主意、叫停、轉達使用者的回答也用它。',
+    'en': "Hand outside actions, lookups, or status checks with no matching tool to the task system (answer what you already know yourself); also use it to add to, change, or stop a task, or pass on the user's answer.",
+    'ja': '合うツールがない外部操作や調べ物・状態確認をタスクシステムに任せます（既知なら自分で答える）。追加、変更、中止、ユーザーの回答の伝達にも使います。',
+    'ko': '맞는 도구가 없는 외부 작업, 자료 찾기, 상태 확인을 작업 시스템에 맡깁니다(이미 아는 것은 직접 답하기). 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
+    'ru': 'Передавайте системе задач внешние действия, поиск сведений и проверку состояния без подходящего инструмента (то, что уже знаете, отвечайте сами); также используйте для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
+    'es': 'Encarga al sistema de tareas acciones externas, búsquedas o comprobaciones de estado sin herramienta adecuada (lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
+    'pt': 'Encarregue o sistema de tarefas de ações externas, buscas ou verificações de status sem ferramenta adequada (o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {
-    'zh': '一句话说清要办什么。',
-    'zh-TW': '一句話說清楚要辦什麼。',
-    'en': 'One sentence saying what to do.',
-    'ja': '何をするかを一文で。',
-    'ko': '무엇을 할지 한 문장으로.',
-    'ru': 'Одно предложение: что сделать.',
-    'es': 'Una frase que diga qué hacer.',
-    'pt': 'Uma frase dizendo o que fazer.',
+    'zh': '单项任务及其原交付要求。',
+    'zh-TW': '單項任務及其原交付要求。',
+    'en': 'One task; keep its delivery wording.',
+    'ja': '一件の用件と納品条件。',
+    'ko': '한 작업과 원래 전달 조건.',
+    'ru': 'Одна задача с условиями сдачи.',
+    'es': 'Una tarea con su entrega solicitada.',
+    'pt': 'Uma tarefa com sua entrega pedida.',
 }
 
 QUERY_TOOL_DESCRIPTION = {
-    'zh': '问任务系统在办什么、办得怎样、某事能不能办。',
-    'zh-TW': '問任務系統在辦什麼、辦得怎樣、某事能不能辦。',
-    'en': 'Ask the task system what is under way, how a task is going, or whether something can be done.',
-    'ja': 'タスクシステムに、いま何を進めているか、進み具合、ある用件ができるかを尋ねます。',
-    'ko': '작업 시스템에 지금 무엇을 하는지, 어떻게 되어 가는지, 어떤 일을 할 수 있는지 묻습니다.',
-    'ru': 'Спросить систему задач, что выполняется, как идёт задача и можно ли что-то сделать.',
-    'es': 'Pregunta al sistema de tareas qué está en marcha, cómo va una tarea o si algo se puede hacer.',
-    'pt': 'Pergunta ao sistema de tarefas o que está em andamento, como vai uma tarefa ou se algo pode ser feito.',
+    'zh': '查任务系统的任务及进度，或问它能不能办某事。',
+    'zh-TW': '查任務系統的任務及進度，或問它能不能辦某件事。',
+    'en': "Check the task system's tasks and progress, or ask whether it can handle a request.",
+    'ja': 'タスクシステムの用件や進み具合を確認し、ある用件を引き受けられるかを尋ねます。',
+    'ko': '작업 시스템의 작업과 진행 상황을 조회하거나, 어떤 일을 처리할 수 있는지 묻습니다.',
+    'ru': 'Проверяйте задачи и их ход в системе задач или спрашивайте, может ли она выполнить поручение.',
+    'es': 'Consulta las tareas del sistema y su avance, o pregunta si puede encargarse de algo.',
+    'pt': 'Consulte as tarefas do sistema e o andamento, ou pergunte se ele pode cuidar de algo.',
 }
 
 QUERY_TOOL_QUESTION_DESCRIPTION = {
@@ -71,6 +71,17 @@ QUERY_TOOL_QUESTION_DESCRIPTION = {
     'ru': 'Вопрос; пусто — список того, что выполняется.',
     'es': 'Qué preguntar; vacío lista lo que está en marcha.',
     'pt': 'O que perguntar; vazio lista o que está em andamento.',
+}
+
+QUERY_TOOL_ID_DESCRIPTION = {
+    'zh': '可选：短 ID，查详情。',
+    'zh-TW': '可選：短 ID，查詳情。',
+    'en': 'Optional short ID for details.',
+    'ja': '任意。詳細用の短い ID。',
+    'ko': '선택. 상세용 짧은 ID.',
+    'ru': 'Необяз.: короткий ID задачи.',
+    'es': 'Opcional: ID corto de tarea.',
+    'pt': 'Opcional: ID curto da tarefa.',
 }
 
 # Tool results the main server produces by itself, when the task system

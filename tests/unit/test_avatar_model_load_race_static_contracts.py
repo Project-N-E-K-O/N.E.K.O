@@ -227,11 +227,16 @@ def test_mmd_load_token_captured_before_first_await_and_passed_from_manager():
 
     # Check for supersession before _clearModel so a late fallback load cannot clear the new model
     clear_model = load_section.index("this._clearModel();")
-    assert load_section.index("this.manager._activeLoadToken !== loadToken") < clear_model
+    entry_guard = load_section.index("if (!ownsLoad()) {", 0, clear_model)
+    assert token_capture < entry_guard < module_await < load_section.index("if (!ownsLoad()) {", module_await) < clear_model
+    assert "const ownsLoad = () => this.manager.isLoadCurrent(loadToken, options);" in load_section[token_capture:entry_guard]
+    ownership = manager_source.split("isLoadCurrent(loadToken, options) {", 1)[1].split("}", 1)[0]
+    assert "!this._isDisposed && this._activeLoadToken === loadToken && options.ownsLoad?.() !== false" in ownership
 
     # Both manager load paths must pass loadToken to core and check supersession before falling back after failure
     assert "await this.core.loadModel(modelPath, options, loadToken);" in manager_source
     assert "await this.core.loadModel(defaultModelPath, options, loadToken);" in manager_source
-    fallback_guard = manager_source.index("跳过回退")
+    catch = manager_source.index("} catch (error) {", manager_source.index("async _loadModelImplementation("))
+    fallback_guard = manager_source.index("if (!this.isLoadCurrent(loadToken, options)) return null;", catch)
     fallback_load = manager_source.index("await this.core.loadModel(defaultModelPath, options, loadToken);")
     assert fallback_guard < fallback_load

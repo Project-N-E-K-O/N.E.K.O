@@ -11,7 +11,10 @@
       class="grid-section"
       :class="[
         sectionClass,
-        { 'grid-section--large': items.length > motionPolicy.largeList },
+        {
+          'grid-section--large': items.length > motionPolicy.largeList,
+          'grid-section--with-header': Boolean($slots.header || title),
+        },
       ]"
       :data-yui-guide-id="sectionGuideId"
     >
@@ -23,14 +26,10 @@
       >
         <slot name="header">
           <span class="grid-section__title" data-motion="move">
-            <el-icon v-if="icon"><component :is="icon" /></el-icon>
-            {{ title }}
-            <span class="grid-section__title-count">
-              (
-              <Transition name="count-fade" mode="out-in">
-                <span :key="displayCount">{{ displayCount }}</span>
-              </Transition>
-              )
+            <el-icon v-if="icon" class="grid-section__icon"><component :is="icon" /></el-icon>
+            <span class="grid-section__heading">
+              <span class="grid-section__label nk-capbox">{{ title }}</span>
+              <span class="grid-section__title-count nk-capbox">(<Transition name="count-fade" mode="out-in"><span :key="displayCount" class="grid-section__count-num">{{ displayCount }}</span></Transition>)</span>
             </span>
           </span>
         </slot>
@@ -66,27 +65,13 @@
               data-reflow="end"
               :aria-pressed="isItemSelected(item.id)"
               :aria-label="t('common.toggleSelection')"
-              @click.stop="$emit('toggle-selection', item.id)"
+              @click.stop="handleToggleSelection(item.id, $event)"
             >
-              <div
-                class="grid-section__check"
-                :class="{ 'grid-section__check--checked': isItemSelected(item.id) }"
-              >
-                <svg
-                  v-if="isItemSelected(item.id)"
-                  class="grid-section__check-icon"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                >
-                  <path
-                    d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </div>
+              <span
+                class="grid-section__paw nk-pawmark"
+                :class="{ 'is-on': isItemSelected(item.id) }"
+                aria-hidden="true"
+              />
             </button>
           </Transition>
 
@@ -106,10 +91,11 @@
 </template>
 
 <script setup lang="ts" generic="T extends { id: string }">
-import { computed, onUpdated, useTemplateRef, type Component } from 'vue'
+import { computed, nextTick, onUpdated, useTemplateRef, type Component } from 'vue'
 import { unrefElement, useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useGridMotionController } from '@/motion/grid'
+import { nkFlash, nkFlashOff } from '@/motion/nkFlash'
 import { motionPolicy } from '@/motion/policy'
 import type { LayoutMode } from '@/composables/useGridWorkbench'
 
@@ -139,7 +125,7 @@ const props = withDefaults(defineProps<{
   motionPhase: 'initial',
 })
 
-defineEmits<{
+const emit = defineEmits<{
   'toggle-selection': [id: string]
 }>()
 
@@ -197,6 +183,19 @@ function isItemSelected(id: string): boolean {
   return selectedIdSet.value.has(id)
 }
 
+function handleToggleSelection(id: string, event: MouseEvent) {
+  const paw = event.currentTarget instanceof Element
+    ? event.currentTarget.querySelector('.nk-pawmark')
+    : null
+  emit('toggle-selection', id)
+  if (!paw) return
+  void nextTick(() => {
+    if (!paw.isConnected) return
+    if (isItemSelected(id)) nkFlash(paw)
+    else nkFlashOff(paw)
+  })
+}
+
 function itemClass(item: T) {
   const selected = props.multiSelectEnabled && isItemSelected(item.id)
   return {
@@ -213,28 +212,53 @@ function itemClass(item: T) {
   position: relative;
 }
 
-.grid-section--adapter {
-  margin-top: 24px;
+.grid-section--adapter.grid-section--with-header {
+  margin-top: var(--nk-s-6);
 }
 
 .grid-section__header {
-  margin-bottom: 12px;
+  margin-bottom: var(--nk-s-3);
 }
 
 .grid-section__title {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  gap: var(--nk-s-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  color: var(--nk-ink);
+}
+
+.grid-section__icon {
+  flex: none;
+  font-size: 14px;
+  color: var(--nk-ink-2);
+}
+
+.grid-section__heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.grid-section__label {
+  display: inline-block;
 }
 
 .grid-section__title-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  min-width: 2ch;
+  display: inline-block;
+  font: 400 var(--nk-fs-sm) / 1.2 var(--nk-font);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.grid-section__count-num {
+  display: inline-block;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 500;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
 }
 
 .grid-section__grid {
@@ -310,111 +334,65 @@ function itemClass(item: T) {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  /* Native <button> reset so the new a11y semantics (Phase 4 task 2.4.1)
-     don't repaint the chip: el-style/font/spacing must stay identical to
-     the previous div implementation, otherwise multi-select mode would
-     visually flicker on rollout. */
   border: 0;
   padding: 0;
   margin: 0;
-  background: transparent;
+  background: var(--nk-surface-solid);
+  border-radius: var(--nk-r-mark);
+  box-shadow: var(--nk-shadow-1);
   font: inherit;
   color: inherit;
   -webkit-appearance: none;
   appearance: none;
+  transition: transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.grid-section__select:hover {
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+}
+
+.grid-section__select:hover .grid-section__paw:not(.is-on) {
+  border-color: var(--nk-primary);
+}
+
+.grid-section__select:active {
+  transform: scale(var(--nk-press-sm));
 }
 
 .grid-section__select:focus-visible {
-  /* Focus ring only on keyboard navigation. Mouse / touch users see no
-     focus outline (browser default for :focus-visible). */
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 4px;
-  border-radius: 11px;
+  border-radius: var(--nk-r-mark);
 }
 
-.grid-section__check {
-  width: 26px;
-  height: 26px;
-  border-radius: 9px;
-  border: 2px solid color-mix(in srgb, var(--el-border-color) 80%, transparent);
-  background: color-mix(in srgb, var(--el-bg-color) 92%, white);
-  backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--el-text-color-primary) 8%, transparent);
-  transition:
-    border-color var(--motion-duration-normal) var(--motion-ease-standard),
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-normal) var(--motion-ease-spring),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard);
-}
-
-.grid-section__check:hover {
-  border-color: var(--el-color-primary);
-  transform: scale(1.08);
-}
-
-.grid-section__check--checked {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary);
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--el-color-primary) 36%, transparent);
-}
-
-.grid-section__check--checked:hover {
-  transform: scale(1.08);
-}
-
-.grid-section__check-icon {
-  width: 14px;
-  height: 14px;
-  color: var(--on-primary);
-  animation: check-draw var(--motion-duration-normal) var(--motion-ease-spring) forwards;
-}
-
-@keyframes check-draw {
-  from {
-    opacity: 0;
-    transform: scale(0.5);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+.grid-section__paw {
+  width: 24px;
+  height: 24px;
 }
 
 .check-pop-enter-active {
   transition:
-    opacity var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-emphasis) var(--motion-ease-spring);
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 .check-pop-leave-active {
   transition:
-    opacity var(--motion-duration-fast) var(--motion-ease-exit),
-    transform var(--motion-duration-fast) var(--motion-ease-exit);
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.check-pop-enter-from {
-  opacity: 0;
-  transform: scale(0.4);
-}
-
+.check-pop-enter-from,
 .check-pop-leave-to {
   opacity: 0;
-  transform: scale(0.6);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -0.3));
 }
 
 .grid-section__item--selected :deep(.plugin-card__surface),
 .grid-section__item--selected :deep(.grid-section-card),
 .grid-section__item--selected :deep(.plugin-list-row-card) {
-  border-color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 3%, var(--surface-card)) padding-box;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-primary) 14%, transparent);
-}
-
-.grid-section__item--selected :deep(.plugin-card__content) {
-  background: color-mix(in srgb, var(--el-color-primary) 3%, var(--surface-card)) padding-box;
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-lit-glow);
 }
 
 .grid-section__item--selection-mode {
@@ -423,7 +401,7 @@ function itemClass(item: T) {
 
 .grid-section__item--selection-mode:hover :deep(.plugin-card__surface),
 .grid-section__item--selection-mode:hover :deep(.plugin-list-row-card) {
-  border-color: color-mix(in srgb, var(--el-color-primary) 40%, var(--el-border-color));
+  border-color: var(--nk-primary);
 }
 
 .grid-section__item :deep(.plugin-card) {
@@ -467,7 +445,7 @@ function itemClass(item: T) {
 .count-fade-enter-from,
 .count-fade-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.4));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -481,17 +459,14 @@ function itemClass(item: T) {
   .grid-section__item :deep(.plugin-card),
   .grid-section__item :deep(.plugin-card__surface),
   .grid-section__item :deep(.plugin-list-row-card),
-  .grid-section__check,
+  .grid-section__select,
   .check-pop-enter-active,
   .check-pop-leave-active {
     transition: none;
   }
 
-  .grid-section__check:hover,
-  .grid-section__check--checked:hover {
+  .grid-section__select:active {
     transform: none;
   }
-
-  .grid-section__check-icon { animation: none; }
 }
 </style>

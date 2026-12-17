@@ -42,9 +42,11 @@ def isolated_state(monkeypatch, tmp_path_factory):
         operation_lock, "_operation_file_lock_path", lambda: state / "operation.lock"
     )
     monkeypatch.setattr(runtime_state, "plugins", {})
-    commands._busy.clear()
+    for project_id in list(commands._busy):
+        commands.release_project(project_id)
     yield state
-    commands._busy.clear()
+    for project_id in list(commands._busy):
+        commands.release_project(project_id)
 
 
 @pytest.fixture
@@ -113,6 +115,67 @@ async def test_precheck_unavailable_outside_a_source_checkout(app, tmp_path, mon
         response = await http.post(f"/plugin-projects/{record.project_id}/precheck", json={})
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "PRECHECK_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_precheck_in_a_packaged_build_uses_the_prepared_venv(
+    app, tmp_path, monkeypatch
+):
+    from plugin.server.application.plugin_tool_environment import ToolEnvironment
+
+    record = store.add_record(_scaffold(tmp_path, "pre_demo"))
+    captured = {}
+
+    async def fake_run(argv, **kwargs):
+        captured["argv"] = list(argv)
+        captured["cwd"] = kwargs.get("cwd")
+        captured["env"] = kwargs.get("env")
+        captured["replace_env"] = kwargs.get("replace_env")
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(REPORT), stderr="")
+
+    venv = tmp_path / "tools-env"
+    python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    env = {"NEKO_PLUGIN_TEST_CONFIG": str(venv / "pytest.ini")}
+    monkeypatch.setattr(
+        service, "tool_environment", lambda: ToolEnvironment(python, venv, dict(env))
+    )
+    monkeypatch.setattr(service, "run_cli", fake_run)
+    async with client(app) as http:
+        response = await http.post(
+            f"/plugin-projects/{record.project_id}/precheck", json={}
+        )
+    assert response.status_code == 200, response.text
+    assert captured["argv"][:3] == [str(python), "-m", "plugin.neko_plugin_cli.cli"]
+    assert captured["argv"][3] == "precheck"
+    assert captured["cwd"] == venv
+    assert captured["env"]["NEKO_PLUGIN_TEST_CONFIG"] == env["NEKO_PLUGIN_TEST_CONFIG"]
+    assert captured["replace_env"] is True
+
+
+@pytest.mark.asyncio
+async def test_precheck_in_a_packaged_build_without_a_prepared_venv_is_unavailable(
+    app, tmp_path, monkeypatch
+):
+    from plugin.server.application.plugin_tool_environment import ToolEnvironmentError
+
+    record = store.add_record(_scaffold(tmp_path, "pre_demo"))
+    monkeypatch.setattr(service, "source_repo_root", lambda: None)
+
+    def _not_prepared():
+        raise ToolEnvironmentError(
+            "the plugin tool environment is not prepared yet — "
+            "prepare the plugin tool environment first"
+        )
+
+    monkeypatch.setattr(service, "tool_environment", _not_prepared)
+    async with client(app) as http:
+        response = await http.post(
+            f"/plugin-projects/{record.project_id}/precheck", json={}
+        )
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "PRECHECK_UNAVAILABLE"
+    assert "not prepared yet" in detail["message"]
 
 
 @pytest.mark.asyncio
@@ -215,3 +278,116 @@ def _process_or_none(pid):
         return psutil.Process(pid)
     except psutil.NoSuchProcess:
         return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_phase", ["spawn", "termination"])
+async def test_run_cli_cancellation_drains_slow_process_operations_without_blocking_loop(
+    tmp_path, monkeypatch, blocked_phase,
+):
+    import asyncio
+    import threading
+
+    entered = threading.Event()
+    unblock = threading.Event()
+    spawned = threading.Event()
+    processes = []
+    original_start = commands.start_cli
+    original_terminate = commands.terminate_process_tree
+
+    def start(*args, **kwargs):
+        if blocked_phase == "spawn":
+            entered.set()
+            assert unblock.wait(5)
+        process = original_start(*args, **kwargs)
+        processes.append(process)
+        spawned.set()
+        return process
+
+    def terminate(process):
+        if blocked_phase == "termination":
+            entered.set()
+            assert unblock.wait(5)
+        original_terminate(process)
+
+    monkeypatch.setattr(commands, "start_cli", start)
+    monkeypatch.setattr(commands, "terminate_process_tree", terminate)
+    request = asyncio.create_task(commands.run_cli(
+        [sys.executable, "-c", "import time; time.sleep(60)"], cwd=tmp_path, timeout=30,
+    ))
+    try:
+        if blocked_phase == "termination":
+            assert await asyncio.to_thread(spawned.wait, 3)
+            # The runner has received its process and is waiting for output.
+            await asyncio.sleep(0)
+            request.cancel()
+        assert await asyncio.to_thread(entered.wait, 3)
+        # This heartbeat cannot run if process creation or reaping blocks the loop.
+        ticked = False
+        async def heartbeat():
+            nonlocal ticked
+            await asyncio.sleep(0)
+            ticked = True
+        await asyncio.wait_for(heartbeat(), 0.5)
+        assert ticked
+        request.cancel()
+        await asyncio.sleep(0)
+        request.cancel()
+        unblock.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        if blocked_phase == "spawn":
+            assert not processes
+        else:
+            assert len(processes) == 1
+            assert processes[0].poll() is not None
+    finally:
+        unblock.set()
+        if not request.done():
+            request.cancel()
+            try:
+                await request
+            except asyncio.CancelledError:
+                pass
+        for process in processes:
+            if process.poll() is None:
+                await asyncio.to_thread(original_terminate, process)
+
+
+@pytest.mark.asyncio
+async def test_run_cli_cancellation_retires_queued_creation(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from utils import process_creation
+
+    creation_lock = threading.Lock()
+    creation_lock.acquire()
+    monkeypatch.setattr(process_creation, "_creation_lock", creation_lock)
+    entered = threading.Event()
+    original_start = commands.start_cli
+
+    def start(*args, **kwargs):
+        entered.set()
+        return original_start(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "start_cli", start)
+    marker = tmp_path / "unexpected-launch"
+    request = asyncio.create_task(commands.run_cli(
+        [sys.executable, "-c", "from pathlib import Path; Path('unexpected-launch').touch()"],
+        cwd=tmp_path, timeout=30,
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, 2)
+        # Still owning the creation lock proves cancellation did not wait for it.
+        assert creation_lock.locked()
+        assert not marker.exists()
+    finally:
+        creation_lock.release()
+        if not request.done():
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request

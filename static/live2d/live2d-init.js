@@ -54,9 +54,21 @@ function _nekoAwaitWithTimeout(thenable, ms) {
     ]);
 }
 
+// 若旧 VRM 已由 page-config 预切换（switch-pending-commit）隐藏且配置已切为 live2d，
+// 仅以 VRM 适配器持有的真实 pending-commit 快照为准（不凭 #vrm-container DOM 样式猜测），
+// 避免阻断 Live2D 初始化，也不在模型管理页热切等非 pending-commit 路径上跳过 cleanupVRMResources()。
+function isDeferredHiddenVrmForLive2D() {
+    return Boolean(
+        window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+        && (window.lanlan_config?.model_type || '').toLowerCase() === 'live2d'
+        && !window.appState?.isSwitchingCatgirl
+    );
+}
+
 // 仅对"本应显示 Live2D"的会话自愈；pngtuber/vrm/mmd 的空 cubism4Model 是正常态。
 function _nekoShouldSelfHealLive2D() {
     try {
+        if (window.__nekoPageModelConfigPending) return false;
         if (window.NekoAvatarFloatingBoot && typeof window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot === 'function'
             && window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot()) {
             return false;
@@ -67,17 +79,31 @@ function _nekoShouldSelfHealLive2D() {
         const mt = (window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
         const sub = (window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase();
         if (mt === 'pngtuber' || mt === 'vrm') return false;
-        if (mt === 'live3d' && sub === 'mmd') return false;
-        if ((window.vrmManager && window.vrmManager.currentModel) || (window.mmdManager && window.mmdManager.currentModel)) return false;
+        if (mt === 'live3d' && (sub === 'mmd' || sub === 'vrm')) return false;
+        if ((window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
+            || (window.mmdManager && window.mmdManager.currentModel)) return false;
         return true;
     } catch (_) {
         return true;
     }
 }
 
+function getMountedLive2D() {
+    const model = window.live2dManager?.getCurrentModel?.() || window.live2dManager?.currentModel;
+    return model && !model.destroyed ? model : null;
+}
+
+function hasMountedLive2D() {
+    return !!getMountedLive2D();
+}
+
+function configuredInitialLive2DPath() {
+    return typeof cubism4Model !== 'undefined' ? cubism4Model : (window.cubism4Model || '');
+}
+
 // 模型路径缺失时：有界地重新拉取 page_config 并重试初始化（解决瞬时后端未就绪 / 配置迟到）。
 function scheduleLive2DConfigRetry(reason) {
-    if (_nekoLive2DModelLoadedOnce) return;
+    if (_nekoLive2DModelLoadedOnce || hasMountedLive2D()) return;
     if (!_nekoShouldSelfHealLive2D()) return;
     // 去重：已有重取在排队/进行中就不再叠加新计时器（修复多个看门狗 + 空路径分支堆叠 timer，
     // 以及在下方 reloadPageConfig await 窗口内被并发 timer 双消耗预算的问题，PR #1920 review）。
@@ -93,7 +119,7 @@ function scheduleLive2DConfigRetry(reason) {
     console.log('[Live2D Init] 模型路径缺失，安排配置重取自愈，原因:', reason);
     setTimeout(async () => {
         try {
-            if (_nekoLive2DModelLoadedOnce || !_nekoShouldSelfHealLive2D()) return;
+            if (_nekoLive2DModelLoadedOnce || hasMountedLive2D() || !_nekoShouldSelfHealLive2D()) return;
             // 正在初始化中（可能是首次正常慢加载）：本轮不消耗预算、不打扰；
             // 若该次初始化最终因空路径失败，会从 early-return 分支再次安排重试。
             if (_nekoLive2DInitInFlight) return;
@@ -110,7 +136,11 @@ function scheduleLive2DConfigRetry(reason) {
                 }
             }
             // 哨兵可能等待很久：解析后重新校验是否仍应自愈（其间可能已切到 vrm/pngtuber/模型管理等）。
-            if (_nekoLive2DModelLoadedOnce || _nekoLive2DInitInFlight || !_nekoShouldSelfHealLive2D()) return;
+            if (_nekoLive2DModelLoadedOnce || _nekoLive2DInitInFlight || hasMountedLive2D()
+                || !_nekoShouldSelfHealLive2D()) return;
+            const resumeName = window.lanlan_config?.lanlan_name;
+            const committedOwner = () => window.appCharacter?.committedPageModelAttempt?.();
+            const resumeOwner = committedOwner();
             _nekoLive2DConfigRetryCount += 1;
             try {
                 if (typeof window.reloadPageConfig === 'function') {
@@ -119,7 +149,29 @@ function scheduleLive2DConfigRetry(reason) {
             } catch (error) {
                 console.warn('[Live2D Init] 自愈重取配置失败:', error);
             }
-            if (_nekoLive2DModelLoadedOnce || _nekoLive2DInitInFlight) return;
+            const needsModel = () => !_nekoLive2DModelLoadedOnce && !_nekoLive2DInitInFlight
+                && !hasMountedLive2D() && _nekoShouldSelfHealLive2D();
+            if (!needsModel()) return;
+            if (window.appState?.isSwitchingCatgirl) {
+                // A refresh can finish by handing its snapshot to a pending switch.
+                // If every pending switch rolls back, don't strand this cold boot.
+                do {
+                    if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+                } while (window.appState?.isSwitchingCatgirl);
+                const sameOwner = () => window.lanlan_config?.lanlan_name === resumeName
+                    && committedOwner() === resumeOwner;
+                if (!sameOwner() || !needsModel()) return;
+                if (!configuredInitialLive2DPath()
+                    && _nekoLive2DConfigRetryCount >= NEKO_LIVE2D_CONFIG_RETRY_MAX
+                    && typeof window.reloadPageConfig === 'function') {
+                    // The queued snapshot or an older stamp was not applied. Read
+                    // once after rollback through the normal revision checks.
+                    try { await window.reloadPageConfig({ bounded: true }); }
+                    catch (error) { console.warn('[Live2D Init] 结算后重取配置失败:', error); }
+                    if (!sameOwner() || window.appState?.isSwitchingCatgirl
+                        || !needsModel() || !configuredInitialLive2DPath()) return;
+                }
+            }
             initLive2DModel();
         } finally {
             // 计时器跑完即解除去重位；若初始化仍失败，会从空路径分支再排下一轮（受预算上限约束）。
@@ -278,6 +330,9 @@ window.LanLan1.setEmotion = function(emotion) {
         return;
     }
     if (activeType === 'pngtuber') return;
+    // While music plays, a chat emotion briefly takes over the listening pose
+    // (models that ship expressions/listening.exp3.json only).
+    if (window.nekoMusicListening && window.nekoMusicListening.applyChatEmotion(emotion)) return;
     // Live2D 模式
     if (window.live2dManager && window.live2dManager.currentModel) {
         window.live2dManager.setEmotion(emotion);
@@ -484,24 +539,28 @@ async function cleanupVRMResources() {
 }
 
 // 自动初始化函数（重入保护包装；真正逻辑在 _initLive2DModelInner）
-async function initLive2DModel() {
+async function runLive2DInitialization(replacement = null) {
     if (_nekoLive2DInitInFlight) {
         console.log('[Live2D Init] 初始化进行中，跳过本次重入调用');
         return;
     }
     _nekoLive2DInitInFlight = true;
     try {
-        await _initLive2DModelInner();
+        await _initLive2DModelInner(replacement);
     } finally {
         _nekoLive2DInitInFlight = false;
     }
 }
 
+function initLive2DModel() {
+    return runLive2DInitialization();
+}
+
 window.initLive2DModel = initLive2DModel;
 
 // 自动初始化函数（延迟执行，等待 cubism4Model 设置）
-async function _initLive2DModelInner() {
-    const _preInitModelPath = (typeof cubism4Model !== 'undefined' ? cubism4Model : (window.cubism4Model || ''));
+async function _initLive2DModelInner(replacement) {
+    const _preInitModelPath = configuredInitialLive2DPath();
     // 存储位置启动哨兵必须始终等待——不设超时、不因已知路径而跳过：它是用户存储/迁移决定的门，
     // 抢跑会让头像/主界面用错或未批准的存储位置（PR #1920 review P1）。已解析则瞬时返回；
     // 若用户迟迟不决定（或哨兵真卡死），保持等待与 startPageConfigLoad 一致，也比抢跑安全。
@@ -529,8 +588,9 @@ async function _initLive2DModelInner() {
         return;
     }
 
-    // 检查是否在 VRM/MMD 模式下，如果是则跳过 Live2D 初始化
-    const isVRMMode = window.vrmManager && window.vrmManager.currentModel;
+    // 检查是否在 VRM/MMD 模式下，如果是则跳过 Live2D 初始化；
+    // 若旧 VRM 已由 page-config 预切换（switch-pending-commit）隐藏且配置已切为 live2d，则视为延后退役实例，不阻断 Live2D 初始化。
+    const isVRMMode = Boolean(window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D());
     const isMMDMode = window.mmdManager && window.mmdManager.currentModel;
     if (isVRMMode || isMMDMode) {
         console.log('[Live2D Init] 当前为 VRM/MMD 模式，跳过 Live2D 初始化');
@@ -563,9 +623,62 @@ async function _initLive2DModelInner() {
     if (!_preInitModelPath && window.pageConfigReady && typeof window.pageConfigReady.then === 'function') {
         await _nekoAwaitWithTimeout(window.pageConfigReady, NEKO_LIVE2D_AWAIT_TIMEOUT_MS);
     }
+    const recoveringSkippedTutorialBoot = window.NekoAvatarFloatingBoot?.wasUserModelBootSkipped?.() === true;
+    if (window.__nekoPageModelConfigPending) return;
+    if (!replacement && !hasMountedLive2D() && window.appState?.isSwitchingCatgirl) {
+        // Both ordinary cold boots and tutorial recovery can be the only pending
+        // Live2D boot once startup watchdogs have passed. Keep them through
+        // rollback, not a successful takeover.
+        const entryOwner = window.appCharacter?.committedPageModelAttempt?.();
+        do {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+        } while (window.appState?.isSwitchingCatgirl);
+        if (window.__nekoPageModelConfigPending || hasMountedLive2D()
+            || (window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
+            || (window.mmdManager && window.mmdManager.currentModel)
+            || window.appCharacter?.committedPageModelAttempt?.() !== entryOwner
+            || (window.lanlan_config?.model_type || 'live2d').toLowerCase() !== 'live2d'
+            || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
+    }
+    if (window.appState?.isSwitchingCatgirl || (!_preInitModelPath && hasMountedLive2D() && !recoveringSkippedTutorialBoot)) return;
 
     // 获取模型路径
-    const targetModelPath = (typeof cubism4Model !== 'undefined' ? cubism4Model : (window.cubism4Model || ''));
+    const targetModelPath = configuredInitialLive2DPath();
+    const startupName = window.lanlan_config?.lanlan_name || '';
+    const startupManager = window.live2dManager;
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+    const committedOwner = () => window.appCharacter?.committedPageModelAttempt?.() ?? null;
+    const startupOwner = committedOwner();
+    const stillOwnsMountedReplacement = () => replacement?.manager === window.live2dManager
+        && replacement?.mounted === getMountedLive2D()
+        && replacement?.name === startupName && replacement?.path === targetModelPath
+        && window.live2dManager._lastLoadedModelPath === replacement.previousPath;
+    if (replacement && !stillOwnsMountedReplacement()) return;
+    const stillOwnsInitialLive2DStartup = () => {
+        if (isModelManagerPage) return true;
+        const currentPath = configuredInitialLive2DPath();
+        return !window.appState?.isSwitchingCatgirl
+            && window.live2dManager === startupManager && committedOwner() === startupOwner
+            && (window.lanlan_config?.lanlan_name || '') === startupName
+            // switch_revision is a receipt high-water mark, not proof that a
+            // successor renderer committed. A failed takeover may raise it
+            // while leaving this same name/path authoritative.
+            && (window.lanlan_config?.model_type || 'live2d').toLowerCase() === 'live2d'
+            && currentPath === targetModelPath
+            && (!hasMountedLive2D() || recoveringSkippedTutorialBoot || stillOwnsMountedReplacement());
+    };
+    const ownsInitialLive2DStartupAfterSwitchSettlement = async () => {
+        const deadline = Date.now() + 46000;
+        while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        // Stop polling at the deadline, not the surviving startup. The
+        // shared waiter detaches on pagehide and only releases on settlement.
+        while (window.appState?.isSwitchingCatgirl) {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return false;
+        }
+        return stillOwnsInitialLive2DStartup();
+    };
 
     // 如果当前为 Live3D+MMD 模式，跳过 Live2D 初始化
     const modelManagerAvatarType = window.location.pathname.includes('model_manager')
@@ -589,6 +702,7 @@ async function _initLive2DModelInner() {
         return;
     }
 
+    let activeStartupLoadToken = null;
     try {
         console.log('开始初始化Live2D模型，路径:', targetModelPath);
 
@@ -609,8 +723,11 @@ async function _initLive2DModelInner() {
             console.log('[Live2D Init] 已清理VRM回来按钮');
         }
 
-        // 清理VRM管理器和Three.js场景（使用抽取的清理函数）
-        await cleanupVRMResources();
+        // 清理VRM管理器和Three.js场景（使用抽取的清理函数）；
+        // 若旧 VRM 属于 page-config 预切换保留的延后退役实例，则在 Live2D 提交成功时由宿主 retirePendingCommit 统一退役，避免加载失败前提前销毁。
+        if (!isDeferredHiddenVrmForLive2D()) {
+            await cleanupVRMResources();
+        }
 
         if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber') {
             console.log('[Live2D Init] 当前为 PNGTuber 模式，取消 Live2D 显示与初始化');
@@ -645,7 +762,8 @@ async function _initLive2DModelInner() {
         }
 
         // 初始化 PIXI 应用；再次检查是否在 VRM/MMD 模式下（防止在异步操作期间切换）
-        if ((window.vrmManager && window.vrmManager.currentModel) || (window.mmdManager && window.mmdManager.currentModel)) {
+        if ((window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
+            || (window.mmdManager && window.mmdManager.currentModel)) {
             console.log('[Live2D Init] 检测到 VRM/MMD 模式，取消 Live2D 初始化');
             return;
         }
@@ -803,10 +921,22 @@ async function _initLive2DModelInner() {
 
         // 只有在非模型管理界面且有模型路径时才自动加载模型
         if (!isModelManagerPage && targetModelPath) {
+            // Preferences/display restoration above can take long enough for a
+            // committed character switch to mount its successor. Never let the
+            // old startup call become the newest load merely because it resumed
+            // later.
+            if (!await ownsInitialLive2DStartupAfterSwitchSettlement()) {
+                console.log('[Live2D Init] 初始加载已被角色切换或新配置取代，跳过旧模型:', targetModelPath);
+                return;
+            }
+            while (!stillOwnsInitialLive2DStartup()) {
+                if (!window.appState?.isSwitchingCatgirl || !await ownsInitialLive2DStartupAfterSwitchSettlement()) return;
+            }
             // 加载模型（使用事件驱动方式，在常驻表情应用完成后应用参数）
-            await window.live2dManager.loadModel(targetModelPath, {
+            const loadOptions = {
                 preferences: modelPreferences,
                 isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768),
+                ...(stillOwnsMountedReplacement() ? { preservePreviousUntilLoaded: true, skipCloseWindows: true } : {}),
                 // 在常驻表情应用完成后应用参数（事件驱动，替代不可靠的 setTimeout）
                 onResidentExpressionApplied: (model) => {
                     const effectiveParameters = window.live2dManager.effectiveModelParameters;
@@ -831,15 +961,77 @@ async function _initLive2DModelInner() {
                         }
                     }, 500);
                 }
-            });
+            };
+            const switchAttempt = window.appState?._switchAttemptCounter || 0;
+            const loading = startupManager.loadModel(targetModelPath, loadOptions);
+            let loadToken = startupManager._activeLoadToken;
+            activeStartupLoadToken = loadToken;
+            let loadedModel;
+            try {
+                loadedModel = await loading;
+            } catch (error) {
+                if (!loadOptions.preservePreviousUntilLoaded || error?.name !== 'LoadSuperseded') throw error;
+                // A failed switch can retire the decoded candidate without
+                // replacing the mounted owner. Retry exactly once, never on
+                // top of a later model request or a different renderer.
+                if (loadToken == null || startupManager._activeLoadToken !== loadToken
+                    || (window.appState?._switchAttemptCounter || 0) === switchAttempt
+                    || !await ownsInitialLive2DStartupAfterSwitchSettlement()
+                    || !stillOwnsInitialLive2DStartup() || !stillOwnsMountedReplacement()
+                    || startupManager._activeLoadToken !== loadToken) return;
+                const retry = startupManager.loadModel(targetModelPath, loadOptions);
+                loadToken = startupManager._activeLoadToken;
+                activeStartupLoadToken = loadToken;
+                loadedModel = await retry;
+            }
+            if (loadOptions.preservePreviousUntilLoaded) {
+                window.appCharacter?.recordCommittedRendererRefresh?.(startupName, 'live2d', {
+                    attempt: startupOwner, manager: startupManager, token: loadToken,
+                    previous: replacement.mounted, mounted: loadedModel,
+                });
+            }
 
         // 模型已成功加载：关闭路径缺失自愈，避免后续重试与正常态打架。
         _nekoLive2DModelLoadedOnce = true;
 
         // 设置全局引用（兼容性）
-        window.LanLan1.live2dModel = window.live2dManager.getCurrentModel();
-        window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
+        const live2dCurrentModel = window.live2dManager.getCurrentModel();
+        window.LanLan1.live2dModel = live2dCurrentModel;
+        window.LanLan1.currentModel = live2dCurrentModel;
         window.LanLan1.emotionMapping = window.live2dManager.getEmotionMapping();
+        window.appCharacter?.confirmRestoredRenderer?.(startupName, 'live2d', window.LanLan1.currentModel);
+        const hostForLive2D = window.AvatarRuntimeHost;
+        const hostSwitchedAwayFromLive2D = Boolean(
+            hostForLive2D
+            && initialHostToken !== null
+            && typeof hostForLive2D.getSwitchToken === 'function'
+            && hostForLive2D.getSwitchToken() !== initialHostToken
+            && (
+                (typeof hostForLive2D.getActiveKind === 'function' && hostForLive2D.getActiveKind() && hostForLive2D.getActiveKind() !== 'live2d')
+                || (typeof hostForLive2D.getLatestRequestedKind === 'function' && hostForLive2D.getLatestRequestedKind() && hostForLive2D.getLatestRequestedKind() !== 'live2d')
+            )
+        );
+        const live2dStartupStillCurrent = Boolean(
+            live2dCurrentModel
+            && !live2dCurrentModel.destroyed
+            && (!loadedModel || live2dCurrentModel === loadedModel)
+            && window.live2dManager === startupManager
+            && (loadToken == null || startupManager._activeLoadToken === loadToken)
+            && !hostSwitchedAwayFromLive2D
+            && (
+                isModelManagerPage
+                || (
+                    !window.appState?.isSwitchingCatgirl
+                    && committedOwner() === startupOwner
+                    && (window.lanlan_config?.lanlan_name || '') === startupName
+                    && (window.lanlan_config?.model_type || 'live2d').toLowerCase() === 'live2d'
+                    && configuredInitialLive2DPath() === targetModelPath
+                )
+            )
+        );
+        if (live2dStartupStillCurrent) {
+            window.AvatarRuntimeHost?.markActive?.('live2d', { modelPath: targetModelPath, source: 'live2d-init' });
+        }
 
         // 设置页面卸载时的自动清理（确保资源正确释放）
         revealInitialLive2DModelWhenUiReady('initial-live2d-load');
@@ -866,30 +1058,357 @@ async function _initLive2DModelInner() {
     } catch (error) {
         console.error('Live2D 管理器自动初始化失败:', error);
         console.error('错误堆栈:', error.stack);
+        if (error?.name !== 'LoadSuperseded'
+            && !isModelManagerPage
+            && stillOwnsInitialLive2DStartup()
+            && (activeStartupLoadToken == null || startupManager?._activeLoadToken === activeStartupLoadToken)
+            && (initialHostToken === null || window.AvatarRuntimeHost?.getSwitchToken?.() === initialHostToken)
+            && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'live2d'
+            && isDeferredHiddenVrmForLive2D()) {
+            window.AvatarRuntimeHost?.getAdapter?.('vrm')?.retirePendingCommit?.();
+        }
     }
 }
 
-// 自动初始化（如果存在 cubism4Model 变量）；如果 pageConfigReady 存在，等待它完成；否则立即执行
-if (window.pageConfigReady && typeof window.pageConfigReady.then === 'function') {
-    window.pageConfigReady.then(() => {
+// An earlier live switch may own the mounted model even when index.js
+// had not yet installed pageConfigReady at script evaluation time.
+function startInitialLive2DModel(acceptedPageConfig) {
+    const mounted = getMountedLive2D();
+    if (!mounted) {
         initLive2DModel();
-    }).catch(() => {
-        // 即使配置加载失败，也尝试初始化（可能使用默认模型）
-        initLive2DModel();
-    });
-} else {
-    // 如果没有 pageConfigReady，检查 cubism4Model 是否已设置
-    const targetModelPath = (typeof cubism4Model !== 'undefined' ? cubism4Model : (window.cubism4Model || ''));
-    if (targetModelPath) {
-        initLive2DModel();
-    } else {
-        // 如果还没有设置，等待一下再检查
-        setTimeout(() => {
-            initLive2DModel();
-        }, 1000);
+        return;
     }
+    const manager = window.live2dManager;
+    const path = configuredInitialLive2DPath();
+    const previousPath = manager?._lastLoadedModelPath;
+    // Presence is not ownership when the accepted startup wants another asset.
+    // Bind replacement to this exact mount so a later switch cannot be undone.
+    if (acceptedPageConfig === true && path && previousPath && previousPath !== path) {
+        runLive2DInitialization({manager, mounted, name: window.lanlan_config?.lanlan_name || '', path, previousPath});
+    }
+}
+
+function scheduleInitialLive2DModel() {
+    if (window.pageConfigReady && typeof window.pageConfigReady.then === 'function') {
+        window.pageConfigReady.then(startInitialLive2DModel, startInitialLive2DModel);
+    } else {
+        const targetModelPath = configuredInitialLive2DPath();
+        if (targetModelPath) {
+            startInitialLive2DModel();
+        } else {
+            setTimeout(startInitialLive2DModel, 1000);
+        }
+    }
+}
+
+// index.html loads this script before index.js. Observe the original readiness
+// promise after scripts finish, not a separate 1s/5s boot that can exit early.
+if (!window.pageConfigReady && document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scheduleInitialLive2DModel, { once: true });
+} else {
+    scheduleInitialLive2DModel();
 }
 
 // 启动看门狗：独立于上面的 await 链路运行——即便 initLive2DModel 卡在哨兵 / pageConfigReady，
 // 也能在模型迟迟不出现时触发有界配置重取自愈，保证"重新加载后不会只剩毛线球"。
 ensureLive2DVisibleSoon('startup');
+
+function createLive2DAvatarAdapter() {
+    let live2dLifecycleToken = 0;
+    const getManager = () => window.live2dManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('live2d-container');
+        if (container) {
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+        const canvas = document.getElementById('live2d-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'hidden';
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('live2d-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+        }
+        const canvas = document.getElementById('live2d-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'visible';
+            const mgr = getManager();
+            const isLockedNow = Boolean(
+                mgr && (
+                    (typeof mgr.isLive2DEffectiveLocked === 'function' && mgr.isLive2DEffectiveLocked())
+                    || mgr.isLocked
+                )
+            );
+            if (isLockedNow) {
+                if (mgr && typeof mgr.syncLive2DEffectiveInputLock === 'function') {
+                    mgr.syncLive2DEffectiveInputLock();
+                } else {
+                    canvas.style.pointerEvents = 'none';
+                }
+            } else if (canvas.style.pointerEvents === 'none') {
+                canvas.style.pointerEvents = '';
+                if (mgr && typeof mgr.syncLive2DEffectiveInputLock === 'function') {
+                    mgr.syncLive2DEffectiveInputLock();
+                }
+            }
+        }
+    };
+
+    return {
+        kind: 'live2d',
+        containerId: 'live2d-container',
+        prefix: 'live2d',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr._idleTickMode);
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            return mgr ? (mgr._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                return mgr._enterIdleTickMode(fps);
+            }
+        },
+        _exitIdleTickMode(options) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                return mgr._exitIdleTickMode(options);
+            }
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (mgr && typeof mgr.boostInteractiveFPS === 'function') {
+                return mgr.boostInteractiveFPS(durationMs);
+            }
+        },
+        isMounted() {
+            if (!hasMountedLive2D()) return false;
+            const container = document.getElementById('live2d-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            live2dLifecycleToken += 1;
+            const mgr = getManager();
+            const ensureGovernorRunning = (targetMgr) => {
+                if (targetMgr && targetMgr.pixi_app && !targetMgr._idleFpsGovernorTimer
+                    && typeof targetMgr._startIdleFpsGovernor === 'function') {
+                    targetMgr._startIdleFpsGovernor();
+                }
+            };
+            if (spec && spec.prepareOnly === true) {
+                if (mgr && (mgr._goodbyeClicked || mgr._isInReturnState)) {
+                    return { prepared: true, manager: mgr, skippedGoodbye: true };
+                }
+                showContainer();
+                if (mgr && hasMountedLive2D()) {
+                    if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started
+                        && typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    ensureGovernorRunning(mgr);
+                }
+                return { prepared: true, manager: mgr };
+            }
+            showContainer();
+            return (async () => {
+                if (!mgr) {
+                    return { aborted: true, reason: 'missing-manager' };
+                }
+                const initialLoadToken = mgr._activeLoadToken ?? 0;
+                const isLoadSuperseded = (expectedToken = null) => Boolean(
+                    (guard && typeof guard.isStale === 'function' && guard.isStale())
+                    || getManager() !== mgr
+                    || (expectedToken !== undefined && expectedToken !== null && (mgr._activeLoadToken ?? 0) !== expectedToken)
+                );
+                if (typeof mgr.ensurePIXIReady === 'function') {
+                    try {
+                        await mgr.ensurePIXIReady('live2d-canvas', 'live2d-container');
+                    } catch (err) {
+                        if (isLoadSuperseded(initialLoadToken)) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                }
+                if (isLoadSuperseded(initialLoadToken)) {
+                    return { stale: true };
+                }
+                if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+                ensureGovernorRunning(mgr);
+                const targetPath = spec.modelPath || configuredInitialLive2DPath();
+                if (targetPath && typeof mgr.loadModel === 'function') {
+                    const loadOptions = spec.loadOptions || {
+                        isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768)
+                    };
+                    // 全量切换 B 到达时若旧 Live2D 加载 A 仍在途，通过推进 _activeLoadToken 令 A 失权并释放锁，
+                    // 避免 B 因 _isLoadingModel 被拒绝（与 VRM/MMD 无队列单调令牌抢占语义对偶）。
+                    if (mgr._isLoadingModel) {
+                        mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                        mgr._isLoadingModel = false;
+                    }
+                    let mountLoadToken = null;
+                    try {
+                        const loadPromise = mgr.loadModel(targetPath, loadOptions);
+                        mountLoadToken = mgr._activeLoadToken;
+                        await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded(mountLoadToken) || err?.name === 'LoadSuperseded') {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                    if (isLoadSuperseded(mountLoadToken)) {
+                        return { stale: true };
+                    }
+                    if (window.LanLan1) {
+                        const mounted = typeof mgr.getCurrentModel === 'function' ? mgr.getCurrentModel() : mgr.currentModel;
+                        window.LanLan1.live2dModel = mounted;
+                        window.LanLan1.currentModel = mounted;
+                        if (typeof mgr.getEmotionMapping === 'function') {
+                            window.LanLan1.emotionMapping = mgr.getEmotionMapping();
+                        }
+                    }
+                    if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    ensureGovernorRunning(mgr);
+                }
+                return {
+                    mounted: hasMountedLive2D(),
+                    manager: mgr,
+                    model: getMountedLive2D()
+                };
+            })();
+        },
+        unmount(reason = 'switch', ctx = null) {
+            const unmountToken = ++live2dLifecycleToken;
+            const startHost = window.AvatarRuntimeHost || null;
+            const startHostToken = (startHost && typeof startHost.getSwitchToken === 'function')
+                ? startHost.getSwitchToken()
+                : null;
+            const mgr = getManager();
+            let mgrUnmountToken = 0;
+            if (mgr) {
+                mgrUnmountToken = (mgr._activeLoadToken || 0) + 1;
+                mgr._activeLoadToken = mgrUnmountToken;
+                mgr._isLoadingModel = false;
+                if (typeof mgr.cleanupUI === 'function') {
+                    mgr.cleanupUI();
+                } else if (typeof mgr.cleanupFloatingButtons === 'function') {
+                    mgr.cleanupFloatingButtons();
+                }
+            }
+            hideContainer();
+            if (!mgr) return;
+            const isSuperseded = (fromAsync) => {
+                if (unmountToken !== live2dLifecycleToken) return true;
+                if (mgrUnmountToken && mgr._activeLoadToken !== mgrUnmountToken) return true;
+                if (ctx && typeof ctx.isStale === 'function' && ctx.isStale()) return true;
+                if (fromAsync) {
+                    if (hasMountedLive2D()) return true;
+                    const host = window.AvatarRuntimeHost;
+                    if (host && typeof host.getSwitchToken === 'function'
+                        && startHostToken !== null
+                        && host.getSwitchToken() !== startHostToken) {
+                        if (typeof host.getActiveKind === 'function' && host.getActiveKind() === 'live2d') return true;
+                        if (typeof host.getLatestRequestedKind === 'function' && host.getLatestRequestedKind() === 'live2d') return true;
+                    }
+                }
+                return false;
+            };
+            const finalizeTicker = (fromAsync) => {
+                if (isSuperseded(fromAsync)) return;
+                if (reason === 'dispose') {
+                    // 先 pauseRendering() 停掉 pixi_app.ticker（退出定时器模式且不拉起 app.ticker），
+                    // 再 _stopIdleFpsGovernor() 清掉守护定时器并释放全局 PIXI.Ticker.shared/system，
+                    // 既避免隐藏画布继续空转，又防止销毁重建后全局 ticker 被冻住。
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr._stopIdleFpsGovernor === 'function') {
+                        mgr._stopIdleFpsGovernor();
+                    }
+                } else if (typeof mgr.pauseRendering === 'function') {
+                    // 切到其他形象时在 removeModel 之后最后调用 pauseRendering()，
+                    // 确保 Pet 窗口下 PIXI.Ticker.shared / system 保持扣住而非泄漏空转。
+                    mgr.pauseRendering();
+                }
+            };
+            if (hasMountedLive2D() && typeof mgr.removeModel === 'function') {
+                const removal = mgr.removeModel({ skipCloseWindows: true });
+                if (typeof removal?.then === 'function') {
+                    return removal
+                        .catch((err) => {
+                            console.warn('[Live2D Adapter] removeModel failed:', err);
+                        })
+                        .then(() => finalizeTicker(true));
+                }
+            }
+            finalizeTicker(false);
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else if (mgr && typeof mgr.cleanupFloatingButtons === 'function') {
+                mgr.cleanupFloatingButtons();
+            }
+        },
+        setLocked(locked, options) {
+            const mgr = getManager();
+            if (mgr && typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked), options);
+            } else if (mgr) {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getFloatingAnchor === 'function' ? mgr.getFloatingAnchor() : null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createLive2DAvatarAdapter());
+}

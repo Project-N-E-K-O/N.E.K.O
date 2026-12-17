@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugin._types.exceptions import OUTPUT_SCHEMA_VIOLATION_CODE, PluginExecutionError
+from plugin.core.rpc import RpcRemoteError
 from plugin.runs import trigger_service as module
 from plugin.sdk.shared.core.events import EventMeta
 
@@ -165,3 +167,180 @@ async def test_trigger_plugin_records_redacted_args_but_executes_with_raw_args(
         "permission_mode": "open",
     }
     assert result.args == captured_event["args"]
+
+
+@pytest.mark.plugin_unit
+def test_redact_trigger_args_fails_closed_for_placeholder_or_missing_preview_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.packaged_metadata import PLACEHOLDER_INPUT_SCHEMA
+
+    monkeypatch.setattr(
+        module.state,
+        "get_event_handlers_snapshot_cached",
+        lambda timeout=1.0: {},
+    )
+    monkeypatch.setattr(
+        module.state,
+        "get_plugins_snapshot_cached",
+        lambda timeout=1.0: {
+            "unknown_plugin": {
+                "id": "unknown_plugin",
+                "entries_preview": [
+                    {"id": "save", "input_schema": dict(PLACEHOLDER_INPUT_SCHEMA)},
+                    {"id": "no_schema"},
+                ],
+            },
+            "known_plugin": {
+                "id": "known_plugin",
+                "entries_preview": [
+                    {
+                        "id": "save",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {
+                                "opaque_val": {"type": "string", "x-sensitive": True},
+                                "mode": {"type": "string"},
+                            },
+                        },
+                    }
+                ],
+            },
+        },
+    )
+
+    assert module._entry_write_only_arguments("unknown_plugin", "save") is None
+    assert module._entry_write_only_arguments("unknown_plugin", "no_schema") is None
+    assert module._entry_write_only_arguments("unknown_plugin", "missing_entry") is None
+    assert module._redact_trigger_args(
+        plugin_id="unknown_plugin",
+        entry_id="save",
+        args={"opaque_val": "secret-data", "mode": "safe"},
+    ) == {
+        "opaque_val": "<redacted>",
+        "mode": "<redacted>",
+    }
+
+    assert module._entry_write_only_arguments("known_plugin", "save") == {"opaque_val"}
+    assert module._redact_trigger_args(
+        plugin_id="known_plugin",
+        entry_id="save",
+        args={"opaque_val": "secret-data", "mode": "safe"},
+    ) == {
+        "opaque_val": "<redacted>",
+        "mode": "safe",
+    }
+
+
+class _FailingHost:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def trigger(
+        self,
+        entry_id: str,
+        args: dict[str, object],
+        timeout: float | None,
+    ) -> dict[str, object]:
+        raise self.error
+
+
+def _remote_failure(error: dict[str, object]) -> PluginExecutionError:
+    # Same wrapping as the host's command channel: the plugin's error reply
+    # becomes RpcRemoteError, re-raised as PluginExecutionError from it.
+    remote = RpcRemoteError(error)
+    try:
+        raise PluginExecutionError("dummy_plugin", "entry run", remote.message) from remote
+    except PluginExecutionError as exc:
+        return exc
+
+
+async def _trigger_failing(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> dict[str, object]:
+    monkeypatch.setattr(
+        module.state,
+        "get_event_handlers_snapshot_cached",
+        lambda timeout=1.0: {},
+    )
+    response = await module._execute_trigger(
+        host=_FailingHost(error),
+        plugin_id="dummy_plugin",
+        entry_id="run",
+        args={},
+        trace_id="trace-err",
+    )
+    assert isinstance(response, dict)
+    return response
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_execute_trigger_passes_through_output_schema_violation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issues = [{"path": "$.items[0].name", "type": "type_mismatch"}]
+    response = await _trigger_failing(monkeypatch, _remote_failure({
+        "code": OUTPUT_SCHEMA_VIOLATION_CODE,
+        "message": "output does not match output_schema",
+        "details": {
+            "plugin_id": "spoofed",
+            "event_id": "spoofed_entry",
+            "error_type": "PluginOutputSchemaError",
+            "issues": issues,
+        },
+    }))
+
+    assert response["success"] is False
+    assert response["code"] == 500
+    error = response["error"]
+    assert error["code"] == OUTPUT_SCHEMA_VIOLATION_CODE
+    assert error["details"] == {
+        "plugin_id": "dummy_plugin",
+        "entry_id": "run",
+        "event_id": "run",
+        "error_type": "PluginOutputSchemaError",
+        "type": "PluginExecutionError",
+        "issues": issues,
+    }
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_execute_trigger_keeps_other_plugin_errors_internal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = await _trigger_failing(monkeypatch, _remote_failure({
+        "code": "PLUGIN_EXECUTION_FAILED",
+        "message": "boom",
+        "details": {"plugin_id": "dummy_plugin", "event_id": "run", "error_type": "ValueError"},
+    }))
+
+    error = response["error"]
+    assert error["code"] == "INTERNAL"
+    assert error["details"] == {
+        "plugin_id": "dummy_plugin",
+        "entry_id": "run",
+        "type": "PluginExecutionError",
+    }
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_execute_trigger_preserves_cancelled_code_without_leaking_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = await _trigger_failing(monkeypatch, _remote_failure({
+        "code": "CANCELLED",
+        "message": "Execution cancelled",
+        "details": {"secret": "should-not-forward"},
+    }))
+
+    assert response["success"] is False
+    error = response["error"]
+    assert error["code"] == "CANCELLED"
+    assert error["details"] == {
+        "plugin_id": "dummy_plugin",
+        "entry_id": "run",
+        "type": "PluginExecutionError",
+    }

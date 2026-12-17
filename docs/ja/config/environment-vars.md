@@ -6,24 +6,9 @@ Current code が明示的に読む変数だけがサポート対象です。`NEK
 | --- | ---: | --- |
 | `NEKO_MAIN_SERVER_PORT` | 48911 | Main Web/API |
 | `NEKO_MEMORY_SERVER_PORT` | 48912 | Memory |
-| `NEKO_MONITOR_SERVER_PORT` | 48913 | Monitor |
 | `NEKO_COMMENTER_SERVER_PORT` | 48914 | Commenter |
 | `NEKO_TOOL_SERVER_PORT` | 48915 | Agent/Tool |
 | `NEKO_USER_PLUGIN_SERVER_PORT` | 48916 | User-plugin host |
-
-## Optional Monitor service
-
-| Preferred variable | Default | Description |
-| --- | --- | --- |
-| `NEKO_MONITOR_HOST` | `0.0.0.0` | Monitor の bind address（互換用に `MONITOR_HOST` も使用可能）。IPv6 は角括弧の有無どちらでも可。`::` は IPv6 のみを listen します |
-| `NEKO_MONITOR_TOKEN` | empty | 静的モデル asset を除く全 Monitor HTTP/WebSocket route 用の optional フルアクセス token。Main server が書き込む `/sync*` も含みます（`MONITOR_TOKEN` も使用可能） |
-| `NEKO_MONITOR_VIEWER_TOKEN` | empty | Viewer ページ、API、`/ws`、`/subtitle_ws` 用の optional 読み取り専用 token。`/sync*` には使えません。`NEKO_MONITOR_TOKEN` 設定時のみ有効（`MONITOR_VIEWER_TOKEN` も使用可能） |
-
-Token が空の場合は旧クライアント互換のため認証なしです。既定の open listener は信頼できる LAN だけで使い、local-only では host を `127.0.0.1` に設定してください。Token をログや source control に含めないでください。Main server は `NEKO_MONITOR_HOST` にそのまま接続し（wildcard は同じ family の loopback に変換: `0.0.0.0` → `127.0.0.1`、`::` → `[::1]`）、token を自動で送ります。
-
-Token を有効にした場合、native client は `Authorization: Bearer <token>`（または `X-Monitor-Token`）を送ります。Browser では viewer を一度 `http://<host>:<port>/<name>?token=<token>` で開きます。Monitor は address bar から token を除く redirect を返し、HttpOnly の `neko_monitor_session_<port>` cookie を設定します。Viewer リンクの共有には `NEKO_MONITOR_VIEWER_TOKEN` を使ってください。`NEKO_MONITOR_TOKEN` を含むリンクは `/sync*` への書き込み権限も与えるため、受け取った人は全 viewer に字幕やチャットを注入できます。
-
-Cookie には token ではなく 30 日有効の署名付き session が入り、viewer route のみ許可します（`/sync*` は不可）。この cookie を使う WebSocket handshake は同じ host と port からのみ受け付け、どちらかの token を変更すると無効になります。Browser は同じ host の全 port に cookie を送るため、他のローカルサービス（main server、plugin host）も受け取り、期限まで Monitor の viewer データ読み取りに再利用できます。全 session を取り消すには token を変更してください。TLS を終端する reverse proxy の背後では元の `Host` header を保持し（nginx: `proxy_set_header Host $http_host;`。保持しないとリアルタイム WebSocket が拒否されます）、proxy を uvicorn の `FORWARDED_ALLOW_IPS`（既定 `127.0.0.1`）に含めると cookie に `Secure` が付きます。
 
 Runtime では `NEKO_INSTANCE_ID`、`NEKO_AUTOSTART_CSRF_TOKEN`、`NEKO_AUTOSTART_ALLOWED_ORIGINS`、`NEKO_BEHIND_PROXY`、`NEKO_LOG_LEVEL`、`NEKO_MERGED` を使います。Storage root は `NEKO_STORAGE_SELECTED_ROOT` と `NEKO_STORAGE_ANCHOR_ROOT` です。
 
@@ -53,6 +38,13 @@ launcher は foreground プロセスです。daemon 化して親から離脱す�
 開発、サービスごとの監視、agent 障害の分離が必要な場合はマルチプロセスを使用してください。
 パッケージ版は `NEKO_MERGED=0` ですぐにロールバックできます。
 `NEKO_MERGED` 自体が受け付ける値は `1/true/yes` と `0/false/no` です。
+
+## ネイティブ数値計算ライブラリのスレッド数
+
+| 変数 | デフォルト | 説明 |
+|------|------------|------|
+| `OPENBLAS_NUM_THREADS` | `1`（スレッド数が設定されていない場合に適用） | numpy に同梱される OpenBLAS ライブラリのスレッド数。OpenBLAS は numpy の読み込み時にスレッドごとに 32 MiB のバッファを確保するため、CPU 数に基づく既定値では numpy を読み込む各プロセスが数百 MiB を使わないままコミットします。シェル、`.env`、コンテナでこの変数、`OPENBLAS_DEFAULT_NUM_THREADS`、`GOTO_NUM_THREADS`、`OMP_NUM_THREADS` のいずれかに設定した正の整数はそのまま使われます。空、`0`、負の数、数値でない値は OpenBLAS が無視するため、未設定として扱います。プラグインのプロセスと、プラグインが起動するプログラム（アプリランチャー、stdio MCP サーバー）に引き継がれます。タスクエージェントが代わりに実行するコマンド（組み込みランタイムと dsh のどちらでも）には引き継がれません。注入された既定値はその環境から取り除かれ、ユーザー自身が設定したスレッド数はそのまま渡されます。 |
+| `NEKO_INJECTED_OPENBLAS_THREADS` | N.E.K.O が設定 | 内部用。注入した `OPENBLAS_NUM_THREADS` と一緒に書き込まれ、注入された既定値とユーザーが設定した値を区別します。手動で設定しないでください。 |
 
 ## プラグインの自動起動の並列数
 

@@ -1,9 +1,11 @@
 # 运行时工具 API
 
-运行时工具 API 允许本地插件或伴随进程把 HTTP 回调注册为模型可调用的工具。主服务器在 `/api/tools` 提供这些接口；注册会写入当前各角色的会话管理器，并在修改接口返回前同步到活动模型会话。
+运行时工具 API 供插件服务把插件的 HTTP 回调注册为模型可调用的工具。主服务器在 `/api/tools` 提供这些接口；注册会写入当前各角色的会话管理器，并在修改接口返回前同步到活动模型会话。
 
 > [!IMPORTANT]
-> 这是本地集成协议，不是远程管理 API。所有接口只接受回环地址客户端。回调 URL 也只能使用 HTTP 或 HTTPS，并指向 `localhost`、`127.0.0.0/8`、`::1` 或 IPv4 映射的回环地址。其他调用方收到 HTTP `403`；非回环回调地址会因校验失败收到 HTTP `422`。
+> 这是本地集成协议，不是远程管理 API。所有接口只接受回环地址客户端。回调 URL 也只能使用 HTTP 或 HTTPS，并指向 `localhost`、`127.0.0.0/8`、`::1` 或 IPv4 映射的回环地址。其他调用方收到 HTTP `403`；非回环回调地址会因校验失败收到 HTTP `422`。启用 `NEKO_BEHIND_PROXY` 或 `NEKO_ACTIVITY_TRACKER_REMOTE` 时，本机回环调用方同样需要携带有效的实例凭据（例如 `Authorization: Bearer <instance_key>` 或已配对的会话 Cookie），否则会收到 HTTP `401`。
+
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` 另外要求在 `X-Neko-Tool-Registration-Token` 请求头中携带插件服务本次启动的凭据；其他调用方收到 HTTP `403`。插件通过 `@llm_tool` 注册工具（见[注册 LLM 工具调用](/zh-CN/plugins/tool-calling)）。`GET /api/tools` 不需要工具注册凭据。
 
 注册项只存在于运行时，服务器重启后不会保留。全局注册只应用于请求处理时已经存在的角色会话管理器。
 
@@ -22,6 +24,7 @@
 ```http
 POST /api/tools/register
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {
   "name": "get_weather",
@@ -49,6 +52,8 @@ Content-Type: application/json
 | `role` | 已存在的角色名；`null` 表示所有当前角色 | `null` |
 | `source` | 供 `clear` 使用的生命周期标签；插件应使用 `plugin:<id>` | `"external"` |
 | `timeout_seconds` | 大于 0 且不超过 300 | `30` |
+| `permissions` | 可选，由插件宿主结合 `plugin.toml` 解析后的权限 ID 列表 | `null` |
+| `risk_tier` | 可选，最高风险等级（`"high"`、`"medium"`、`"low"`、`"safe"`） | `null` |
 
 注册会替换每个目标 registry 中的同名工具。非空 `role` 不存在时返回 HTTP `404`；字段校验失败返回 HTTP `422`。
 
@@ -103,6 +108,7 @@ Content-Type: application/json
 ```http
 POST /api/tools/unregister
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"name": "get_weather", "role": null}
 ```
@@ -112,6 +118,7 @@ Content-Type: application/json
 ```http
 POST /api/tools/clear
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"source": "plugin:weather", "role": null}
 ```
@@ -135,6 +142,7 @@ Content-Type: application/json
 ```http
 POST /api/tools/release-host
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"host_instance_id": "<实例 ID>"}
 ```
@@ -143,7 +151,7 @@ Content-Type: application/json
 
 ## 列表
 
-`GET /api/tools` 列出全部当前角色；`GET /api/tools?role=Lanlan` 只选择一个角色，角色不存在时返回 HTTP `404`。
+`GET /api/tools` 列出全部当前角色；`GET /api/tools?role=Lanlan` 只选择一个角色，角色不存在时返回 HTTP `404`。对于已由插件宿主结合 `plugin.toml` 解析权限摘要的插件工具，条目中会携带只读字段 `permissions` 与 `risk_tier`（未声明 `[permissions]`、声明无法解析或内置工具等情况均为 `null`）。
 
 ```json
 {
@@ -155,7 +163,9 @@ Content-Type: application/json
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

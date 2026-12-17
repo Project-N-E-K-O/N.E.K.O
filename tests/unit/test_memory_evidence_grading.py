@@ -226,8 +226,8 @@ async def test_synthesis_marks_ai_facts_and_seeds_from_user_facts_only(tmp_path)
 async def test_synthesis_counts_only_the_facts_the_reflection_rests_on(tmp_path):
     """An unrelated user fact elsewhere in the batch is no backing: with
     ``based_on`` naming only the AI's statements, the line starts at 0 and
-    waits for the user. It lists only those facts; the whole batch is still
-    absorbed."""
+    waits for the user. It lists only those facts and absorbs only them; the
+    rest of the batch gets one more batch (``synthesis_carried``)."""
     from memory.evidence import awaits_user_signal
 
     facts = [_fact(f"ai{i}", f"小天说自己喜欢夜曲{i}", 10, "ai_disclosure") for i in range(5)]
@@ -239,8 +239,11 @@ async def test_synthesis_counts_only_the_facts_the_reflection_rests_on(tmp_path)
     assert reflection["reinforcement"] == 0.0
     assert awaits_user_signal(reflection) is True
     assert reflection["source_fact_ids"] == ["ai0", "ai1", "ai2"]
-    stored = _stored_facts(tmp_path)
-    assert all(f["absorbed"] for f in stored)
+    stored = {f["id"]: f for f in _stored_facts(tmp_path)}
+    assert all(stored[fid]["absorbed"] for fid in ("ai0", "ai1", "ai2"))
+    for fid in ("ai3", "ai4", "u1"):
+        assert stored[fid]["absorbed"] is False
+        assert stored[fid]["synthesis_carried"].startswith("ref_")
 
 
 @pytest.mark.asyncio
@@ -414,16 +417,11 @@ async def test_synthesized_batch_is_not_written_twice(tmp_path):
 async def test_synthesis_skips_a_restated_line_and_keeps_the_rest(tmp_path):
     _ev, _fs, _pm, engine, _cm = _install(str(tmp_path))
     target = {"kind": "reflection", "id": "ref_old", "text": "主人睡前听歌"}
-    covered_calls: list[list[str]] = []
-
-    async def _covered(_name, tgt, fact_ids, *, subject=None, facts=(), reobserved=None):
-        covered_calls.append(list(fact_ids))
-        return tgt is target
+    await engine.asave_reflections("小天", [_reflection(target["id"], target["text"])])
 
     engine._build_existing_impressions_block = AsyncMock(
         return_value=("[ref_old] 主人睡前听歌\n", {"ref_old": target}),
     )
-    engine._arecord_covered_facts_locked = _covered
     answer = [
         _line("", [1, 2], skip=True, covered_by="ref_old"),
         _line("主人在认真学日语", [3, 4]),
@@ -431,7 +429,8 @@ async def test_synthesis_skips_a_restated_line_and_keeps_the_rest(tmp_path):
     ]
     created, _calls, _engine = await _synthesize_answer(tmp_path, _topic_facts(), answer, engine=engine)
 
-    assert covered_calls == [["f1", "f2"]]
+    covered = next(row for row in await engine.aload_reflections("小天") if row["id"] == target["id"])
+    assert covered["covered_fact_ids"] == ["f1", "f2"]
     assert [r["text"] for r in created] == ["主人在认真学日语"]
     assert created[0]["source_fact_ids"] == ["f3", "f4"]
 
@@ -674,6 +673,17 @@ def test_introspection_merge_keeps_user_confirmation():
     assert state["user_confirm_count"] == 1
     # Persona sources never carry the key and do not get it.
     assert "user_confirm_count" not in merged_evidence_state([{"reinforcement": 1.0}])
+
+
+def test_merged_evidence_state_preserves_negative_reinforcement():
+    from memory.evidence import merged_evidence_state
+
+    neg_state = merged_evidence_state([
+        {"reinforcement": -0.4, "disputation": 0.0},
+        {"reinforcement": -0.2, "disputation": 0.0},
+    ])
+    assert neg_state["reinforcement"] == pytest.approx(-0.2)
+    assert merged_evidence_state([])["reinforcement"] == 0.0
 
 
 # ── chat prompt render ──────────────────────────────────────────────

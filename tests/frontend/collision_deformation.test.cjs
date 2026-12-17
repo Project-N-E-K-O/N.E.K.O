@@ -2,15 +2,38 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const {
+  readMigratedPartSource,
+  resolveMigratedPartPath,
+} = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+
+function loadCollisionDeformationApi() {
+  const legacyPath = 'static/avatar/avatar-ui-buttons/collision-deformation.js';
+  const resolvedPath = resolveMigratedPartPath(legacyPath, { repoRoot });
+  const compiled = readMigratedPartSource(legacyPath, {
+    repoRoot,
+    transpile: true,
+    format: 'cjs',
+  });
+  const mod = { exports: {} };
+  const wrapper = vm.runInThisContext(
+    `(function(exports, require, module, __filename, __dirname) {\n${compiled}\n})`,
+    { filename: resolvedPath }
+  );
+  wrapper(mod.exports, require, mod, resolvedPath, path.dirname(resolvedPath));
+  return mod.exports.createCollisionDeformationApi(globalThis);
+}
 
 const {
   computeCollisionDeformation,
   beginCollisionDeformation,
   renderCollisionDeformation,
   clearCollisionDeformation,
-} = require(
-  '../../static/avatar/avatar-ui-buttons/collision-deformation.js'
-);
+  isCollisionDeformationActive,
+} = loadCollisionDeformationApi();
 
 function buttonFixture(art = null) {
   const classes = new Set();
@@ -38,6 +61,16 @@ const sample = (overrides = {}) => computeCollisionDeformation({
   impactVelocityChange: 600,
   elapsedMs: 0,
   ...overrides,
+});
+
+test('admission can query a collision without rendering or extending its lifetime', () => {
+  const button = buttonFixture();
+  beginCollisionDeformation(button, { direction: 'down', impactVelocityChange: 600, startedAt: 1000 });
+  const scale = button.style.getPropertyValue('--neko-collision-scale-y');
+  for (let index = 0; index < 100; index++) assert.equal(isCollisionDeformationActive(button), true);
+  assert.equal(button.style.getPropertyValue('--neko-collision-scale-y'), scale);
+  assert.equal(renderCollisionDeformation(button, 1160), false);
+  assert.equal(isCollisionDeformationActive(button), false);
 });
 
 test('vertical collisions compress vertically around the contact side', () => {

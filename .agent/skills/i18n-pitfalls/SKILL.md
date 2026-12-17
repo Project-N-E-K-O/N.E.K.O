@@ -1,6 +1,6 @@
 ---
 name: i18n-pitfalls
-description: 多语言相关的既定规则和坑：locale 文件同步门怎么判、什么时候红着由维护者手工批准、碰 static/locales 的分支合 main 必冲突的三处和解法、提示词的 zh-TW 机制、对用户输入做中文关键词匹配的判据、禁用物化称呼。改 static/locales、config/prompts 的多语言表、或任何按语言分支的后端代码之前读。
+description: 多语言相关的既定规则和坑：前后端多语言归属边界（禁止往后端/config/prompts 塞前端 UI 文案）、locale 文件同步门怎么判、什么时候红着由维护者手工批准、碰 static/locales 的分支合 main 必冲突的三处和解法、提示词的 zh-TW 机制、对用户输入做中文关键词匹配的判据、禁用物化称呼。改 static/locales、config/prompts 的多语言表、或任何按语言分支的后端代码之前读。
 ---
 
 # i18n 的规则和坑
@@ -8,8 +8,9 @@ description: 多语言相关的既定规则和坑：locale 文件同步门怎么
 ## 和已有文档的分工
 
 - `.agent/skills/i18n/`：前端硬编码中文的检测、替换成 i18n 标记的写法。
-- `.agent/rules/neko-guide.md`：八种语言必须同步；后端多语言字符串（含嵌套 dict）一律放 `config/prompts/prompts_*.py`；跨模块 prompt 不能写具体游戏 / 功能的名词；翻译系统提示词要保留水印。这几条那边写全了，这里不重复，只补充下面几点：
-  - 嵌套的语言表（外层或内层按语言分）整张都要搬进 `config/prompts/`，内层的查表键不算翻译，但它的值是。搬的时候顺手改成公开标识符（去掉模块私有的下划线前缀）。`scripts/check_prompt_hygiene.py` 只抓平铺结构，没被抓到不代表合规：规则的目的是加新语言时扫一遍 `config/` 就能补全。
+- `.agent/rules/neko-guide.md`：八种语言必须同步；前后端多语言归属边界（前端 UI 文案一律进前端 locale，禁止塞进后端或 `config/prompts/`）；后端多语言字符串（仅限 LLM prompt / 角色口吻台词 / 后端持久化文本 / 无 SPA 独立回调页）一律放 `config/prompts/prompts_*.py`；跨模块 prompt 不能写具体游戏 / 功能的名词；翻译系统提示词要保留水印。这里补充几点最容易踩的坑：
+  - ⚠️ **绝不要把前端 UI 文案塞进 `config/prompts/`**：看到 `I18N_NOT_IN_CONFIG` 报错时，先看消费者是谁——按钮、卡片、表单项、Toast/HUD、面向用户的 API 错误一律搬回前端 locale 包，后端只返回稳定 `key` / `error_code` / `value` + 插值参数（及可选单语英文 fallback）。详见 `references/frontend-backend-i18n-boundary.md`。
+  - 属于合法后端多语言的嵌套表（外层或内层按语言分）整张都要放进 `config/prompts/`，搬的时候顺手改成公开标识符（去掉模块私有的下划线前缀）。`scripts/check_prompt_hygiene.py` 已同时拦新增平铺与嵌套多语言表，并由 `PROMPT_UI_COPY` 拦明显 UI 命名、HTML 片段及路由层把 `config.prompts` 直接塞进 `HTTPException` / UI 通知字段的写法。
   - 「写进普通记忆的字符串」后面会被复查用的 prompt 读到，等同于 prompt，也要用通用层的说法。
 
 ## 规则速查
@@ -74,6 +75,7 @@ description: 多语言相关的既定规则和坑：locale 文件同步门怎么
 
 | 文件 | 什么时候读 |
 |---|---|
+| `references/frontend-backend-i18n-boundary.md` | 不确定某段文案该放前端 locale 还是 `config/prompts/`、设计后端通知/报错/表单选项返回契约、或碰到 `I18N_NOT_IN_CONFIG` / `PROMPT_UI_COPY` 报错时 |
 | `references/locale-files-and-merge.md` | 改 `static/locales/*.json`、合并 main 时 locale 相关文件冲突、同步门红了要判断该修还是该请维护者批准时 |
 | `references/prompt-locale-zh-tw.md` | 在 `config/prompts/` 加或改按语言分的表、改调用方传的语言码、给插件加多语言时 |
 | `references/zh-input-matching.md` | 改「从用户输入里识别指令 / 情绪 / 话题」的正则和词表（`prompts_directives.py`、`prompts_emotion.py`、`card_assist_router.py`、`activity_keywords.py` 等）之前 |

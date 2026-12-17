@@ -1,5 +1,7 @@
 # TTS 管线
 
+> **状态：当前契约。** 描述 `main` 上已实现的外部 TTS runtime；2026-12-03 按代码核对，包含 TTS 提前建连与 HTTP 连接复用（#3985、#3989、#4002）。
+
 N.E.K.O. 有两条语音输出路径：`OmniRealtimeClient` 的 provider 原生音频，以及项目的外部 TTS runtime。本页描述的队列/worker 管线是后者，并非所有语音会话都会使用。
 
 ## 路径选择
@@ -75,8 +77,23 @@ LLM 增量以 `speech_id` 标记。Provider worker 未就绪时，文本保存�
 | `(None, None)` | 完成并刷新当前话语，worker 保持存活 |
 | `("__interrupt__", None)` | 停止当前合成并静音迟到的 provider 回调 |
 | `("__shutdown__", None)` | 退出 worker 线程 |
+| `("__preconnect__", None)` | 现在就为下一句建好连接；只发给支持它的 worker（见下文） |
 
 Done 标记会延迟到 worker 已就绪且待处理文本已刷新。Speech-ID 校验可防止旧轮次迟到的 done 标记结束新轮次 TTS。
+
+## 提前建连与连接复用
+
+文本会话在模型思考期间就开始建 TTS 连接，而不是等第一段文字到达后再连（#3985、#3989）：
+
+1. `OmniOfflineClient` 在 `stream_text` 和 `prompt_ephemeral` 真正发出模型请求前，同步调用 `on_response_start` 回调。被拒绝的主动回复不会触发；回调抛出的异常会被忽略。
+2. Core 把这个回调绑定到 `main_logic/core/tts_runtime.py` 的 `request_tts_preconnect()`。只有在 worker 支持、`use_tts` 打开、TTS 配额没有被拦、worker 线程已就绪且存活时，它才往请求队列放 `TTS_PRECONNECT_SENTINEL`（`"__preconnect__"`）。
+3. Worker 通过在可调用对象上设置 `supports_preconnect = True` 声明支持；core 用 `worker_supports_preconnect()` 读取，它会先拆开 `functools.partial`。目前声明支持的有免费服务、Step、Qwen、Grok 和 ElevenLabs。不认识这个哨兵的 worker 会把它当成 speech ID，所以 core 不会广播它。
+
+`main_logic/tts_client/_preconnect.py` 里的公共组件 `SpareSocket` 开一条不绑定任何 speech 的备用连接，由下一个新 speech 接管。15 秒没被接管就关闭；同一时间最多一条连接；握手失败或被服务器断开的备用连接静默回退到正常建连。对 Qwen、Grok 和 ElevenLabs，上一轮已经结束时，先在后台关掉它的连接再开备用连接。Qwen 和 ElevenLabs 只提前做传输层握手（TCP、TLS、WebSocket 升级）；Qwen 的 `session.update` 仍要等第一段文字。CosyVoice 的连接由其 SDK 管理，没有提前建连。
+
+Qwen 的所有连接 `close_timeout` 为 0.3 秒（`_QWEN_CLOSE_TIMEOUT_SECONDS`，#4002），因为 DashScope 约 2 秒后才回应关闭帧。说话路径上的关闭在后台进行，下一次建连仍会等它们关完。
+
+HTTP 逐句类 worker（Gemini、MiniMax、CogTTS/GLM、Doubao、MiMo，以及 Qwen token plan worker）用 `main_logic/tts_client/_http_pool.py` 的 `make_tts_http_client()` 构造客户端；OpenAI 兼容 worker 传入自建的 httpx 客户端，使用相同的空闲保持和重试。连接池空闲连接保持 55 秒（`DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS`），而不是 httpx 默认的 5 秒；复用的连接在收到任何响应头之前就已断开时，可重发的请求会原样重发一次（#3989）。
 
 ## 中断
 
@@ -128,6 +145,7 @@ Worker 通过响应队列报告结构化的 ready、reconnecting、warning 和 e
 | 路径选择、队列、中断、投递 | `main_logic/core/tts_runtime.py` |
 | Provider 分派和注册 | `main_logic/tts_client/__init__.py` |
 | Provider worker | `main_logic/tts_client/workers/` |
+| 提前建连备用连接、HTTP 连接保持池 | `main_logic/tts_client/_preconnect.py`、`main_logic/tts_client/_http_pool.py` |
 | 分派元数据 | `utils/tts/provider_registry.py` |
 | 原生音色路由 | `utils/tts/native_voice_registry.py` |
 | 音色来源存储 | `utils/voice_config.py` |

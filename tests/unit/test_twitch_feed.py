@@ -287,12 +287,12 @@ def test_twitch_device_ui_polls_and_preserves_active_authorization_card():
 
 def test_credential_ui_keeps_rejected_entries_visible_and_removable():
     source = Path("static/js/cookies_login.js").read_text(encoding="utf-8")
-    template = Path("templates/cookies_login.html").read_text(encoding="utf-8")
+    styles = Path("static/css/cookies_login.css").read_text(encoding="utf-8")
 
     assert "const hasStoredCredentials" in source
     assert "credentialState === 'auth_rejected'" in source
     assert "if (stored)" in source
-    assert "width: 44px;" in template and "height: 44px;" in template
+    assert "width: 44px;" in styles and "height: 44px;" in styles
     for locale_path in Path("static/locales").glob("*.json"):
         status = json.loads(locale_path.read_text(encoding="utf-8"))["cookiesLogin"]["status"]
         assert status["expired"].strip() and status["invalid"].strip()

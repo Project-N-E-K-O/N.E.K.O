@@ -41,12 +41,9 @@ def isolated_state(monkeypatch, tmp_path_factory):
     )
     # Registered projects are published to the runtime registry.
     monkeypatch.setattr(runtime_state, "plugins", {})
-    monkeypatch.setattr(autostart_approvals, "_cache", set())
-    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
-    monkeypatch.setattr(autostart_approvals, "_save_locked", lambda _value: True)
-    monkeypatch.setattr(runtime_overrides, "_cache", None)
-    monkeypatch.setattr(runtime_overrides, "_load_from_disk", lambda: {})
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", lambda _value: None)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(state / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+    runtime_overrides.reset_cache_for_testing()
     return state
 
 
@@ -498,6 +495,10 @@ async def test_created_project_is_listed_from_its_live_manifest(app, tmp_path):
                 "loaded": True,
                 "running": False,
                 "problem": None,
+                "familiar_project": None,
+                "familiar_workdir": None,
+                "binding": None,
+                "in_development": False,
             }
         ]
         manifest = Path(created["project_dir"]) / "plugin.toml"
@@ -855,6 +856,90 @@ async def test_removal_keeps_the_record_when_the_runtime_write_lock_is_unavailab
     assert store.list_records()[0].project_id == record.project_id
 
 
+@pytest.mark.asyncio
+async def test_removal_keeps_record_and_retry_completes_cleanup_when_hosts_lock_unavailable(
+    app, tmp_path, monkeypatch
+):
+    import sys
+    import threading
+    from plugin.server.routes import console_proxy
+
+    familiar_dir = tmp_path / "weather"
+    familiar_dir.mkdir()
+    record = store.add_record(
+        _scaffold(familiar_dir, "hosts_locked"),
+        familiar_project="weather",
+        familiar_workdir=familiar_dir,
+    )
+    meta = {"id": "hosts_locked", "source": "project", "project_id": record.project_id}
+    runtime_state.runtime_registry.register_plugin_meta("hosts_locked", meta)
+
+    revoked: list[str] = []
+    archived: list[str] = []
+
+    monkeypatch.setattr(lifecycle_service, "revoke_hot_reload_recovery", revoked.append)
+
+    async def fake_archive(owner: str):
+        archived.append(owner)
+        return True, None
+
+    monkeypatch.setattr(console_proxy, "archive_familiar_project", fake_archive)
+    # Bypass the pre-removal running check so contention hits specifically inside
+    # _remove_project_entry_sync (proving hosts read lock is acquired before store.remove_record).
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: False)
+    state_mod = sys.modules["plugin.core.state"]
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 0.02)
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold_hosts_write() -> None:
+        assert runtime_state.runtime_registry._plugin_hosts_rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            runtime_state.runtime_registry._plugin_hosts_rwlock.release_write()
+
+    holder = threading.Thread(target=_hold_hosts_write, daemon=True)
+    holder.start()
+    assert acquired.wait(timeout=2.0)
+    try:
+        # Direct sync call must fail before removing the persistent record.
+        with pytest.raises(TimeoutError):
+            service._remove_project_entry_sync(record.project_id)
+        assert [item.project_id for item in store.list_records()] == [record.project_id]
+        assert "hosts_locked" in runtime_state.plugins
+
+        async with client(app) as http:
+            busy = await http.delete(f"/plugin-projects/{record.project_id}")
+            assert busy.status_code == 409
+            assert busy.json()["detail"]["code"] == "PLUGIN_OPERATION_BUSY"
+            # Neither persistent store nor runtime metadata was mutated on busy failure.
+            assert [item.project_id for item in store.list_records()] == [record.project_id]
+            assert "hosts_locked" in runtime_state.plugins
+            assert revoked == []
+            assert archived == []
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+    # Retrying once the hosts write lock is released completes removal, runtime unload,
+    # hot-reload recovery revocation, and Familiar project archival.
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 2.0)
+    async with client(app) as http:
+        ok = await http.delete(f"/plugin-projects/{record.project_id}")
+        assert ok.status_code == 200, ok.text
+        payload = ok.json()
+        assert payload["familiar_project"] == "weather"
+        assert payload["familiar_project_archived"] is True
+
+    assert store.list_records() == []
+    assert "hosts_locked" not in runtime_state.plugins
+    assert revoked == ["hosts_locked"]
+    assert archived == ["weather"]
+
+
 def test_removal_keeps_runtime_metadata_when_the_store_write_fails(tmp_path, monkeypatch):
     record = store.add_record(_scaffold(tmp_path, "retained"))
     meta = {"source": "project", "project_id": record.project_id}
@@ -919,7 +1004,7 @@ def test_every_lower_layer_error_code_is_part_of_the_api_contract():
 async def test_busy_operation_lock_is_reported_with_a_stable_code(app, tmp_path, monkeypatch):
     from plugin.server.application.plugins.operation_lock import PluginOperationBusy
 
-    async def busy(*args):
+    async def busy(*args, **kwargs):
         raise PluginOperationBusy("held")
 
     monkeypatch.setattr(service, "_register_locked", busy)

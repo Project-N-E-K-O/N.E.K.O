@@ -24,6 +24,12 @@ state co-located with its consumers):
   - ``rows``              — pure SQL-row / message-list extraction helpers
   - ``gates``             — maintenance state, feature switches, idle
                             detection, loop scheduling constants
+  - ``task_registry``     — unified ``CharacterTaskRegistry`` + late-binding
+                            ``SlotBinding`` over all per-character background
+                            task maps and admission state
+  - ``lifecycle_gate``    — unified ``CharacterLifecycleGate`` covering
+                            foreground admission, race-free draining, detached
+                            task isolation, and cross-generation engine disposal
   - ``runtime``           — FastAPI ``app``, component singletons +
                             init/reload/startup/shutdown, storage-limited
                             middleware, lifecycle endpoints, background-task
@@ -35,7 +41,13 @@ state co-located with its consumers):
                             sweep / migrations / slow recheck loops
   - ``refine_loops``      — persona/reflection refine + synthesis loops
   - ``post_turn``         — per-turn signals task + outbox op registration
-  - ``routes``            — session API endpoints + /new_dialog QPS loop
+  - ``routes``            — core session API endpoints, /new_dialog QPS loop,
+                            and re-export facade for the domain route modules:
+                            ``external_import_routes``, ``theater_visit_routes``,
+                            ``scoped_trust_helpers``, ``scoped_history_routes``,
+                            ``scoped_keyed_routes``, ``scoped_keyed_cancel``,
+                            ``scoped_forget_routes``, ``trust_identity_routes``,
+                            and ``browser_routes``
 
 Submodules are imported below in dependency order (endpoints register on
 ``runtime.app`` as ``routes``/``runtime`` import), and the top-level names
@@ -114,6 +126,18 @@ from .rows import (  # noqa: F401
     _trim_to_user_msg_bracket,
 )
 
+from . import task_registry  # noqa: F401
+from .task_registry import (  # noqa: F401
+    CharacterTaskKind,
+    CharacterTaskRegistry,
+    SlotBinding,
+)
+from . import lifecycle_gate  # noqa: F401
+from .lifecycle_gate import (  # noqa: F401
+    CharacterLifecycleGate,
+    CharacterLifecyclePhase,
+)
+
 from . import runtime  # noqa: F401
 from .runtime import (  # noqa: F401
     ContinueStorageStartupRequest,
@@ -186,6 +210,9 @@ from .review import (  # noqa: F401
     correction_tasks,
     introspection_tasks,
     maybe_spawn_review,
+    persona_refine_tasks,
+    reflection_refine_tasks,
+    scoped_refine_tasks,
 )
 
 from . import evidence_loops  # noqa: F401
@@ -265,10 +292,12 @@ from .routes import (  # noqa: F401
     get_prompt_locale_preference,
     get_recent_history,
     get_settings,
+    get_summary_health,
     forget_theater_memory,
     import_external_markdown,
     last_conversation_gap,
     new_dialog,
+    notify_memory_config_changed,
     process_conversation,
     process_conversation_for_renew,
     query_memory,

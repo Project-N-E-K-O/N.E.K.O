@@ -5,10 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const coordinatorPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js'
-);
+const { runMigratedPartInContext } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
 
 function createRuntime(options = {}) {
   const listeners = new Map();
@@ -50,7 +48,11 @@ function createRuntime(options = {}) {
     String,
     Date: { now: () => now },
   });
-  vm.runInContext(fs.readFileSync(coordinatorPath, 'utf8'), context);
+  runMigratedPartInContext(
+    coordinatorLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowInteractions();
   return {
     window,
     emit(value) {
@@ -238,6 +240,23 @@ test('dragging a cat out of a desktop presentation starts the shared 30-second c
   assert.equal(top.calls.rearmed, 1);
   assert.equal(edge.calls.rearmed, 1);
   assert.equal(top.calls.started, 2);
+});
+
+test('pulling the cat out releases the window runner and prevents an immediate new peek', () => {
+    const runtime = createRuntime();
+    const top = createRunner('desktop-window-top-edge', 120, 0);
+    const edge = createRunner('desktop-window-edge-peek', 80, 1);
+    const coordinator = runtime.window.NekoDesktopWindowInteractions;
+    coordinator.register(top.runner);
+    coordinator.register(edge.runner);
+    runtime.emit({ sessionId: 's1', revision: 1 });
+
+    coordinator.releaseCat({});
+    assert.equal(edge.calls.cancelled, 1);
+    assert.equal(coordinator.getState().cooldownUntil, 31000);
+    runtime.emit({ sessionId: 's1', revision: 2 });
+    assert.equal(top.calls.started, 0);
+    assert.equal(edge.calls.started, 1);
 });
 
 test('ordinary manual dragging outside a desktop presentation creates no presentation cooldown', () => {

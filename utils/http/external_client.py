@@ -48,6 +48,7 @@ Call `aclose_external_http_client()` at process shutdown.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -56,10 +57,22 @@ import httpx
 logger = logging.getLogger(__name__)
 
 _client: Optional[httpx.AsyncClient] = None
+_draining_closes: dict[asyncio.Task[None], httpx.AsyncClient] = {}
 
 # Default timeout: most scraper/fetcher calls take 5-10 s. Callers can override
 # individual requests with `client.get(url, timeout=...)`.
 _DEFAULT_TIMEOUT = 10.0
+_RESET_GRACE_SECONDS = 10.0
+
+
+async def _close_one_client(client: httpx.AsyncClient, *, label: str) -> None:
+    if client.is_closed:
+        return
+    try:
+        await client.aclose()
+        logger.debug("[external_http_client] %s AsyncClient closed", label)
+    except Exception as e:
+        logger.debug(f"[external_http_client] close failed ({label}): {e}")
 
 
 def get_external_http_client() -> httpx.AsyncClient:
@@ -83,14 +96,50 @@ def get_external_http_client() -> httpx.AsyncClient:
 
 
 async def aclose_external_http_client() -> None:
-    """Call from the FastAPI shutdown hook to release the connection pool."""
+    """Call from the FastAPI shutdown hook to release active and draining connection pools."""
     global _client
-    if _client is None:
-        return
-    if not _client.is_closed:
-        try:
-            await _client.aclose()
-            logger.debug("[external_http_client] shared AsyncClient closed")
-        except Exception as e:
-            logger.debug(f"[external_http_client] close failed: {e}")
+    client = _client
+    # Detach before awaiting close so a client created concurrently during close is not clobbered.
     _client = None
+    draining = list(_draining_closes.items())
+    _draining_closes.clear()
+    for task, _old in draining:
+        if not task.done():
+            task.cancel()
+    if draining:
+        await asyncio.gather(*(task for task, _ in draining), return_exceptions=True)
+    for _task, old_client in draining:
+        await _close_one_client(old_client, label="draining")
+    if client is not None:
+        await _close_one_client(client, label="shared")
+
+
+async def areset_external_http_client(*, grace_seconds: float = _RESET_GRACE_SECONDS) -> None:
+    """Detach the shared external HTTPS AsyncClient so post-sleep calls open fresh sockets.
+
+    Closes the replaced client after ``grace_seconds`` so any in-flight request
+    captured at the moment of resume can finish cleanly without being aborted.
+    Pass ``grace_seconds=0`` to close immediately.
+    """
+    global _client
+    client = _client
+    if client is None:
+        return
+    _client = None
+    if client.is_closed:
+        return
+    if grace_seconds <= 0.0:
+        await _close_one_client(client, label="reset")
+        return
+
+    async def _drain_and_close() -> None:
+        try:
+            await asyncio.sleep(grace_seconds)
+            await _close_one_client(client, label="drained")
+        except asyncio.CancelledError:
+            # Shutdown hook cancels pending grace timers and closes remaining clients directly.
+            return
+
+    task = asyncio.create_task(_drain_and_close())
+    _draining_closes[task] = client
+    task.add_done_callback(lambda t: _draining_closes.pop(t, None))

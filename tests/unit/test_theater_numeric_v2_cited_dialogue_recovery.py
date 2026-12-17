@@ -146,7 +146,7 @@ async def test_same_rejected_dialogue_can_remove_only_the_cited_sentence_and_rec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["still_violates", "no_dialogue", "fixed", "player_action", "duplicate",
+@pytest.mark.parametrize("mode", ["still_violates", "no_dialogue", "fixed", "duplicate",
     "duplicate_scene", "fact_candidate", "completion_claim", "historical", "candidate_mismatch", "quote_mismatch",
     "not_author_rule", "changed_rewrite"])
 async def test_citation_recovery_cannot_relax_review_authority_or_fact_dependencies(tmp_path, monkeypatch, mode):
@@ -158,3 +158,18 @@ async def test_citation_recovery_cannot_relax_review_authority_or_fact_dependenc
     assert len(calls["contract"]) == (2 if mode in {"still_violates", "changed_rewrite"} else 1)
     assert calls["actor"] == (1 if mode == "fixed" else 2)
     assert runtime.store._path(current.session.session_id).read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_player_authority_finding_is_cropped_and_audited_again(tmp_path, monkeypatch):
+    # The cited dialogue repair stays author-rule only; a player-authority finding
+    # gets its own crop, which still needs a fresh clean audit before delivery.
+    runtime, current = await _case(tmp_path, "document")
+    calls, _ = _install(monkeypatch, "document", mode="player_action")
+    result = await _execute(runtime, current)
+    assert len(calls["contract"]) == 2 and calls["actor"] == 2
+    _, quote, remainder = TOPICS["document"]
+    assert quote not in result.performance["performance"]
+    assert result.performance["suggested_inputs"] == []
+    assert result.diagnostics["player_authority_crops"] == 1
+    assert result.stored.session.story_state["facts"] == current.session.story_state["facts"]

@@ -9,11 +9,10 @@ export function i18n(key: string, fallback: string, vars?: Record<string, string
   const arg: unknown = vars ? { ...vars, defaultValue: fallback } : fallback;
   const apply = (s: string): string => {
     if (!vars) return s;
-    let out = s;
-    for (const [name, value] of Object.entries(vars)) {
-      out = out.split(`{{${name}}}`).join(value).split(`{${name}}`).join(value);
-    }
-    return out;
+    return s.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, (match, dbl: string | undefined, sgl: string | undefined) => {
+      const name = dbl || sgl || '';
+      return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+    });
   };
   if (typeof w.safeT === 'function') {
     const v = (w.safeT as (k: string, f: unknown) => unknown)(key, arg);

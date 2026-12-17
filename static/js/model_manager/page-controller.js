@@ -2,6 +2,62 @@
 document.addEventListener('DOMContentLoaded', async () => {
     console.log('[模型管理] DOMContentLoaded 开始初始化');
 
+    let _modelManagerCsrfToken = '';
+    async function getModelManagerMutationHeaders(forceRefresh) {
+        try {
+            const security = window.nekoLocalMutationSecurity;
+            if (security && typeof security.getMutationHeaders === 'function') {
+                if (forceRefresh && typeof security.refreshToken === 'function') {
+                    await security.refreshToken();
+                }
+                const headers = await security.getMutationHeaders();
+                if (headers && typeof headers === 'object') {
+                    return headers;
+                }
+            }
+        } catch (_) { /* fall back to page_config */ }
+        if (forceRefresh) _modelManagerCsrfToken = '';
+        if (_modelManagerCsrfToken) {
+            return { 'X-CSRF-Token': _modelManagerCsrfToken };
+        }
+        try {
+            const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+            const cfg = resp && resp.ok ? await resp.json() : null;
+            const token = cfg && cfg.autostart_csrf_token;
+            if (typeof token === 'string' && token) {
+                _modelManagerCsrfToken = token;
+                return { 'X-CSRF-Token': token };
+            }
+        } catch (_) { /* guarded POST will surface rejection */ }
+        return {};
+    }
+
+    async function modelManagerMutationFetch(url, options) {
+        async function send(forceRefresh) {
+            const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh);
+            return fetch(url, Object.assign({}, options, {
+                headers: Object.assign({}, (options && options.headers) || {}, csrfHeaders),
+            }));
+        }
+        const response = await send(false);
+        if (response.status !== 403 || typeof response.clone !== 'function') return response;
+        try {
+            const payload = await response.clone().json();
+            if (!payload || payload.error_code !== 'csrf_validation_failed') return response;
+        } catch (_) {
+            return response;
+        }
+        return send(true);
+    }
+
+    window.requestOptionalPNGTuber = async (url, options = {}) => {
+        if (!options.method || options.method === 'GET') return RequestHelper.fetchJson(url, options);
+        const response = await modelManagerMutationFetch(url, options);
+        const data = await response.json();
+        if (!response.ok || data.success === false) throw new Error(data.error || 'Optional model request failed');
+        return data;
+    };
+
     // ═══ 早期绑定"返回主页"按钮，确保即使初始化失败也能导航 ═══
     const _earlyBackBtn = document.getElementById('backToMainBtn');
     const _earlyBackHandler = () => {
@@ -18,6 +74,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (_earlyBackBtn) {
         _earlyBackBtn.addEventListener('click', _earlyBackHandler);
     }
+    window.nekoBeforeWindowClose = () => {
+        if (isModelManagerSettingsWaiting()) {
+            setModelManagerStatusText(getModelManagerSettingsWaitingMessage());
+            return false;
+        }
+        return true;
+    };
 
   try {
     // 更新i18n翻译
@@ -32,11 +95,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // i18next更新后，重新保护按钮结构（延迟执行，确保函数已定义）
         setTimeout(() => {
             // 保护状态文本结构（如果被 i18n 覆盖）
-            const statusDiv = document.getElementById('status');
-            const statusTextSpan = document.getElementById('status-text');
-            if (!statusTextSpan && statusDiv) {
-                const currentText = statusDiv.textContent || '正在初始化...';
-                statusDiv.innerHTML = `<img src="/static/icons/reminder_icon.png?v=1" alt="提示" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;"><span id="status-text">${currentText}</span>`;
+            if (typeof ensureStatusDom === 'function') {
+                ensureStatusDom();
             }
             if (typeof updateBackToMainButtonText === 'function') {
                 updateBackToMainButtonText();
@@ -66,13 +126,110 @@ document.addEventListener('DOMContentLoaded', async () => {
     const statusDiv = document.getElementById('status');
     const statusTextSpan = document.getElementById('status-text');
 
-    // 初始化状态文本（带图标）
-    const updateStatusText = (text) => {
-        if (statusTextSpan) {
-            statusTextSpan.textContent = text;
+    const ensureStatusDom = () => {
+        if (!statusDiv) return { dot: null, textSpan: null };
+        let currentSpan = document.getElementById('status-text');
+        let dot = statusDiv.querySelector('.nk-status-dot');
+        if (!currentSpan || !dot) {
+            const fallbackText = (currentSpan ? currentSpan.textContent : statusDiv.textContent) || '正在初始化...';
+            statusDiv.replaceChildren();
+            dot = document.createElement('span');
+            dot.className = 'nk-status-dot nk-status-dot--ok';
+            dot.setAttribute('aria-hidden', 'true');
+            const icon = document.createElement('img');
+            icon.src = '/static/icons/reminder_icon.png?v=1';
+            icon.alt = '';
+            icon.className = 'reminder-icon';
+            currentSpan = document.createElement('span');
+            currentSpan.id = 'status-text';
+            currentSpan.textContent = fallbackText;
+            statusDiv.append(dot, icon, currentSpan);
+        }
+        return { dot, textSpan: currentSpan };
+    };
+
+    let statusResetTimer = null;
+
+    const setStatusDotTone = (tone) => {
+        const { dot } = ensureStatusDom();
+        let normalizedTone = 'ok';
+        if (tone === 'error') {
+            normalizedTone = 'error';
+        } else if (tone === 'warn' || tone === 'warning') {
+            normalizedTone = 'warning';
+        } else if (tone === 'neutral') {
+            normalizedTone = 'neutral';
+        }
+        if (statusDiv) {
+            statusDiv.dataset.tone = normalizedTone;
+        }
+        if (!dot) return;
+        dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--error', 'nk-status-dot--primary');
+        if (normalizedTone === 'error') {
+            dot.classList.add('nk-status-dot--error');
+        } else if (normalizedTone === 'warning') {
+            dot.classList.add('nk-status-dot--warn');
+        } else if (normalizedTone === 'neutral') {
+            // 保留基础 .nk-status-dot 中性色
         } else {
-            // 如果 span 不存在，重建结构
-            statusDiv.innerHTML = `<img src="/static/icons/reminder_icon.png?v=1" alt="提示" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;"><span id="status-text">${text}</span>`;
+            dot.classList.add('nk-status-dot--ok');
+        }
+    };
+
+    // 初始化状态文本（保留状态圆点结构，全程用 textContent 避免 HTML 注入，同时推进状态序列号作废旧定时回退）
+    const updateStatusText = (text, tone) => {
+        if (statusResetTimer) {
+            clearTimeout(statusResetTimer);
+            statusResetTimer = null;
+        }
+        window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
+        const { textSpan } = ensureStatusDom();
+        const safeText = String(text ?? '');
+        if (textSpan) {
+            textSpan.textContent = safeText;
+            textSpan.title = safeText;
+        }
+        if (tone) {
+            setStatusDotTone(tone);
+        }
+    };
+    // 增强本页所有 .nk-slider 滑块，确保 --p / --p-inv 随交互与程序赋值实时同步
+    if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+        document.querySelectorAll('input[type="range"].nk-slider').forEach((slider) => {
+            window.NekoUI.enhanceSlider(slider);
+        });
+    }
+    const modelTypeSeg = document.getElementById('model-type-seg');
+    // 拆分为「未提交的语音检查序号」与「已提交的切换链序号」：
+    // 点当前已激活页签仅取消尚未提交的旧语音检查，绝不中断已提交并正在拉取模型列表的切换。
+    let pendingVoiceCheckSeq = 0;
+    let committedModelSwitchSeq = 0;
+    const syncModelTypeTabs = (type) => {
+        if (!modelTypeSeg) return;
+        const normalized = type === 'vrm' || type === 'mmd' ? 'live3d' : (type || 'live2d');
+        modelTypeSeg.querySelectorAll('[data-model-type-tab]').forEach((tab) => {
+            const active = tab.dataset.modelTypeTab === normalized;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+            tab.tabIndex = active ? 0 : -1;
+        });
+    };
+    const restoreModelTypeTabSelection = () => {
+        syncModelTypeTabs(currentModelType);
+        if (modelTypeSeg && document.activeElement && modelTypeSeg.contains(document.activeElement)) {
+            const activeTab = modelTypeSeg.querySelector('[data-model-type-tab].active');
+            if (activeTab && activeTab !== document.activeElement && typeof activeTab.focus === 'function') {
+                activeTab.focus({ preventScroll: true });
+            }
+        }
+    };
+    const setUploadStatusTone = (tone) => {
+        if (!uploadStatus) return;
+        uploadStatus.style.removeProperty('color');
+        if (tone) {
+            uploadStatus.dataset.tone = tone;
+        } else {
+            delete uploadStatus.dataset.tone;
         }
     };
     const modelTypeSelect = document.getElementById('model-type-select');
@@ -108,22 +265,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     const savePositionBtn = document.getElementById('save-position-btn');
     const emotionConfigBtn = document.getElementById('emotion-config-btn');
 
-    // 初始化保存设置按钮的样式
-    // 注意：按钮宽度统一设置为270px（Live2D和VRM模式一致）
-    // switchModelDisplay() 会根据实际模式设置正确的宽度
     const savePositionWrapper = document.getElementById('save-position-wrapper');
     if (savePositionBtn) {
-        // 初始宽度设置为270px（与VRM模式一致），switchModelDisplay() 会根据模式调整
-        savePositionBtn.style.setProperty('width', '270px', 'important');
-        savePositionBtn.style.setProperty('flex', '0 0 270px', 'important');
-        savePositionBtn.style.setProperty('max-width', '270px', 'important');
-        savePositionBtn.style.setProperty('min-width', '270px', 'important');
-        savePositionBtn.style.setProperty('display', 'flex', 'important');
+        savePositionBtn.style.removeProperty('width');
+        savePositionBtn.style.removeProperty('flex');
+        savePositionBtn.style.removeProperty('max-width');
+        savePositionBtn.style.removeProperty('min-width');
     }
-    // 初始化父容器样式
     if (savePositionWrapper) {
-        savePositionWrapper.style.setProperty('width', '100%', 'important');
-        savePositionWrapper.style.setProperty('max-width', '270px', 'important');
+        savePositionWrapper.style.removeProperty('width');
+        savePositionWrapper.style.removeProperty('max-width');
     }
     const uploadBtn = document.getElementById('upload-btn');
     const modelUpload = document.getElementById('model-upload');
@@ -393,14 +544,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             return false;
         }
         showStatus(message, 0);
+        const statusSeq = window._nekoModelManagerStatusSeq;
         if (timeout > 0) {
-            setTimeout(() => {
+            statusResetTimer = setTimeout(() => {
+                statusResetTimer = null;
+                if (window._nekoModelManagerStatusSeq !== statusSeq) {
+                    return;
+                }
                 if (!isMMDLoadingSessionActive(canvas, loadingSessionId)) {
                     return;
                 }
                 if (currentModelInfo) {
                     const modelMsg = t('live2d.currentModel', `当前模型: ${currentModelInfo.name}`, { model: currentModelInfo.name });
-                    updateStatusText(modelMsg);
+                    updateStatusText(modelMsg, 'ok');
                 }
             }, timeout);
         }
@@ -419,6 +575,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         console.log('[updateLive2DModelSelectButtonText] 被调用, live2dModelManager:', live2dModelManager);
         if (live2dModelManager) {
             live2dModelManager.updateButtonText();
+            window.pngtuberOptionalSelector?.paintSelection();
         } else {
             console.warn('[updateLive2DModelSelectButtonText] live2dModelManager 未初始化');
         }
@@ -428,6 +585,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新Live2D模型下拉菜单（使用统一管理器）
     function updateLive2DModelDropdown() {
         if (live2dModelManager) {
+            window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false });
             live2dModelManager.updateDropdown();
         }
     }
@@ -464,6 +622,38 @@ document.addEventListener('DOMContentLoaded', async () => {
                 iconAltKey: 'live2d.modelType',
                 alwaysShowDefault: false
             });
+            if (modelTypeSeg && !modelTypeSeg.dataset.mmBound) {
+                modelTypeSeg.dataset.mmBound = 'true';
+                const tabs = Array.from(modelTypeSeg.querySelectorAll('[data-model-type-tab]'));
+                const activateTab = (tab) => {
+                    const targetType = tab?.dataset?.modelTypeTab;
+                    if (!targetType) return;
+                    if (targetType === currentModelType) {
+                        // 仅取消仍在等待语音检查的未提交切换，不影响当前已提交且正在加载列表的切换
+                        pendingVoiceCheckSeq++;
+                        if (modelTypeSelect) modelTypeSelect.value = currentModelType;
+                        syncModelTypeTabs(currentModelType);
+                        return;
+                    }
+                    // 不提前同步活动标签：仅在 switchModelDisplay 真正提交切换后才更新
+                    if (modelTypeManager && typeof modelTypeManager.selectItem === 'function') {
+                        modelTypeManager.selectItem(targetType);
+                    } else if (modelTypeSelect) {
+                        modelTypeSelect.value = targetType;
+                        modelTypeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                };
+                tabs.forEach((tab, idx) => {
+                    tab.addEventListener('click', () => activateTab(tab));
+                    tab.addEventListener('keydown', (e) => {
+                        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                        e.preventDefault();
+                        const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                        tabs[nextIdx].focus();
+                        activateTab(tabs[nextIdx]);
+                    });
+                });
+            }
         }
 
         if (!live2dModelManager) {
@@ -827,7 +1017,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 如果结构被破坏了，重新创建
         if (!textSpan || !backImg || !pawImg) {
-            backToMainBtn.innerHTML = '<img src="/static/icons/back_to_main_button.png?v=1" alt="返回" class="back-icon" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;"><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span><img src="/static/icons/paw_ui.png?v=1" alt="猫爪" class="paw-icon" draggable="false" style="height: 70px; width: auto; max-width: 60px; image-rendering: crisp-edges; margin-left: auto; flex-shrink: 0; object-fit: contain; display: inline-block;">';
+            backToMainBtn.innerHTML = '<img src="/static/icons/back_to_main_button.png?v=1" alt="" class="back-icon" draggable="false"><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span><img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false">';
             textSpan = document.getElementById('back-text');
         }
 
@@ -860,7 +1050,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 如果结构被破坏了，重新创建
         if (!textSpan || !importImg) {
-            uploadBtn.innerHTML = '<img src="/static/icons/import_model_button_icon.png?v=1" alt="导入模型" class="import-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;"><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
+            uploadBtn.innerHTML = '<img src="/static/icons/import_model_button_icon.png?v=1" alt="" class="import-icon"><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
             textSpan = document.getElementById('upload-text');
         }
 
@@ -1016,14 +1206,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
-    const showStatus = (msg, duration = 0) => {
-        // 更新状态文本（保持图标结构）
-        updateStatusText(msg);
+    const showStatus = (msg, duration = 0, tone = 'ok') => {
+        // 更新状态文本与圆点语义色（保持图标结构）；仅当本条提示仍是当前提示时才在到期后回退
+        updateStatusText(msg, tone);
+        const statusSeq = window._nekoModelManagerStatusSeq;
         if (duration > 0) {
-            setTimeout(() => {
+            statusResetTimer = setTimeout(() => {
+                statusResetTimer = null;
+                if (window._nekoModelManagerStatusSeq !== statusSeq) {
+                    return;
+                }
                 if (currentModelInfo) {
                     const modelMsg = t('live2d.currentModel', `当前模型: ${currentModelInfo.name}`, { model: currentModelInfo.name });
-                    updateStatusText(modelMsg);
+                    updateStatusText(modelMsg, 'ok');
                 }
             }, duration);
         }
@@ -1031,7 +1226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const showSettingsWaitingNotice = () => {
         const message = getModelManagerSettingsWaitingMessage();
-        showStatus(message, 0);
+        showStatus(message, 0, 'warning');
         showModelManagerToast(message, 0, 'loading');
     };
 
@@ -1120,12 +1315,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         if (waiting) {
+            if (typeof DropdownManager !== 'undefined' && typeof DropdownManager.hideAll === 'function') {
+                DropdownManager.hideAll();
+            }
             document.querySelectorAll('#sidebar [id$="-dropdown"]').forEach(dropdown => {
                 if (dropdown instanceof HTMLElement) {
                     dropdown.style.display = 'none';
+                    const wrapper = dropdown.parentElement;
+                    wrapper?.classList.remove('is-open');
+                    const trigger = wrapper?.querySelector('.mm-select-trigger');
+                    trigger?.setAttribute('aria-expanded', 'false');
                 }
             });
-            showStatus(waitingMessage, 0);
+            showStatus(waitingMessage, 0, 'warning');
             showModelManagerToast(waitingMessage, 0, 'loading');
         } else {
             restoreStatusAfterSettingsWaiting();
@@ -1150,7 +1352,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (pixiError) {
         console.error('[模型管理] PIXI 初始化失败:', pixiError);
         const errMsg = (pixiError && typeof pixiError.message === 'string') ? pixiError.message : String(pixiError ?? 'Unknown error');
-        showStatus(t('live2d.pixiInitFailed', `PIXI 初始化失败: ${errMsg}`, { error: errMsg }));
+        showStatus(t('live2d.pixiInitFailed', `PIXI 初始化失败: ${errMsg}`, { error: errMsg }), 0, 'error');
     }
 
     function normalizeLive2DSelectionPath(value) {
@@ -1161,6 +1363,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 保留无法解码的原始路径
         }
         return normalized;
+    }
+
+    function live2DStoredPath(value) {
+        // Keep the quoted Workshop URL. Selection matching may decode a copy,
+        // but the file-list request must still decode that quoted path only once.
+        return String(value || '').trim().replace(/\\/g, '/').split(/[?#]/, 1)[0];
     }
 
     function normalizeLive2DSelectionSource(value, path = '') {
@@ -1253,11 +1461,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         return lastLive2DModelSelection;
     }
 
-    function rememberLive2DSelection(selection, characterName = '') {
+    function rememberLive2DSelection(selection, characterName = '', options = {}) {
         if (!selection) return;
         const normalized = {
             item_id: String(selection.item_id || '').trim(),
-            path: normalizeLive2DSelectionPath(selection.path || ''),
+            path: live2DStoredPath(selection.path || ''),
             source: normalizeLive2DSelectionSource(selection.source, selection.path),
             name: String(selection.name || '').trim(),
             character_name: String(characterName || selection.character_name || '').trim(),
@@ -1265,8 +1473,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!normalized.item_id && !normalized.path && !normalized.name) return;
 
         const previous = readRememberedLive2DSelection();
-        if (previous && normalized.path && normalizeLive2DSelectionPath(previous.path) === normalized.path) {
-            normalized.item_id = normalized.item_id || String(previous.item_id || '').trim();
+        if (previous && normalized.path
+            && normalizeLive2DSelectionPath(previous.path) === normalizeLive2DSelectionPath(normalized.path)) {
+            // An exact Workshop entry is restored with an empty item_id. Do not
+            // refill the catalog row's item ID, or a later mode switch reloads the item default.
+            if (!options.keepEmptyItemId) {
+                normalized.item_id = normalized.item_id || String(previous.item_id || '').trim();
+            }
             normalized.source = normalized.source || normalizeLive2DSelectionSource(previous.source, previous.path);
             normalized.name = normalized.name || String(previous.name || '').trim();
             normalized.character_name = normalized.character_name || String(previous.character_name || '').trim();
@@ -1287,6 +1500,58 @@ document.addEventListener('DOMContentLoaded', async () => {
         return findLive2DSelectionMatch(availableModels, selection, getLive2DModelSelection);
     }
 
+    function isWorkshopLive2DPath(path) {
+        const stored = live2DStoredPath(path);
+        return stored.startsWith('/workshop/')
+            || normalizeLive2DSelectionPath(stored).startsWith('/workshop/');
+    }
+
+    function isExactLive2DEntrySelection(selection) {
+        // Only a saved Workshop entry is identified by path alone. Local and
+        // builtin relative saves still need the unique-name fallback.
+        return Boolean(
+            selection
+            && String(selection.path || '').trim()
+            && !String(selection.item_id || '').trim()
+            && isWorkshopLive2DPath(selection.path)
+        );
+    }
+
+    function live2DSelectionForMatch(selection, storedPath = '') {
+        if (!selection) return selection;
+        return {
+            ...selection,
+            path: live2DStoredPath(storedPath || selection.path || ''),
+        };
+    }
+
+    function findExactLive2DPathMatch(candidates, selection, getSelection) {
+        if (!selection) return null;
+        const path = normalizeLive2DSelectionPath(selection.path || '');
+        if (!path) return null;
+        const matches = Array.from(candidates || []).filter(candidate => {
+            const binding = getSelection(candidate);
+            return binding && binding.path === path;
+        });
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    function findLive2DOptionForSelection(selection) {
+        // A saved Workshop entry with an empty item_id is identified by path.
+        // Folder-name fallback can otherwise select another item's Nested/runtime model.
+        if (isExactLive2DEntrySelection(selection)) {
+            return findExactLive2DPathMatch(modelSelect?.options, selection, getLive2DOptionSelection);
+        }
+        return findLive2DOptionBySelection(selection);
+    }
+
+    function findLive2DModelForSelection(selection) {
+        if (isExactLive2DEntrySelection(selection)) {
+            return findExactLive2DPathMatch(availableModels, selection, getLive2DModelSelection);
+        }
+        return findLive2DModelBySelection(selection);
+    }
+
     function selectLive2DOption(option) {
         if (!option || !modelSelect) return false;
         const index = Array.from(modelSelect.options).indexOf(option);
@@ -1297,50 +1562,109 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function rememberSelectedLive2DModel(option, characterName = '') {
         const optionSelection = getLive2DOptionSelection(option);
-        const model = findLive2DModelBySelection(optionSelection);
-        rememberLive2DSelection(getLive2DModelSelection(model) || optionSelection, characterName);
+        const model = findLive2DModelBySelection(live2DSelectionForMatch(optionSelection, option?.dataset?.modelPath));
+        const selection = getLive2DModelSelection(model) || optionSelection;
+        if (model && model.path) selection.path = live2DStoredPath(model.path);
+        rememberLive2DSelection(selection, characterName);
     }
 
     function rememberDormantLive2DModelFromCharacterConfig(catgirlConfig, characterName) {
         const configuredLive2D = catgirlConfig?._reserved?.avatar?.live2d ?? catgirlConfig?.live2d;
-        const configuredPath = normalizeLive2DSelectionPath(
+        const storedPath = live2DStoredPath(
             configuredLive2D && typeof configuredLive2D === 'object'
                 ? configuredLive2D.model_path
                 : configuredLive2D
         );
+        const configuredPath = normalizeLive2DSelectionPath(storedPath);
         if (!configuredPath) return;
 
         // asset_source / asset_source_id 属于当前激活模型，保存 PNGTuber 后已不再代表休眠的 Live2D。
-        const matchedModel = findLive2DModelBySelection({ path: configuredPath });
+        const matchedModel = findLive2DModelBySelection({ path: storedPath });
         if (matchedModel) {
-            rememberLive2DSelection(getLive2DModelSelection(matchedModel), characterName);
+            const selection = getLive2DModelSelection(matchedModel);
+            if (matchedModel.path) selection.path = live2DStoredPath(matchedModel.path);
+            rememberLive2DSelection(selection, characterName);
             return;
         }
         const filename = configuredPath.split('/').pop() || '';
         rememberLive2DSelection({
-            path: configuredPath,
+            path: storedPath,
             name: filename.replace(/\.model3\.json$/i, ''),
         }, characterName);
+    }
+
+    function legacyModelUploadError(result) {
+        // Old upload handlers consume error, while workshop guards return a stable
+        // error_code. Translate only those codes; keep ordinary server errors intact.
+        const code = result?.error_code;
+        if (code === 'model_workshop_install_conflict') return t('modelWorkshop.conflict', 'Model installation conflict');
+        if (['model_workshop_busy', 'model_workshop_state_busy', 'model_workshop_closed'].includes(code)) {
+            return t('modelWorkshop.busy', 'Model service unavailable');
+        }
+        if (typeof code === 'string' && code.startsWith('model_workshop_')) {
+            return t('modelWorkshop.stateUnavailable', 'Model installation state unavailable');
+        }
+        return result?.error || t('modelWorkshop.importFailed', 'Model import failed');
+    }
+
+    function ensureLive2DOptionForModel(model) {
+        const selection = getLive2DModelSelection(model);
+        if (!selection || !selection.path || !modelSelect) return null;
+        // Change handling looks up availableModels. A catalog-omitted saved entry
+        // must be registered there as well as in the dropdown, or restore returns early.
+        const storedPath = live2DStoredPath(model.path || selection.path);
+        const matchSelection = live2DSelectionForMatch(selection, storedPath);
+        // Relative dormant paths cannot be loaded as Workshop entries.
+        if (!storedPath.startsWith('/workshop/') && isExactLive2DEntrySelection(matchSelection)) {
+            return findLive2DOptionForSelection(matchSelection);
+        }
+        if (!findLive2DModelForSelection(matchSelection)) {
+            availableModels.push({
+                name: selection.name || model.name || storedPath.split('/').pop(),
+                display_name: model.display_name || selection.name,
+                path: storedPath,
+                source: selection.source || model.source,
+                item_id: selection.item_id,
+                model_workshop: model.model_workshop,
+            });
+        }
+        const existing = findLive2DOptionForSelection(matchSelection);
+        if (existing) return existing;
+        const option = createLive2DModelOption({
+            name: selection.name || model.name || storedPath.split('/').pop(),
+            display_name: model.display_name || selection.name,
+            path: storedPath,
+            source: selection.source || model.source,
+            item_id: selection.item_id,
+            model_workshop: model.model_workshop,
+        });
+        modelSelect.appendChild(option);
+        return option;
     }
 
     function createLive2DModelOption(model) {
         const option = document.createElement('option');
         const selection = getLive2DModelSelection(model);
         option.value = selection.name;
+        // Live2D display_name also disambiguates ordinary and Steam duplicates.
+        // The native value/path/item_id remain separate from this backend label.
         option.textContent = model.display_name || selection.name;
         option.setAttribute('data-model-type', 'live2d');
         option.dataset.modelName = selection.name;
-        option.dataset.modelPath = selection.path;
+        // Keep the same quoted path the catalog and remembered selection use.
+        // Matching and the exact-entry restore guard both decode this value once.
+        option.dataset.modelPath = live2DStoredPath(model.path || selection.path);
         option.dataset.modelSource = selection.source;
         if (selection.item_id) option.dataset.itemId = selection.item_id;
+        // Local installation identity is separate from the existing Steam item ID.
+        if (model.model_workshop?.install_id) option.dataset.workshopInstallId = model.model_workshop.install_id;
         return option;
     }
 
     async function loadLive2DModelOptions({ showLoadedStatus = true } = {}) {
         try {
-            // 使用助手替换原有 fetch
-            availableModels = await RequestHelper.fetchJson('/api/live2d/models');
-
+            const models = await RequestHelper.fetchJson('/api/live2d/models');
+            availableModels = models;
             if (availableModels.length > 0) {
                 modelSelect.innerHTML = ''; // 不添加第一个"选择模型"选项
                 availableModels.forEach(model => {
@@ -1378,8 +1702,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentModelType !== 'live2d' || !modelSelect) return;
 
         const rememberedSelection = readRememberedLive2DSelection();
-        const selectedOption = findLive2DOptionBySelection(rememberedSelection)
-            || Array.from(modelSelect.options).find(option => option.dataset.modelType === 'live2d');
+        let selectedOption = findLive2DOptionForSelection(rememberedSelection);
+        // Catalog listing can omit a nested saved entry when a root model exists.
+        // Restore that exact path instead of falling back to the first catalog row.
+        if (!selectedOption && rememberedSelection && rememberedSelection.path) {
+            selectedOption = ensureLive2DOptionForModel(rememberedSelection);
+        }
+        if (!selectedOption) {
+            selectedOption = Array.from(modelSelect.options).find(option => option.dataset.modelType === 'live2d');
+        }
         if (!selectedOption) return;
         selectLive2DOption(selectedOption);
 
@@ -1432,6 +1763,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 会在请求返回后以「最新链」的身份预览角色模型 A，反向顶掉用户刚选的 B，
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
+    let live2dModelLoadGeneration = 0;
+    const live2dPreviewStillCurrent = loadGeneration =>
+        loadGeneration === live2dModelLoadGeneration && currentModelType === 'live2d';
+    let pngtuberModelListSequence = 0;
+    let pngtuberModelListJob = null;
 
     async function previewPNGTuberConfig(pngtuberConfig, modelInfo = {}, options = {}) {
         if (!pngtuberConfig || !pngtuberConfig.idle_image) return false;
@@ -1577,6 +1913,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function loadSelectedPNGTuberOption(selectedOption, options = {}) {
         if (!selectedOption || selectedOption.dataset.modelType !== 'pngtuber') return false;
+        if(selectedOption.dataset.optionalUnavailable === 'true') return false;
         let pngtuberConfig = {};
         try {
             pngtuberConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
@@ -1584,11 +1921,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.warn('[PNGTuber] 解析模型配置失败:', error);
         }
 
-        const modelName = selectedOption.value || selectedOption.textContent || '';
+        const modelName = selectedOption.getAttribute('data-folder') || selectedOption.value || selectedOption.textContent || '';
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
         return await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
-            label: selectedOption.textContent || modelName,
+            label: selectedOption.dataset.optionalName || selectedOption.textContent || modelName,
             folder: selectedOption.getAttribute('data-folder') || modelName,
             path: selectedOption.getAttribute('data-url') || '',
             url: selectedOption.getAttribute('data-url') || '',
@@ -1613,17 +1950,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             || deriveFolder(talkingImage)
             || deriveFolder(metadataPath);
 
-        return Array.from(modelSelect.options).find(option => {
-            if (option.dataset.modelType !== 'pngtuber' || !option.value) return false;
+        const options = Array.from(modelSelect.options).filter(option => option.dataset.modelType === 'pngtuber' && option.value);
+        return options.find(option => {
             try {
                 const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
-                if (folderFromConfig && option.getAttribute('data-folder') === folderFromConfig) return true;
                 return (!!idleImage && cfg.idle_image === idleImage)
                     || (!!talkingImage && cfg.talking_image === talkingImage)
                     || (!!metadataPath && cfg.layered_metadata === metadataPath);
             } catch (_) {
                 return false;
             }
+        }) || options.find(option => {
+            if (!folderFromConfig || option.getAttribute('data-folder') !== folderFromConfig) return false;
+            try { JSON.parse(option.getAttribute('data-pngtuber') || '{}'); return true; }
+            catch (_) { return false; }
         }) || null;
     }
 
@@ -1639,20 +1979,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const findRememberedOption = () => {
             if (!rememberedPNGTuber) return null;
-            return Array.from(modelSelect.options).find(option => {
-                if (option.dataset.modelType !== 'pngtuber' || !option.value) return false;
-                if (rememberedPNGTuber.value && option.value === rememberedPNGTuber.value) return true;
-                if (rememberedPNGTuber.folder && option.getAttribute('data-folder') === rememberedPNGTuber.folder) return true;
-                if (rememberedPNGTuber.idle_image) {
-                    try {
-                        const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
-                        return cfg.idle_image === rememberedPNGTuber.idle_image;
-                    } catch (_) {
-                        return false;
+            const options = Array.from(modelSelect.options).filter(option => option.dataset.modelType === 'pngtuber' && option.value);
+            return options.find(option => rememberedPNGTuber.url && option.getAttribute('data-url') === rememberedPNGTuber.url)
+                || options.find(option => {
+                    if (rememberedPNGTuber.idle_image) {
+                        try {
+                            const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
+                            return cfg.idle_image === rememberedPNGTuber.idle_image;
+                        } catch (_) {
+                            return false;
+                        }
                     }
-                }
-                return false;
-            });
+                    return false;
+                }) || options.find(option => rememberedPNGTuber.value && option.value === rememberedPNGTuber.value)
+                || options.find(option => rememberedPNGTuber.folder && option.getAttribute('data-folder') === rememberedPNGTuber.folder);
         };
 
         let selectedOption = modelSelect.selectedOptions && modelSelect.selectedOptions[0];
@@ -1701,6 +2041,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             localStorage.setItem('lastPNGTuberModelSelection', JSON.stringify({
                 value: option.value || '',
                 folder: option.getAttribute('data-folder') || '',
+                url: option.getAttribute('data-url') || '',
                 idle_image: config && config.idle_image ? config.idle_image : '',
             }));
         } catch (_) {
@@ -1770,6 +2111,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 保存模型设置到角色的函数（全面升级版）
     function createModelSaveResult(status, message, details = {}) {
         return { status, message, details };
+    }
+
+    function optionalPNGTuberSelectionReadyToSave() {
+        const option = modelSelect?.options[modelSelect.selectedIndex];
+        if (!option?.dataset.optionalId) return true;
+        if (option.dataset.optionalUnavailable === 'true' || pendingPNGTuberPreview) return false;
+        try {
+            const selected = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
+            const current = currentModelInfo?.pngtuber;
+            const runtime = window.pngtuberManager?.config;
+            return Boolean(selected.idle_image && current?.idle_image === selected.idle_image
+                && runtime?.idle_image === selected.idle_image);
+        } catch (_) {
+            return false;
+        }
     }
 
     function mergePNGTuberConfigForSave(selectedConfig, currentConfig, runtimeConfig) {
@@ -1938,12 +2294,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (isMmdModel) {
                     // MMD 子类型：构建 MMD 路径（后端读取 data.get('mmd')）
-                    // 优先级: selectedOpt.data-path > currentModelInfo.path > modelName(仅文件名，兜底)
-                    let mmdPath = (selectedOpt && selectedOpt.getAttribute('data-sub-type') === 'mmd' && selectedOpt.getAttribute('data-path'))
+                    // 优先级: currentModelInfo.path(仅 mmd 类型) > selectedOpt.data-path > currentModelInfo.path > modelName(仅文件名，兜底)
+                    let mmdPath = (currentModelInfo && currentModelInfo.type === 'mmd' && currentModelInfo.path)
+                        || (selectedOpt && selectedOpt.getAttribute('data-sub-type') === 'mmd' && selectedOpt.getAttribute('data-path'))
                         || (currentModelInfo && currentModelInfo.path)
                         || modelName;
                     if (mmdPath && typeof mmdPath === 'string') {
-                        const urlMatch = mmdPath.match(/^(?:http|https):\/\/[^/]+(\/user_mmd\/.*|\/static\/mmd\/.*)/);
+                        const urlMatch = mmdPath.match(/^(?:http|https):\/\/[^/]+(\/user_mmd\/.*|\/static\/mmd\/.*|\/workshop\/.*)/);
                         if (urlMatch) mmdPath = urlMatch[1];
                     }
                     modelData.mmd = mmdPath;
@@ -1958,16 +2315,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelData.mmd_idle_animation = mmdIdleUrls;
                 } else {
                     // VRM 子类型：转换 VRM 路径（从完整 HTTP 路径转换为相对路径）
-                    let vrmPath = (selectedOpt && selectedOpt.getAttribute('data-sub-type') !== 'mmd' && selectedOpt.getAttribute('data-path'))
+                    let vrmPath = (currentModelInfo && currentModelInfo.type === 'vrm' && currentModelInfo.path)
+                        || (selectedOpt && selectedOpt.getAttribute('data-sub-type') !== 'mmd' && selectedOpt.getAttribute('data-path'))
                         || modelName;
                     if (vrmPath && typeof vrmPath === 'string') {
-                        const urlMatch = vrmPath.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*)/);
+                        const urlMatch = vrmPath.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*|\/workshop\/.*)/);
                         if (urlMatch) vrmPath = urlMatch[1];
-                        if (!vrmPath.startsWith('/user_vrm/') && !vrmPath.startsWith('/static/vrm/')) {
+                        if (!vrmPath.startsWith('/user_vrm/') && !vrmPath.startsWith('/static/vrm/') && !vrmPath.startsWith('/workshop/')) {
                             if (currentModelInfo && currentModelInfo.path) {
-                                const infoPathMatch = currentModelInfo.path.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*)/);
+                                const infoPathMatch = currentModelInfo.path.match(/^(?:http|https):\/\/[^/]+(\/user_vrm\/.*|\/static\/vrm\/.*|\/workshop\/.*)/);
                                 if (infoPathMatch) vrmPath = infoPathMatch[1];
-                                else if (currentModelInfo.path.startsWith('/user_vrm/') || currentModelInfo.path.startsWith('/static/vrm/')) {
+                                else if (currentModelInfo.path.startsWith('/user_vrm/') || currentModelInfo.path.startsWith('/static/vrm/') || currentModelInfo.path.startsWith('/workshop/')) {
                                     vrmPath = currentModelInfo.path;
                                 }
                             }
@@ -2000,10 +2358,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelData.idle_animation = vrmIdleUrls;
                 }
             } else {
-                const inferredFolderName = extractLive2DFolderNameFromPath(
-                    (currentModelInfo && currentModelInfo.path) ? currentModelInfo.path : modelName
-                );
-                modelData.live2d = decodeMaybeUrlComponent(inferredFolderName || modelName);
+                // The selected catalog row can preview a different entry declared by its card.
+                // Keep the actual loaded URL intact, including escaped characters in the filename.
+                const preview = window.live2dManager?._lastLoadedModelPath;
+                const workshop = typeof preview === 'string' && preview.match(/^\/workshop\/(\d+)\/.+\.model3\.json$/);
+                if (workshop) {
+                    modelData.live2d = preview;
+                    itemId = workshop[1];
+                } else {
+                    const folder = extractLive2DFolderNameFromPath(currentModelInfo?.path || modelName);
+                    modelData.live2d = decodeMaybeUrlComponent(folder || modelName);
+                }
                 if (itemId != null && itemId !== '') {
                     modelData.item_id = itemId;
                     modelData.live2d_item_id = itemId;
@@ -2186,9 +2551,17 @@ document.addEventListener('DOMContentLoaded', async () => {
             unfinalizedPNGTuberCommit = null;
         }
         if (previousModelType === 'live2d' && type !== 'live2d' && currentModelInfo && currentModelInfo.type !== 'pngtuber') {
-            rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
+            const loaded = getLive2DModelSelection(currentModelInfo);
+            if (loaded && !loaded.item_id && loaded.path) {
+                if (currentModelInfo.path) loaded.path = live2DStoredPath(currentModelInfo.path);
+                rememberLive2DSelection(loaded, '', { keepEmptyItemId: true });
+            } else {
+                rememberSelectedLive2DModel(modelSelect?.selectedOptions?.[0]);
+            }
         }
         currentModelType = type;
+        const optionalPanel = document.getElementById('pngtuber-optional-models');
+        if (optionalPanel) optionalPanel.hidden = true;
         window._modelManagerCurrentAvatarType = type;
         if (type === 'live3d') {
             currentLive3dSubType = (subType === 'vrm' || subType === 'mmd') ? subType : 'mmd';
@@ -2217,12 +2590,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             localStorage.setItem('live3dSubType', currentLive3dSubType);
         }
         if (modelTypeSelect) modelTypeSelect.value = type;
+        if (type === 'pngtuber') window.dispatchEvent(new CustomEvent('pngtuber-optional-refresh'));
 
         const sidebar = document.getElementById('sidebar');
         if (sidebar) {
             sidebar.classList.toggle('mode-live2d', type === 'live2d');
             sidebar.classList.toggle('mode-vrm', type === 'live3d');
             sidebar.classList.toggle('mode-pngtuber', type === 'pngtuber');
+        }
+        if (typeof syncModelTypeTabs === 'function') {
+            syncModelTypeTabs(type);
         }
 
         // 更新模型类型按钮文字
@@ -2306,7 +2683,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 加载器在 DOM 写入前复查链过期：过期链的列表返回不得把共享的
                 // modelSelect 换成 PNGTuber 选项（用户可能已切到 live2d 并由其流程
                 // 填充了下拉，PNGTuber 选项被选中会令 currentModelInfo 被清成 null）
-                await loadPNGTuberModels({ isStale: chainStale });
+                // The observer below handles the active job; obsolete failures stay detached.
+                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});
+                await waitForLatestPNGTuberModelList(chainStale);
                 // 切换链过期复查：列表 await 期间用户可能已切走再切回并选了新模型，
                 // 旧链此刻再发起 preferredConfig 预览会拿到更新的预览世代号、反向
                 // 覆盖用户刚做的选择——链已过期则整条放弃（return 触发 finally 的
@@ -2326,6 +2705,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             if (window.pngtuberManager) window.pngtuberManager.hide();
             await loadLive2DModelOptions({ showLoadedStatus: false });
+            if (switchGeneration !== modelDisplaySwitchGeneration || currentModelType !== 'live2d') {
+                return false;
+            }
             // 【新增】清理VRM资源
             if (window.vrmManager) {
                 try {
@@ -2338,6 +2720,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 清理VRM管理器
                     if (typeof window.vrmManager.dispose === 'function') {
                         await window.vrmManager.dispose();
+                    }
+                    if (switchGeneration !== modelDisplaySwitchGeneration || currentModelType !== 'live2d') {
+                        return false;
                     }
 
                     // 清理Three.js渲染器（但不移除canvas，因为后续可能还要用）
@@ -2377,6 +2762,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
+            if (switchGeneration !== modelDisplaySwitchGeneration || currentModelType !== 'live2d') {
+                return false;
+            }
+
             if (live2dModelGroup) live2dModelGroup.style.display = 'flex';
             if (vrmModelGroup) vrmModelGroup.style.display = 'none';
             if (live2dContainer) {
@@ -2390,10 +2779,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                 vrmContainer.classList.add('hidden');
                 vrmContainer.style.display = 'none';
             }
-            // 隐藏 MMD 容器和控件组，并停止播放中的动画
+            // 隐藏 MMD 容器和控件组，并停止播放中的动画、清理 MMD 实例
             stopIdleRotation('mmd');
             if (window.mmdManager) {
-                window.mmdManager.stopAnimation();
+                try {
+                    if (typeof window.mmdManager.stopAnimation === 'function') {
+                        window.mmdManager.stopAnimation();
+                    }
+                    if (typeof window.mmdManager.dispose === 'function') {
+                        window.mmdManager.dispose();
+                    }
+                } catch (mmdCleanupError) {
+                    console.warn('[模型管理] MMD清理时出现警告:', mmdCleanupError);
+                }
+                window.mmdManager = null;
             }
             isMmdAnimationPlaying = false;
             isMmdIdlePlaying = false;
@@ -2434,13 +2833,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 emotionManagerGroup.style.display = 'flex';
                 // 显示保存设置按钮
                 const savePositionBtn = document.getElementById('save-position-btn');
-                const savePositionWrapper = document.getElementById('save-position-wrapper');
                 if (savePositionBtn) {
                     savePositionBtn.style.display = 'flex';
-                }
-                if (savePositionWrapper) {
-                    savePositionWrapper.style.setProperty('width', '100%', 'important');
-                    savePositionWrapper.style.setProperty('max-width', '270px', 'important');
                 }
             }
             // 显示情感配置按钮组
@@ -2652,20 +3046,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const emotionManagerGroup = document.getElementById('emotion-manager-group');
             const emotionConfigGroup = document.getElementById('emotion-config-group');
             if (emotionManagerGroup) {
-                // 显示保存设置按钮，并设置为270px宽度（占据整个容器）
+                // 显示保存设置按钮（宽度由 .nk-btn--block 控制）
                 const savePositionBtn = document.getElementById('save-position-btn');
-                const savePositionWrapper = document.getElementById('save-position-wrapper');
                 if (savePositionBtn) {
                     savePositionBtn.style.display = 'flex';
-                    savePositionBtn.style.setProperty('width', '270px', 'important');
-                    savePositionBtn.style.setProperty('flex', '0 0 270px', 'important');
-                    savePositionBtn.style.setProperty('max-width', '270px', 'important');
-                    savePositionBtn.style.setProperty('min-width', '270px', 'important');
-                }
-                // VRM模式下，父容器可以拉伸
-                if (savePositionWrapper) {
-                    savePositionWrapper.style.setProperty('width', '100%', 'important');
-                    savePositionWrapper.style.setProperty('max-width', '270px', 'important');
                 }
                 emotionManagerGroup.style.display = 'flex';
             }
@@ -2749,15 +3133,24 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     showStatus(t('live2d.waitingVRMLoader', '正在初始化 VRM 管理器...'));
 
+                    const isStillCurrentVrmSwitch = () => (
+                        switchGeneration === modelDisplaySwitchGeneration
+                        && !(typeof options.isStale === 'function' && options.isStale())
+                    );
+
                     // 等待 VRM 模块加载（带超时和错误处理）
                     try {
                         await waitForVRM();
                     } catch (error) {
-                        // 如果是超时错误，显示更友好的提示
-                        if (error.message && error.message.includes('Timeout')) {
-                            showStatus(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'), 5000);
+                        // 如果是超时错误，显示更友好的提示（仅在当前切换未被取代时写入）
+                        if (isStillCurrentVrmSwitch() && error.message && error.message.includes('Timeout')) {
+                            showStatus(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'), 5000, 'error');
                         }
                         throw error;
+                    }
+
+                    if (!isStillCurrentVrmSwitch()) {
+                        return false;
                     }
 
                     if (typeof window.VRMManager === 'undefined') {
@@ -2768,10 +3161,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     vrmManager = window.vrmManager || new window.VRMManager();
                     window.vrmManager = vrmManager;
                 } catch (error) {
+                    if (switchGeneration !== modelDisplaySwitchGeneration || (typeof options.isStale === 'function' && options.isStale())) {
+                        return false;
+                    }
                     console.error('VRM 管理器创建失败:', error);
                     const errMsg = (error && typeof error.message === 'string') ? error.message : String(error ?? 'Unknown error');
-                    showStatus(t('live2d.vrmInitFailed', `VRM 管理器创建失败: ${errMsg}`, { error: errMsg }));
-                    return;
+                    showStatus(t('live2d.vrmInitFailed', `VRM 管理器创建失败: ${errMsg}`, { error: errMsg }), 0, 'error');
+                    return 'init-failed';
                 }
             }
 
@@ -2950,18 +3346,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // 模型类型选择事件
+    let modelTypeChangeHandler = null;
     if (modelTypeSelect) {
-        modelTypeSelect.addEventListener('change', async (e) => {
+        modelTypeChangeHandler = async (e) => {
             const type = e.target.value;
 
             // 关键修复：自定义下拉会手动 dispatch change，即使值未变也会触发。
-            // 避免重复执行 switchModelDisplay() 导致 Live2D 画布/PIXI 被重置但模型未重新加载。
+            // 避免重复执行 switchModelDisplay() 导致 Live2D 画布/PIXI 被重置，也避免误伤已提交且加载中的切换。
             if (type === currentModelType) {
+                pendingVoiceCheckSeq++;
                 if (modelTypeManager) {
                     modelTypeManager.updateButtonText();
                 }
+                syncModelTypeTabs(currentModelType);
                 return;
             }
+
+            const voiceCheckSeq = ++pendingVoiceCheckSeq;
 
             // 保存请求期间保持原模型上下文，避免切换后的状态被旧请求覆盖。
             if (savingInProgress) {
@@ -2969,21 +3370,47 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (modelTypeManager) {
                     modelTypeManager.updateButtonText();
                 }
+                restoreModelTypeTabSelection();
                 return;
             }
 
-            // 检查语音模式状态
+            // 检查语音模式状态（用 voiceCheckSeq 防止早发晚到的异步检查覆盖更新的选择）
             const voiceStatus = await checkVoiceModeStatus();
-            if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
-                showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型类型，请先停止语音对话'), 3000);
-                // 恢复之前的选择
-                e.target.value = currentModelType;
+            if (voiceCheckSeq !== pendingVoiceCheckSeq) {
                 return;
             }
+            if (savingInProgress) {
+                e.target.value = currentModelType;
+                if (modelTypeManager) {
+                    modelTypeManager.updateButtonText();
+                }
+                restoreModelTypeTabSelection();
+                return;
+            }
+            if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
+                showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型类型，请先停止语音对话'), 3000, 'warning');
+                // 恢复之前的选择与活动标签/焦点
+                e.target.value = currentModelType;
+                if (modelTypeManager) {
+                    modelTypeManager.updateButtonText();
+                }
+                restoreModelTypeTabSelection();
+                return;
+            }
+
+            // 通过语音检查、正式提交切换后才递增已提交切换序号
+            const committedSeq = ++committedModelSwitchSeq;
 
             // 切换时恢复 live3d 子类型（如有保存）
             const restoredSubType = (type === 'live3d') ? (localStorage.getItem('live3dSubType') || '') : '';
-            await switchModelDisplay(type, restoredSubType);
+            const switchOutcome = await switchModelDisplay(type, restoredSubType, {
+                isStale: () => committedSeq !== committedModelSwitchSeq
+            });
+            // 仅在切换已被更新请求取代（false）时退出；类别已提交但模块初始化失败（'init-failed'）时
+            // 保留已提交的类别变更脏标记与既有配置模型匹配流程。
+            if (switchOutcome === false || committedSeq !== committedModelSwitchSeq) {
+                return;
+            }
 
             // 模型类型本身也是角色模型配置的一部分。切换到 PNGTuber（或从
             // PNGTuber 切走）后，即使自动选中的模型与下拉框当前值相同，仍需
@@ -3035,25 +3462,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const catgirlConfig = charactersData['猫娘']?.[lanlanName];
                         if (vrmModelSelect) {
                             // 使用 live3d_sub_type 决定优先匹配哪种模型；新用户无配置时沿用当前入口子类型。
-                            const activeSubType = String(catgirlConfig?.live3d_sub_type || currentLive3dSubType || '').toLowerCase();
+                            const activeSubType = String(
+                                catgirlConfig?._reserved?.avatar?.live3d_sub_type
+                                || catgirlConfig?.live3d_sub_type
+                                || currentLive3dSubType
+                                || ''
+                            ).toLowerCase();
 
-                            const _mmdPathSwitch = catgirlConfig && catgirlConfig.mmd
-                                ? (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path)
-                                : '';
-                            const _vrmPathSwitch = catgirlConfig?.vrm || '';
+                            const _mmdPathSwitch = catgirlConfig?._reserved?.avatar?.mmd?.model_path
+                                || (catgirlConfig && catgirlConfig.mmd
+                                    ? (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path)
+                                    : '');
+                            const _vrmPathSwitch = catgirlConfig?._reserved?.avatar?.vrm?.model_path || catgirlConfig?.vrm || '';
 
                             // 根据 live3d_sub_type 决定优先匹配顺序
                             const tryMatchMmd = () => {
                                 if (!_mmdPathSwitch) return false;
-                                const mmdPath = _mmdPathSwitch;
-                                const mmdFilename = mmdPath.split(/[/\\]/).pop();
-                                const matchedOption = Array.from(vrmModelSelect.options).find(opt => {
-                                    if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                                    return opt.value === mmdPath;
-                                }) || Array.from(vrmModelSelect.options).find(opt => {
-                                    if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                                    return opt.value.endsWith(mmdFilename);
-                                });
+                                const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, _mmdPathSwitch);
                                 if (matchedOption) {
                                     vrmModelSelect.value = matchedOption.value;
                                     dispatchModelManagerChange(vrmModelSelect);
@@ -3089,7 +3514,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     console.warn('[模型管理] 切到 Live3D 自动加载模型失败:', autoLoadError);
                 }
             }
-        });
+        };
+        modelTypeSelect.addEventListener('change', modelTypeChangeHandler);
     }
 
     // 加载 VRM 模型列表
@@ -3129,7 +3555,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (model.item_id) {
                         option.dataset.itemId = model.item_id;
                     }
-                    option.textContent = model.name || filename || validPath;
+                    // The package label is display-only; value/data-path/item_id stay native.
+                    option.textContent = (model.model_workshop?.install_id && model.display_name) || model.name || filename || validPath;
                     vrmModelSelect.appendChild(option);
                 });
                 vrmModelSelect.disabled = false;
@@ -3158,14 +3585,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMModelDropdown() {
         if (!vrmModelDropdown || !vrmModelSelect) return;
         vrmModelDropdown.innerHTML = '';
-        const options = vrmModelSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmModelSelect.options[vrmModelSelect.selectedIndex] || null;
+        const options = Array.from(vrmModelSelect.options);
+        options.forEach((option, optionIndex) => {
             // 跳过空值选项（"选择模型"）
             if (!option.value) return;
 
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -3198,10 +3631,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmModelSelect.value = value;
+                vrmModelSelect.selectedIndex = optionIndex;
                 vrmModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmModelDropdown.style.display = 'none';
+                vrmModelSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmModelSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmModelSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmModelDropdown.appendChild(item);
         });
@@ -3214,48 +3649,148 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    window.refreshOptionalPNGTuberDropdown = () => {
+        if(currentModelType !== 'pngtuber' || !live2dModelManager)return;
+        const options=Array.from(modelSelect.options).filter(option=>!live2dModelManager.config.shouldSkipOption(option));
+        const items=Array.from(live2dModelDropdown.querySelectorAll('.dropdown-item'));
+        if(items.length===options.length && items.every((item,i)=>item.dataset.value===options[i].value)) {
+            items.forEach((item,i)=>{const label=item.querySelector('.dropdown-item-text');if(label){label.textContent=options[i].textContent;label.setAttribute('data-text',label.textContent);}});
+        } else updateLive2DModelDropdown();
+        updateLive2DModelSelectButtonText();
+    };
+
+    window.addEventListener('pngtuber-optional-installed', async event => {
+        let confirmed = false;
+        try {
+        if (currentModelType !== 'pngtuber') { confirmed = 'deferred'; return; }
+        const previous = modelSelect?.value;
+        const previousOption = modelSelect?.options[modelSelect.selectedIndex];
+        const previousOptionalId = previousOption?.dataset?.optionalId;
+        const previewNewInstall = previousOption?.dataset?.optionalUnavailable === 'true'
+            && event?.detail?.modelId === previousOptionalId;
+        const selection = userModelSelectionGeneration;
+        const display = modelDisplaySwitchGeneration;
+        const isStale = () => currentModelType !== 'pngtuber' || display !== modelDisplaySwitchGeneration;
+        let ready = false;
+        for (let attempt = 0; attempt < 3 && !isStale(); attempt++) {
+            let failed = false;
+            if (await loadPNGTuberModels({ isStale, preserveSelection: true, onError: () => { failed = true; } }) === true) { ready = true; break; }
+            // A superseded request is not a network failure and must never retry over its winner.
+            if (!failed) { ready = await waitForLatestPNGTuberModelList(isStale); break; }
+            const retrySequence = pngtuberModelListSequence;
+            if (attempt < 2 && !isStale()) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+            if (retrySequence !== pngtuberModelListSequence) { ready = await waitForLatestPNGTuberModelList(isStale); break; }
+        }
+        if (ready && !isStale() && selection === userModelSelectionGeneration) {
+            const options=Array.from(modelSelect?.options || []);
+            const restore=options.find(option=>option.value===previous) || options.find(option=>previousOptionalId && option.dataset.optionalId===previousOptionalId);
+            if(restore)modelSelect.value=restore.value;
+            updateLive2DModelDropdown();
+            updateLive2DModelSelectButtonText();
+            if (previewNewInstall && previousOptionalId && restore?.dataset.optionalId === previousOptionalId
+                && restore.dataset.optionalUnavailable !== 'true') {
+                await loadSelectedPNGTuberOption(restore, { markDirty: true });
+            }
+        }
+        confirmed = isStale() ? 'deferred' : ready && Array.from(modelSelect?.options || []).some(option=>
+            option.dataset?.optionalId === event?.detail?.modelId && option.dataset?.optionalUnavailable === 'false');
+        } finally { event?.detail?.complete?.(confirmed); }
+    });
+    window.pngtuberOptionalInstallReady = true;
+    window.dispatchEvent(new CustomEvent('pngtuber-optional-ready'));
+
     async function loadPNGTuberModels(options = {}) {
         // 过期判定统一在加载器内做，覆盖所有调用方（切换链传 isStale；上传后/删除后
         // 的刷新不传参，也至少受类型复查保护）：本加载器直接改写共享的 modelSelect/
         // 按钮/下拉，过期的列表返回不得把其他类型视图的下拉换成 PNGTuber 选项，
         // fetch 失败路径同理。
-        const isStale = () => currentModelType !== 'pngtuber'
+        const sequence = ++pngtuberModelListSequence;
+        const isStale = () => sequence !== pngtuberModelListSequence
+            || currentModelType !== 'pngtuber'
             || (typeof options.isStale === 'function' && options.isStale());
-        try {
-            const data = await RequestHelper.fetchJson('/api/model/pngtuber/models');
-            if (isStale()) return false;
-            const models = (data.success && Array.isArray(data.models)) ? data.models : [];
-            if (!modelSelect) return;
+        let supersede;
+        const changed = new Promise(resolve => { supersede = resolve; });
+        const previous = pngtuberModelListJob;
+        const job = { changed, supersede, result: null };
+        pngtuberModelListJob = job;
+        job.result = (async () => {
+            try {
+                const data = await RequestHelper.fetchJson('/api/model/pngtuber/models');
+                if (isStale()) return false;
+                const models = (data.success && Array.isArray(data.models)) ? data.models : [];
+                if (!modelSelect) return;
+                const selectedValue = modelSelect.value;
+                const selectedUrl = modelSelect.options[modelSelect.selectedIndex]?.getAttribute?.('data-url');
+                const selectedId = modelSelect.options[modelSelect.selectedIndex]?.dataset?.optionalId;
 
-            if (models.length > 0) {
-                modelSelect.innerHTML = '';
-                models.forEach(model => {
-                    const option = document.createElement('option');
-                    option.value = model.folder || model.name || model.url;
-                    option.textContent = model.name || model.folder || option.value;
-                    option.setAttribute('data-model-type', 'pngtuber');
-                    option.setAttribute('data-folder', model.folder || '');
-                    option.setAttribute('data-url', model.url || '');
-                    option.setAttribute('data-pngtuber', JSON.stringify(model.pngtuber || {}));
-                    modelSelect.appendChild(option);
-                });
-                modelSelect.disabled = false;
-                if (live2dModelSelectBtn) live2dModelSelectBtn.disabled = false;
-            } else {
-                modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
+                if (models.length > 0) {
+                    modelSelect.innerHTML = '';
+                    models.forEach(model => {
+                        const option = document.createElement('option');
+                        const legacyValue = model.folder || model.name || model.url;
+                        const sharedValue = models.some(other => other !== model && (other.folder || other.name || other.url) === legacyValue);
+                        option.value = sharedValue ? model.url || `${model.location || 'user'}:${legacyValue}` : legacyValue;
+                        const name = model.name || model.folder || option.value;
+                        const hasUserVariant = model.location === 'builtin' && models.some(other =>
+                            other.location === 'user' && (other.name || other.folder || other.url) === name);
+                        if (hasUserVariant) option.dataset.builtinVariantName = name;
+                        option.textContent = hasUserVariant
+                            ? t('live2d.pngtuberDownload.builtinVariant', '{{name}}（内置版）', { name }) : name;
+                        option.setAttribute('data-model-type', 'pngtuber');
+                        option.setAttribute('data-folder', model.folder || '');
+                        option.setAttribute('data-location', model.location || '');
+                        option.setAttribute('data-url', model.url || '');
+                        option.setAttribute('data-pngtuber', JSON.stringify(model.pngtuber || {}));
+                        modelSelect.appendChild(option);
+                    });
+                    modelSelect.disabled = false;
+                    if (live2dModelSelectBtn) live2dModelSelectBtn.disabled = false;
+                } else {
+                    modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
+                }
+                updateLive2DModelDropdown();
+                window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false, acknowledgeLoaded: true });
+                if (options.preserveSelection) {
+                    const current = Array.from(modelSelect.options).find(option => selectedUrl && option.getAttribute('data-url') === selectedUrl)
+                        || Array.from(modelSelect.options).find(option => option.value === selectedValue)
+                        || Array.from(modelSelect.options).find(option => selectedId && option.dataset.optionalId === selectedId);
+                    if (current) modelSelect.value = current.value;
+                }
+                updateLive2DModelSelectButtonText();
+                return true;
+            } catch (error) {
+                if (isStale()) return false;
+                options.onError?.();
+                console.error('加载 PNGTuber 模型列表失败:', error);
+                if (modelSelect && !options.preserveSelection) {
+                    modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
+                }
+                updateLive2DModelDropdown();
+                updateLive2DModelSelectButtonText();
+                showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
+                return null; // Network failure permits upload's direct-config preview; false means stale.
             }
-            updateLive2DModelDropdown();
-            updateLive2DModelSelectButtonText();
-        } catch (error) {
+        })();
+        previous?.supersede();
+        // Let supersession release callers even when an obsolete response body hangs.
+        const result = await Promise.race([job.result, job.changed]);
+        return job === pngtuberModelListJob ? result : false;
+    }
+
+    async function waitForLatestPNGTuberModelList(isStale) {
+        let job = pngtuberModelListJob;
+        while (job) {
             if (isStale()) return false;
-            console.error('加载 PNGTuber 模型列表失败:', error);
-            if (modelSelect) {
-                modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
+            // A new request wakes the switch even if the superseded fetch hangs.
+            const ready = await Promise.race([job.result, job.changed]);
+            if (isStale()) return false;
+            if (job !== pngtuberModelListJob) {
+                job = pngtuberModelListJob;
+                continue;
             }
-            updateLive2DModelDropdown();
-            updateLive2DModelSelectButtonText();
-            showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
+            return ready === true;
         }
+        return false;
     }
 
     function clearPNGTuberPreviewControls() {
@@ -4182,11 +4717,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMAnimationDropdown() {
         if (!vrmAnimationDropdown || !vrmAnimationSelect) return;
         vrmAnimationDropdown.innerHTML = '';
-        const options = vrmAnimationSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmAnimationSelect.options[vrmAnimationSelect.selectedIndex] || null;
+        Array.from(vrmAnimationSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4195,10 +4735,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmAnimationSelect.value = value;
+                vrmAnimationSelect.selectedIndex = optionIndex;
                 vrmAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmAnimationDropdown.style.display = 'none';
+                vrmAnimationSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmAnimationSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmAnimationDropdown.appendChild(item);
         });
@@ -4350,6 +4892,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新VRM动作播放按钮图标
     function updateVRMAnimationPlayButtonIcon() {
         if (!playVrmAnimationBtn) return;
+        playVrmAnimationBtn.classList.toggle('is-playing', Boolean(isVrmAnimationPlaying));
         const icon = playVrmAnimationBtn.querySelector('.vrm-animation-play-icon');
         if (icon) {
             if (isVrmAnimationPlaying) {
@@ -4435,7 +4978,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (model.item_id) {
                         option.dataset.itemId = model.item_id;
                     }
-                    option.textContent = model.name || model.filename || modelPath.split('/').pop();
+                    // Match the merged 3D list without reinterpreting this legacy save selector.
+                    option.textContent = (model.model_workshop?.install_id && model.display_name) || model.name || model.filename || modelPath.split('/').pop();
                     mmdModelSelect.appendChild(option);
                 });
                 mmdModelSelect.disabled = false;
@@ -4455,14 +4999,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    let stopMmdModelFloat = null;
+    function hideMMDModelDropdown({ restoreFocus = false } = {}) {
+        if (!mmdModelDropdown) return;
+        const wasOpen = mmdModelDropdown.style.display === 'block';
+        stopMmdModelFloat?.();
+        stopMmdModelFloat = null;
+        mmdModelDropdown.style.display = 'none';
+        mmdModelSelectBtn?.parentElement?.classList.remove('is-open');
+        mmdModelSelectBtn?.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && wasOpen && mmdModelSelectBtn && !mmdModelSelectBtn.disabled) {
+            mmdModelSelectBtn.focus({ preventScroll: true });
+        }
+    }
+
     function updateMMDModelDropdown() {
         if (!mmdModelDropdown || !mmdModelSelect) return;
         mmdModelDropdown.innerHTML = '';
-        mmdModelSelect.querySelectorAll('option').forEach(option => {
+        const selectedOption = mmdModelSelect.options[mmdModelSelect.selectedIndex] || null;
+        let hasFocusable = false;
+        Array.from(mmdModelSelect.options).forEach((option, optionIndex) => {
             if (!option.value) return;
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
+            if (isSelected) hasFocusable = true;
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -4481,12 +5047,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                mmdModelSelect.value = item.dataset.value;
+                mmdModelSelect.selectedIndex = optionIndex;
                 mmdModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
-                mmdModelDropdown.style.display = 'none';
+                hideMMDModelDropdown({ restoreFocus: true });
             });
             mmdModelDropdown.appendChild(item);
         });
+        if (!hasFocusable) {
+            const firstItem = mmdModelDropdown.querySelector('.dropdown-item[role="option"]');
+            if (firstItem) firstItem.tabIndex = 0;
+        }
     }
 
     function updateMMDModelSelectButtonText() {
@@ -4497,6 +5067,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         const text = (selected && selected.value) ? selected.textContent : t('live2d.mmdModel.selectModel', '选择MMD模型');
         textSpan.textContent = text;
         textSpan.setAttribute('data-text', text);
+    }
+
+    // Find the option for a freshly uploaded VMD. The upload response's
+    // file_path is built from the same raw file name as the list URL that
+    // loadMMDAnimations() stores in option.value (escaping happens only at
+    // load time), so an exact string match is unambiguous even when a
+    // built-in animation shares the file name. An exact match wins; only when
+    // there is none are both sides compared in NFC, because some file systems
+    // (HFS+) list non-ASCII names decomposed (NFD). Exact-first keeps the right
+    // file when a directory holds both spellings (allowed on Linux).
+    function findUploadedMMDAnimationOption(options, uploadResult) {
+        const filePath = uploadResult && typeof uploadResult.file_path === 'string'
+            ? uploadResult.file_path
+            : '';
+        if (!filePath) return null;
+        const candidates = Array.from(options || []).filter(opt => opt && typeof opt.value === 'string');
+        const exact = candidates.find(opt => opt.value === filePath);
+        if (exact) return exact;
+        const normalizedPath = filePath.normalize('NFC');
+        return candidates.find(opt => opt.value.normalize('NFC') === normalizedPath) || null;
     }
 
     async function loadMMDAnimations() {
@@ -4540,10 +5130,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateMMDAnimationDropdown() {
         if (!mmdAnimationDropdown || !mmdAnimationSelect) return;
         mmdAnimationDropdown.innerHTML = '';
-        mmdAnimationSelect.querySelectorAll('option').forEach(option => {
+        const selectedOption = mmdAnimationSelect.options[mmdAnimationSelect.selectedIndex] || null;
+        Array.from(mmdAnimationSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4552,9 +5148,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                mmdAnimationSelect.value = item.dataset.value;
+                mmdAnimationSelect.selectedIndex = optionIndex;
                 mmdAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 mmdAnimationDropdown.style.display = 'none';
+                mmdAnimationSelectBtn?.parentElement?.classList.remove('is-open');
+                mmdAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
+                mmdAnimationSelectBtn?.focus?.({ preventScroll: true });
             });
             mmdAnimationDropdown.appendChild(item);
         });
@@ -4566,6 +5165,75 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    // ======================== 删除对话框焦点与叠层管理 ========================
+    const deleteModalTriggerMap = new WeakMap();
+
+    function hasTopLevelOverlayModal() {
+        return Boolean(document.querySelector('.modal-overlay'));
+    }
+
+    function getDeleteModalFocusables(modal) {
+        if (!modal || typeof modal.querySelectorAll !== 'function') return [];
+        const selector = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+        return Array.from(modal.querySelectorAll(selector)).filter((el) => {
+            if (!el || el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+            if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+            return true;
+        });
+    }
+
+    function focusDeleteModal(modal) {
+        if (!modal) return;
+        const focusables = getDeleteModalFocusables(modal);
+        const target = focusables[0] || modal.querySelector?.('.mm-modal-card') || modal;
+        if (target && typeof target.focus === 'function') {
+            target.focus({ preventScroll: true });
+        }
+    }
+
+    function ensureDeleteModalFocus(modal) {
+        if (!modal || !modal.classList?.contains('show') || hasTopLevelOverlayModal()) return;
+        const active = document.activeElement;
+        if (active && modal.contains(active) && !active.disabled) return;
+        focusDeleteModal(modal);
+    }
+
+    function openDeleteModalFocus(modal, fallbackTrigger) {
+        if (!modal) return;
+        const active = document.activeElement;
+        if (!deleteModalTriggerMap.has(modal)) {
+            const trigger = (active && active !== document.body && !modal.contains(active))
+                ? active
+                : (fallbackTrigger || null);
+            if (trigger) deleteModalTriggerMap.set(modal, trigger);
+        }
+        focusDeleteModal(modal);
+    }
+
+    function closeDeleteModalFocus(modal, fallbackTrigger, wasOpen = true) {
+        if (!modal) return;
+        const savedTrigger = deleteModalTriggerMap.get(modal) || fallbackTrigger || null;
+        deleteModalTriggerMap.delete(modal);
+        if (!wasOpen || hasTopLevelOverlayModal()) return;
+        const candidates = [savedTrigger, fallbackTrigger];
+        for (const el of candidates) {
+            if (
+                el
+                && el.isConnected !== false
+                && !el.disabled
+                && typeof el.focus === 'function'
+            ) {
+                el.focus({ preventScroll: true });
+                return;
+            }
+        }
+    }
+
+    function syncDeleteModalFocusAfterConfirm(modal) {
+        if (!modal || !modal.classList?.contains('show')) return;
+        ensureDeleteModalFocus(modal);
+    }
+
     // ======================== MMD 模型删除 ========================
 
     const deleteMMDModelBtn = document.getElementById('delete-mmd-model-btn');
@@ -4575,20 +5243,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cancelDeleteMMDBtn = document.getElementById('cancel-delete-mmd-btn');
     const closeDeleteMMDModal = document.getElementById('close-delete-mmd-modal');
     let selectedDeleteMMDModels = new Set();
+    let deleteMMDModelModalGeneration = 0;
 
     function showDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
-            deleteMMDModelModal.style.display = 'flex';
+            deleteMMDModelModalGeneration++;
+            deleteMMDModelModal.style.removeProperty('display');
+            deleteMMDModelModal.classList.add('show');
             selectedDeleteMMDModels.clear();
             updateConfirmDeleteMMDButton();
+            openDeleteModalFocus(deleteMMDModelModal, deleteMMDModelBtn);
             loadMMDUserModels();
         }
     }
 
     function hideDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
-            deleteMMDModelModal.style.display = 'none';
+            const wasOpen = deleteMMDModelModal.classList.contains('show');
+            deleteMMDModelModalGeneration++;
+            deleteMMDModelModal.classList.remove('show');
+            deleteMMDModelModal.style.removeProperty('display');
             selectedDeleteMMDModels.clear();
+            closeDeleteModalFocus(deleteMMDModelModal, deleteMMDModelBtn, wasOpen);
         }
     }
 
@@ -4628,6 +5304,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.value = model.url;
                 checkbox.setAttribute('data-name', model.name);
 
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
+
                 if (isBound) {
                     checkbox.disabled = true;
                     checkbox.title = '无法删除当前正在使用的模型';
@@ -4636,8 +5316,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.addEventListener('change', () => {
                     if (checkbox.checked) {
                         selectedDeleteMMDModels.add(model.url);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteMMDModels.delete(model.url);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteMMDButton();
                 });
@@ -4650,6 +5332,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(label);
                 mmdUserModelList.appendChild(item);
             });
@@ -4661,13 +5344,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedMMDModels() {
         if (selectedDeleteMMDModels.size === 0) return;
+        const generation = deleteMMDModelModalGeneration;
 
         const confirmDelete = await showConfirm(
             `确定要删除选中的 ${selectedDeleteMMDModels.size} 个MMD模型吗？模型文件夹（含纹理）将一并删除，此操作不可恢复。`,
             '删除MMD模型',
             { danger: true }
         );
-        if (!confirmDelete) return;
+        if (!confirmDelete) {
+            if (generation === deleteMMDModelModalGeneration) {
+                syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
+            }
+            return;
+        }
 
         if (confirmDeleteMMDBtn) {
             confirmDeleteMMDBtn.disabled = true;
@@ -4702,9 +5391,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadMMDModels();
 
         if (successCount > 0) {
-            showStatus(`成功删除 ${successCount} 个MMD模型${failCount > 0 ? `，${failCount} 个失败` : ''}`, 3000);
+            showStatus(`成功删除 ${successCount} 个MMD模型${failCount > 0 ? `，${failCount} 个失败` : ''}`, 3000, failCount > 0 ? 'warning' : 'ok');
         } else if (failCount > 0) {
-            showStatus(`删除失败: ${failCount} 个模型`, 3000);
+            showStatus(`删除失败: ${failCount} 个模型`, 3000, 'error');
+        }
+        if (generation === deleteMMDModelModalGeneration) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
         }
     }
 
@@ -4729,20 +5421,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cancelDeleteMMDAnimationBtn = document.getElementById('cancel-delete-mmd-animation-btn');
     const closeDeleteMMDAnimationModal = document.getElementById('close-delete-mmd-animation-modal');
     let selectedDeleteMMDAnimations = new Set();
+    let deleteMMDAnimationModalGeneration = 0;
 
     function showDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
-            deleteMMDAnimationModal.style.display = 'flex';
+            deleteMMDAnimationModalGeneration++;
+            deleteMMDAnimationModal.style.removeProperty('display');
+            deleteMMDAnimationModal.classList.add('show');
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
+            openDeleteModalFocus(deleteMMDAnimationModal, deleteMmdAnimationBtn);
             loadMMDUserAnimations();
         }
     }
 
     function hideDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
-            deleteMMDAnimationModal.style.display = 'none';
+            const wasOpen = deleteMMDAnimationModal.classList.contains('show');
+            deleteMMDAnimationModalGeneration++;
+            deleteMMDAnimationModal.classList.remove('show');
+            deleteMMDAnimationModal.style.removeProperty('display');
             selectedDeleteMMDAnimations.clear();
+            closeDeleteModalFocus(deleteMMDAnimationModal, deleteMmdAnimationBtn, wasOpen);
         }
     }
 
@@ -4779,11 +5479,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.value = anim.url;
                 checkbox.setAttribute('data-name', anim.name);
 
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
+
                 checkbox.addEventListener('change', () => {
                     if (checkbox.checked) {
                         selectedDeleteMMDAnimations.add(anim.url);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteMMDAnimations.delete(anim.url);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteMMDAnimationButton();
                 });
@@ -4792,6 +5498,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 label.textContent = `${anim.name} (${anim.filename})`;
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(label);
                 mmdUserAnimationList.appendChild(item);
             });
@@ -4803,13 +5510,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedMMDAnimations() {
         if (selectedDeleteMMDAnimations.size === 0) return;
+        const generation = deleteMMDAnimationModalGeneration;
 
         const confirmDelete = await showConfirm(
             t('live2d.mmdAnimation.deleteConfirmMessage', '确定要删除选中的 {{count}} 个VMD动画吗？此操作不可恢复。', { count: selectedDeleteMMDAnimations.size }),
             t('live2d.mmdAnimation.deleteConfirmTitle', '删除VMD动画'),
             { danger: true }
         );
-        if (!confirmDelete) return;
+        if (!confirmDelete) {
+            if (generation === deleteMMDAnimationModalGeneration) {
+                syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
+            }
+            return;
+        }
 
         if (confirmDeleteMMDAnimationBtn) {
             confirmDeleteMMDAnimationBtn.disabled = true;
@@ -4877,9 +5590,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             const msg = failCount > 0 
                 ? t('live2d.mmdAnimation.deletePartialSuccess', '成功删除 {{count}} 个VMD动画，{{failed}} 个失败', { count: successCount, failed: failCount })
                 : t('live2d.mmdAnimation.deleteSuccess', '成功删除 {{count}} 个VMD动画', { count: successCount });
-            showStatus(msg, 3000);
+            showStatus(msg, 3000, failCount > 0 ? 'warning' : 'ok');
         } else if (failCount > 0) {
-            showStatus(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000);
+            showStatus(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000, 'error');
+        }
+        if (generation === deleteMMDAnimationModalGeneration) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
         }
     }
 
@@ -4900,17 +5616,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function loadLive3DModels() {
         try {
             showStatus(t('live2d.loading', '正在加载模型列表...'));
-
-            // 并行请求 VRM 和 MMD 模型列表
             const [vrmData, mmdData] = await Promise.all([
                 RequestHelper.fetchJson('/api/model/vrm/models'),
                 RequestHelper.fetchJson('/api/model/mmd/models')
             ]);
-
             const vrmModels = (vrmData.success && Array.isArray(vrmData.models)) ? vrmData.models : [];
             const mmdModelsList = (mmdData.success && Array.isArray(mmdData.models)) ? mmdData.models : [];
-
-            if (!vrmModelSelect) return;
+            if (!vrmModelSelect) return { status: 'refresh_failed' };
             vrmModelSelect.innerHTML = '';
 
             // 添加 VRM 模型
@@ -4928,7 +5640,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 option.setAttribute('data-sub-type', 'vrm');
                 if (filename) option.setAttribute('data-filename', filename);
                 if (model.item_id) option.dataset.itemId = model.item_id;
-                const baseName = model.name || filename || validPath;
+                // Reopening uses the same registered package label as import refresh.
+                const baseName = (model.model_workshop?.install_id && model.display_name) || model.name || filename || validPath;
                 option.textContent = baseName;
                 vrmModelSelect.appendChild(option);
             });
@@ -4943,7 +5656,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 option.setAttribute('data-sub-type', 'mmd');
                 if (model.filename) option.setAttribute('data-filename', model.filename);
                 if (model.item_id) option.dataset.itemId = model.item_id;
-                const baseName = model.name || model.filename || modelPath.split('/').pop();
+                const baseName = (model.model_workshop?.install_id && model.display_name) || model.name || model.filename || modelPath.split('/').pop();
                 option.textContent = baseName;
                 vrmModelSelect.appendChild(option);
             });
@@ -4970,15 +5683,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     option.setAttribute('data-path', modelPath);
                     if (model.filename) option.setAttribute('data-filename', model.filename);
                     if (model.item_id) option.dataset.itemId = model.item_id;
-                    option.textContent = model.name || model.filename || modelPath.split('/').pop();
+                    option.textContent = (model.model_workshop?.install_id && model.display_name) || model.name || model.filename || modelPath.split('/').pop();
                     mmdModelSelect.appendChild(option);
                 });
             }
         } catch (error) {
             console.error('加载Live3D模型列表失败:', error);
-            if (vrmModelSelect) {
-                vrmModelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
-            }
+            if (vrmModelSelect) vrmModelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
             updateVRMModelDropdown();
             updateVRMModelSelectButtonText();
             showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
@@ -5025,15 +5736,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // MMD 模型选择事件
+    let mmdModelLoadGeneration = 0;
     if (mmdModelSelect) {
         mmdModelSelect.addEventListener('change', async (e) => {
             const modelPath = e.target.value;
             updateMMDModelSelectButtonText();
             if (!modelPath) return;
+            if (!isSuppressedModelManagerChangeEvent(e)) {
+                userModelSelectionGeneration += 1;
+            }
+            const mmdLoadGen = ++mmdModelLoadGeneration;
+            const mmdLoadSwitchGen = modelDisplaySwitchGeneration;
+            const mmdLoadSelectionGen = userModelSelectionGeneration;
+            const isMmdLoadSuperseded = (requireManager) => (
+                currentModelType !== 'live3d'
+                || currentLive3dSubType !== 'mmd'
+                || mmdLoadGen !== mmdModelLoadGeneration
+                || mmdLoadSwitchGen !== modelDisplaySwitchGeneration
+                || mmdLoadSelectionGen !== userModelSelectionGeneration
+                || (requireManager && !window.mmdManager)
+            );
             const mmdCanvas = document.getElementById('mmd-canvas');
             const loadingSessionId = window._createMMDLoadingSessionId
                 ? window._createMMDLoadingSessionId('mmd-manager')
                 : `mmd-manager-${Date.now()}`;
+            const abortSupersededMmdLoad = () => {
+                if (window.MMDLoadingOverlay) {
+                    window.MMDLoadingOverlay.end(loadingSessionId);
+                }
+                if (mmdCanvas) {
+                    restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
+                }
+            };
             if (window.MMDLoadingOverlay) {
                 window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'engine' });
             }
@@ -5104,16 +5838,28 @@ document.addEventListener('DOMContentLoaded', async () => {
                             }, 8000);
                         });
                     }
+                    if (isMmdLoadSuperseded(false)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                 }
 
                 // 初始化 mmdManager（如果尚未存在）
                 if (!window.mmdManager && typeof window.initMMDModel === 'function') {
                     await window.initMMDModel();
+                    if (isMmdLoadSuperseded(false)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                 } else if (!window.mmdManager && typeof window.MMDManager !== 'undefined') {
                     window.mmdManager = new window.MMDManager();
                 }
 
                 if (!window.mmdManager) {
+                    if (isMmdLoadSuperseded(false)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                     if (window.MMDLoadingOverlay) {
                         window.MMDLoadingOverlay.fail(loadingSessionId, {
                             detail: t('mmd.managerInitFailed', 'MMD管理器初始化失败')
@@ -5138,11 +5884,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (!window.mmdManager.scene) {
                     await window.mmdManager.init('mmd-canvas', 'mmd-container');
+                    if (isMmdLoadSuperseded(true)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                 }
                 // 预置物理开关，避免 loadModel 时使用默认的 true
                 // 等待进行中的设置加载完成，避免读到过期的 localStorage
                 if (_mmdSettingsLoadPromise) {
                     await _mmdSettingsLoadPromise;
+                    if (isMmdLoadSuperseded(true)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                 }
                 try {
                     if (window.MMDLoadingOverlay) {
@@ -5160,6 +5914,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'model' });
                 }
                 await window.mmdManager.loadModel(modelPath, { loadingSessionId });
+                if (isMmdLoadSuperseded(true)) {
+                    abortSupersededMmdLoad();
+                    return;
+                }
                 showStatusForMMDLoadingSession(mmdCanvas, loadingSessionId, t('mmd.modelLoaded', 'MMD模型加载成功'), 2000);
 
                 // 加载后立即播内置 wait03 防 T-pose; 用户保存的 idle 选择
@@ -5169,25 +5927,45 @@ document.addEventListener('DOMContentLoaded', async () => {
                         window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'idle' });
                     }
                     await window.mmdManager.loadAnimation('/static/mmd/animation/wait03.vmd');
+                    if (isMmdLoadSuperseded(true)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                     window.mmdManager.playAnimation();
                     isMmdIdlePlaying = true;
                     if (playMmdAnimationBtn) playMmdAnimationBtn.disabled = false;
                 } catch (e) {
+                    if (isMmdLoadSuperseded(false)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                     console.warn('[MMD] 播放 wait03 待机动作失败:', e);
                 }
 
-                await loadCharacterLighting();
+                await loadCharacterLighting({ isMmdSuperseded: () => isMmdLoadSuperseded(true) });
+                if (isMmdLoadSuperseded(true)) {
+                    abortSupersededMmdLoad();
+                    return;
+                }
                 if (window.MMDLoadingOverlay) {
                     window.MMDLoadingOverlay.update(loadingSessionId, { stage: 'done' });
                 }
                 if (window._waitForMMDRenderFrame) {
                     await window._waitForMMDRenderFrame(window.mmdManager);
+                    if (isMmdLoadSuperseded(false)) {
+                        abortSupersededMmdLoad();
+                        return;
+                    }
                 }
                 if (window.MMDLoadingOverlay) {
                     window.MMDLoadingOverlay.end(loadingSessionId);
                 }
                 restoreMMDCanvasForLoadingSession(mmdCanvas, loadingSessionId);
             } catch (error) {
+                if (isMmdLoadSuperseded(false)) {
+                    abortSupersededMmdLoad();
+                    return;
+                }
                 console.error('加载MMD模型失败:', error);
                 if (window.MMDLoadingOverlay) {
                     window.MMDLoadingOverlay.fail(loadingSessionId, {
@@ -5262,6 +6040,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新MMD动画播放按钮图标（仅反映手动预览状态，idle 不影响按钮）
     function updateMMDAnimationPlayButtonIcon() {
         if (!playMmdAnimationBtn) return;
+        playMmdAnimationBtn.classList.toggle('is-playing', Boolean(isMmdAnimationPlaying));
         const icon = playMmdAnimationBtn.querySelector('.mmd-animation-play-icon');
         if (icon) {
             if (isMmdAnimationPlaying) {
@@ -5311,12 +6090,121 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // MMD 模型下拉按钮点击事件
-    if (mmdModelSelectBtn) {
-        mmdModelSelectBtn.addEventListener('click', () => {
-            if (!mmdModelDropdown) return;
-            const isOpen = mmdModelDropdown.style.display !== 'none';
-            mmdModelDropdown.style.display = isOpen ? 'none' : 'block';
+    // MMD 模型下拉按钮点击与键盘交互（同步 .is-open / aria-expanded 与 DropdownManager 互斥）
+    if (mmdModelSelectBtn && mmdModelDropdown) {
+        mmdModelSelectBtn.setAttribute('aria-haspopup', 'listbox');
+        mmdModelSelectBtn.setAttribute('aria-expanded', 'false');
+        if (mmdModelDropdown.id) {
+            mmdModelSelectBtn.setAttribute('aria-controls', mmdModelDropdown.id);
+        }
+        mmdModelDropdown.setAttribute('role', 'listbox');
+        if (mmdModelSelectBtn.id) {
+            mmdModelDropdown.setAttribute('aria-labelledby', mmdModelSelectBtn.id);
+        }
+
+        const focusMmdOptionAt = (items, index) => {
+            if (!items.length) return;
+            const normalized = ((index % items.length) + items.length) % items.length;
+            items.forEach((el, i) => { el.tabIndex = i === normalized ? 0 : -1; });
+            items[normalized].focus({ preventScroll: true });
+            items[normalized].scrollIntoView?.({ block: 'nearest' });
+        };
+
+        const openMmdModelDropdown = (focusTarget = 'selected') => {
+            if (mmdModelSelectBtn.disabled) return;
+            DropdownManager.hideAll();
+            updateMMDModelDropdown();
+            mmdModelDropdown.style.display = 'block';
+            mmdModelSelectBtn.parentElement?.classList.add('is-open');
+            mmdModelSelectBtn.setAttribute('aria-expanded', 'true');
+            stopMmdModelFloat = window.NekoUI?.floatMenu?.(mmdModelDropdown, mmdModelSelectBtn, {
+                maxHeight: 228,
+                onLost: () => hideMMDModelDropdown({ restoreFocus: false })
+            }) || null;
+            const items = Array.from(mmdModelDropdown.querySelectorAll('.dropdown-item[role="option"]'));
+            if (items.length) {
+                let idx = 0;
+                if (focusTarget === 'last') {
+                    idx = items.length - 1;
+                } else if (focusTarget === 'selected') {
+                    const sel = items.findIndex((el) => el.getAttribute('aria-selected') === 'true');
+                    idx = sel >= 0 ? sel : 0;
+                }
+                focusMmdOptionAt(items, idx);
+            }
+        };
+
+        mmdModelSelectBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (mmdModelSelectBtn.disabled) return;
+            const isOpen = mmdModelDropdown.style.display === 'block';
+            if (isOpen) {
+                hideMMDModelDropdown({ restoreFocus: true });
+            } else {
+                openMmdModelDropdown('selected');
+            }
+        });
+
+        mmdModelSelectBtn.addEventListener('keydown', (e) => {
+            if (mmdModelSelectBtn.disabled) return;
+            const isOpen = mmdModelDropdown.style.display === 'block';
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                openMmdModelDropdown(e.key === 'ArrowUp' ? 'last' : 'selected');
+            } else if (e.key === 'Escape' && isOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                hideMMDModelDropdown({ restoreFocus: true });
+            }
+        });
+
+        mmdModelDropdown.addEventListener('keydown', (e) => {
+            const items = Array.from(mmdModelDropdown.querySelectorAll('.dropdown-item[role="option"]'));
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                hideMMDModelDropdown({ restoreFocus: true });
+                return;
+            }
+            if (e.key === 'Tab') {
+                hideMMDModelDropdown({ restoreFocus: false });
+                return;
+            }
+            if (!items.length) return;
+            const idx = items.indexOf(document.activeElement);
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, idx >= 0 ? idx + 1 : 0);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, idx >= 0 ? idx - 1 : items.length - 1);
+            } else if (e.key === 'Home') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, 0);
+            } else if (e.key === 'End') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, items.length - 1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                const target = idx >= 0 ? items[idx] : items[0];
+                if (target) target.click();
+            }
+        });
+
+        if (typeof DropdownManager !== 'undefined' && typeof DropdownManager.registerExternalHide === 'function') {
+            DropdownManager.registerExternalHide(() => hideMMDModelDropdown({ restoreFocus: false }));
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!mmdModelSelectBtn.contains(e.target) && !mmdModelDropdown.contains(e.target)) {
+                hideMMDModelDropdown({ restoreFocus: false });
+            }
         });
     }
 
@@ -5365,11 +6253,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMExpressionDropdown() {
         if (!vrmExpressionDropdown || !vrmExpressionSelect) return;
         vrmExpressionDropdown.innerHTML = '';
-        const options = vrmExpressionSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmExpressionSelect.options[vrmExpressionSelect.selectedIndex] || null;
+        Array.from(vrmExpressionSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -5378,10 +6271,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmExpressionSelect.value = value;
+                vrmExpressionSelect.selectedIndex = optionIndex;
                 vrmExpressionSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmExpressionDropdown.style.display = 'none';
+                vrmExpressionSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmExpressionSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmExpressionSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmExpressionDropdown.appendChild(item);
         });
@@ -5449,6 +6344,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新VRM表情播放按钮图标
     function updateVRMExpressionPlayButtonIcon() {
         if (!triggerVrmExpressionBtn) return;
+        triggerVrmExpressionBtn.classList.toggle('is-playing', Boolean(isVrmExpressionPlaying));
         const icon = triggerVrmExpressionBtn.querySelector('.vrm-expression-play-icon');
         if (icon) {
             if (isVrmExpressionPlaying) {
@@ -6807,13 +7703,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 加载角色的打光配置并应用
     // 【保留但简化】只加载角色的”直接打光配置”，去掉了预设逻辑
-    async function loadCharacterLighting() {
+    async function loadCharacterLighting(options = {}) {
+        const isMmdSuperseded = typeof options?.isMmdSuperseded === 'function' ? options.isMmdSuperseded : null;
         try {
             const lanlanName = await getLanlanName();
             if (!lanlanName) return;
+            if (isMmdSuperseded && isMmdSuperseded()) return;
 
             // 使用 RequestHelper 确保统一的错误处理和超时
             const data = await RequestHelper.fetchJson('/api/characters');
+            if (isMmdSuperseded && isMmdSuperseded()) return;
             const charData = data['猫娘']?.[lanlanName];
             const lighting = charData?.lighting;
 
@@ -6828,6 +7727,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 再兼容历史的 `idleAnimations` / `idleAnimation`。与 restoreVrmIdleAnimation 保持一致，
             // 否则我的 loadModel bootstrap (wait03) 会在此后无法被用户保存的 idle 列表覆盖。
             await loadIdleAnimationOptions();
+            if (isMmdSuperseded && isMmdSuperseded()) return;
             let vrmIdleAnims = charData?.idle_animation ?? charData?.idleAnimations ?? charData?.idleAnimation;
             if (vrmIdleAnims != null) {
                 // 向前兼容: string -> array
@@ -6857,6 +7757,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : false;
             if (isMmdCharacter) {
                 await loadMmdIdleAnimationOptions();
+                if (isMmdSuperseded && isMmdSuperseded()) return;
                 let mmdIdleAnims = charData?.mmd_idle_animations ?? charData?.mmd_idle_animation;
                 if (mmdIdleAnims != null) {
                     // 向前兼容: string -> array
@@ -6932,23 +7833,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selectedOption = e.target[e.target.selectedIndex];
 
         if (currentModelType === 'pngtuber') {
-            // 选择确实会被接受才计为「用户手动选择」。拒绝路径共三条，均不得自增：
-            // ①程序化 dispatch（suppress，链内动作）；②类型切换过渡窗口里下拉残留
-            // 旧 live2d 选项，被 dataset 拒绝；③选项确为 pngtuber 但配置无效——
-            // 后端按 model_type 标记列目录、不做包校验，手工拷贝/遗留的坏包会进
-            // 下拉，previewPNGTuberConfig 会因 idle_image 为空在入口拒绝。
-            // 被拒绝的选择作废角色自动加载链属于误伤。
-            if (!isSuppressedModelManagerChangeEvent(e)
-                && selectedOption && selectedOption.dataset.modelType === 'pngtuber') {
-                let optionHasIdleImage = false;
-                try {
-                    const optionConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
-                    optionHasIdleImage = !!(optionConfig && optionConfig.idle_image);
-                } catch (_) { /* 解析失败视为无效 */ }
-                if (optionHasIdleImage) {
-                    userModelSelectionGeneration += 1;
-                }
+            if(selectedOption?.dataset.modelType === 'pngtuber' && selectedOption.dataset.optionalUnavailable === 'true') {
+                if(!isSuppressedModelManagerChangeEvent(e))userModelSelectionGeneration += 1;
+                window.pngtuberOptionalSelector?.paintSelection();
+                return;
             }
+            if (selectedOption?.dataset.modelType !== 'pngtuber') return;
+            let optionHasIdleImage = false;
+            try {
+                const optionConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
+                optionHasIdleImage = !!(optionConfig && optionConfig.idle_image);
+            } catch (_) { /* Invalid packages cannot be previewed. */ }
+            if (!optionHasIdleImage) return;
+            if (!isSuppressedModelManagerChangeEvent(e)) userModelSelectionGeneration += 1;
             await loadSelectedPNGTuberOption(selectedOption, {
                 markDirty: !isSuppressedModelManagerChangeEvent(e)
             });
@@ -6957,6 +7854,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 检查语音模式状态
         const voiceStatus = await checkVoiceModeStatus();
+        if (currentModelType !== 'live2d') return;
         if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
             showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型，请先停止语音对话'), 3000);
             // 恢复之前的选择
@@ -6968,7 +7866,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        currentModelInfo = findLive2DModelBySelection(getLive2DOptionSelection(selectedOption));
+        currentModelInfo = findLive2DModelBySelection(
+            live2DSelectionForMatch(getLive2DOptionSelection(selectedOption), selectedOption?.dataset?.modelPath)
+        );
         if (!currentModelInfo) return;
         // 选择已通过语音检查、且确实匹配到有效的 Live2D 模型，才计为「用户手动
         // 选择」：两条拒绝路径（语音模式挡回、类型切换过渡期下拉里残留的其他类型
@@ -6979,15 +7879,29 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         // 获取选中的option元素，从中获取item_id
-        const modelSteamId = selectedOption ? selectedOption.dataset.itemId : currentModelInfo.item_id;
-
-        // 更新currentModelInfo的item_id（如果从option获取到了）
-        if (modelSteamId && modelSteamId !== 'undefined') {
+        let modelSteamId = selectedOption ? selectedOption.dataset.itemId : currentModelInfo.item_id;
+        const rememberedSelection = readRememberedLive2DSelection();
+        const restoringExactEntry = isSuppressedModelManagerChangeEvent(e)
+            && rememberedSelection
+            && !String(rememberedSelection.item_id || '').trim()
+            && selectedOption
+            && normalizeLive2DSelectionPath(rememberedSelection.path)
+                === normalizeLive2DSelectionPath(selectedOption.dataset.modelPath || '');
+        if (restoringExactEntry) {
+            // Mode restore must reload the saved entry, not the catalog row's item default.
+            modelSteamId = '';
+            currentModelInfo.item_id = '';
+        } else if (modelSteamId && modelSteamId !== 'undefined') {
             currentModelInfo.item_id = modelSteamId;
         }
 
-        rememberLive2DSelection(getLive2DModelSelection(currentModelInfo));
+        const remembered = getLive2DModelSelection(currentModelInfo);
+        if (currentModelInfo.path) remembered.path = live2DStoredPath(currentModelInfo.path);
+        rememberLive2DSelection(remembered, '', {
+            keepEmptyItemId: restoringExactEntry,
+        });
         await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
+        if (currentModelType !== 'live2d') return;
 
         // 不自动保存模型到角色，改为标记为有未保存更改，用户需手动点击"保存设置"
         if (!isSuppressedModelManagerChangeEvent(e)) {
@@ -7000,6 +7914,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载模型的函数
     async function loadModel(modelName, modelInfo, steam_id, options = {}) {
         if (!modelName || !modelInfo) return;
+        if (currentModelType !== 'live2d') return false;
+        const loadGeneration = ++live2dModelLoadGeneration;
+        const isCurrentSelection = () => live2dPreviewStillCurrent(loadGeneration)
+            && currentModelInfo === modelInfo && currentModelType === 'live2d';
+        // A previous avatar can remain visible while its replacement loads. It is no longer the selection being edited.
+        live2dModel = null;
+        document.getElementById('persistent-list').replaceChildren();
 
         // 确保获取正确的steam_id，优先使用传入的，然后从modelInfo中获取
         let finalSteamId = steam_id || modelInfo.item_id;
@@ -7014,11 +7935,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else if (finalSteamId && finalSteamId !== 'undefined') {
                 apiUrl = `/api/live2d/model_files_by_id/${finalSteamId}`;
             } else {
-                apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
+                // A restored non-default Workshop entry deliberately has no by-ID preview selection.
+                apiUrl = Live2DManager.workshopModelFilesUrl(modelInfo.path)
+                    || `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
             }
 
             // 使用助手
             const filesData = await RequestHelper.fetchJson(apiUrl);
+            if (!isCurrentSelection()) return false;
 
             // 检查 API 是否返回错误（例如模型目录不存在）
             if (filesData.success === false) {
@@ -7064,16 +7988,28 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }));
             }
 
-            // Expressions: Overwrite with all available expression files for preview purposes.
-            modelConfig.FileReferences.Expressions = currentModelFiles.expression_files.map(file => ({
-                Name: file.split('/').pop().replace('.exp3.json', ''),  // 从路径中提取文件名作为名称
-                File: file  // 直接使用API返回的完整路径
-            }));
+            // Keep the preview button's filename-based SDK bindings alongside the author's Workshop names.
+            // Shared listing paths are URL-encoded; decode the basename so touch options match
+            // workshopExpressionIndex and remain playable after a main-page reload.
+            const workshop = Live2DManager.workshopModelFilesUrl(modelJsonUrl);
+            const declared = modelConfig.FileReferences.Expressions;
+            const previews = currentModelFiles.expression_files.map(file => {
+                let base = file.split('/').pop();
+                if (file.startsWith('../')) {
+                    try { base = decodeURIComponent(base); } catch (_) {}
+                }
+                return {
+                    Name: base.replace('.exp3.json', ''),
+                    File: workshop ? Live2DManager.workshopExpressionFile(file) : file
+                };
+            });
+            modelConfig.FileReferences.Expressions = workshop && Array.isArray(declared) ? previews.concat(declared) : previews;
 
             // 5. Load preferences
             const preferences = await window.live2dManager.loadUserPreferences();
-            const storedModelPreferences = preferences.find(p => p && p.model_path === modelInfo.path) || null;
-            const preferenceOverride = options.preferencesOverride && typeof options.preferencesOverride === 'object'
+            const preferencePath = live2DPreferencePath(modelInfo, modelJsonUrl);
+            const storedModelPreferences = preferences.find(p => p && p.model_path === preferencePath) || null;
+            const preferenceOverride = options.preferencesOverride?.model_path === preferencePath
                 ? options.preferencesOverride
                 : null;
             const modelPreferences = preferenceOverride
@@ -7081,6 +8017,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : storedModelPreferences;
 
             // 6. Load model FROM THE MODIFIED OBJECT
+            if (!isCurrentSelection()) return false;
             await window.live2dManager.loadModel(modelConfig, {
                 loadEmotionMapping: true,
                 dragEnabled: true,
@@ -7088,6 +8025,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 preferences: modelPreferences,
                 skipCloseWindows: true  // model_manager 页面不需要关闭其他窗口
             });
+            if (!isCurrentSelection()) return false;
+            if (window.live2dManager._lastLoadedModelPath !== modelJsonUrl) {
+                throw new Error('The selected Live2D preview did not load');
+            }
             live2dModel = window.live2dManager.getCurrentModel();
 
             // 添加模型交互监听器，跟踪位置和缩放变化
@@ -7114,12 +8055,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 更新常驻表情选择框（只显示 .exp3.json 文件）
             await updatePersistentExpressionSelect();
+            if (!isCurrentSelection()) return false;
 
             // 7. Load current emotion mapping for this model
             await loadEmotionMappingForModel(modelName);
+            if (!isCurrentSelection()) return false;
 
             // 加载并显示已配置的常驻表情
             await loadPersistentExpressions();
+            if (!isCurrentSelection()) return false;
 
             // 如果没有动作文件，禁用动作相关控件
             if (currentModelFiles.motion_files.length === 0) {
@@ -7152,13 +8096,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 初始化触摸配置
             if (typeof InitializationTouchSet === 'function') {
                 try {
-                    await InitializationTouchSet();
+                    await InitializationTouchSet(undefined, { allowLive2DReload: true });
                 } catch (error) {
                     console.warn('[ModelManager] 初始化触摸配置失败:', error);
                 }
+                if (!isCurrentSelection()) return false;
             }
 
             // 启用其他控件
+            if (!isCurrentSelection()) return false;
             setControlsDisabled(false);
             showStatus(t('live2d.modelLoadSuccess', `模型 ${modelName} 加载成功`, { model: modelName }));
 
@@ -7167,11 +8113,38 @@ document.addEventListener('DOMContentLoaded', async () => {
             return true;
 
         } catch (error) {
+            if (!isCurrentSelection()) return false;
             showStatus(t('live2d.modelLoadFailed', `加载模型 ${modelName} 失败`, { model: modelName }));
             console.error(error);
-            setControlsDisabled(false);
+            live2dModel = null;
+            setControlsDisabled(true);
             return false;
         }
+    }
+
+    // A Steam card can preview a different file from its catalog row. Its transform belongs to the preview.
+    function live2DPreferencePath(info, entry = window.live2dManager?._lastLoadedModelPath) {
+        return entry?.startsWith('/workshop/') ? entry : info.path;
+    }
+
+    function live2DLoadedModelFilesUrl(info = currentModelInfo) {
+        const loaded = window.live2dManager?._lastLoadedModelPath;
+        const workshopFiles = Live2DManager.workshopModelFilesUrl(loaded);
+        if (workshopFiles) return workshopFiles;
+        if (!info?.name) return '';
+        if (info.source === 'user_mods') {
+            return `/api/live2d/model_files/${encodeURIComponent(info.name)}`;
+        }
+        if (info.item_id && info.item_id !== 'undefined') {
+            return `/api/live2d/model_files_by_id/${info.item_id}`;
+        }
+        return `/api/live2d/model_files/${encodeURIComponent(info.name)}`;
+    }
+
+    function live2DUploadFileUrl(info = currentModelInfo) {
+        const loaded = window.live2dManager?._lastLoadedModelPath;
+        return Live2DManager.workshopUploadFileUrl(loaded)
+            || `/api/live2d/upload_file/${encodeURIComponent(info.name)}`;
     }
 
     function createLive2DModelRuntimePreferenceOverride(currentModel) {
@@ -7187,7 +8160,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const viewportWidth = Number(rendererScreen?.width) || window.innerWidth || document.documentElement.clientWidth || 0;
         const viewportHeight = Number(rendererScreen?.height) || window.innerHeight || document.documentElement.clientHeight || 0;
         const preferenceOverride = {
-            model_path: currentModelInfo.path,
+            model_path: live2DPreferencePath(currentModelInfo),
             position: { x: posX, y: posY },
             scale: { x: scaleX, y: scaleY }
         };
@@ -7540,7 +8513,22 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        const expressionName = expressionSelect.value.split('/').pop().replace('.exp3.json', '');
+        // Shared listing paths are URL-encoded; the preview SDK name is the decoded basename.
+        const selectedFile = expressionSelect.value;
+        let expressionName = selectedFile.split('/').pop();
+        if (selectedFile.startsWith('../')) {
+            try { expressionName = decodeURIComponent(expressionName); } catch (_) {}
+        }
+        expressionName = expressionName.replace('.exp3.json', '');
+        // Same basename can belong to a local file and a shared Workshop file. Play the selected resource.
+        const workshop = Boolean(Live2DManager.workshopModelFilesUrl(window.live2dManager?._lastLoadedModelPath));
+        const previewFile = workshop ? Live2DManager.workshopExpressionFile(selectedFile) : selectedFile;
+        const expressionManager = currentModel.internalModel?.motionManager?.expressionManager;
+        const definitions = expressionManager?.definitions || [];
+        const expressionIndex = definitions.findIndex(definition => {
+            const file = definition && (definition.File || definition.file);
+            return file === previewFile;
+        });
 
         try {
             // 清除之前的表情预览恢复定时器
@@ -7561,7 +8549,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // expression 方法是异步的，需要使用 await
             // 注意：Live2D SDK 的 expression 方法可能返回 null/undefined 但仍然成功播放
-            const result = await currentModel.expression(expressionName);
+            const result = expressionIndex >= 0 && typeof expressionManager.setExpression === 'function'
+                ? await expressionManager.setExpression(expressionIndex)
+                : await currentModel.expression(expressionName);
 
             // await 返回后检查标记是否仍然匹配（可能已被新的预览覆盖）
             if (window._currentExpressionPreviewToken !== previewToken) return;
@@ -7597,6 +8587,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
+        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
+            showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
+            return;
+        }
 
         savingInProgress = true;
         const wasSaveButtonDisabled = savePositionBtn.disabled;
@@ -7673,7 +8667,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // 保存位置和缩放
                 positionSuccess = await window.live2dManager.saveUserPreferences(
-                    currentModelInfo.path,
+                    live2DPreferencePath(currentModelInfo),
                     { x: live2dModel.x, y: live2dModel.y },
                     { x: live2dModel.scale.x, y: live2dModel.scale.y }
                 );
@@ -7828,15 +8822,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // 情感配置伴生子窗口特征：760×520 轻巧尺寸并适度右偏，与三大情感映射管理器零底白布局匹配，避免遮挡父页中央模型
+    function buildEmotionManagerWindowFeatures() {
+        const width = 760;
+        const height = 520;
+        const screenRef = (typeof window !== 'undefined' && window.screen) || (typeof screen !== 'undefined' ? screen : {});
+        const screenW = Math.max(1, Number(screenRef.availWidth || screenRef.width) || 1280);
+        const screenH = Math.max(1, Number(screenRef.availHeight || screenRef.height) || 800);
+        const availLeft = Number.isFinite(screenRef.availLeft) ? screenRef.availLeft : 0;
+        const availTop = Number.isFinite(screenRef.availTop) ? screenRef.availTop : 0;
+        const maxLeft = Math.max(0, screenW - width - 24);
+        const left = availLeft + Math.min(maxLeft, Math.max(24, Math.round(screenW * 0.56)));
+        const maxTop = Math.max(0, screenH - height - 24);
+        const top = availTop + Math.min(maxTop, Math.max(24, Math.round((screenH - height) / 2)));
+        return `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+    }
+
     // 情感配置按钮
     if (emotionConfigBtn) {
         emotionConfigBtn.addEventListener('click', () => {
             // 打开Live2D情感映射管理器页面
-            const width = 900;
-            const height = 800;
-            const left = (screen.width - width) / 2;
-            const top = (screen.height - height) / 2;
-            const features = `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+            const features = buildEmotionManagerWindowFeatures();
             if (typeof window.openOrFocusWindow === 'function') {
                 window.openOrFocusWindow('/live2d_emotion_manager', 'emotionManager', features);
             } else {
@@ -7868,11 +8874,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const live3dEmotionConfigBtn = document.getElementById('live3d-emotion-config-btn');
     if (live3dEmotionConfigBtn) {
         live3dEmotionConfigBtn.addEventListener('click', () => {
-            const width = 900;
-            const height = 800;
-            const left = (screen.width - width) / 2;
-            const top = (screen.height - height) / 2;
-
             // 根据当前模型类型决定打开哪个情感管理器
             let url = '/vrm_emotion_manager';
             let winName = 'vrmEmotionManager';
@@ -7886,7 +8887,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
-            const features = `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+            const features = typeof buildEmotionManagerWindowFeatures === 'function'
+                ? buildEmotionManagerWindowFeatures()
+                : 'width=760,height=520,resizable=yes,scrollbars=yes';
             if (winName === 'vrmEmotionManager') {
                 openVrmEmotionManagerWindow(url, winName, features);
             } else if (typeof window.openOrFocusWindow === 'function') {
@@ -7897,16 +8900,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 返回主页/关闭按钮 — 移除早期安全网处理器，由完整逻辑接管
+    // 返回主页/关闭按钮 — 移除早期安全网处理器，由完整逻辑接管（与页头关闭按钮共用未保存更改守卫）
     if (_earlyBackBtn && _earlyBackHandler) {
         _earlyBackBtn.removeEventListener('click', _earlyBackHandler);
     }
-    backToMainBtn.addEventListener('click', async () => {
+
+    async function confirmLeaveModelManager() {
         if (isModelManagerSettingsWaiting()) {
             const message = getModelManagerSettingsWaitingMessage();
-            showStatus(message, 0);
+            showStatus(message, 0, 'warning');
             showModelManagerToast(message, 0, 'loading');
-            return;
+            return false;
         }
         // 退出前：比对当前设置和已保存快照，完全一致则视为无更改
         if (window.hasUnsavedChanges && window._savedModelSnapshot && !window._modelManagerParameterEditedSinceSave) {
@@ -7917,15 +8921,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window.hasUnsavedChanges) {
             const message = t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？');
             const title = t('dialogs.confirmLeave', '确认离开');
-            const confirmLeave = await showConfirm(message, title, { danger: true });
+            let confirmLeave;
+            try {
+                confirmLeave = await showConfirm(message, title, { danger: true });
+            } catch (error) {
+                console.error('[模型管理] 确认对话框加载失败:', error);
+                showStatus(t('dialogs.confirmUnavailable', '无法显示确认对话框，设置未丢弃。'), 0, 'error');
+                return false;
+            }
             if (!confirmLeave) {
-                return; // 用户取消，不离开
+                return false; // 用户取消，不离开
             }
             // 用户确认离开，重置未保存状态，避免被 beforeunload 拦截
             window.hasUnsavedChanges = false;
             await clearPendingParameterEditorSaveState();
         }
+        return true;
+    }
 
+    async function prepareModelManagerExit() {
         // 如果处于全屏状态，先退出全屏
         if (isFullscreen()) {
             try {
@@ -7936,37 +8950,68 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        // 根据窗口类型执行不同的操作
-        const isPopupWindow = isModelManagerPopupWindow();
-        if (isPopupWindow) {
-            // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
-            // 否则不触发重载，避免“退出即复位/回默认模型”
-            if (window._modelManagerHasSaved) {
-                // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
-                if (!window._modelManagerLanlanName || window._modelManagerLanlanName.trim() === '') {
-                    try {
-                        const resolvedLanlanName = await getLanlanName();
-                        if (resolvedLanlanName && resolvedLanlanName.trim() !== '') {
-                            window._modelManagerLanlanName = resolvedLanlanName;
-                        }
-                    } catch (e) {
-                        console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
+        // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
+        // 否则不触发重载，避免“退出即复位/回默认模型”
+        if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+            // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
+            if (!window._modelManagerLanlanName || window._modelManagerLanlanName.trim() === '') {
+                try {
+                    const resolvedLanlanName = await getLanlanName();
+                    if (resolvedLanlanName && resolvedLanlanName.trim() !== '') {
+                        window._modelManagerLanlanName = resolvedLanlanName;
                     }
-                }
-
-                if (window._modelManagerLanlanName && window._modelManagerLanlanName.trim() !== '') {
-                    sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerLanlanName || '' });
-                } else {
-                    console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
+                } catch (e) {
+                    console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
                 }
             }
-            // 延迟一点确保消息发送
-            setTimeout(() => {
-                window.close();
-            }, 100);
-        } else {
-            // 如果是主窗口跳转，直接跳转即可，新页面会自动加载最新配置
-            window.location.href = '/';
+
+            if (window._modelManagerLanlanName && window._modelManagerLanlanName.trim() !== '') {
+                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerLanlanName || '' });
+            } else {
+                console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
+            }
+        }
+    }
+
+    let _closeGuardInFlight = false;
+    window.nekoBeforeWindowClose = async () => {
+        if (_closeGuardInFlight) return false;
+        _closeGuardInFlight = true;
+        try {
+            if (!(await confirmLeaveModelManager())) {
+                return false;
+            }
+            await prepareModelManagerExit();
+            if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return true;
+        } finally {
+            _closeGuardInFlight = false;
+        }
+    };
+
+    backToMainBtn.addEventListener('click', async () => {
+        if (_closeGuardInFlight) return;
+        _closeGuardInFlight = true;
+        try {
+            if (!(await confirmLeaveModelManager())) {
+                return;
+            }
+            await prepareModelManagerExit();
+
+            // 根据窗口类型执行不同的操作
+            if (isModelManagerPopupWindow()) {
+                // 延迟一点确保消息发送
+                setTimeout(() => {
+                    window.close();
+                }, 100);
+            } else {
+                // 如果是主窗口跳转，直接跳转即可，新页面会自动加载最新配置
+                window.location.href = '/';
+            }
+        } finally {
+            _closeGuardInFlight = false;
         }
     });
 
@@ -8101,13 +9146,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             showStatus(t('live2d.uploadingMotion', '正在上传动作文件...'), 0);
             setControlsDisabled(true);
+            const loadGeneration = live2dModelLoadGeneration;
+            const uploadUrl = live2DUploadFileUrl();
+            const filesUrl = live2DLoadedModelFilesUrl();
 
             try {
                 const formData = new FormData();
                 formData.append('file', file);
                 formData.append('file_type', 'motion');
 
-                const response = await fetch(`/api/live2d/upload_file/${encodeURIComponent(currentModelInfo.name)}`, {
+                const response = await modelManagerMutationFetch(uploadUrl, {
                     method: 'POST',
                     body: formData
                 });
@@ -8115,20 +9163,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const result = await response.json();
 
                 if (result.success) {
-                    showStatus(t('live2d.uploadMotionSuccess', `动作文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
+                    if (live2dPreviewStillCurrent(loadGeneration)) {
+                        showStatus(t('live2d.uploadMotionSuccess', `动作文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
+                    }
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
-                        let apiUrl = '';
-                        if (currentModelInfo.source === 'user_mods') {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        } else if (currentModelInfo.item_id && currentModelInfo.item_id !== 'undefined') {
-                            apiUrl = `/api/live2d/model_files_by_id/${currentModelInfo.item_id}`;
-                        } else {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        }
-
-                        const filesData = await RequestHelper.fetchJson(apiUrl);
+                        const filesData = await RequestHelper.fetchJson(filesUrl);
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单
@@ -8147,16 +9189,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         playMotionBtn.disabled = false;
                     } catch (error) {
                         console.error('重新加载模型文件列表失败:', error);
-                        showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
+                        if (live2dPreviewStillCurrent(loadGeneration)) {
+                            showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
+                        }
                     }
-                } else {
+                } else if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadMotionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
                 }
             } catch (error) {
                 console.error('上传动作文件失败:', error);
-                showStatus(t('live2d.uploadMotionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
+                if (live2dPreviewStillCurrent(loadGeneration)) {
+                    showStatus(t('live2d.uploadMotionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
+                }
             } finally {
-                setControlsDisabled(false);
+                if (live2dPreviewStillCurrent(loadGeneration)) setControlsDisabled(false);
                 motionFileUpload.value = '';
             }
         });
@@ -8175,7 +9221,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const formData = new FormData();
                 formData.append('file', file);
 
-                const response = await fetch('/api/model/vrm/upload_animation', {
+                const response = await modelManagerMutationFetch('/api/model/vrm/upload_animation', {
                     method: 'POST',
                     body: formData
                 });
@@ -8249,7 +9295,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         await loadMMDModels();
                     }
                 } else {
-                    showStatus(`上传失败: ${result.error}`, 3000);
+                    showStatus(t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) }), 3000);
                 }
             } catch (error) {
                 console.error('上传MMD模型失败:', error);
@@ -8301,14 +9347,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 恢复选择状态
                     if (mmdAnimationSelect) {
                         // 优先选择新上传的动画，否则恢复之前的选择
-                        const newFilename = result.filename || file.name;
-                        const newOption = Array.from(mmdAnimationSelect.options).find(opt => {
-                            const optFilename = opt.getAttribute('data-filename') || opt.textContent;
-                            return optFilename === newFilename;
-                        });
+                        const newOption = findUploadedMMDAnimationOption(mmdAnimationSelect.options, result);
                         
                         if (newOption) {
                             mmdAnimationSelect.value = newOption.value;
+                            // Selecting without a change event keeps the upload from auto-playing,
+                            // so enable the play button here; it plays the selected value. Without
+                            // a loaded model, playback cannot work; loading the model enables it.
+                            if (playMmdAnimationBtn && window.mmdManager && window.mmdManager.currentModel) {
+                                playMmdAnimationBtn.disabled = false;
+                            }
                         } else if (savedAnimUrl) {
                             const optionExists = Array.from(mmdAnimationSelect.options).some(opt => opt.value === savedAnimUrl);
                             if (optionExists) {
@@ -8360,13 +9408,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             showStatus(t('live2d.uploadingExpression', '正在上传表情文件...'), 0);
             setControlsDisabled(true);
+            const loadGeneration = live2dModelLoadGeneration;
+            const uploadUrl = live2DUploadFileUrl();
+            const filesUrl = live2DLoadedModelFilesUrl();
 
             try {
                 const formData = new FormData();
                 formData.append('file', file);
                 formData.append('file_type', 'expression');
 
-                const response = await fetch(`/api/live2d/upload_file/${encodeURIComponent(currentModelInfo.name)}`, {
+                const response = await modelManagerMutationFetch(uploadUrl, {
                     method: 'POST',
                     body: formData
                 });
@@ -8374,20 +9425,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const result = await response.json();
 
                 if (result.success) {
-                    showStatus(t('live2d.uploadExpressionSuccess', `表情文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
+                    if (live2dPreviewStillCurrent(loadGeneration)) {
+                        showStatus(t('live2d.uploadExpressionSuccess', `表情文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
+                    }
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
-                        let apiUrl = '';
-                        if (currentModelInfo.source === 'user_mods') {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        } else if (currentModelInfo.item_id && currentModelInfo.item_id !== 'undefined') {
-                            apiUrl = `/api/live2d/model_files_by_id/${currentModelInfo.item_id}`;
-                        } else {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        }
-
-                        const filesData = await RequestHelper.fetchJson(apiUrl);
+                        const filesData = await RequestHelper.fetchJson(filesUrl);
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单
@@ -8399,16 +9444,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         await updatePersistentExpressionSelect();
                     } catch (error) {
                         console.error('重新加载模型文件列表失败:', error);
-                        showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
+                        if (live2dPreviewStillCurrent(loadGeneration)) {
+                            showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
+                        }
                     }
-                } else {
+                } else if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadExpressionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
                 }
             } catch (error) {
                 console.error('上传表情文件失败:', error);
-                showStatus(t('live2d.uploadExpressionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
+                if (live2dPreviewStillCurrent(loadGeneration)) {
+                    showStatus(t('live2d.uploadExpressionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
+                }
             } finally {
-                setControlsDisabled(false);
+                if (live2dPreviewStillCurrent(loadGeneration)) setControlsDisabled(false);
                 expressionFileUpload.value = '';
             }
         });
@@ -8420,7 +9469,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (files.length === 0) return;
 
         uploadStatus.textContent = t('live2d.uploadingModel', '正在上传模型...');
-        uploadStatus.style.color = '#4f8cff';
+        setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
         try {
@@ -8432,7 +9481,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 formData.append('files', file, file.webkitRelativePath || file.name);
             }
 
-            const response = await fetch('/api/live2d/upload_model', {
+            const response = await modelManagerMutationFetch('/api/live2d/upload_model', {
                 method: 'POST',
                 body: formData
             });
@@ -8441,7 +9490,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (result.success) {
                 uploadStatus.textContent = t('live2d.uploadSuccess', `✓ ${result.message}`, { message: result.message });
-                uploadStatus.style.color = '#28a745';
+                setUploadStatusTone('success');
 
                 // 重新加载模型列表
                 setTimeout(async () => {
@@ -8475,8 +9524,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }, 1500);
             } else {
-                uploadStatus.textContent = t('live2d.uploadFailed', `✗ ${result.error}`, { error: result.error });
-                uploadStatus.style.color = '#dc3545';
+                uploadStatus.textContent = t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
+                setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
                 }, 5000);
@@ -8484,7 +9533,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             console.error('上传失败:', error);
             uploadStatus.textContent = t('live2d.uploadError', `✗ 上传失败: ${error.message}`, { error: error.message });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 5000);
@@ -8497,9 +9546,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function uploadPNGTuberFiles(files, inputElement = null) {
         if (!files || files.length === 0) return;
+        const selection = userModelSelectionGeneration, display = modelDisplaySwitchGeneration;
+        const uploadCurrent = () => currentModelType === 'pngtuber' && selection === userModelSelectionGeneration && display === modelDisplaySwitchGeneration;
 
         uploadStatus.textContent = '正在上传PNGTuber模型...';
-        uploadStatus.style.color = '#4f8cff';
+        if (uploadStatus.dataset) uploadStatus.dataset.tone = 'info';
         uploadBtn.disabled = true;
 
         try {
@@ -8516,15 +9567,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (result.success) {
                 uploadStatus.textContent = `✓ ${t('live2d.pngtuberImportSuccess', 'PNGTuber model imported successfully.')}`;
-                uploadStatus.style.color = '#28a745';
-                const refreshed = await loadPNGTuberModels();
+                if (uploadStatus.dataset) uploadStatus.dataset.tone = 'success';
+                const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;
+                if (refreshed === false && uploadCurrent()) {
+                    await waitForLatestPNGTuberModelList(() => !uploadCurrent());
+                }
                 // 上传完成时用户可能已切到其他类型：加载器过期退出返回 false（列表
                 // 未重建、也找不到新选项）。此时必须跳过「选中新模型/兜底直载」——
                 // 否则会在后台替换 pngtuberManager 的 runtime config，用户切回
                 // pngtuber 时凭空出现导入的头像，列表刷新再失败时还可能被保存。
-                if (refreshed !== false && result.folder && modelSelect) {
+                if (uploadCurrent() && result.folder && modelSelect) {
                     const option = Array.from(modelSelect.options).find(opt =>
-                        opt.value === result.folder || opt.getAttribute('data-folder') === result.folder
+                        opt.getAttribute('data-location') !== 'builtin'
+                        && (opt.value === result.folder || opt.getAttribute('data-folder') === result.folder)
                     );
                     if (option) {
                         modelSelect.value = option.value;
@@ -8536,13 +9591,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 setTimeout(() => { uploadStatus.textContent = ''; }, 3000);
             } else {
                 uploadStatus.textContent = `✗ ${result.error}`;
-                uploadStatus.style.color = '#dc3545';
+                if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
                 setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
             }
         } catch (error) {
             console.error('上传PNGTuber模型失败:', error);
             uploadStatus.textContent = `✗ 上传失败: ${error.message}`;
-            uploadStatus.style.color = '#dc3545';
+            if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
             setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
         } finally {
             uploadBtn.disabled = false;
@@ -8588,7 +9643,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showStatus(`${result.message}`, 3000);
                     await loadLive3DModels();
                 } else {
-                    showStatus(`上传失败: ${result.error}`, 3000);
+                    showStatus(t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) }), 3000);
                 }
             } catch (error) {
                 console.error('上传MMD ZIP包失败:', error);
@@ -8604,7 +9659,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const vrmFile = files.find(f => f.name.toLowerCase().endsWith('.vrm'));
         if (!vrmFile) {
             uploadStatus.textContent = t('live2d.uploadVRMFailed', '✗ 请选择 .vrm 或 .zip 文件', { error: '请选择 .vrm 或 .zip 文件' });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 3000);
@@ -8613,7 +9668,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         uploadStatus.textContent = t('live2d.uploadingVRMModel', '正在上传VRM模型...');
-        uploadStatus.style.color = '#4f8cff';
+        setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
         try {
@@ -8622,16 +9677,34 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 注意：后端参数名是 file（单数），不是 files
             formData.append('file', vrmFile, vrmFile.name);
 
-            const response = await fetch('/api/model/vrm/upload', {
-                method: 'POST',
-                body: formData
-            });
+            const response = await (async () => {
+                async function sendVrmUpload(forceRefresh) {
+                    const csrfHeaders = await getModelManagerMutationHeaders(forceRefresh);
+                    return fetch('/api/model/vrm/upload', {
+                        method: 'POST',
+                        headers: csrfHeaders,
+                        body: formData
+                    });
+                }
+                const firstResp = await sendVrmUpload(false);
+                if (firstResp.status === 403 && typeof firstResp.clone === 'function') {
+                    let shouldRetryCsrf = false;
+                    try {
+                        const errPayload = await firstResp.clone().json();
+                        shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
+                    } catch (_) { /* keep original 403 */ }
+                    if (shouldRetryCsrf) {
+                        return sendVrmUpload(true);
+                    }
+                }
+                return firstResp;
+            })();
 
             const result = await response.json();
 
             if (result.success) {
                 uploadStatus.textContent = t('live2d.uploadVRMSuccess', `✓ ${result.message}`, { message: result.message });
-                uploadStatus.style.color = '#28a745';
+                setUploadStatusTone('success');
 
                 // 【新增】在上传成功后，先检测并修正模型朝向，然后再添加到列表
 
@@ -8703,8 +9776,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }, 1500);
             } else {
-                uploadStatus.textContent = t('live2d.uploadVRMFailed', `✗ ${result.error}`, { error: result.error });
-                uploadStatus.style.color = '#dc3545';
+                uploadStatus.textContent = t('live2d.uploadVRMFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
+                setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
                 }, 5000);
@@ -8712,7 +9785,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             console.error('上传失败:', error);
             uploadStatus.textContent = t('live2d.uploadVRMError', `✗ 上传失败: ${error.message}`, { error: error.message });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 5000);
@@ -8725,24 +9798,36 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 删除模型功能
     var selectedDeleteModels = new Set();
+    let deleteModelModalGeneration = 0;
 
     function showDeleteModelModal() {
         if (deleteModelModal) {
+            const generation = ++deleteModelModalGeneration;
             deleteModelModal.classList.add('show');
             selectedDeleteModels.clear();
             updateConfirmDeleteButton();
-            loadUserModels();
+            if (typeof openDeleteModalFocus === 'function') {
+                openDeleteModalFocus(deleteModelModal, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+            }
+            return loadUserModels(generation);
         }
     }
 
     function hideDeleteModelModal() {
+        deleteModelModalGeneration++;
         if (deleteModelModal) {
+            const wasOpen = deleteModelModal.classList.contains('show');
             deleteModelModal.classList.remove('show');
             selectedDeleteModels.clear();
+            if (typeof closeDeleteModalFocus === 'function') {
+                closeDeleteModalFocus(deleteModelModal, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null, wasOpen);
+            }
         }
     }
 
-    async function loadUserModels() {
+    async function loadUserModels(generation = deleteModelModalGeneration) {
+        const isCurrent = () => generation === deleteModelModalGeneration && deleteModelModal?.classList.contains('show');
+        if (!isCurrent()) return;
         try {
             userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadingModels', '加载中...') + '</div>';
 
@@ -8754,6 +9839,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 RequestHelper.fetchJson('/api/model/pngtuber/models').catch(() => ({ success: false }))
             ]);
 
+            if (!isCurrent()) return;
             // 整合所有用户模型到统一列表
             const allUserModels = [];
 
@@ -8869,19 +9955,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const typeBadge = document.createElement('span');
-                typeBadge.className = 'model-source';
-                typeBadge.style.fontWeight = 'bold';
-                typeBadge.style.marginRight = '4px';
-                if (model.type === 'vrm') {
-                    typeBadge.style.color = '#4a9eff';
-                } else if (model.type === 'mmd') {
-                    typeBadge.style.color = '#ff6b9d';
-                } else if (model.type === 'pngtuber') {
-                    typeBadge.style.color = '#f0a33a';
-                } else {
-                    typeBadge.style.color = '#66bb6a';
-                }
-                typeBadge.textContent = `[${model.typeLabel}]`;
+                typeBadge.className = `mm-type-badge mm-type-badge--${model.type || 'live2d'}`;
+                typeBadge.textContent = model.typeLabel;
 
                 const label = document.createElement('label');
                 label.setAttribute('for', 'del-' + model.id);
@@ -8891,31 +9966,40 @@ document.addEventListener('DOMContentLoaded', async () => {
                 sourceSpan.className = 'model-source';
                 sourceSpan.textContent = model.source;
 
+                let boundBadge = null;
                 if (isBound) {
-                    const boundBadge = document.createElement('span');
-                    boundBadge.className = 'model-source';
-                    boundBadge.style.color = 'var(--brand-blue, #4a9eff)';
-                    boundBadge.style.fontWeight = 'bold';
+                    boundBadge = document.createElement('span');
+                    boundBadge.className = 'mm-bound-badge';
                     boundBadge.textContent = t('live2d.modelInUse', '使用中');
-                    item.appendChild(boundBadge);
                 }
+
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
 
                 checkbox.addEventListener('change', (e) => {
                     if (e.target.checked) {
                         selectedDeleteModels.add(e.target.value);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteModels.delete(e.target.value);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteButton();
                 });
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(typeBadge);
                 item.appendChild(label);
                 item.appendChild(sourceSpan);
+                if (boundBadge) {
+                    item.appendChild(boundBadge);
+                }
                 userModelList.appendChild(item);
             });
         } catch (error) {
+            if (!isCurrent()) return;
             console.error('Failed to load user models:', error);
             userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadModelsFailed', '加载模型失败') + '</div>';
         }
@@ -8951,6 +10035,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedModels() {
         if (selectedDeleteModels.size === 0) return;
+        const generation = deleteModelModalGeneration;
 
         // 解析选中模型的 type:key 格式
         function parseModelId(id) {
@@ -8992,8 +10077,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const message = t('live2d.confirmDelete', '确定要删除选中的 {{count}} 个模型吗？此操作不可恢复。', { count: selectedDeleteModels.size });
         const title = t('live2d.deleteModelTitle', '删除已导入模型');
+        const confirmedModels = [...selectedDeleteModels];
         const confirmDelete = await showConfirm(message, title, { danger: true });
-        if (!confirmDelete) return;
+        if (!confirmDelete || generation !== deleteModelModalGeneration) {
+            if (!confirmDelete && generation === deleteModelModalGeneration && typeof syncDeleteModalFocusAfterConfirm === 'function') {
+                syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null);
+            }
+            return;
+        }
 
         confirmDeleteBtn.disabled = true;
         confirmDeleteBtn.textContent = t('live2d.deleting', '删除中...');
@@ -9010,7 +10101,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 用户点取消/关闭（hideDeleteModelModal 会 clear()）或取消勾选时，未访问项
         // 必须跳过；而删除中途新勾选的项没有经过确认框，不得被访问并删除。
         // 快照+has() 同时保住这两个语义；循环体自身不修改 Set。
-        for (const modelId of [...selectedDeleteModels]) {
+        for (const modelId of confirmedModels) {
+            if (generation !== deleteModelModalGeneration) break;
             if (!selectedDeleteModels.has(modelId)) continue;
             const { type, key } = parseModelId(modelId);
             // DELETE 发出前用最新绑定状态逐项复查：确认框等待期间异步流程可能已把
@@ -9061,9 +10153,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        await loadUserModels();
-        selectedDeleteModels.clear();
-        updateConfirmDeleteButton();
+        await loadUserModels(generation);
+        if (generation === deleteModelModalGeneration) {
+            selectedDeleteModels.clear();
+            updateConfirmDeleteButton();
+        }
 
         // 刷新 Live2D 模型列表
         if (deletedLive2D && currentModelType === 'live2d') {
@@ -9088,14 +10182,72 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 刷新 Live3D 模型下拉（VRM/MMD）
         if (deletedLive3D) {
+            const getSelectionGen = () => (typeof userModelSelectionGeneration === 'number' ? userModelSelectionGeneration : 0);
+            const selectionGenAtSnapshot = getSelectionGen();
+            const prevVrmValue = vrmModelSelect ? vrmModelSelect.value : '';
+            const prevMmdValue = mmdModelSelect ? mmdModelSelect.value : '';
+            const loadJobAtSnapshot = (typeof vrmSelectionLoad !== 'undefined') ? vrmSelectionLoad : null;
+            const prevVrmWasPending = !!(loadJobAtSnapshot && prevVrmValue && loadJobAtSnapshot.modelUrl === prevVrmValue && !loadJobAtSnapshot.admitted);
+            const restoreSelectSelection = (selectEl, prevValue, modelKind, selectionChanged) => {
+                if (!selectEl || !selectEl.options) return false;
+                const options = Array.from(selectEl.options);
+                let matched = (!selectionChanged && prevValue)
+                    ? (options.find(opt => opt.value === prevValue) || null)
+                    : null;
+                const activeLoadUrl = modelKind === 'vrm'
+                    ? ((typeof vrmSelectionLoad !== 'undefined' && vrmSelectionLoad?.modelUrl)
+                        || (typeof vrmAdmittedSelectionLoad !== 'undefined' && vrmAdmittedSelectionLoad?.modelUrl)
+                        || '')
+                    : '';
+                const infoCandidates = (currentModelInfo && (
+                    modelKind === 'vrm'
+                        ? (currentModelInfo.type === 'vrm' || currentModelInfo.type === 'mmd')
+                        : currentModelInfo.type === 'mmd'
+                ))
+                    ? [currentModelInfo.url, currentModelInfo.path]
+                    : [];
+                const activeCandidates = [activeLoadUrl, ...infoCandidates].filter(Boolean);
+                if (!matched && activeCandidates.length > 0) {
+                    for (const candidate of activeCandidates) {
+                        matched = options.find(opt => {
+                            const dataPath = typeof opt.getAttribute === 'function' ? opt.getAttribute('data-path') : '';
+                            return opt.value === candidate || (dataPath && dataPath === candidate);
+                        }) || null;
+                        if (matched) break;
+                    }
+                }
+                if (matched) {
+                    selectEl.value = matched.value;
+                    return true;
+                }
+                return false;
+            };
             try {
-                if (typeof loadLive3DModels === 'function') await loadLive3DModels();
-                if (typeof loadMMDModels === 'function') await loadMMDModels();
+                if (typeof loadLive3DModels === 'function') {
+                    await loadLive3DModels();
+                    const prevVrmVetoed = !!(prevVrmWasPending && loadJobAtSnapshot.vetoed);
+                    const vrmSelectionChanged = getSelectionGen() !== selectionGenAtSnapshot
+                        || prevVrmVetoed
+                        || (typeof vrmSelectionLoad !== 'undefined' && !!(vrmSelectionLoad?.modelUrl && vrmSelectionLoad.modelUrl !== prevVrmValue));
+                    if (restoreSelectSelection(vrmModelSelect, prevVrmValue, 'vrm', vrmSelectionChanged)
+                        && typeof updateVRMModelSelectButtonText === 'function') {
+                        updateVRMModelSelectButtonText();
+                    }
+                }
+                if (typeof loadMMDModels === 'function') {
+                    await loadMMDModels();
+                    const mmdSelectionChanged = getSelectionGen() !== selectionGenAtSnapshot;
+                    if (restoreSelectSelection(mmdModelSelect, prevMmdValue, 'mmd', mmdSelectionChanged)
+                        && typeof updateMMDModelSelectButtonText === 'function') {
+                        updateMMDModelSelectButtonText();
+                    }
+                }
             } catch (e) {
                 console.error('重新加载Live3D模型列表失败:', e);
             }
         }
 
+        if (deletedPNGTuber) window.dispatchEvent(new CustomEvent('pngtuber-optional-refresh'));
         if (deletedPNGTuber && currentModelType === 'pngtuber') {
             try {
                 if (typeof loadPNGTuberModels === 'function') await loadPNGTuberModels();
@@ -9123,6 +10275,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 全部被拦下：不弹「失败 0 个」误报，但弹窗是唯一持久的结果反馈
             await showAlert(skippedMessage);
         }
+        if (generation === deleteModelModalGeneration && typeof syncDeleteModalFocusAfterConfirm === 'function') {
+            syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null);
+        }
     }
 
     if (deleteModelBtn) {
@@ -9148,6 +10303,93 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
+    if (deleteMMDModelModal) {
+        deleteMMDModelModal.addEventListener('click', (e) => {
+            if (e.target === deleteMMDModelModal) {
+                hideDeleteMMDModelModal();
+            }
+        });
+    }
+    if (deleteMMDAnimationModal) {
+        deleteMMDAnimationModal.addEventListener('click', (e) => {
+            if (e.target === deleteMMDAnimationModal) {
+                hideDeleteMMDAnimationModal();
+            }
+        });
+    }
+    document.addEventListener('keydown', (e) => {
+        // 共享二次确认/提示弹窗（common_dialogs .modal-overlay）在最顶层时，由它独占 Escape 与 Tab
+        if (hasTopLevelOverlayModal()) return;
+        const activeDeleteModal = [
+            { modal: deleteModelModal, hide: hideDeleteModelModal },
+            { modal: deleteMMDModelModal, hide: hideDeleteMMDModelModal },
+            { modal: deleteMMDAnimationModal, hide: hideDeleteMMDAnimationModal },
+        ].find((entry) => entry.modal?.classList.contains('show'));
+        if (!activeDeleteModal) return;
+
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            activeDeleteModal.hide();
+            return;
+        }
+        if (e.key === 'Tab') {
+            const focusables = getDeleteModalFocusables(activeDeleteModal.modal);
+            if (!focusables.length) {
+                e.preventDefault();
+                focusDeleteModal(activeDeleteModal.modal);
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!activeDeleteModal.modal.contains(active)) {
+                e.preventDefault();
+                (e.shiftKey ? last : first).focus({ preventScroll: true });
+            } else if (e.shiftKey && active === first) {
+                e.preventDefault();
+                last.focus({ preventScroll: true });
+            } else if (!e.shiftKey && active === last) {
+                e.preventDefault();
+                first.focus({ preventScroll: true });
+            }
+        }
+    });
+
+    function workshopPreviewLoaded() {
+        return Boolean(Live2DManager.workshopModelFilesUrl(window.live2dManager?._lastLoadedModelPath));
+    }
+
+    function safeDecodeWorkshopPath(file) {
+        try { return decodeURIComponent(file); } catch (_) { return file; }
+    }
+
+    // Listing names keep filesystem spelling; saved Workshop mappings use the URL spelling.
+    function workshopPersistentSpelling(file) {
+        const files = currentModelFiles && currentModelFiles.expression_files || [];
+        for (const listed of files) {
+            const mapped = Live2DManager.workshopExpressionFile(listed);
+            if (file === mapped) return mapped;
+        }
+        for (const listed of files) {
+            if (file === listed) return Live2DManager.workshopExpressionFile(listed);
+        }
+        return file;
+    }
+
+    function samePersistentExpression(left, right, workshop) {
+        if (left === right) return true;
+        if (!workshop) return false;
+        const leftMapped = workshopPersistentSpelling(left);
+        const rightMapped = workshopPersistentSpelling(right);
+        return leftMapped === rightMapped
+            || safeDecodeWorkshopPath(leftMapped) === safeDecodeWorkshopPath(rightMapped);
+    }
+
+    function persistentExpressionDisplayName(file, workshop) {
+        let shown = String(file || '');
+        if (workshop) shown = safeDecodeWorkshopPath(workshopPersistentSpelling(shown));
+        return shown.split('/').pop().replace(/\.exp3\.json$/i, '');
+    }
 
     // 更新常驻表情选择框
     async function updatePersistentExpressionSelect() {
@@ -9163,15 +10405,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         // 只显示 .exp3.json 文件
-        const exp3Files = currentModelFiles.expression_files.filter(file => file.endsWith('.exp3.json'));
+        const exp3Files = currentModelFiles.expression_files.filter(file => file.toLowerCase().endsWith('.exp3.json'));
+        const workshop = Boolean(Live2DManager.workshopModelFilesUrl(window.live2dManager?._lastLoadedModelPath));
 
         // 更新隐藏的 select 元素
         persistentSelect.innerHTML = `<option value="" data-i18n="live2d.selectPersistentExpression">${t('live2d.selectPersistentExpression', '选择常驻表情')}</option>`;
         exp3Files.forEach(file => {
             const option = document.createElement('option');
-            option.value = file;
-            const displayName = file.split('/').pop().replace('.exp3.json', '');
-            option.textContent = displayName;
+            // Scanned names keep a literal percent; the Workshop mapping must store the URL spelling.
+            option.value = workshop ? Live2DManager.workshopExpressionFile(file) : file;
+            option.textContent = persistentExpressionDisplayName(
+                workshop ? Live2DManager.workshopExpressionFile(file) : file,
+                workshop,
+            );
             persistentSelect.appendChild(option);
         });
 
@@ -9188,6 +10434,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (persistentSelectBtn) persistentSelectBtn.disabled = false;
     }
 
+    // Keep each edit's read and write on the file actually loaded by the renderer.
+    function emotionMappingUrl(modelName = currentModelInfo.name) {
+        return Live2DManager.emotionMappingUrl(modelName, window.live2dManager?._lastLoadedModelPath);
+    }
+
     // 加载已配置的常驻表情
     async function loadPersistentExpressions() {
         const persistentList = document.getElementById('persistent-list');
@@ -9196,24 +10447,31 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        const loadGeneration = live2dModelLoadGeneration;
+        const mappingUrl = emotionMappingUrl();
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
+            const data = await RequestHelper.fetchJson(mappingUrl);
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
 
             if (data && data.success && data.config && data.config.expressions && data.config.expressions['常驻']) {
                 const persistentExpressions = data.config.expressions['常驻'];
                 if (persistentExpressions && persistentExpressions.length > 0) {
                     persistentList.innerHTML = '';
+                    const workshop = workshopPreviewLoaded();
                     persistentExpressions.forEach(file => {
                         const item = document.createElement('div');
                         item.className = 'persistent-item';
-                        const fileName = file.split('/').pop().replace('.exp3.json', '');
+                        const fileName = persistentExpressionDisplayName(file, workshop);
                         const nameSpan = document.createElement('span');
                         nameSpan.textContent = fileName;
                         const deleteBtn = document.createElement('button');
                         deleteBtn.className = 'persistent-delete-btn';
                         deleteBtn.textContent = t('live2d.delete', '删除');
-                        deleteBtn.addEventListener('click', () => removePersistentExpression(file));
+                        deleteBtn.addEventListener('click', () => {
+                            if (!live2dPreviewStillCurrent(loadGeneration)) return;
+                            removePersistentExpression(file);
+                        });
                         item.appendChild(nameSpan);
                         item.appendChild(deleteBtn);
                         persistentList.appendChild(item);
@@ -9226,6 +10484,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 persistentList.style.display = 'none';
             }
         } catch (e) {
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             console.error('加载常驻表情失败:', e);
             persistentList.style.display = 'none';
         }
@@ -9235,17 +10494,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     const persistentSelect = document.getElementById('persistent-expression-select');
     persistentSelect.addEventListener('change', async () => {
         const selectedFile = persistentSelect.value;
-        if (!selectedFile || !currentModelInfo) return;
+        if (!selectedFile || !currentModelInfo || !live2dModel) return;
 
         // 防止重复操作
         if (persistentSelect.disabled) return;
         persistentSelect.disabled = true;
+        const loadGeneration = live2dModelLoadGeneration;
 
         try {
             // 获取当前配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
-
-            const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
+            const mappingUrl = emotionMappingUrl();
+            const data = await RequestHelper.fetchJson(mappingUrl);
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
+            if (!data?.success || !data.config) {
+                showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
+                return;
+            }
+            const currentConfig = data.config;
 
             // 确保expressions对象存在
             if (!currentConfig.expressions) {
@@ -9257,8 +10522,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 currentConfig.expressions['常驻'] = [];
             }
 
-            // 检查是否已存在
-            if (currentConfig.expressions['常驻'].includes(selectedFile)) {
+            // 检查是否已存在。工坊配置可能仍保存原始文件名，选项值则是 URL 拼写。
+            const workshop = workshopPreviewLoaded();
+            if (currentConfig.expressions['常驻'].some(file => samePersistentExpression(file, selectedFile, workshop))) {
                 showStatus(t('live2d.persistentExpressionExists', '该表情已添加为常驻表情'), 2000);
                 persistentSelect.value = '';
                 return; // 注意：这里return后会在finally中恢复disabled状态
@@ -9269,21 +10535,24 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 保存配置（使用 RequestHelper 确保统一的错误处理和超时）
             const saveData = await RequestHelper.fetchJson(
-                `/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`,
+                mappingUrl,
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(currentConfig)
                 }
             );
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (saveData.success) {
                 showStatus(t('live2d.persistentExpressionAdded', '常驻表情已添加'), 2000);
                 await loadPersistentExpressions();
+                if (!live2dPreviewStillCurrent(loadGeneration)) return;
                 persistentSelect.value = '';
                 // 立即应用常驻表情到预览模型
                 if (window.live2dManager) {
                     try {
                         await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         await window.live2dManager.setupPersistentExpressions();
                     } catch (e) {
                         console.warn('应用常驻表情到预览模型失败:', e);
@@ -9295,20 +10564,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (e) {
             console.error('添加常驻表情失败:', e);
-            showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
-            persistentSelect.value = '';
+            if (live2dPreviewStillCurrent(loadGeneration)) {
+                showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
+                persistentSelect.value = '';
+            }
         } finally {
-            persistentSelect.disabled = false;
+            if (live2dPreviewStillCurrent(loadGeneration)) persistentSelect.disabled = false;
         }
     });
 
     // 删除常驻表情
     window.removePersistentExpression = async function (file) {
-        if (!currentModelInfo) return;
+        if (!currentModelInfo || !live2dModel) return;
+        const loadGeneration = live2dModelLoadGeneration;
 
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
+            const mappingUrl = emotionMappingUrl();
+            const data = await RequestHelper.fetchJson(mappingUrl);
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
 
             const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
 
@@ -9319,20 +10593,23 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 使用 RequestHelper 确保统一的错误处理和超时
                     const saveData = await RequestHelper.fetchJson(
-                        `/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`,
+                        mappingUrl,
                         {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify(currentConfig)
                         }
                     );
+                    if (!live2dPreviewStillCurrent(loadGeneration)) return;
                     if (saveData.success) {
                         showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
                         await loadPersistentExpressions();
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         // 立即应用常驻表情变化到预览模型
                         if (window.live2dManager) {
                             try {
                                 await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
+                                if (!live2dPreviewStillCurrent(loadGeneration)) return;
                                 await window.live2dManager.setupPersistentExpressions();
                             } catch (e) {
                                 console.warn('应用常驻表情变化到预览模型失败:', e);
@@ -9345,7 +10622,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (e) {
             console.error('删除常驻表情失败:', e);
-            showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
+            if (live2dPreviewStillCurrent(loadGeneration)) {
+                showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
+            }
         }
     };
 
@@ -9424,16 +10703,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 情绪映射加载
     async function loadEmotionMappingForModel(modelName) {
+        const loadGeneration = live2dModelLoadGeneration;
         currentEmotionMapping = null;
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`);
+            const data = await RequestHelper.fetchJson(emotionMappingUrl(modelName));
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (data && data.success && data.config) {
                 currentEmotionMapping = data.config;
             } else {
                 currentEmotionMapping = { motions: {}, expressions: {} };
             }
         } catch (e) {
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             currentEmotionMapping = { motions: {}, expressions: {} };
         }
     }
@@ -9647,16 +10929,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (live3dSubType === 'mmd' && hasValidMMDPath && vrmModelSelect) {
                     // MMD 模型：在合并列表中查找 [MMD] 选项
-                    const mmdPath = typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd.model_path;
-                    const mmdFilename = mmdPath.split(/[/\\]/).pop();
-                    // 优先完整路径匹配，其次文件名匹配
-                    const matchedOption = Array.from(vrmModelSelect.options).find(opt => {
-                        if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                        return opt.value === mmdPath;
-                    }) || Array.from(vrmModelSelect.options).find(opt => {
-                        if (!opt.value || opt.getAttribute('data-sub-type') !== 'mmd') return false;
-                        return opt.value.endsWith(mmdFilename);
-                    });
+                    const rawMmdConfig = _isValidPath(catgirlConfig._reserved?.avatar?.mmd?.model_path)
+                        ? catgirlConfig._reserved.avatar.mmd.model_path
+                        : (typeof catgirlConfig.mmd === 'string' ? catgirlConfig.mmd : catgirlConfig.mmd?.model_path);
+                    const mmdPath = typeof rawMmdConfig === 'string' ? rawMmdConfig.trim() : '';
+                    const matchedOption = ModelPathHelper.findMmdOption(vrmModelSelect.options, mmdPath);
                     if (matchedOption) {
                         vrmModelSelect.value = matchedOption.value;
                         await suppressModelManagerChange(() => dispatchModelManagerChange(vrmModelSelect));
@@ -9667,8 +10944,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else if (live3dSubType === 'vrm' && hasValidVRMPath && vrmModelSelect) {
                     // VRM 模型：安全获取路径并在合并列表中查找 [VRM] 选项
                     let vrmModelPath = null;
-                    if (catgirlConfig.vrm !== undefined && catgirlConfig.vrm !== null) {
-                        const rawValue = catgirlConfig.vrm;
+                    const rawVrmConfig = _isValidPath(catgirlConfig._reserved?.avatar?.vrm?.model_path)
+                        ? catgirlConfig._reserved.avatar.vrm.model_path
+                        : catgirlConfig.vrm;
+                    if (rawVrmConfig !== undefined && rawVrmConfig !== null) {
+                        const rawValue = rawVrmConfig;
                         if (typeof rawValue === 'string') {
                             const trimmed = rawValue.trim();
                             if (trimmed !== '' &&
@@ -9769,6 +11049,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 selectDefaultLive3DModel({ suppressChange: true });
             } else {
                 // Live2D 模型
+                if (currentModelType !== 'live2d'
+                    || selectionGenerationAtStart !== userModelSelectionGeneration) return;
                 // 构建API URL，支持可选的item_id参数
                 let apiUrl = '/api/characters/current_live2d_model';
                 const params = new URLSearchParams();
@@ -9791,6 +11073,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // 使用 RequestHelper 确保统一的错误处理和超时
                 const currentModelData = await RequestHelper.fetchJson(apiUrl);
+                if (currentModelType !== 'live2d'
+                    || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
                 if (!currentModelData.success) {
                     showStatus(currentModelData.error || t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
@@ -9806,13 +11090,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // 设置模型选择器
                     currentModelInfo = model_info;
                     window._modelManagerLoadedFallbackModel = model_info.is_fallback === true;
-                    const selectedOption = findLive2DOptionBySelection(getLive2DModelSelection(model_info));
+                    const loadedSelection = getLive2DModelSelection(model_info);
+                    const selectedOption = ensureLive2DOptionForModel(model_info);
                     if (selectedOption) {
                         selectLive2DOption(selectedOption);
                     } else {
                         modelSelect.value = model_name;
                     }
-                    rememberLive2DSelection(getLive2DModelSelection(model_info), catgirl_name);
+                    if (model_info.path) loadedSelection.path = live2DStoredPath(model_info.path);
+                    rememberLive2DSelection(loadedSelection, catgirl_name, {
+                        keepEmptyItemId: !loadedSelection.item_id,
+                    });
 
                     // 更新按钮文字
                     if (typeof updateLive2DModelSelectButtonText === 'function') {
@@ -9821,6 +11109,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 加载模型
                     await loadModel(model_name, model_info, model_info.item_id);
+                    if (currentModelType !== 'live2d'
+                        || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
                     showStatus(t('live2d.modelLoaded', `已加载角色 ${catgirl_name} 的模型: ${model_name}`, { name: catgirl_name, model: model_name }));
                 } else {
@@ -9847,8 +11137,48 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 如果已自动加载了一个模型，确保在下拉框中选中它
     // 这是双重保险：防止 loadCurrentCharacterModel() 内部设置失败
     if (currentModelType === 'live2d' && currentModelInfo && currentModelInfo.name) {
-        const selectedOption = findLive2DOptionBySelection(getLive2DModelSelection(currentModelInfo));
+        const selectedOption = findLive2DOptionForSelection(
+            live2DSelectionForMatch(getLive2DModelSelection(currentModelInfo), currentModelInfo.path)
+        );
         if (selectedOption) selectLive2DOption(selectedOption);
+    }
+
+    // The workshop owns only a short-lived edit witness. Ordinary save,
+    // character selection and model loading keep their existing semantics.
+    if (window.NekoModelWorkshop) {
+        window.NekoModelWorkshop.mount(document.getElementById('model-workshop-panel'), {
+            translate: (key, params) => t('modelWorkshop.' + key, key, params),
+            capture: async () => ({ character: await getLanlanName(),
+                settings: captureSettingsSnapshot(), selection: userModelSelectionGeneration }),
+            current: async (context, name) => {
+                const character = await getLanlanName();
+                return context && character === name && context.character === name
+                    && !savingInProgress && !window.hasUnsavedChanges
+                    && !window._modelManagerParameterEditedSinceSave && !isModelManagerSettingsWaiting()
+                    && context.selection === userModelSelectionGeneration
+                    && snapshotsEqual(context.settings, captureSettingsSnapshot());
+            },
+            applied: (data, clean) => {
+                // Use the established role-filtered notification, then the page's
+                // original startup loader. No form fields or second save are sent.
+                sendMessageToMainPage('reload_model', { lanlan_name: data.character_name });
+                if (clean) {
+                    // The workshop saved a new type without using the local type
+                    // selector. Align only its clean reload with that committed type;
+                    // restoring the old mode can preload another model and race the
+                    // authoritative character loader (notably VRM -> Live2D).
+                    const format = data.result?.model_format;
+                    try {
+                        if (format === 'live2d') localStorage.setItem('modelType', 'live2d');
+                        else if (format === 'vrm' || format === 'mmd') {
+                            localStorage.setItem('modelType', 'live3d');
+                            localStorage.setItem('live3dSubType', format);
+                        }
+                    } catch (_) { console.warn('[ModelWorkshop] Could not remember the saved model type'); }
+                    window.location.reload();
+                }
+            }
+        });
     }
 
     await restorePendingParameterEditorSaveState(savePositionBtn, {
@@ -9870,8 +11200,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, 500);
   } catch (_fatalError) {
     console.error('[模型管理] DOMContentLoaded 致命错误:', _fatalError);
+    window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
+    const _statusEl = document.getElementById('status');
+    if (_statusEl) _statusEl.dataset.tone = 'error';
     const _s = document.getElementById('status-text');
-    if (_s) _s.textContent = `初始化失败: ${_fatalError.message}`;
+    if (_s) {
+      _s.textContent = `初始化失败: ${_fatalError.message}`;
+      _s.title = _s.textContent;
+    }
   }
 });
 

@@ -26,7 +26,8 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 
 # Direct execution (``python scripts/prepare_nuitka_plugins.py``) puts only
 # ``scripts/`` on sys.path.  Add the repository root before importing the
@@ -37,6 +38,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 from plugin.core.python_dependencies import load_pyproject_toml
 from plugin.neko_plugin_cli.core.build_rules import BuildRuleSet, load_build_rules, should_skip_path
+from plugin.neko_plugin_cli.git_env import git_env
 from plugin.neko_plugin_cli.templates.agent_kit import SKILL_IGNORE_PATTERNS
 
 
@@ -45,6 +47,15 @@ DEFAULT_GENERATED_LAUNCHER = Path("build_nuitka_launcher.py")
 AGENT_KIT_SOURCE_DIR = Path(".agent/skills/neko-plugin")
 AGENT_KIT_STAGE_DIR = Path("plugin/neko_plugin_cli/agent_kit")
 _PRIVATE_SUFFIXES = {".db", ".log"}
+_NON_GIT_SENSITIVE_EXACT_NAMES = frozenset(
+    {
+        ".env",
+        "inbox.json",
+        "plugin.toml.lock",
+        "user_profile_cache.json",
+    }
+)
+_NON_GIT_SENSITIVE_GLOBS = (".env.*", "*.local.json", "*.key", "*.pem")
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +90,7 @@ def _safe_clean_directory(path: Path, *, project_root: Path) -> None:
 def _module_name(plugin_dir_name: str, relative_path: Path, *, is_dir: bool) -> str | None:
     parts = ["plugin", "plugins", plugin_dir_name, *relative_path.parts]
     if not is_dir:
-        if relative_path.suffix != ".py":
+        if relative_path.suffix.lower() != ".py":
             return None
         parts[-1] = relative_path.stem
         if parts[-1] == "__init__":
@@ -89,17 +100,18 @@ def _module_name(plugin_dir_name: str, relative_path: Path, *, is_dir: bool) -> 
     return ".".join(parts)
 
 
-def _git_tracked_top_level_names(plugins_root: Path) -> set[str] | None:
-    """Names Git tracks directly under ``plugins_root``.
+def _git_tracked_paths(plugins_root: Path) -> tuple[set[str], dict[str, set[str]]] | None:
+    """Tracked top-level names and per-plugin relative POSIX paths under ``plugins_root``.
 
     Returns ``None`` when Git is unavailable or the tree is not a checkout, in
-    which case the caller falls back to the ``plugin.toml`` requirement alone.
+    which case the caller falls back to build rules plus sensitive-file exclusions.
     """
 
     try:
         completed = subprocess.run(
             ["git", "ls-files", "-z"],
             cwd=str(plugins_root),
+            env=git_env(),
             capture_output=True,
             check=False,
         )
@@ -109,18 +121,37 @@ def _git_tracked_top_level_names(plugins_root: Path) -> set[str] | None:
         return None
 
     names: set[str] = set()
+    rel_by_plugin: dict[str, set[str]] = {}
     for entry in completed.stdout.split(bytes([0])):
         if not entry:
             continue
         relative = entry.decode("utf-8", errors="replace")
-        head = relative.split("/", 1)[0]
+        head, sep, tail = relative.partition("/")
         if head:
             names.add(head)
+            if sep and tail:
+                rel_by_plugin.setdefault(head, set()).add(tail)
     # An empty index for a directory that is supposed to hold the built-in
     # plugins means the query answered about some unrelated checkout (a temp
     # tree nested in a repository, for example).  Fall back rather than treat
     # every plugin as untracked.
-    return names or None
+    if not names:
+        return None
+    return names, rel_by_plugin
+
+
+def _git_tracked_top_level_names(plugins_root: Path) -> set[str] | None:
+    """Names Git tracks directly under ``plugins_root``."""
+    tracked = _git_tracked_paths(plugins_root)
+    return tracked[0] if tracked is not None else None
+
+
+def _is_sensitive_non_git_file(relative_path: Path) -> bool:
+    """Return True if a file matches runtime/secret patterns for non-git fallback."""
+    name_lower = relative_path.name.lower()
+    if name_lower in _NON_GIT_SENSITIVE_EXACT_NAMES:
+        return True
+    return any(fnmatchcase(name_lower, pattern) for pattern in _NON_GIT_SENSITIVE_GLOBS)
 
 
 def _skip_reason(entry: Path, *, tracked_names: set[str] | None) -> str | None:
@@ -145,16 +176,46 @@ def _skip_reason(entry: Path, *, tracked_names: set[str] | None) -> str | None:
     return None
 
 
+def _find_untracked_python_sources(source_dir: Path, relative_dir: Path) -> list[str]:
+    """Return relative POSIX paths of Python files or symlinked dirs under an untracked dir."""
+    root = source_dir / relative_dir
+    if root.is_symlink():
+        return [relative_dir.as_posix() + "/"]
+    found: list[str] = []
+    for current, dir_names, file_names in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for dir_name in sorted(dir_names):
+            child = current_path / dir_name
+            if child.is_symlink():
+                found.append(child.relative_to(source_dir).as_posix() + "/")
+        for file_name in sorted(file_names):
+            child = current_path / file_name
+            if child.suffix.lower() == ".py":
+                found.append(child.relative_to(source_dir).as_posix())
+    return found
+
+
 def _copy_plugin_tree(
     source_dir: Path,
     destination_dir: Path,
     *,
     rules: BuildRuleSet,
+    tracked_rel_paths: set[str] | None = None,
 ) -> tuple[list[str], list[str], set[str]]:
     staged_files: list[str] = []
     excluded_paths: list[str] = []
     excluded_modules: set[str] = set()
+    untracked_module_entries: list[tuple[str, Path, bool]] = []
     plugin_dir_name = source_dir.name
+
+    tracked_dirs: set[str] | None = None
+    if tracked_rel_paths is not None:
+        tracked_dirs = set()
+        for rel_str in tracked_rel_paths:
+            for parent in PurePosixPath(rel_str).parents:
+                parent_str = parent.as_posix()
+                if parent_str != ".":
+                    tracked_dirs.add(parent_str)
 
     for current, dir_names, file_names in os.walk(source_dir, topdown=True):
         current_path = Path(current)
@@ -163,8 +224,15 @@ def _copy_plugin_tree(
         kept_dirs: list[str] = []
         for dir_name in sorted(dir_names):
             relative = relative_current / dir_name
+            rel_posix = relative.as_posix()
+            if tracked_dirs is not None and rel_posix not in tracked_dirs:
+                excluded_paths.append(rel_posix + "/")
+                module = _module_name(plugin_dir_name, relative, is_dir=True)
+                if module is not None:
+                    untracked_module_entries.append((module, relative, True))
+                continue
             if should_skip_path(relative, is_dir=True, rules=rules):
-                excluded_paths.append(relative.as_posix() + "/")
+                excluded_paths.append(rel_posix + "/")
                 module = _module_name(plugin_dir_name, relative, is_dir=True)
                 if module is not None:
                     excluded_modules.add(module)
@@ -175,9 +243,22 @@ def _copy_plugin_tree(
 
         for file_name in sorted(file_names):
             relative = relative_current / file_name
+            rel_posix = relative.as_posix()
             source_path = source_dir / relative
+            if tracked_rel_paths is not None and rel_posix not in tracked_rel_paths:
+                excluded_paths.append(rel_posix)
+                module = _module_name(plugin_dir_name, relative, is_dir=False)
+                if module is not None:
+                    untracked_module_entries.append((module, relative, False))
+                continue
             if should_skip_path(relative, is_dir=False, rules=rules):
-                excluded_paths.append(relative.as_posix())
+                excluded_paths.append(rel_posix)
+                module = _module_name(plugin_dir_name, relative, is_dir=False)
+                if module is not None:
+                    excluded_modules.add(module)
+                continue
+            if tracked_rel_paths is None and _is_sensitive_non_git_file(relative):
+                excluded_paths.append(rel_posix)
                 module = _module_name(plugin_dir_name, relative, is_dir=False)
                 if module is not None:
                     excluded_modules.add(module)
@@ -185,7 +266,34 @@ def _copy_plugin_tree(
             destination_path = destination_dir / relative
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, destination_path)
-            staged_files.append(relative.as_posix())
+            staged_files.append(rel_posix)
+
+    staged_protected_modules: set[str] = set()
+    for rel_posix in staged_files:
+        module = _module_name(plugin_dir_name, Path(rel_posix), is_dir=False)
+        if module is None:
+            continue
+        parts = module.split(".")
+        for depth in range(1, len(parts) + 1):
+            staged_protected_modules.add(".".join(parts[:depth]))
+    excluded_modules.difference_update(staged_protected_modules)
+
+    colliding_untracked_py: list[str] = []
+    for module, relative, is_dir in untracked_module_entries:
+        if module not in staged_protected_modules:
+            excluded_modules.add(module)
+            continue
+        if not is_dir:
+            colliding_untracked_py.append(f"{plugin_dir_name}/{relative.as_posix()}")
+        else:
+            for py_rel in _find_untracked_python_sources(source_dir, relative):
+                colliding_untracked_py.append(f"{plugin_dir_name}/{py_rel}")
+    if colliding_untracked_py:
+        joined = ", ".join(sorted(set(colliding_untracked_py)))
+        raise ValueError(
+            "untracked Python source collides with tracked plugin module/package "
+            f"(remove or track before Nuitka build): {joined}"
+        )
 
     return staged_files, excluded_paths, excluded_modules
 
@@ -282,12 +390,17 @@ def prepare_plugins(
     excluded_paths: list[str] = []
     excluded_modules: set[str] = set()
     skipped_entries: list[str] = []
-    tracked_names = _git_tracked_top_level_names(plugins_root)
+    tracked = _git_tracked_paths(plugins_root)
+    tracked_names = tracked[0] if tracked is not None else None
+    tracked_rel_by_plugin = tracked[1] if tracked is not None else None
 
     for source_file in sorted(path for path in plugins_root.iterdir() if path.is_file()):
         reason = _skip_reason(source_file, tracked_names=tracked_names)
         if reason is not None:
             skipped_entries.append(f"{source_file.name} ({reason})")
+            continue
+        if tracked_names is None and _is_sensitive_non_git_file(Path(source_file.name)):
+            skipped_entries.append(f"{source_file.name} (sensitive non-git file)")
             continue
         shutil.copy2(source_file, stage_dir / source_file.name)
 
@@ -300,7 +413,17 @@ def prepare_plugins(
         destination_dir = stage_dir / source_dir.name
         destination_dir.mkdir(parents=True, exist_ok=True)
         rules = load_build_rules(load_pyproject_toml(source_dir))
-        copied, excluded, modules = _copy_plugin_tree(source_dir, destination_dir, rules=rules)
+        plugin_tracked_rel = (
+            tracked_rel_by_plugin.get(source_dir.name, set())
+            if tracked_rel_by_plugin is not None
+            else None
+        )
+        copied, excluded, modules = _copy_plugin_tree(
+            source_dir,
+            destination_dir,
+            rules=rules,
+            tracked_rel_paths=plugin_tracked_rel,
+        )
         staged_files.extend(f"{source_dir.name}/{item}" for item in copied)
         excluded_paths.extend(f"{source_dir.name}/{item}" for item in excluded)
         excluded_modules.update(modules)

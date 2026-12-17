@@ -45,24 +45,32 @@ from utils.frontend_utils import (
     tts_chunk_trailing_minus,
     tts_compact_symbol_run,
 )
-from main_logic.omni_offline_client import _is_safety_violation_signal
+from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
+from main_logic.session_state import (
+    mark_manager_tts_done_pending,
+    mark_manager_tts_done_queued,
+    reset_manager_tts_done,
+    set_manager_tts_done_flags,
+)
 from main_logic.tts_client import (
     dummy_tts_worker,
     TTS_SHUTDOWN_SENTINEL,
     TTS_AUDIO_DONE_SENTINEL,
     TTS_SOFT_FLUSH_SENTINEL,
+    TTS_PRECONNECT_SENTINEL,
     TTS_PROVIDER_REGISTRY,
-    VLLM_OMNI_DEFAULT_BASE_URL,
-    VLLM_OMNI_DEFAULT_MODEL,
+    worker_supports_preconnect,
 )
-from main_logic.tts_client.workers.gptsovits import GPTSOVITS_END_TIMEOUT_SECONDS
-from utils.gptsovits_config import is_gsv_disabled_voice_id
-from utils.config_manager import _as_bool, get_reserved
-from utils.tts import provider_registry
-from utils.tts.native_voice_registry import is_free_preset_voice_id, resolve_native_voice_for_routing
+from utils.config_manager import get_reserved, is_default_free_voice_id
+from utils.tts.native_voice_registry import (
+    is_free_lanlan_tech_route,
+    is_free_preset_voice_id,
+    resolve_native_voice_for_routing,
+)
 from utils.api_config_loader import get_livestream_config
+import threading
 from threading import Thread
-from queue import Queue
+from queue import Empty, Queue
 from ._shared import (
     logger,
     NO_RETRY_TTS_CODES,
@@ -74,8 +82,15 @@ from ._shared import (
 from .notices import enqueue_voice_migration_notice
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE, GameSpeechCaptureOwner
 from .tts_records import (
-    MAX_LIVE_TTS_RUNTIMES, TTS_FRAME_WRITE_TIMEOUT_SECONDS, TTS_HANDLER_CANCEL_GRACE_SECONDS,
-    TTS_SOCKET_CLOSE_TIMEOUT_SECONDS, TtsCapacityError, TtsRuntimeRecord, tts_output_runtime,
+    AsyncNotifyingQueue,
+    MAX_LIVE_TTS_RUNTIMES,
+    TTS_FRAME_WRITE_TIMEOUT_SECONDS,
+    TTS_HANDLER_CANCEL_GRACE_SECONDS,
+    TTS_INTERRUPT_ACK_TIMEOUT_SECONDS,
+    TTS_SOCKET_CLOSE_TIMEOUT_SECONDS,
+    TtsCapacityError,
+    TtsRuntimeRecord,
+    tts_output_runtime,
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -186,11 +201,24 @@ class TtsRuntimeMixin:
         """Settle rounds whose cached TTS text is discarded without synthesis.
 
         A completion waiter for such a round would otherwise sit out its
-        timeout, because no audio_done will ever arrive for it.
+        timeout, because no audio_done will ever arrive for it. Also release
+        any non-interrupting sticker queue waiting on those dropped rounds.
         """
+        current_sid = getattr(self, "current_speech_id", None)
+        dropped_current = False
         for speech_id in speech_ids:
             GAME_SPEECH_AUDIO_CACHE.fail_capture(self, speech_id)
             self._resolve_game_speech_completion_wait(speech_id, False)
+            if current_sid and speech_id == current_sid:
+                dropped_current = True
+        if getattr(self, "_tts_done_pending_until_ready", False):
+            set_manager_tts_done_flags(self, pending=False)
+            if current_sid:
+                dropped_current = True
+        if dropped_current:
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(current_sid)
 
     def _resolve_game_speech_completion_wait(self, speech_id: object, completed: bool) -> None:
         slot = getattr(self, "_game_speech_completion_waiter", None)
@@ -432,6 +460,29 @@ class TtsRuntimeMixin:
             # No running loop (synchronous test fixture enqueues directly): no fallback, simply do not send.
             self._tts_soft_flush_task = None
 
+    def request_tts_preconnect(self) -> bool:
+        """Ask the TTS worker to open the next speech's socket now.
+
+        Called when a reply's LLM request starts, so the socket handshake runs
+        while the model is still producing its first text instead of after it.
+        Only for workers that recognize ``TTS_PRECONNECT_SENTINEL``; a worker
+        that does not would read it as a new speech id. Returns whether the
+        request was queued.
+        """
+        if not getattr(self, "_tts_preconnect_supported", False):
+            return False
+        if not getattr(self, "use_tts", True):
+            # Replies are not spoken through this worker (it may still be alive
+            # for the mirror channel, see _clear_tts_pipeline).
+            return False
+        if getattr(self, "_tts_quota_blocked", False):
+            # Every connect is refused until the quota window passes.
+            return False
+        if not (self.tts_ready and self.tts_thread and self.tts_thread.is_alive()):
+            return False
+        self.tts_request_queue.put((TTS_PRECONNECT_SENTINEL, None))
+        return True
+
     def _cancel_tts_soft_flush(self) -> None:
         task = getattr(self, "_tts_soft_flush_task", None)
         if task is not None and not task.done():
@@ -593,7 +644,7 @@ class TtsRuntimeMixin:
 
         if not self.tts_ready or self.tts_pending_chunks:
             self._tts_replay_done = True
-            self._tts_done_pending_until_ready = True
+            mark_manager_tts_done_pending(self)
             return "deferred"
 
         # Emit pending markdown/bracket stripper content via fallback: chain markdown.flush()
@@ -628,8 +679,7 @@ class TtsRuntimeMixin:
         if end_queued is not None:
             end_queued()
         self._tts_replay_done = True
-        self._tts_done_queued_for_turn = True
-        self._tts_done_pending_until_ready = False
+        mark_manager_tts_done_queued(self)
         return "queued"
 
     async def _request_tts_done_for_turn(
@@ -682,32 +732,7 @@ class TtsRuntimeMixin:
 
     @staticmethod
     def resolve_tts_api_key(provider_key: str | None, api_key_override: str | None, tts_config: dict) -> str:
-        if provider_key == 'vllm_omni':
-            return api_key_override or ''
-        if provider_key == 'qwen' and api_key_override is not None:
-            # Qwen fallback owns its credential explicitly. An empty override
-            # must stay empty instead of leaking the failed custom provider key.
-            return api_key_override
-        return api_key_override or tts_config.get('api_key', '')
-
-    @staticmethod
-    def _is_vllm_omni_tts_enabled(core_config: dict) -> bool:
-        return _as_bool(core_config.get('ENABLE_CUSTOM_API'), False) and (
-            str(core_config.get('ttsModelProvider') or '').strip() == 'vllm_omni'
-        )
-
-    @classmethod
-    def _resolve_vllm_omni_runtime_config(cls, core_config: dict) -> tuple[str, str, str]:
-        if not cls._is_vllm_omni_tts_enabled(core_config):
-            return ('', '', '')
-        return (
-            str(core_config.get('ttsModelUrl') or '').strip()
-            or VLLM_OMNI_DEFAULT_BASE_URL,
-            str(core_config.get('ttsModelId') or '').strip()
-            or VLLM_OMNI_DEFAULT_MODEL,
-            str(core_config.get('ttsVoiceId') or '').strip()
-            or 'default',
-        )
+        return _core_facade.resolve_tts_api_key(provider_key, api_key_override, tts_config)
 
     def _build_tts_runtime_key(self) -> tuple:
         """Return the effective TTS worker identity for ready-state reuse."""
@@ -728,14 +753,17 @@ class TtsRuntimeMixin:
                 'tts_custom' if has_custom else 'tts_default'
             )
             api_key = self.resolve_tts_api_key(provider_key, api_key_override, tts_config)
-            provider = provider_registry.get(provider_key)
+            endpoint_identity = _core_facade.tts_provider_endpoint_runtime_identity(
+                provider_key,
+                core_config,
+                cm=self._config_manager,
+            )
             # Workers that read the settings-page fallback voice bind it at start,
             # so a changed fallback voice must restart them.
-            hosted_default_voice = (
-                (core_config.get('TTS_VOICE_ID', ''), core_config.get('ttsVoiceId', ''))
-                if provider and provider.uses_configured_default_voice
-                and not (provider.preset_catalog and provider.preset_catalog.is_voice(route_voice_id))
-                else ''
+            hosted_default_voice = _core_facade.tts_provider_default_voice_identity(
+                provider_key,
+                core_config,
+                voice_id=route_voice_id,
             )
             return (
                 provider_key,
@@ -745,7 +773,7 @@ class TtsRuntimeMixin:
                 bool(has_custom),
                 tts_config.get('base_url', ''),
                 tts_config.get('model', ''),
-                self._resolve_vllm_omni_runtime_config(core_config),
+                endpoint_identity,
                 hosted_default_voice,
                 api_key,
                 tuple(sorted(getattr(self, "_tts_excluded_provider_keys", frozenset()))),
@@ -849,6 +877,12 @@ class TtsRuntimeMixin:
                 request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
             except Exception:
                 pass
+        response_queues = getattr(self, "_game_speech_preload_response_queues", ())
+        for response_queue in list(response_queues):
+            try:
+                response_queue.notify_waiter()
+            except Exception:
+                pass
 
     async def preflight_game_speech_audio(self, text: str, *, render_language: str = "") -> dict:
         """Validate the current provider even when the probe audio is cached."""
@@ -888,7 +922,6 @@ class TtsRuntimeMixin:
                 90.0,
             ),
         )
-        poll_seconds = 0.01
         unique_lines: list[str] = []
         seen: set[str] = set()
         for value in list(lines or []):
@@ -912,6 +945,9 @@ class TtsRuntimeMixin:
             self._game_speech_preload_pending_batches = 0
             self._game_speech_preload_cancel_epoch = 0
             self._game_speech_preload_active_workers = {}
+            self._game_speech_preload_response_queues = set()
+        elif not hasattr(self, "_game_speech_preload_response_queues"):
+            self._game_speech_preload_response_queues = set()
         pending = int(getattr(self, "_game_speech_preload_pending_batches", 0))
         if pending >= max_pending_batches:
             return {"ok": False, "reason": "busy", "results": []}
@@ -991,42 +1027,54 @@ class TtsRuntimeMixin:
 
                 meta = TTS_PROVIDER_REGISTRY.get(provider_key) if provider_key else None
                 normalize_spaces = not meta or meta.category != "ws_bistream"
+                loop = asyncio.get_running_loop()
                 request_queue = Queue()
-                response_queue = Queue()
+                response_queue = AsyncNotifyingQueue(loop)
+                worker_done = threading.Event()
                 capture_owner = GameSpeechCaptureOwner()
+
+                def _run_preload_worker() -> None:
+                    try:
+                        worker(request_queue, response_queue, api_key, route_voice_id)
+                    finally:
+                        worker_done.set()
+                        response_queue.notify_waiter()
+
                 thread = Thread(
-                    target=worker,
-                    args=(request_queue, response_queue, api_key, route_voice_id),
+                    target=_run_preload_worker,
                     daemon=True,
                 )
-                self._game_speech_preload_active_workers[thread] = request_queue
-                thread.start()
 
-                async def next_response(timeout_seconds: float):
-                    deadline = time.monotonic() + timeout_seconds
-                    while True:
-                        if epoch != self._game_speech_preload_cancel_epoch:
-                            raise _GameSpeechPreloadCancelled
-                        try:
-                            return response_queue.get_nowait()
-                        except Exception:
-                            if not thread.is_alive() and response_queue.empty():
+                async def next_response(response_deadline: float):
+                    async with asyncio.timeout_at(response_deadline):
+                        while True:
+                            gen = response_queue.signal_generation
+                            if epoch != self._game_speech_preload_cancel_epoch:
+                                raise _GameSpeechPreloadCancelled
+                            try:
+                                return response_queue.get_nowait()
+                            except Empty:
+                                pass
+                            if (
+                                (worker_done.is_set() or not thread.is_alive())
+                                and response_queue.empty()
+                            ):
                                 raise RuntimeError("tts_worker_stopped")
-                            if time.monotonic() >= deadline:
-                                raise asyncio.TimeoutError
-                            await asyncio.sleep(poll_seconds)
+                            if loop.time() >= response_deadline:
+                                raise TimeoutError
+                            await response_queue.wait_change(gen)
 
+                thread_started = False
                 try:
+                    self._game_speech_preload_active_workers[thread] = request_queue
+                    self._game_speech_preload_response_queues.add(response_queue)
+                    thread.start()
+                    thread_started = True
                     ready = False
-                    ready_deadline = (
-                        time.monotonic()
-                        + ready_timeout_seconds
-                    )
+                    ready_deadline = loop.time() + ready_timeout_seconds
                     try:
                         while not ready:
-                            message = await next_response(
-                                max(0.001, ready_deadline - time.monotonic())
-                            )
+                            message = await next_response(ready_deadline)
                             if (
                                 isinstance(message, tuple)
                                 and len(message) == 2
@@ -1091,15 +1139,10 @@ class TtsRuntimeMixin:
                         loaded = False
                         failure_reason = "tts_incomplete"
                         received_bytes = 0
-                        item_deadline = (
-                            time.monotonic()
-                            + item_timeout_seconds
-                        )
+                        item_deadline = loop.time() + item_timeout_seconds
                         try:
                             while True:
-                                message = await next_response(
-                                    max(0.001, item_deadline - time.monotonic())
-                                )
+                                message = await next_response(item_deadline)
                                 if (
                                     isinstance(message, tuple)
                                     and len(message) == 3
@@ -1191,14 +1234,16 @@ class TtsRuntimeMixin:
                                 }
                             break
                 finally:
+                    self._game_speech_preload_response_queues.discard(response_queue)
                     try:
-                        request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
-                    except Exception:
-                        pass
-                    try:
-                        await asyncio.to_thread(thread.join, 2.0)
+                        if thread_started:
+                            try:
+                                request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+                            except Exception:
+                                pass
+                            await asyncio.to_thread(thread.join, 2.0)
                     finally:
-                        if not thread.is_alive():
+                        if not thread_started or not thread.is_alive():
                             self._game_speech_preload_active_workers.pop(thread, None)
                         GAME_SPEECH_AUDIO_CACHE.discard_owner(capture_owner)
 
@@ -1213,7 +1258,7 @@ class TtsRuntimeMixin:
                 int(getattr(self, "_game_speech_preload_pending_batches", 1)) - 1,
             )
 
-    async def _clear_tts_pipeline(self):
+    async def _clear_tts_pipeline(self, *, still_owned=None):
         """Clear the TTS request/response queues and pending caches, stopping the current synthesis.
 
         Gate is on worker liveness, not ``self.use_tts``: mirror channel
@@ -1230,23 +1275,43 @@ class TtsRuntimeMixin:
         notice): ``_interrupt_tts_now`` (synchronous),
         ``_let_tts_interrupt_land`` (audio a handler already held goes out,
         what leaked meanwhile is dropped) and ``_finish_tts_clear``.
+        ``still_owned``, when given, is rechecked before draining leaked
+        responses and again under ``tts_cache_lock`` before clearing pending
+        caches, so an overtaken caller leaves successor speech untouched.
         """
         interrupt = self._interrupt_tts_now()
-        await self._let_tts_interrupt_land(interrupt)
-        await self._finish_tts_clear(interrupt)
+        await self._let_tts_interrupt_land(interrupt, still_owned=still_owned)
+        if still_owned is None:
+            await self._finish_tts_clear(interrupt)
+        else:
+            await self._finish_tts_clear(interrupt, still_owned=still_owned)
 
     @staticmethod
-    def _drain_tts_responses(response_queue) -> None:
+    def _drain_tts_responses(response_queue, runtime=None) -> None:
         # A cancelled handler still owns its executor's blocking get().
-        # Discard audio, but return its wakeups after draining the queue.
+        # Discard audio, preserve handler-exit wakeups, and resolve (or preserve)
+        # interrupt acknowledgements so concurrent interrupts never swallow acks.
         wakeups = []
+        resolve_ack = (
+            getattr(runtime, "resolve_interrupt_ack", None)
+            if runtime is not None
+            else None
+        )
         while not response_queue.empty():
             try:
                 item = response_queue.get_nowait()
             except Exception:
                 break
-            if isinstance(item, tuple) and len(item) == 2 and item[0] == "__handler_exit__":
-                wakeups.append(item)
+            if isinstance(item, tuple) and len(item) == 2:
+                if item[0] == "__handler_exit__":
+                    wakeups.append(item)
+                    continue
+                if item[0] == "__interrupt_ack__":
+                    if callable(resolve_ack):
+                        resolve_ack(item[1])
+                    else:
+                        wakeups.append(item)
+                    continue
         for item in wakeups:
             response_queue.put_nowait(item)
 
@@ -1287,7 +1352,7 @@ class TtsRuntimeMixin:
         if not self._tts_output_is_current():
             return None
 
-        self._tts_done_queued_for_turn = False
+        set_manager_tts_done_flags(self, queued=False)
         # Interruption invalidates everything this turn, including not-yet-due idle soft flush; cancel synchronously before
         # first await too, atomically with __interrupt__ enqueue.
         self._cancel_tts_soft_flush()
@@ -1295,15 +1360,20 @@ class TtsRuntimeMixin:
         self._clear_game_speech_correlation()
         GAME_SPEECH_AUDIO_CACHE.discard_owner(self)
         interrupted = False
+        interrupt_gen = None
         if self._tts_runtime_is_current(runtime) and self.tts_thread and self.tts_thread.is_alive():
-            self._drain_tts_responses(response_queue)
+            self._drain_tts_responses(response_queue, runtime=runtime)
+            next_gen = getattr(runtime, "next_interrupt_generation", None)
+            if callable(next_gen):
+                interrupt_gen = next_gen()
             try:
-                request_queue.put(("__interrupt__", None))
+                request_queue.put(("__interrupt__", interrupt_gen))
             except Exception as e:
+                interrupt_gen = None
                 logger.warning(f"⚠️ 发送TTS中断信号失败: {e}")
             self._reset_tts_stream_normalizer()
             interrupted = True
-        return runtime, response_queue, pending_chunks, session, speech_id, interrupted
+        return runtime, response_queue, pending_chunks, session, speech_id, interrupted, interrupt_gen
 
     async def _let_tts_interrupt_land(self, interrupt, still_owned=None) -> None:
         """Wait for an interrupt from ``_interrupt_tts_now`` to land, then drop
@@ -1315,20 +1385,49 @@ class TtsRuntimeMixin:
         before the drop: a caller taken over in the wait leaves the queue to
         its taker.
         """
-        if interrupt is None or not interrupt[-1]:
+        if interrupt is None:
             return
-        # Wait for TTS worker to process __interrupt__ and mute callbacks (worker polls ~10ms).
-        # Then clear response queue again to discard all audio leaked by old synthesizer.
-        await asyncio.sleep(0.02)
+        runtime = interrupt[0]
+        response_queue = interrupt[1]
+        interrupted = interrupt[5]
+        interrupt_gen = interrupt[6] if len(interrupt) > 6 else None
+        if not interrupted:
+            return
+        register_waiter = getattr(runtime, "register_interrupt_ack_waiter", None)
+        discard_waiter = getattr(runtime, "discard_interrupt_ack_waiter", None)
+        if (
+            callable(register_waiter)
+            and isinstance(interrupt_gen, int)
+            and not isinstance(interrupt_gen, bool)
+            and interrupt_gen > 0
+        ):
+            waiter = register_waiter(interrupt_gen)
+            if waiter.is_set():
+                # Already acknowledged or retired: yield once so a response
+                # handler that already dequeued an audio item flushes it ahead
+                # of any discard notice sent by the caller.
+                await asyncio.sleep(0)
+            else:
+                try:
+                    async with asyncio.timeout(TTS_INTERRUPT_ACK_TIMEOUT_SECONDS):
+                        await waiter.wait()
+                except TimeoutError:
+                    pass
+                finally:
+                    if callable(discard_waiter):
+                        discard_waiter(interrupt_gen, waiter)
+        else:
+            # Compatibility fallback for minimal test doubles without TtsRuntimeRecord.
+            await asyncio.sleep(0.02)
         if still_owned is None or still_owned():
-            self._drain_tts_responses(interrupt[1])
+            self._drain_tts_responses(response_queue, runtime=runtime)
 
-    async def _finish_tts_clear(self, interrupt) -> None:
+    async def _finish_tts_clear(self, interrupt, *, still_owned=None) -> None:
         """The last step of ``_clear_tts_pipeline``, given what
         ``_interrupt_tts_now`` returned: the pending caches."""
         if interrupt is None:
             return
-        runtime, response_queue, pending_chunks, session, speech_id, _interrupted = interrupt
+        runtime, response_queue, pending_chunks, session, speech_id = interrupt[:5]
         async with self.tts_cache_lock:
             owns_queues = (runtime is getattr(self, "_tts_runtime", None)
                            and response_queue is self.tts_response_queue)
@@ -1344,6 +1443,15 @@ class TtsRuntimeMixin:
             if (not (owns_queues or owns_transferred_replay)
                     or not self._tts_output_is_current()):
                 return
+            if still_owned is not None and not still_owned():
+                # Successor speech already took over: prune only chunks belonging
+                # to the interrupted speech_id and preserve successor state.
+                if speech_id is not None:
+                    self.tts_pending_chunks[:] = [
+                        chunk for chunk in self.tts_pending_chunks
+                        if chunk[0] != speech_id
+                    ]
+                return
             self.tts_pending_chunks.clear()
             # Clear queued again: during the 20ms above, concurrent paths (finish_proactive_delivery,
             # etc.) may see False, enqueue their own sentinel, and set it True. That
@@ -1352,8 +1460,7 @@ class TtsRuntimeMixin:
             # preventing this retry turn's final sentinel. handle_new_message and related paths use callers
             # post-return resets to guard this, unlike discard/takeover paths; centralize the fallback
             # here so all five callers get the same guarantee.
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
+            reset_manager_tts_done(self)
             self._reset_tts_replay_state()
             # Drop only queued-but-unconfirmed TTS text. Already-confirmed
             # audio may still be echoed by STT shortly after an interrupt.
@@ -1516,12 +1623,7 @@ class TtsRuntimeMixin:
         )
         if uses_provider_native_voice:
             return False
-        gsv_voice_id = str(core_config.get('TTS_VOICE_ID') or '')
-        gsv_enabled = (
-            _as_bool(core_config.get('GPTSOVITS_ENABLED'), False)
-            and not is_gsv_disabled_voice_id(gsv_voice_id)
-        )
-        if gsv_enabled:
+        if _core_facade.has_configured_local_custom_tts(core_config):
             return True
         # Cloned voices always use the custom path.
         if bool(self.voice_id) and not self._is_free_preset_voice:
@@ -1543,12 +1645,11 @@ class TtsRuntimeMixin:
         provider_key: str | None,
         tts_config: dict | None,
     ) -> bool:
-        if tts_worker is dummy_tts_worker:
-            return False
-        if provider_key != "local_cosyvoice":
-            return True
-        local_base_url = str((tts_config or {}).get("base_url") or "").strip().lower()
-        return local_base_url.startswith(("ws://", "wss://"))
+        return _core_facade.tts_worker_supports_completion(
+            tts_worker,
+            provider_key,
+            tts_config,
+        )
 
     def _start_tts_thread(self, *, preserve_provider_exclusions: bool = False):
         """Create and start the TTS worker thread.
@@ -1566,6 +1667,9 @@ class TtsRuntimeMixin:
         # worker-specific check below after their physical exit.
         if self._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
             raise TtsCapacityError("TTS worker capacity is still occupied")
         old_runtime = self._snapshot_tts_runtime()
         if old_runtime is not None and not old_runtime.retired:
@@ -1584,6 +1688,9 @@ class TtsRuntimeMixin:
         )
         if self._live_tts_runtime_count() >= self._tts_capacity_limit(tts_worker):
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state(old_runtime)
             raise TtsCapacityError("TTS worker requires prior runtime to exit")
         if disabled:
             logger.info("TTS 已被用户禁用, 使用 dummy worker")
@@ -1605,6 +1712,10 @@ class TtsRuntimeMixin:
         self._tts_normalize_enabled = not meta or meta.category != "ws_bistream"
         # Send text-idle soft flush only to workers recognizing this sentinel (capability in registry).
         self._tts_soft_flush_supported = bool(meta and meta.soft_flush)
+        # Read off the worker callable rather than the registry: 'free' runs the
+        # Step protocol but is deliberately absent from TTS_PROVIDER_REGISTRY.
+        # Unwraps functools.partial (ElevenLabs binds its base URL that way).
+        self._tts_preconnect_supported = worker_supports_preconnect(tts_worker)
         self._cancel_tts_soft_flush()
         self._tts_replay_progress_supported = bool(
             meta and meta.category == "http_sentence"
@@ -1624,11 +1735,11 @@ class TtsRuntimeMixin:
             self.tts_thread, self.tts_request_queue, self.tts_response_queue,
             supports_runtime_overlap=bool(getattr(tts_worker, "supports_runtime_overlap", True)),
         )
-        if provider_key == "gptsovits":
-            # The browser may drain its local buffers while the worker is
-            # still waiting for GSV, with one frame write in flight.
+        if meta and meta.end_timeout_seconds is not None:
+            # Some local synthesis backends need a larger browser drain budget
+            # while the worker waits for its end signal plus one frame write.
             runtime.audio_done_timeout_ms = int(
-                1000 * (GPTSOVITS_END_TIMEOUT_SECONDS + TTS_FRAME_WRITE_TIMEOUT_SECONDS)
+                1000 * (meta.end_timeout_seconds + TTS_FRAME_WRITE_TIMEOUT_SECONDS)
             )
         self._tts_runtimes.append(runtime)
         self._tts_runtime = runtime
@@ -1637,6 +1748,11 @@ class TtsRuntimeMixin:
         except BaseException:
             self._retire_tts_runtime(runtime)
             raise
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            if old_runtime is not None:
+                notify_tts_state(old_runtime)
+            notify_tts_state(runtime)
 
     def _activate_configured_tts_fallback(self, failure_stage: str) -> bool:
         """Exclude a failed configured provider and restart with existing order."""
@@ -1652,6 +1768,9 @@ class TtsRuntimeMixin:
 
         if self._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
             raise TtsCapacityError("TTS fallback cannot exceed live worker capacity")
 
         # The ledger is authoritative after response.done: some realtime paths
@@ -1726,8 +1845,7 @@ class TtsRuntimeMixin:
         # voice ID/credentials. Character config stays unchanged; next session may retry the provider.
         self.tts_pending_chunks = replay_chunks + pending_chunks
         self._reset_tts_replay_state()
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = replay_done
+        set_manager_tts_done_flags(self, queued=False, pending=bool(replay_done))
         self._reset_tts_stream_normalizer()
         self._start_tts_thread(preserve_provider_exclusions=True)
         logger.warning(
@@ -1820,6 +1938,9 @@ class TtsRuntimeMixin:
                 finally:
                     if runtime is not None and runtime.fallback_task is fallback_task:
                         runtime.fallback_task = None
+                    notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                    if callable(notify_tts_state):
+                        notify_tts_state(runtime)
                 if (
                     getattr(self, "session", None) is not expected_session
                     or getattr(self, "use_tts", None) != expected_use_tts
@@ -1855,11 +1976,10 @@ class TtsRuntimeMixin:
         notified_error_keys = getattr(self, "_tts_notified_error_keys", None)
         if notified_error_keys is not None:
             notified_error_keys.clear()
-        self._tts_done_queued_for_turn = False
+        reset_manager_tts_done(self)
         self._cancel_tts_soft_flush()
         self._tts_fallback_uses_default_voice = False
         self._reset_tts_replay_state()
-        self._tts_done_pending_until_ready = False
         self._tts_active_provider_key = None
         self._tts_excluded_provider_keys = frozenset()
 
@@ -2101,9 +2221,8 @@ class TtsRuntimeMixin:
         log_prefix: str = "",
     ) -> bool:
         """Resolve whether this session should use the external TTS pipeline."""
-        has_custom_tts_config = (
-            bool(core_config_snapshot.get('GPTSOVITS_ENABLED'))
-            and not is_gsv_disabled_voice_id(core_config_snapshot.get('TTS_VOICE_ID', ''))
+        has_custom_tts_config = _core_facade.has_configured_local_custom_tts(
+            core_config_snapshot
         )
 
         if input_mode == 'text':
@@ -2149,9 +2268,6 @@ class TtsRuntimeMixin:
                 return True
             logger.info("%s🔊 语音模式：TTS provider=%s 不可用（如缺少 API Key），使用原生语音", log_prefix, hosted_provider)
             return False
-        if self._is_vllm_omni_tts_enabled(core_config_snapshot):
-            logger.info(f"{log_prefix}🔊 语音模式：检测到 vLLM-Omni TTS provider，将使用外部 TTS")
-            return True
         base_url = realtime_config.get('base_url', '')
         _, uses_provider_native_voice = resolve_native_voice_for_routing(
             self.core_api_type,
@@ -2164,8 +2280,7 @@ class TtsRuntimeMixin:
             return False
         if (
             self._is_free_preset_voice
-            and self.core_api_type == 'free'
-            and 'lanlan.tech' in realtime_config.get('base_url', '')
+            and is_free_lanlan_tech_route(self.core_api_type, base_url)
         ):
             logger.info(f"{log_prefix}🆓 免费预设音色 '{self.voice_id}' 将直接传入 session config，不启动外部 TTS")
             return False
@@ -2189,7 +2304,29 @@ class TtsRuntimeMixin:
         from utils.voice_config import read_legacy_voice_id
         return read_legacy_voice_id(raw)
 
-    def _apply_voice_id_for_route(self) -> None:
+    def settings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Return the settings page's voice when it outranks a character's ``voice_id``, else "".
+
+        A voice picked for a character wins over the settings. A free voice the program put
+        on the card by itself does not: a TTS service picked in the settings comes first.
+        GPT-SoVITS would otherwise be asked for a voice it does not have and stay silent.
+        The card is left as it is, so the free voice is back once no service is picked.
+
+        Reads config files; async callers use ``asettings_voice_over_default``.
+        """
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        if core_config is None:
+            core_config = self._config_manager.get_core_config()
+        return _core_facade.chosen_settings_tts_voice_id(core_config, self._config_manager)
+
+    async def asettings_voice_over_default(self, voice_id: str, core_config: dict | None = None) -> str:
+        """Async dual of ``settings_voice_over_default``: the files are read in a thread."""
+        if not is_default_free_voice_id(voice_id):
+            return ""
+        return await asyncio.to_thread(self.settings_voice_over_default, voice_id, core_config)
+
+    def _apply_voice_id_for_route(self, settings_voice_id: str) -> None:
         """Resolve the character card's voice_id into self.voice_id /
         self._is_free_preset_voice according to the current route.
 
@@ -2204,11 +2341,18 @@ class TtsRuntimeMixin:
         voices won't hit the free_intl catalog under the overseas route and
         naturally fall through, no pre-clearing needed.
 
+        ``settings_voice_id`` is the settings page's voice when it outranks the
+        card's (settings_voice_over_default), else "". The caller asks for it,
+        because that reads config files and most callers are on the event loop.
+
         An empty voice_id stays empty: under overseas free, the "empty → default
         voice" mapping is left to the server (www.lanlan.app); the client no
         longer injects a fallback voice.
         """
         raw_voice_id = self._get_voice_id()
+        if settings_voice_id:
+            logger.info("🔊 默认免费音色让位于设置里选的音色: '%s'", settings_voice_id)
+            raw_voice_id = settings_voice_id
         self.voice_id = raw_voice_id
         self._is_free_preset_voice = is_free_preset_voice_id(raw_voice_id)
         # Free preset selected outside free mode → do not send it, avoiding leakage of preset ids to other providers.
@@ -2231,9 +2375,9 @@ class TtsRuntimeMixin:
            livestream voice_id (bypassing the free_voices preset gate; the derived
            base_url no longer contains lanlan.tech)
         3. otherwise keep the original logic: deliver only when the character's
-           voice is a free preset, core_api_type='free' and base_url still points
-           at the lanlan.tech domain, to avoid leaking preset ids to non-lanlan
-           services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
+           voice is a free preset and the session is the free service (core_api_type)
+           on its mainland route (utils.free_route), to avoid leaking preset ids to
+           other services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
            remapped via free_intl by resolve_native_voice_for_routing and hit
            step 1 directly.
         """
@@ -2250,10 +2394,8 @@ class TtsRuntimeMixin:
             ls_voice = get_livestream_config().get('voice_id', '')
             if ls_voice:
                 return ls_voice
-        base_url = realtime_config.get('base_url', '') or ''
         if (self._is_free_preset_voice
-                and self.core_api_type == 'free'
-                and 'lanlan.tech' in base_url):
+                and is_free_lanlan_tech_route(self.core_api_type, realtime_config.get('base_url'))):
             return self.voice_id
         return None
 
@@ -2359,7 +2501,6 @@ class TtsRuntimeMixin:
                 except Exception:
                     logger.warning("Failed to close stalled TTS audio transport", exc_info=True)
                 raise WebSocketDisconnect(code=1011) from None
-            self.sync_message_queue.put({"type": "binary", "data": tts_audio})
 
         writing = asyncio.create_task(write_frame())
         cancelled = False
@@ -2459,6 +2600,9 @@ class TtsRuntimeMixin:
             # lifecycle is over even when the client disconnected mid-batch.
             self.release_speech_playback_gain(speech_id)
             self._clear_game_speech_correlation(speech_id)
+            note_done = getattr(self, "_note_tts_audio_generation_done", None)
+            if callable(note_done):
+                note_done(speech_id)
 
     async def send_speech(self, tts_audio, speech_id: Optional[str] = None):
         """Send speech data to the frontend, sending the speech_id header first for precise interruption control"""
@@ -2516,9 +2660,8 @@ class TtsRuntimeMixin:
 
         Best-effort by design: a dropped signal only costs the frontend its
         fast path (it still has its own give-up timer plus a watchdog), so any
-        failure is swallowed instead of propagating to the caller. Unlike
-        ``send_speech`` this is not mirrored to ``sync_message_queue``: no
-        monitor/viewer surface consumes audio.
+        failure is swallowed instead of propagating to the caller. It is not
+        mirrored to ``sync_message_queue``.
         """
         if not speech_id or not self._tts_output_is_current():
             # Ownerless signals would finalize the wrong frontend turn; prefer not sending.
@@ -2562,6 +2705,9 @@ class TtsRuntimeMixin:
             if self._tts_output_is_current():
                 self.release_speech_playback_gain(speech_id)
                 self._clear_game_speech_correlation(speech_id)
+                note_done = getattr(self, "_note_tts_audio_generation_done", None)
+                if callable(note_done):
+                    note_done(speech_id)
 
     async def tts_response_handler(self):
         runtime = tts_output_runtime.get() or self._snapshot_tts_runtime()
@@ -2598,6 +2744,12 @@ class TtsRuntimeMixin:
                 # a replacement handler on the same queue correctly ignore a leftover sentinel
                 # accidentally read from its predecessor.
                 if isinstance(data, tuple) and len(data) == 2 and data[0] == "__handler_exit__":
+                    continue
+
+                if isinstance(data, tuple) and len(data) == 2 and data[0] == "__interrupt_ack__":
+                    resolve_ack = getattr(runtime, "resolve_interrupt_ack", None)
+                    if callable(resolve_ack):
+                        resolve_ack(data[1])
                     continue
 
                 if (
@@ -2665,6 +2817,9 @@ class TtsRuntimeMixin:
                             if not self._tts_runtime_is_current(runtime) or q is not self.tts_response_queue:
                                 return
                             self.tts_ready = ready_flag
+                        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                        if callable(notify_tts_state):
+                            notify_tts_state(runtime)
                         if ready_flag:
                             logger.info(
                                 "[voice-chain] stage=tts_ready ready=true speech_id=%s",
@@ -2879,7 +3034,12 @@ class TtsRuntimeMixin:
                             pass
 
                         if _parsed_code:
-                            user_msg = json.dumps({"code": _parsed_code, "details": {"msg": _display_msg}})
+                            _details = {"msg": _display_msg}
+                            if _parsed_code == 'API_POLICY_VIOLATION':
+                                _safety_code = _extract_safety_violation_error_code(_keyword_target)
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                            user_msg = json.dumps({"code": _parsed_code, "details": _details})
                             self._last_tts_error_code = _parsed_code
                         else:
                             # Fall back to keyword matching only on message, excluding UUID/timestamp metadata.
@@ -2894,7 +3054,11 @@ class TtsRuntimeMixin:
                                 user_msg = json.dumps({"code": "API_RATE_LIMIT"})
                                 self._last_tts_error_code = 'API_RATE_LIMIT'
                             elif _is_safety_violation_signal(error_msg_lower):
-                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": {"msg": _display_msg}})
+                                _safety_code = _extract_safety_violation_error_code(error_msg_lower)
+                                _details = {"msg": _display_msg}
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": _details})
                                 self._last_tts_error_code = 'API_POLICY_VIOLATION'
                             elif '1008' in error_msg_lower:
                                 user_msg = json.dumps({"code": "API_1008_FALLBACK", "details": {"msg": _display_msg}})
@@ -3010,6 +3174,9 @@ class TtsRuntimeMixin:
                 self._tts_capacity_exhausted = False
                 if self._tts_runtime_is_current(runtime):
                     self.tts_ready = False
+                    notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                    if callable(notify_tts_state):
+                        notify_tts_state(runtime)
                     await self.send_status(json.dumps({"code": "TTS_CONNECTION_FAILED"}))
                 return
             except asyncio.CancelledError:

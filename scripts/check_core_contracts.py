@@ -121,6 +121,25 @@ VOICE_IDENTITY_LAYERING
     runtimes, or persistence/cryptography libraries. Trusted outer layers may
     consume these provider-neutral contracts without reversing that direction.
 
+TTS_LAYERING
+    ``main_logic/core`` stays provider-neutral toward commercial/local TTS
+    backends: it talks to ``main_logic.tts_client`` through general facade
+    helpers and registries, never importing concrete TTS worker modules or
+    provider-specific config modules (such as ``main_logic.tts_client.workers``
+    or ``utils.gptsovits_config`` / ``utils.qwen_token_plan_tts``), never
+    importing provider-specific worker/constant names from ``tts_client``, and
+    never branching on ``provider_key`` or TTS provider selector literals.
+    Product-level orchestration for the built-in ``free`` route remains outside
+    this ban.
+
+REALTIME_LAYERING
+    ``main_logic/core`` stays decoupled from concrete Realtime transport
+    internals: it queries neutral public capability/guard methods on
+    ``OmniRealtimeClient`` instead of reading private provider or transport
+    attributes (``_is_gemini``, ``_realtime_dialect``, ``_is_free_proxy``,
+    ``_is_free_provider``, ``_supports_native_image``,
+    ``_visual_delivery_mode``, ``_response_arbiter``).
+
 Every violation prints as ``path:line:col  CODE  message``. Exit 1 on any
 violation, 0 otherwise, 2 when the expected layout itself is missing (this
 gate hard-fails rather than silently skipping when paths move — see the
@@ -138,8 +157,15 @@ import sys
 from pathlib import Path
 
 FACADE_MODULE_ALIAS = "_core_facade"
+ASR_BRIDGE_OWNER_SUBMODULES = (
+    "asr_activation",
+    "asr_audio_ingress",
+    "asr_multimodal",
+    "asr_turn_dispatch",
+)
 OWNER_SUBMODULES = {
     "_shared",
+    *ASR_BRIDGE_OWNER_SUBMODULES,
     "callback_render",
     "game_speech_audio_cache",
     "multimodal_turn",
@@ -846,46 +872,61 @@ def owner_module_reads(tree: ast.Module, alias_paths: dict[str, str], owner_info
     return sites
 
 
-def def_time_facade_reads(tree: ast.Module, alias_paths: dict[str, str], attr: str):
-    """(line, col) of facade reads of ``attr`` evaluated at class-creation.
+def _func_def_time_nodes(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """Sub-expressions of a function definition evaluated when the def runs."""
+    a = stmt.args
+    nodes: list[ast.AST] = list(stmt.decorator_list)
+    nodes += [d for d in a.defaults if d is not None]
+    nodes += [d for d in a.kw_defaults if d is not None]
+    for arg in (
+        a.posonlyargs
+        + a.args
+        + a.kwonlyargs
+        + ([a.vararg] if a.vararg else [])
+        + ([a.kwarg] if a.kwarg else [])
+    ):
+        if arg.annotation is not None:
+            nodes.append(arg.annotation)
+    if stmt.returns is not None:
+        nodes.append(stmt.returns)
+    return nodes
 
-    Class decorators, method decorators, defaults, evaluated annotations and
-    class-level constant values run ONCE at import time; a facade read there
-    (attribute ``_core_facade.<attr>`` or ``getattr(_core_facade, "<attr>")``)
-    freezes the value, so later facade patches no longer reach it — the read
-    must live in the method body.
+
+def def_time_facade_reads(tree: ast.Module, alias_paths: dict[str, str], attr: str):
+    """(line, col) of facade reads of ``attr`` evaluated at import/class-creation.
+
+    Class decorators, method/top-level function decorators, defaults, evaluated
+    annotations and class-level constant values run ONCE at import time; a
+    facade read there (attribute ``_core_facade.<attr>`` or
+    ``getattr(_core_facade, "<attr>")``) freezes the value, so later facade
+    patches no longer reach it — the read must live in the function body.
     """
+    def_time_nodes: list[ast.AST] = []
+    for top_stmt in tree.body:
+        if isinstance(top_stmt, ast.ClassDef):
+            def_time_nodes.extend(top_stmt.decorator_list)
+            for stmt in top_stmt.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    def_time_nodes.extend(_func_def_time_nodes(stmt))
+                elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                    # Class-level constants (allowed in manager.py) evaluate at
+                    # class creation too — a facade read there freezes the value.
+                    if stmt.value is not None:
+                        def_time_nodes.append(stmt.value)
+        elif isinstance(top_stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            def_time_nodes.extend(_func_def_time_nodes(top_stmt))
     sites = []
-    for klass in (n for n in tree.body if isinstance(n, ast.ClassDef)):
-        def_time_nodes = list(klass.decorator_list)  # the class's own decorators
-        for stmt in klass.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                a = stmt.args
-                def_time_nodes += stmt.decorator_list
-                def_time_nodes += [d for d in a.defaults if d is not None]
-                def_time_nodes += [d for d in a.kw_defaults if d is not None]
-                for arg in (a.posonlyargs + a.args + a.kwonlyargs
-                            + ([a.vararg] if a.vararg else []) + ([a.kwarg] if a.kwarg else [])):
-                    if arg.annotation is not None:
-                        def_time_nodes.append(arg.annotation)
-                if stmt.returns is not None:
-                    def_time_nodes.append(stmt.returns)
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                # Class-level constants (allowed in manager.py) evaluate at
-                # class creation too — a facade read there freezes the value.
-                if stmt.value is not None:
-                    def_time_nodes.append(stmt.value)
-        for sub in def_time_nodes:
-            for node in ast.walk(sub):
-                chain = None
-                if isinstance(node, ast.Attribute) and node.attr == attr:
-                    chain = attr_value_chain(node)
-                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                      and node.func.id == "getattr" and len(node.args) >= 2
-                      and isinstance(node.args[1], ast.Constant) and node.args[1].value == attr):
-                    chain = dotted_node_path(node.args[0])
-                if chain and resolve_chain(chain, alias_paths) == "main_logic.core":
-                    sites.append((node.lineno, node.col_offset))
+    for sub in def_time_nodes:
+        for node in ast.walk(sub):
+            chain = None
+            if isinstance(node, ast.Attribute) and node.attr == attr:
+                chain = attr_value_chain(node)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id == "getattr" and len(node.args) >= 2
+                  and isinstance(node.args[1], ast.Constant) and node.args[1].value == attr):
+                chain = dotted_node_path(node.args[0])
+            if chain and resolve_chain(chain, alias_paths) == "main_logic.core":
+                sites.append((node.lineno, node.col_offset))
     return sites
 
 
@@ -2397,6 +2438,412 @@ def check_voice_identity_contracts(root: Path) -> list[Violation]:
     return violations
 
 
+_TTS_FORBIDDEN_CORE_IMPORT_PREFIXES = (
+    "main_logic.tts_client.workers",
+    "utils.tts.providers",
+    "utils.gptsovits_config",
+    "utils.qwen_token_plan_tts",
+)
+_TTS_FORBIDDEN_FACADE_SYMBOL_SUBSTRINGS = (
+    "vllm_omni",
+    "qwen_token_plan",
+)
+_TTS_FORBIDDEN_FACADE_SYMBOL_TOKENS = frozenset({
+    "gptsovits",
+    "gsv",
+    "minimax",
+    "elevenlabs",
+    "mimo",
+    "deepseek",
+    "doubao",
+    "cosyvoice",
+    "cogtts",
+    "grok",
+})
+_TTS_FACADE_MODULES = frozenset({"main_logic.tts_client", "main_logic.core"})
+_TTS_ALLOWED_CORE_WORKER_IMPORTS = frozenset({"dummy_tts_worker", "get_tts_worker"})
+_TTS_PROVIDER_CONFIG_KEYS = frozenset({"ttsModelProvider", "TTS_PROVIDER", "ttsProvider"})
+
+
+def _contains_non_empty_str_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return bool(node.value)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(_contains_non_empty_str_literal(elt) for elt in node.elts)
+    return False
+
+
+def _is_forbidden_tts_facade_symbol(sym: str) -> bool:
+    lowered = sym.lower()
+    if any(part in lowered for part in _TTS_FORBIDDEN_FACADE_SYMBOL_SUBSTRINGS):
+        return True
+    tokens = {tok for tok in lowered.split("_") if tok}
+    if tokens & _TTS_FORBIDDEN_FACADE_SYMBOL_TOKENS:
+        return True
+    return (
+        sym.endswith("_worker")
+        and sym not in _TTS_ALLOWED_CORE_WORKER_IMPORTS
+    )
+
+
+def _collect_direct_scope_aliases(
+    stmts: list[ast.stmt],
+    pkg: str,
+) -> dict[str, set[str]]:
+    """Collect import alias bindings belonging directly to one lexical scope.
+
+    Descends through control-flow statements and intermediate containers
+    (including ``ExceptHandler`` and ``match_case``) in the same scope without
+    crossing into nested function or class scopes.
+    """
+    out: dict[str, set[str]] = {}
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    out.setdefault(alias.asname, set()).add(alias.name)
+                else:
+                    root = alias.name.split(".")[0]
+                    out.setdefault(root, set()).add(root)
+                    out.setdefault(alias.name, set()).add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            base = (
+                node.module
+                if node.level == 0
+                else _resolve_relative(pkg, node.level, node.module)
+            )
+            if base is None:
+                return
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                out.setdefault(alias.asname or alias.name, set()).add(
+                    f"{base}.{alias.name}"
+                )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        else:
+            for child in ast.iter_child_nodes(node):
+                _visit(child)
+
+    for stmt in stmts:
+        _visit(stmt)
+    return out
+
+
+def _resolves_to_tts_facade_module(
+    chain: str,
+    scoped_aliases: dict[str, set[str]],
+) -> str | None:
+    for candidate in scoped_aliases.get(chain, ()):
+        if candidate in _TTS_FACADE_MODULES:
+            return candidate
+    parts = chain.split(".")
+    rest = parts[1:]
+    for base in scoped_aliases.get(parts[0], ()):
+        resolved = ".".join([base, *rest]) if rest else base
+        if resolved in _TTS_FACADE_MODULES:
+            return resolved
+    return None
+
+
+def _is_tts_provider_selector_expr(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and child.id in {"provider_key", "tts_provider"}:
+            return True
+        if isinstance(child, ast.Attribute) and child.attr in {
+            "_tts_active_provider_key",
+            "provider_key",
+        }:
+            return True
+        if (
+            isinstance(child, ast.Subscript)
+            and isinstance(child.slice, ast.Constant)
+            and child.slice.value in _TTS_PROVIDER_CONFIG_KEYS
+        ):
+            return True
+        if (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "get"
+            and child.args
+            and isinstance(child.args[0], ast.Constant)
+            and child.args[0].value in _TTS_PROVIDER_CONFIG_KEYS
+        ):
+            return True
+    return False
+
+
+def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
+    """Ensure ``main_logic/core`` stays free of concrete TTS provider coupling."""
+    violations: list[Violation] = []
+    for path in sorted(core_dir.glob("*.py")):
+        tree = parse(path)
+        pkg = ".".join(path.resolve().relative_to(root.resolve()).parts[:-1])
+        dynamic_alias_paths = {**module_alias_paths(tree, pkg), **_importlib_alias_paths(tree)}
+
+        def _check_node(
+            node: ast.AST,
+            scoped_aliases: dict[str, set[str]],
+            closure_aliases: dict[str, set[str]],
+        ) -> None:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for imported in _imported_paths(node, pkg):
+                    matched = next(
+                        (
+                            prefix
+                            for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
+                            if imported == prefix or imported.startswith(f"{prefix}.")
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                f"main_logic/core must not import provider-specific TTS module '{matched}'",
+                            )
+                        )
+                if isinstance(node, ast.ImportFrom):
+                    base = (
+                        node.module
+                        if node.level == 0
+                        else _resolve_relative(pkg, node.level, node.module)
+                    )
+                    if base == "main_logic.tts_client":
+                        for alias in node.names:
+                            sym = alias.name
+                            if _is_forbidden_tts_facade_symbol(sym):
+                                violations.append(
+                                    Violation(
+                                        path,
+                                        node.lineno,
+                                        node.col_offset,
+                                        "TTS_LAYERING",
+                                        f"main_logic/core must not import provider-specific TTS symbol '{sym}'",
+                                    )
+                                )
+            elif isinstance(node, ast.Attribute):
+                owner_chain = dotted_node_path(node.value)
+                owner_module = (
+                    _resolves_to_tts_facade_module(owner_chain, scoped_aliases)
+                    if owner_chain is not None
+                    else None
+                )
+                if owner_module is not None and _is_forbidden_tts_facade_symbol(node.attr):
+                    violations.append(
+                        Violation(
+                            path,
+                            node.lineno,
+                            node.col_offset,
+                            "TTS_LAYERING",
+                            f"main_logic/core must not access provider-specific TTS symbol '{node.attr}' on {owner_module}",
+                        )
+                    )
+            elif isinstance(node, ast.Call):
+                if (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in {"getattr", "hasattr"}
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                    and _is_forbidden_tts_facade_symbol(node.args[1].value)
+                ):
+                    owner_chain = dotted_node_path(node.args[0])
+                    owner_module = (
+                        _resolves_to_tts_facade_module(owner_chain, scoped_aliases)
+                        if owner_chain is not None
+                        else None
+                    )
+                    if owner_module is not None:
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                f"main_logic/core must not access provider-specific TTS symbol '{node.args[1].value}' on {owner_module}",
+                            )
+                        )
+                targets, dynamic = _dynamic_import_target(node, dynamic_alias_paths)
+                if dynamic:
+                    if targets is None:
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                "dynamic import with a non-literal module name is not allowed in main_logic/core — TTS_LAYERING cannot verify its target",
+                            )
+                        )
+                    else:
+                        matched = next(
+                            (
+                                prefix
+                                for target in targets
+                                for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
+                                if target == prefix or target.startswith(f"{prefix}.")
+                            ),
+                            None,
+                        )
+                        if matched is not None:
+                            violations.append(
+                                Violation(
+                                    path,
+                                    node.lineno,
+                                    node.col_offset,
+                                    "TTS_LAYERING",
+                                    f"main_logic/core must not dynamically import provider-specific TTS module '{matched}'",
+                                )
+                            )
+            elif isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+                for op, left, right in zip(node.ops, operands, operands[1:]):
+                    if not isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                        continue
+                    if (
+                        _is_tts_provider_selector_expr(left)
+                        and _contains_non_empty_str_literal(right)
+                    ) or (
+                        _is_tts_provider_selector_expr(right)
+                        and _contains_non_empty_str_literal(left)
+                    ):
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                "main_logic/core must not branch on TTS provider_key or provider selector literals — delegate to main_logic.tts_client",
+                            )
+                        )
+
+            if isinstance(node, ast.ClassDef):
+                # Decorators, bases, and keyword arguments evaluate in the enclosing scope.
+                body_ids = {id(stmt) for stmt in node.body}
+                for child in ast.iter_child_nodes(node):
+                    if id(child) not in body_ids:
+                        _check_node(child, scoped_aliases, closure_aliases)
+                # Class-body statements see class-local imports, but Python methods
+                # skip the class namespace during LEGB lookup and inherit closure_aliases.
+                class_aliases = {k: set(v) for k, v in scoped_aliases.items()}
+                for k, v in _collect_direct_scope_aliases(node.body, pkg).items():
+                    class_aliases[k] = set(v)
+                for stmt in node.body:
+                    _check_node(stmt, class_aliases, closure_aliases)
+                return
+
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Decorators, defaults, and annotations evaluate in the enclosing scope
+                # (including class-body bindings for methods).
+                body_ids = {id(stmt) for stmt in node.body}
+                for child in ast.iter_child_nodes(node):
+                    if id(child) not in body_ids:
+                        _check_node(child, scoped_aliases, closure_aliases)
+                fn_aliases = {k: set(v) for k, v in closure_aliases.items()}
+                for arg in (
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ):
+                    fn_aliases.pop(arg.arg, None)
+                if node.args.vararg is not None:
+                    fn_aliases.pop(node.args.vararg.arg, None)
+                if node.args.kwarg is not None:
+                    fn_aliases.pop(node.args.kwarg.arg, None)
+                for k, v in _collect_direct_scope_aliases(node.body, pkg).items():
+                    fn_aliases[k] = set(v)
+                for stmt in node.body:
+                    _check_node(stmt, fn_aliases, fn_aliases)
+                return
+
+            if isinstance(node, ast.Lambda):
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None:
+                        _check_node(default, scoped_aliases, closure_aliases)
+                lambda_aliases = {k: set(v) for k, v in closure_aliases.items()}
+                for arg in (
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ):
+                    lambda_aliases.pop(arg.arg, None)
+                if node.args.vararg is not None:
+                    lambda_aliases.pop(node.args.vararg.arg, None)
+                if node.args.kwarg is not None:
+                    lambda_aliases.pop(node.args.kwarg.arg, None)
+                _check_node(node.body, lambda_aliases, lambda_aliases)
+                return
+
+            for child in ast.iter_child_nodes(node):
+                _check_node(child, scoped_aliases, closure_aliases)
+
+        module_aliases = _collect_direct_scope_aliases(tree.body, pkg)
+        for stmt in tree.body:
+            _check_node(stmt, module_aliases, module_aliases)
+    return violations
+
+
+_REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS = frozenset(
+    {
+        "_is_gemini",
+        "_realtime_dialect",
+        "_is_free_proxy",
+        "_is_free_provider",
+        "_supports_native_image",
+        "_visual_delivery_mode",
+        "_response_arbiter",
+    }
+)
+_REFLECTIVE_ATTR_BUILTINS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
+
+
+def check_realtime_layering(core_dir: Path) -> list[Violation]:
+    """Ensure ``main_logic/core`` does not reach into private Realtime provider/transport attributes."""
+    violations: list[Violation] = []
+    for path in sorted(core_dir.glob("*.py")):
+        tree = parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in _REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS:
+                violations.append(
+                    Violation(
+                        path,
+                        node.lineno,
+                        node.col_offset,
+                        "REALTIME_LAYERING",
+                        f"main_logic/core must not access private realtime attribute '{node.attr}' — "
+                        "expose a neutral capability or guard method on OmniRealtimeClient instead",
+                    )
+                )
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else ""
+                if fname not in _REFLECTIVE_ATTR_BUILTINS or len(node.args) < 2:
+                    continue
+                attr_arg = node.args[1]
+                if (
+                    isinstance(attr_arg, ast.Constant)
+                    and isinstance(attr_arg.value, str)
+                    and attr_arg.value in _REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS
+                ):
+                    violations.append(
+                        Violation(
+                            path,
+                            node.lineno,
+                            node.col_offset,
+                            "REALTIME_LAYERING",
+                            f"main_logic/core must not probe private realtime attribute '{attr_arg.value}' via {fname}() — "
+                            "expose a neutral capability or guard method on OmniRealtimeClient instead",
+                        )
+                    )
+    return violations
+
+
 def run(root: Path) -> list[Violation]:
     core_dir = root / "main_logic" / "core"
     tests_dir = root / "tests"
@@ -2411,6 +2858,8 @@ def run(root: Path) -> list[Violation]:
 
     violations: list[Violation] = []
     violations.extend(check_voice_identity_contracts(root))
+    violations.extend(check_tts_layering(root, core_dir))
+    violations.extend(check_realtime_layering(core_dir))
     violations.extend(check_fail_closed_chokepoint(core_dir))
     violations.extend(check_session_lock_atomicity(core_dir, manager_path))
     init_tree = parse(init_path)
@@ -3156,8 +3605,15 @@ def run(root: Path) -> list[Violation]:
             path.name,
         ))
 
-    if asr_bridge_path.exists():
-        bridge_tree = parse(asr_bridge_path)
+    asr_bridge_paths = [
+        path
+        for path in (
+            asr_bridge_path,
+            *(core_dir / f"{name}.py" for name in ASR_BRIDGE_OWNER_SUBMODULES),
+        )
+        if path.exists()
+    ]
+    if asr_bridge_paths:
         provider_literals = (
             _registry_provider_keys(asr_registry_path)
             if asr_registry_path.exists()
@@ -3165,77 +3621,82 @@ def run(root: Path) -> list[Violation]:
         )
         route_setter_found = False
         forbidden_runtime_reads = {"lifecycle", "route_mode", "required"}
-        for node in ast.walk(bridge_tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and node.value.strip().lower() in provider_literals
-            ):
-                violations.append(Violation(
-                    asr_bridge_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"provider literal '{node.value}' must stay below the Core ASR bridge",
-                ))
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr in forbidden_runtime_reads
-                and isinstance(node.value, ast.Attribute)
-                and isinstance(node.value.value, ast.Name)
-                and node.value.value.id == "self"
-                and node.value.attr == "_asr_runtime"
-            ):
-                violations.append(Violation(
-                    asr_bridge_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"Core must not read IndependentAsrRuntime.{node.attr}",
-                ))
-        alias_read_sites: set[tuple[int, int, str]] = set()
-        for node in ast.walk(bridge_tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                alias_read_sites.update(
-                    _asr_runtime_alias_reads(node, forbidden_runtime_reads)
-                )
-        for line, col, attr in sorted(alias_read_sites):
-            violations.append(Violation(
-                asr_bridge_path,
-                line,
-                col,
-                "ASR_LAYERING",
-                f"Core must not read IndependentAsrRuntime.{attr} "
-                f"(via a local alias of self._asr_runtime)",
-            ))
-        for node in ast.walk(bridge_tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if node.name == "_set_microphone_route":
-                route_setter_found = True
-            if node.name in {"_init_asr_runtime_state", "_set_microphone_route"}:
-                continue
-            for child in ast.walk(node):
-                targets = []
-                if isinstance(child, ast.Assign):
-                    targets = child.targets
-                elif isinstance(child, ast.AnnAssign):
-                    targets = [child.target]
-                if any(
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
-                    and target.attr == "_asr_route_mode"
-                    for target in targets
+        for bridge_path in asr_bridge_paths:
+            bridge_tree = parse(bridge_path)
+            for node in ast.walk(bridge_tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value.strip().lower() in provider_literals
                 ):
                     violations.append(Violation(
-                        asr_bridge_path,
-                        child.lineno,
-                        child.col_offset,
+                        bridge_path,
+                        node.lineno,
+                        node.col_offset,
                         "ASR_LAYERING",
-                        "Core route changes must go through _set_microphone_route()",
+                        f"provider literal '{node.value}' must stay below the Core ASR bridge",
                     ))
-        if not route_setter_found:
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in forbidden_runtime_reads
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "self"
+                    and node.value.attr == "_asr_runtime"
+                ):
+                    violations.append(Violation(
+                        bridge_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"Core must not read IndependentAsrRuntime.{node.attr}",
+                    ))
+            alias_read_sites: set[tuple[int, int, str]] = set()
+            for node in ast.walk(bridge_tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    alias_read_sites.update(
+                        _asr_runtime_alias_reads(node, forbidden_runtime_reads)
+                    )
+            for line, col, attr in sorted(alias_read_sites):
+                violations.append(Violation(
+                    bridge_path,
+                    line,
+                    col,
+                    "ASR_LAYERING",
+                    f"Core must not read IndependentAsrRuntime.{attr} "
+                    f"(via a local alias of self._asr_runtime)",
+                ))
+            for node in ast.walk(bridge_tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if bridge_path == asr_bridge_path and node.name == "_set_microphone_route":
+                    route_setter_found = True
+                if bridge_path == asr_bridge_path and node.name in {
+                    "_init_asr_runtime_state",
+                    "_set_microphone_route",
+                }:
+                    continue
+                for child in ast.walk(node):
+                    targets = []
+                    if isinstance(child, ast.Assign):
+                        targets = child.targets
+                    elif isinstance(child, ast.AnnAssign):
+                        targets = [child.target]
+                    if any(
+                        isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "self"
+                        and target.attr == "_asr_route_mode"
+                        for target in targets
+                    ):
+                        violations.append(Violation(
+                            bridge_path,
+                            child.lineno,
+                            child.col_offset,
+                            "ASR_LAYERING",
+                            "Core route changes must go through _set_microphone_route()",
+                        ))
+        if asr_bridge_path.exists() and not route_setter_found:
             violations.append(Violation(
                 asr_bridge_path,
                 1,
@@ -3244,7 +3705,12 @@ def run(root: Path) -> list[Violation]:
                 "core/asr_runtime.py must define _set_microphone_route()",
             ))
 
-    for path in (asr_bridge_path, asr_component_path):
+    asr_component_helper_paths = (
+        sorted(asr_client_dir.glob("_runtime_*.py"))
+        if asr_client_dir.exists()
+        else []
+    )
+    for path in (*asr_bridge_paths, asr_component_path, *asr_component_helper_paths):
         if not path.exists():
             continue
         for node in ast.walk(parse(path)):
@@ -3300,18 +3766,18 @@ def run(root: Path) -> list[Violation]:
                 "ASR_LAYERING",
                 "IndependentAsrRuntime must be a plain composed object, not a mixin subclass",
             ))
+        forbidden_fields = {
+            "_asr_route_mode",
+            "_asr_required",
+            "_voice_lease_connection_id",
+            "_voice_lease_generation",
+            "_voice_lease_synchronized",
+            "_voice_lease_owner",
+            "_voice_lease_hard_muted",
+            "_voice_lease_focus_suppressed",
+            "_voice_input_suppressed",
+        }
         if component_class is not None:
-            forbidden_fields = {
-                "_asr_route_mode",
-                "_asr_required",
-                "_voice_lease_connection_id",
-                "_voice_lease_generation",
-                "_voice_lease_synchronized",
-                "_voice_lease_owner",
-                "_voice_lease_hard_muted",
-                "_voice_lease_focus_suppressed",
-                "_voice_input_suppressed",
-            }
             forbidden_methods = {
                 "activate_native_route",
                 "deactivate_audio_route",
@@ -3378,17 +3844,35 @@ def run(root: Path) -> list[Violation]:
                             "ASR_LAYERING",
                             f"unexpected IndependentAsrRuntime public method {node.name}()",
                         ))
-            for node in ast.walk(component_tree):
+        component_guard_trees = [
+            (asr_component_path, component_tree),
+            *((helper_path, parse(helper_path)) for helper_path in asr_component_helper_paths),
+        ]
+        for guard_path, guard_tree in component_guard_trees:
+            for node in ast.walk(guard_tree):
                 if (
                     isinstance(node, ast.Name)
                     and node.id == "VoiceInputAudioPipeline"
                 ):
                     violations.append(Violation(
-                        asr_component_path,
+                        guard_path,
                         node.lineno,
                         node.col_offset,
                         "ASR_LAYERING",
                         "IndependentAsrRuntime must not own the Core PCM pipeline",
+                    ))
+                if guard_path != asr_component_path and (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                    and node.attr in forbidden_fields
+                ):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"IndependentAsrRuntime must not mirror Core state {node.attr}",
                     ))
 
         callbacks_class = next(
@@ -3420,34 +3904,35 @@ def run(root: Path) -> list[Violation]:
                     "ASR_LAYERING",
                     f"{callback_name} must receive immutable {event_name}",
                 ))
-        for node in ast.walk(component_tree):
-            if isinstance(node, ast.ClassDef) and node.name.endswith("Mixin"):
-                violations.append(Violation(
-                    asr_component_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    "asr_client/runtime.py must not define a manager mixin",
-                ))
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-                and node.attr
-                in {
-                    "session",
-                    "handle_new_message",
-                    "handle_input_transcript",
-                    "send_status",
-                }
-            ):
-                violations.append(Violation(
-                    asr_component_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"IndependentAsrRuntime must not access Core attribute self.{node.attr}",
-                ))
+        for guard_path, guard_tree in component_guard_trees:
+            for node in ast.walk(guard_tree):
+                if isinstance(node, ast.ClassDef) and node.name.endswith("Mixin"):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"{guard_path.relative_to(asr_client_dir.parent).as_posix()} must not define a manager mixin",
+                    ))
+                if (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                    and node.attr
+                    in {
+                        "session",
+                        "handle_new_message",
+                        "handle_input_transcript",
+                        "send_status",
+                    }
+                ):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"IndependentAsrRuntime must not access Core attribute self.{node.attr}",
+                    ))
 
     if streaming_path.exists():
         streaming_tree = parse(streaming_path)
@@ -3719,7 +4204,13 @@ def run(root: Path) -> list[Violation]:
     # registered ASR mixin must read its real owner modules and must not depend
     # on the core facade.
     routing_files = sorted(
-        set(mixin_files) | {manager_path}
+        set(mixin_files)
+        | {manager_path}
+        | {
+            path
+            for name in ASR_BRIDGE_OWNER_SUBMODULES
+            if (path := core_dir / f"{name}.py").exists()
+        }
     )
     module_info = {}
     for path in routing_files:

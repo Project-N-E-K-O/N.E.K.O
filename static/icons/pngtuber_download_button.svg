@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="81" viewBox="0 0 108 81">
+  <defs>
+    <linearGradient id="button-fill" gradientUnits="userSpaceOnUse" x1="24" y1="0" x2="84" y2="0">
+      <stop stop-color="#4cd4ff"/>
+      <stop offset=".267" stop-color="#43d4ff"/>
+      <stop offset=".4" stop-color="#3cd0ff"/>
+      <stop offset=".5" stop-color="#35c9ff"/>
+      <stop offset="1" stop-color="#19a8ff"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="54" cy="40.5" rx="42" ry="40.5" fill="#cbf3ff"/>
+  <ellipse cx="54" cy="40.5" rx="36" ry="35.5" fill="#b7efff"/>
+  <ellipse cx="54" cy="40.5" rx="35" ry="34.5" fill="#e4f9ff"/>
+  <ellipse cx="54" cy="40.5" rx="33" ry="32.5" fill="url(#button-fill)"/>
+  <path d="M54 30v16m-6-6 6 6 6-6M45 49v5h18v-5" fill="none" stroke="#cbf3ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

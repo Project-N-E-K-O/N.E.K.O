@@ -66,11 +66,11 @@ function createDocument() {
     return document;
 }
 
-function createContext({ displays, getCurrentDisplay } = {}) {
+function createContext({ displays, getCurrentDisplay, toastBridge, now = Date.now } = {}) {
     const document = createDocument();
     const storage = new Map();
     const currentDisplayGetter = getCurrentDisplay || (async () => displays[0]);
-    const window = {
+    const window = Object.assign(new EventTarget(), {
         innerWidth: 1000,
         innerHeight: 800,
         localStorage: {
@@ -88,13 +88,14 @@ function createContext({ displays, getCurrentDisplay } = {}) {
             async getCurrentDisplay() {
                 return currentDisplayGetter();
             },
-            async moveWindowToDisplay() {}
+            async moveWindowToDisplay() {},
+            ...toastBridge
         }
-    };
+    });
     const context = vm.createContext({
         window,
         document,
-        Date,
+        Date: { now },
         JSON,
         Number,
         Promise,
@@ -111,6 +112,127 @@ const twoDisplays = [
     { id: 1, screenX: 0, screenY: 0, width: 1000, height: 800 },
     { id: 2, screenX: 1000, screenY: 0, width: 900, height: 800 }
 ];
+
+const approachRightEdge = { startScreenX: 620, startScreenY: 400, screenX: 860, screenY: 400 };
+
+for (const action of ['ack', 'never']) {
+    test(`the desktop toast returns ${action} so the Pet page persists it`, async () => {
+        const requests = [];
+        let closeCalls = 0;
+        const { window, document } = createContext({
+            displays: twoDisplays,
+            toastBridge: {
+                async openAvatarDragHint(requestId, text) {
+                    requests.push({ requestId, text });
+                    return action;
+                },
+                closeAvatarDragHint() { closeCalls += 1; }
+            }
+        });
+        const hint = window.NekoAvatarMultiScreenDragHint;
+        assert.equal(await hint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].text.title, 'Move YUI to another screen');
+        assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+        const state = hint._readState();
+        assert.equal(action === 'ack' ? state.snoozeUntil > Date.now() : state.never, true);
+        assert.equal(closeCalls, 0, 'the toast already closed');
+    });
+}
+
+test('the native display switch closes the desktop toast and snoozes it for three days', async () => {
+    const threeDays = 3 * 24 * 60 * 60 * 1000;
+    let currentTime = 100000;
+    let failToast;
+    const closed = [];
+    const { window, document } = createContext({
+        displays: twoDisplays,
+        now: () => currentTime,
+        toastBridge: {
+            openAvatarDragHint: () => new Promise(resolve => { failToast = resolve; }),
+            closeAvatarDragHint: requestId => closed.push(requestId)
+        }
+    });
+    const hint = window.NekoAvatarMultiScreenDragHint;
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
+    window.dispatchEvent(new Event('neko:pet-display-switched'));
+    failToast('fallback');
+    await Promise.resolve();
+    assert.deepEqual(closed, [1]);
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+
+    const snoozeUntil = currentTime + threeDays;
+    assert.equal(hint._readState().snoozeUntil, snoozeUntil);
+    currentTime = snoozeUntil - 1;
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', approachRightEdge), false);
+    window.dispatchEvent(new Event('neko:pet-display-switched'));
+    assert.equal(hint._readState().snoozeUntil, snoozeUntil, 'crossing without an open hint leaves the deadline in place');
+    currentTime = snoozeUntil;
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
+});
+
+test('the model display-switch callback snoozes an open inline prompt like the ack button', async () => {
+    const currentTime = 100000;
+    const { window, document } = createContext({ displays: twoDisplays, now: () => currentTime });
+    const hint = window.NekoAvatarMultiScreenDragHint;
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
+    assert.ok(document.getElementById('avatar-multiscreen-drag-hint'));
+    hint.markDisplaySwitchSuccess('live2d');
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+    assert.equal(hint._readState().snoozeUntil - currentTime, 3 * 24 * 60 * 60 * 1000);
+});
+
+test('pointer events from the drag that already switched displays cannot reopen the hint', async () => {
+    const { window, document } = createContext({ displays: twoDisplays });
+    const hint = window.NekoAvatarMultiScreenDragHint;
+    const pointer = { ...approachRightEdge, startedAt: Date.now() - 100 };
+    window.dispatchEvent(new Event('neko:pet-display-switched'));
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', pointer), false);
+    assert.equal(await hint.recordPointerEdgeRelease('live2d', pointer), false);
+    assert.equal(hint._readState().recentMissCount, 0);
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+    assert.equal(await hint.recordPointerEdgeApproach('live2d', {
+        ...pointer, startedAt: hint._readState().successAt + 1
+    }), true);
+});
+
+test('a completed display switch prevents an earlier edge check from opening a toast', async () => {
+    let resolveDisplay;
+    let signalChecking;
+    const checking = new Promise(resolve => { signalChecking = resolve; });
+    const display = new Promise(resolve => { resolveDisplay = resolve; });
+    const { window, document } = createContext({
+        displays: twoDisplays,
+        getCurrentDisplay() {
+            signalChecking();
+            return display;
+        }
+    });
+    const hint = window.NekoAvatarMultiScreenDragHint;
+    const earlierApproach = hint.recordPointerEdgeApproach('live2d', approachRightEdge);
+    await checking;
+    hint.markDisplaySwitchSuccess('live2d');
+    resolveDisplay(twoDisplays[0]);
+    assert.equal(await earlierApproach, false);
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+});
+
+test('the inline prompt is shown when the desktop toast is unavailable', async () => {
+    let closeCalls = 0;
+    const { window, document } = createContext({
+        displays: twoDisplays,
+        toastBridge: {
+            async openAvatarDragHint() { throw new Error('Toast unavailable'); },
+            closeAvatarDragHint() { closeCalls += 1; }
+        }
+    });
+    assert.equal(await window.NekoAvatarMultiScreenDragHint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
+    const prompt = document.getElementById('avatar-multiscreen-drag-hint');
+    assert.ok(prompt);
+    prompt.children[2].children[1].click();
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+    assert.equal(closeCalls, 0, 'the rejected request already ended');
+});
 
 for (const action of ['ack', 'never']) {
     test(`the ${action} button closes the prompt and persists its reminder preference`, async () => {

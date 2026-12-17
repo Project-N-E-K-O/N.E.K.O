@@ -3,7 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-@dataclass(slots=True, frozen=True)
+# Do not use frozen=True on an Exception subclass: Python's exception unwinding
+# (including contextlib's generator-based context managers such as
+# pytest-playwright's soft-assertion scope and httpx.AsyncClient.stream) assigns
+# exc.__traceback__, which fails on frozen dataclasses — and in Python 3.11 with
+# slots=True, frozen=True raises TypeError("super(type, obj): ..."), masking the
+# original domain error.
+@dataclass(slots=True)
 class ServerDomainError(Exception):
     code: str
     message: str

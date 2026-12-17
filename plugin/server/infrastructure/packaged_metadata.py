@@ -39,10 +39,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -80,9 +82,36 @@ from utils.file_utils import atomic_write_bytes
 from plugin.utils.source_paths import METADATA_PROBE_PREFIX
 
 logger = get_logger("server.infrastructure.packaged_metadata")
-PACKAGED_METADATA_CACHE_DIRECTORY = ".neko-plugin-metadata"
+PACKAGED_METADATA_CACHE_DIRECTORY = Path("plugin-runtime") / "meta-cache"
 _LOCAL_METADATA_CACHE_MAX_FILES = 2
 _local_metadata_cache_cleanup_lock = threading.Lock()
+_SAFE_PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _cache_plugin_id(plugin_dir: Path) -> str:
+    """Derive a safe single-segment plugin identifier for ``meta-cache/<plugin_id>/``."""
+    candidate = ""
+    manifest_path = plugin_dir / "plugin.toml"
+    try:
+        parsed = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        plugin_section = parsed.get("plugin")
+        if isinstance(plugin_section, Mapping):
+            raw_id = plugin_section.get("id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                candidate = raw_id.strip()
+    except (OSError, ValueError):
+        pass
+    if not candidate:
+        candidate = plugin_dir.name or "plugin"
+    if (
+        len(candidate) <= 64
+        and candidate not in {".", ".."}
+        and _SAFE_PLUGIN_ID_RE.fullmatch(candidate)
+    ):
+        return candidate
+    return hashlib.sha256(
+        candidate.encode("utf-8", errors="surrogatepass")
+    ).hexdigest()[:16]
 
 
 def _prune_local_metadata_cache(target: Path) -> None:
@@ -385,10 +414,11 @@ def _local_packaged_metadata_path(
         cache_key = hashlib.sha256(
             f"{installation_key}:{environment_key}:{package_key}".encode("ascii")
         ).hexdigest()
+        plugin_cache_dir = _cache_plugin_id(plugin_dir)
         cache_path = (
             resolve_runtime_data_root()
             / PACKAGED_METADATA_CACHE_DIRECTORY
-            / installation_key
+            / plugin_cache_dir
             / f"{cache_key}.json"
         )
         spelling = str(cache_path)
@@ -500,12 +530,10 @@ def _probe_metadata_target(target: Path) -> bool:
 def snapshot_packaged_metadata_rebuild_tree(
     plugin_dir: Path,
 ) -> SourceTreeSnapshot | None:
-    """Snapshot only trees that have a usable destination and can be cached."""
-    target = (
-        plugin_dir / PACKAGED_METADATA_FILENAME
-        if stale_packaged_schema_version(plugin_dir) is not None
-        else local_packaged_metadata_path(plugin_dir)
-    )
+    """Snapshot only trees that have a usable host cache destination."""
+    # Never write or probe inside the installed plugin directory; all rebuilt
+    # schemas and foreign-environment scans target host-side meta-cache.
+    target = local_packaged_metadata_path(plugin_dir)
     if target is None:
         return None
     summary = source_stat_summary(plugin_dir)
@@ -530,41 +558,25 @@ def refresh_stale_packaged_metadata(
     conf: object,
     pdata: object,
 ) -> bool:
-    """Rewrite an outdated ``plugin.meta.json`` from a scan of this very tree.
+    """Cache an upgraded scan for an outdated ``plugin.meta.json`` in host storage.
 
-    A schema bump refuses every package built before it, and the plugin then
-    pays one isolated import per start until its author repackages — which,
-    for a plugin the author no longer touches, is forever. The start path has
-    just imported the tree anyway; what it learned is exactly what the
-    packager would have written, so write it, once, and the next start takes
-    the fast path again.
-
-    A package built in a **different environment** is deliberately *not* handled
-    here. Its ``plugin.meta.json`` is a distributed artifact and stays
-    byte-identical — rewriting it would change the bytes of an installed package,
-    which feeds the manual-takeover tree hash and the "what is on disk is what
-    the market published" property. That case gets a host runtime cache
-    instead: :func:`write_local_packaged_metadata`.
-
-    The same refusals the packager applies (``metadata_probe``) apply here: a
-    tree with symlinks, empty directories or names that change under NFC
-    cannot be described by a fingerprint, and a tree the import itself changed
-    (``before_scan`` no longer matches) is one whose handlers and fingerprint
-    describe different states. Both are left alone. The caller guarantees that
-    the effective ``entries`` table equals the manifest's, since the file must
-    describe the package, not one machine's overrides.
-
-    Returns whether a file was written. Failing to fingerprint or write is not
-    an error: a source file can vanish between enumeration and hashing, the
-    directory may be read-only, and the plugin started fine without the file.
-    A file the reader would refuse for its size is not written either: it would
-    be current-schema and oversized, so nothing could ever repair it (codex).
+    Installed files (including ``plugin.meta.json``) are NEVER rewritten or
+    touched in place. The upgraded schema is stored under
+    ``<DATA_ROOT>/plugin-runtime/meta-cache/<plugin_id>/<key>.json`` (capped at
+    2 files per plugin) so subsequent reads hit the host cache without rescanning.
     """
     stale = stale_packaged_schema_version(plugin_dir)
     if stale is None or before_scan is None:
         return False
+    loaded = _read_metadata_json(plugin_dir / PACKAGED_METADATA_FILENAME)
+    if loaded is None:
+        return False
+    raw, _meta_stat, _encoded = loaded
+    target = _local_packaged_metadata_path(plugin_dir, raw)
+    if target is None:
+        return False
     if not _write_scanned_packaged_metadata(
-        plugin_dir / PACKAGED_METADATA_FILENAME,
+        target,
         plugin_dir,
         before_scan=before_scan,
         entries=entries,
@@ -575,8 +587,10 @@ def refresh_stale_packaged_metadata(
         subject="stale packaged metadata",
     ):
         return False
+    _prune_local_metadata_cache(target)
     logger.info(
-        "packaged metadata upgraded in place from schema {} to {}: path={}",
+        "packaged metadata upgraded into host cache from schema {} to {} "
+        "(shipped file left untouched): path={}",
         stale,
         PACKAGED_METADATA_SCHEMA_VERSION,
         plugin_dir,
@@ -776,44 +790,51 @@ def read_packaged_metadata(plugin_dir: Path) -> PackagedPluginMetadata | None:
 
     Both use the same schema, SDK, environment and source freshness checks.
     Files named plugin.meta.local.json inside installed code are plugin data.
+    Installed ``plugin.meta.json`` is treated as strictly read-only (never
+    rewritten or ``utime``'d in place).
     """
     meta_path = plugin_dir / PACKAGED_METADATA_FILENAME
     loaded = _read_metadata_json(meta_path, warn=True)
     if loaded is None:
         return None
     raw, meta_stat, encoded = loaded
-    if _environment_matches(raw.get("build_env")):
-        return _validate_metadata_snapshot(meta_path, plugin_dir, raw, meta_stat, encoded)
+    schema_version = raw.get("schema_version")
+    is_stale_schema = (
+        isinstance(schema_version, int)
+        and not isinstance(schema_version, bool)
+        and schema_version < PACKAGED_METADATA_SCHEMA_VERSION
+    )
+    if not is_stale_schema and _environment_matches(raw.get("build_env")):
+        return _validate_metadata_snapshot(
+            meta_path, plugin_dir, raw, meta_stat, encoded, is_host_cache=False
+        )
     target = _local_packaged_metadata_path(plugin_dir, raw)
     local = (
-        _read_packaged_metadata_from(target, plugin_dir) if target is not None else None
+        _read_packaged_metadata_from(target, plugin_dir, is_host_cache=True)
+        if target is not None
+        else None
     )
     if local is not None and local.built_in_this_environment:
         return local if _metadata_snapshot_is_current(meta_path, meta_stat, encoded) else None
-    if target is not None:
-        # Reuse caches written by the former flat layout. New writes and
-        # retention stay scoped to this installation's directory.
-        legacy = target.parent.parent / target.name
-        local = _read_packaged_metadata_from(legacy, plugin_dir)
-        if local is not None and local.built_in_this_environment:
-            return (
-                local
-                if _metadata_snapshot_is_current(meta_path, meta_stat, encoded)
-                else None
-            )
-    return _validate_metadata_snapshot(meta_path, plugin_dir, raw, meta_stat, encoded)
+    return _validate_metadata_snapshot(
+        meta_path, plugin_dir, raw, meta_stat, encoded, is_host_cache=False
+    )
 
 
 def _read_packaged_metadata_from(
     meta_path: Path,
     plugin_dir: Path,
+    *,
+    is_host_cache: bool = True,
 ) -> PackagedPluginMetadata | None:
     """Read a bounded metadata file and validate its snapshot against the package."""
     loaded = _read_metadata_json(meta_path, warn=True)
     if loaded is None:
         return None
     raw, meta_stat, encoded = loaded
-    return _validate_metadata_snapshot(meta_path, plugin_dir, raw, meta_stat, encoded)
+    return _validate_metadata_snapshot(
+        meta_path, plugin_dir, raw, meta_stat, encoded, is_host_cache=is_host_cache
+    )
 
 
 def _validate_metadata_snapshot(
@@ -822,15 +843,17 @@ def _validate_metadata_snapshot(
     raw: Mapping[str, object],
     meta_stat: os.stat_result,
     encoded: bytes,
+    *,
+    is_host_cache: bool = False,
 ) -> PackagedPluginMetadata | None:
-    """Check snapshot stability before stamping a successful source verification."""
+    """Check snapshot stability before stamping a successful host-cache verification."""
     validated = _validate_packaged_metadata(meta_path, plugin_dir, raw, meta_stat)
     if validated is None or not _metadata_snapshot_is_current(meta_path, meta_stat, encoded):
         return None
     result, verified_source_mtime = validated
-    # Updating mtime/ctime during validation would invalidate our own snapshot,
-    # and could hide an in-place rewrite that happened before the update.
-    if verified_source_mtime is not None:
+    # Never utime shipped plugin.meta.json in place; only host-side cache files
+    # under plugin-runtime/meta-cache/ may have their mtime bumped.
+    if is_host_cache and verified_source_mtime is not None:
         _stamp_metadata_verified(meta_path, verified_source_mtime)
     return result
 

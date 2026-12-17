@@ -37,17 +37,17 @@ from config import (
 from config.prompts.prompts_proactive import (
     MINI_GAME_INVITE_KEYWORDS,
     MINI_GAME_INVITE_LINES_BY_GAME,
-    MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES,
-    MINI_GAME_INVITE_OPTION_LABELS,
     THEATER_STORY_INVITE_LINES,
     normalize_mini_game_invite_locale,
 )
 from config.prompts.prompts_sys import _loc
 from utils.logger_config import get_module_logger
 
+from .attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
+    PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DELIVERY_BUSY,
     ProactiveChatResult,
     _proactive_chat_body,
@@ -58,7 +58,7 @@ from .state import (
     _ensure_proactive_chat_totals_loaded,
     _get_proactive_chat_total,
     _proactive_feed_rejected_for_takeover,
-    _proactive_turn_still_owned,
+    _release_proactive_turn,
     _record_invite_delivery_persistent,
     _record_proactive_chat,
     _was_invite_ever_delivered,
@@ -372,6 +372,7 @@ async def _select_theater_story():
 
 async def _compose_theater_invite_line(
     selected: dict[str, Any], invite_lang: str, *, character_prompt: str, master_name: str,
+    dispatch: ProactiveDispatch | None = None,
 ) -> str:
     """Let the character invite the user in its own voice; empty means use the fallback line.
 
@@ -401,17 +402,29 @@ async def _compose_theater_invite_line(
     data = {"background": truncate_to_tokens(selected.get("background") or "", 2048)}
     if selected.get("invitation"):
         data["author_invitation"] = truncate_to_tokens(selected["invitation"], 256)
+
+    async def build():
+        api = await get_config_manager().aget_model_api_config("conversation")
+        if dispatch is not None and not dispatch.current():
+            raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+        return await create_chat_llm_async(
+            api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
+            # Room for models that always think (the cap covers reasoning + answer;
+            # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
+            # length is checked against ``limit`` below.
+            timeout=8, max_retries=0, max_completion_tokens=400,
+        )
+
+    make_client = dispatch.wrap(build) if dispatch is not None else build
     try:
         async with asyncio.timeout(8):
-            api = await get_config_manager().aget_model_api_config("conversation")
-            async with await create_chat_llm_async(
-                api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"),
-                timeout=8, max_retries=0, max_completion_tokens=200,
-            ) as client:
+            async with await make_client() as client:
                 response = await client.ainvoke([
                     SystemMessage(content=system),
                     HumanMessage(content=json.dumps(data, ensure_ascii=False)),
                 ])
+    except DispatchSkipped:
+        raise
     except Exception:
         # Do not retry; the author's line or the localized line is spoken instead.
         logger.info("Theater invite line unavailable; using the fallback line")
@@ -428,14 +441,19 @@ def _pick_mini_game_type(
     lanlan_name: str | None = None, *, manager=None,
     user_toggle_enabled: bool = True,
     theater_toggle_enabled: bool = False,
+    available_games: tuple[str, ...] | list[str] | None = None,
 ) -> str | None:
     """Pick an available mini-game type with invite copy configured.
 
     Games missing invite lines are skipped. Theater uses its own toggle; all other
-    games use the mini-game toggle. Character cooldowns apply to both.
+    games use ``user_toggle_enabled``. Callers may pass ``available_games`` (for
+    example, ``WORK_BREAK_INVITE_AVAILABLE_GAMES`` on the work-break path) to
+    override the default ordinary proactive pool ``MINI_GAME_INVITE_AVAILABLE_GAMES``.
+    Character cooldowns apply to all entries.
     """
+    pool = MINI_GAME_INVITE_AVAILABLE_GAMES if available_games is None else available_games
     candidates = [
-        g for g in MINI_GAME_INVITE_AVAILABLE_GAMES
+        g for g in pool
         if g in MINI_GAME_INVITE_LINES_BY_GAME
         and (theater_toggle_enabled if g == "theater" else user_toggle_enabled)
     ]
@@ -467,6 +485,7 @@ async def _attempt_mini_game_invite_delivery(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> dict | None:
     """Deliver an eligible invite for either the legacy or staged caller.
 
@@ -490,13 +509,11 @@ async def _attempt_mini_game_invite_delivery(
     / away, and the force-first decision), pinning game_type to the flag value.
     Local manual testing only; keep it None in production.
 
-    Force-first branch: when
-      ``state.delivered_at is None`` and
-      ``proactive_chat_total >= MINI_GAME_INVITE_NEW_USER_FORCE_AT - 1``
-    the 10% dice roll is bypassed and the invite goes straight out — giving
-    users who have never played one deterministic "being invited" moment instead
-    of relying on probability. The other gates (propensity / unfinished_thread /
-    cooldown) still apply.
+    Force-first branch: when ``MINI_GAME_INVITE_NEW_USER_FORCE_AT`` is set to a
+    positive integer, ``_was_invite_ever_delivered(...)`` is False, and
+    ``proactive_chat_total >= MINI_GAME_INVITE_NEW_USER_FORCE_AT - 1``,
+    the probability dice roll is bypassed. Default is None (disabled). The other
+    gates (propensity / unfinished_thread / cooldown) still apply.
 
     The delivery path fully mirrors
     ``main_routers/game_router._deliver_postgame_text_bubble``:
@@ -516,8 +533,8 @@ async def _attempt_mini_game_invite_delivery(
     # avoiding broken proactive pipelines during config changes. Set force-first True to match normal
     # first-time caller behavior (without affecting persisted ever_delivered).
     #
-    # Still respect user toggle proactiveMiniGameInviteEnabled: developer-local debugging
-    # flags must not bypass users explicitly disabling mini-game sources in the frontend.
+    # Still respect the relevant toggle: developer-local debugging flags must not
+    # bypass a disabled toggle when forcing theater or explicit callers disabling user_toggle_enabled.
     force_game = MINI_GAME_INVITE_FORCE_GAME_TYPE
     debug_force = bool(force_game)
     if debug_force and not (
@@ -563,12 +580,15 @@ async def _attempt_mini_game_invite_delivery(
         # ``state.delivered_at is None``, reset by PR-B later choices and process restarts.
         # Codex P1 review: without this, force-first treats previously invited users as new
         # and forces another invitation after every restart.
-        await _ensure_proactive_chat_totals_loaded(**state_storage_kwargs)
-        never_delivered = not _was_invite_ever_delivered(lanlan_name)
-        total_so_far = _get_proactive_chat_total(lanlan_name)
+        loaded = await _ensure_proactive_chat_totals_loaded(**state_storage_kwargs)
+        force_at = MINI_GAME_INVITE_NEW_USER_FORCE_AT
         force_first = (
-            never_delivered
-            and total_so_far >= max(0, MINI_GAME_INVITE_NEW_USER_FORCE_AT - 1)
+            loaded
+            and force_at is not None
+            and force_at > 0
+            and not _was_invite_ever_delivered(lanlan_name, **state_storage_kwargs)
+            and _get_proactive_chat_total(lanlan_name, **state_storage_kwargs)
+            >= force_at - 1
         )
 
         game_type = _pick_mini_game_type(
@@ -589,12 +609,30 @@ async def _attempt_mini_game_invite_delivery(
             import random as _random
             if _random.random() >= MINI_GAME_INVITE_TRIGGER_PROBABILITY:
                 return None
+
+    def preempted() -> bool:
+        return dispatch is not None and not dispatch.current()
+
     selected_theater = await _select_theater_story() if game_type == "theater" else None
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if game_type == "theater" and selected_theater is None:
         return None
-    invite_text = (await _compose_theater_invite_line(
-        selected_theater, invite_lang, character_prompt=character_prompt, master_name=master_name,
-    ) if selected_theater else "") or _render_mini_game_invite_line(
+    invite_text = ""
+    if selected_theater:
+        try:
+            invite_text = await _compose_theater_invite_line(
+                selected_theater, invite_lang, character_prompt=character_prompt,
+                master_name=master_name, dispatch=dispatch,
+            )
+        except DispatchSkipped as skipped:
+            # A full inference pool can use the existing local line. A stale
+            # opportunity must not try a template or the ordinary chat path.
+            if skipped.reason != PROACTIVE_REASON_PASS_BUSY:
+                return _proactive_pass_body(skipped.reason)
+        if preempted():
+            return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    invite_text = invite_text or _render_mini_game_invite_line(
         game_type, invite_lang, master_name, selected_story=selected_theater,
     )
     if not invite_text:
@@ -610,6 +648,10 @@ async def _attempt_mini_game_invite_delivery(
             message="mini-game invite skipped: prepare_proactive_delivery refused",
         )
     proactive_sid = mgr.current_speech_id
+    # Before the first output, both stale exits belong to ProactiveLifecycle.finalize.
+    # Rotating the claimed sid here would report a user turn that never happened.
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if not await _enter_proactive_phase2(
         mgr,
         proactive_sid,
@@ -620,6 +662,9 @@ async def _attempt_mini_game_invite_delivery(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user engaged before Phase 2",
         )
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    guard = FirstOutputGuard.for_turn(dispatch)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -634,18 +679,19 @@ async def _attempt_mini_game_invite_delivery(
                 expected_speech_id=proactive_sid,
                 expected_user_engagement_time=expected_user_engagement_time,
                 **delivery_round,
+                **({"first_output_allowed": guard} if guard is not None else {}),
             )
     except Exception as exc:
         logger.warning(
             "[%s] mini-game invite feed_tts_chunk failed: %s", lanlan_name, exc,
         )
-    if tts_accepted is False and _proactive_feed_rejected_for_takeover(
-        mgr,
-        proactive_sid,
-        expected_user_engagement_time,
+    if guard is not None and guard.rejected:
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    if preempted() or (
+        tts_accepted is False
+        and _proactive_feed_rejected_for_takeover(mgr, proactive_sid, expected_user_engagement_time)
     ):
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user became active before TTS",
@@ -660,10 +706,11 @@ async def _attempt_mini_game_invite_delivery(
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
+        **(guard.before_text(tts_accepted) if guard is not None else {}),
     )
     if not committed:
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        if guard is None or not guard.rejected:
+            await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user took over before delivery",
@@ -767,6 +814,7 @@ async def _run_mini_game_invite_short_circuit(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> MiniGameInviteShortCircuit | None:
     """Run the invite attempt and expose framework-neutral short-circuit data."""
     state_storage_kwargs = (
@@ -782,6 +830,7 @@ async def _run_mini_game_invite_short_circuit(
         theater_toggle_enabled=theater_toggle_enabled,
         push_options_compat=False,
         round_id=round_id,
+        dispatch=dispatch,
         character_prompt=character_prompt,
         **state_storage_kwargs,
     )
@@ -864,6 +913,17 @@ def _render_mini_game_invite_line(
         return template.replace('{master_name}', safe_master).strip()
 
 
+_INVITE_OPTION_FALLBACK_LABELS: dict[str, str] = {
+    "accept": "Let's play!",
+    "decline": "Not feeling it",
+    "later": "Maybe later",
+}
+_INVITE_OPTION_FALLBACK_OVERRIDES: dict[str, dict[str, str]] = {
+    "theater": {"accept": "Let's go", "decline": "Not this time"},
+    "watch-together": {"accept": "Let's watch!", "decline": "Not in the mood"},
+}
+
+
 def _build_mini_game_invite_options_payload(
     *,
     invite_lang: str,
@@ -872,24 +932,20 @@ def _build_mini_game_invite_options_payload(
 ) -> dict[str, Any]:
     """Build the WS payload for the frontend ChoicePrompt.
 
-    Labels go through i18n (the accept/decline/later options); choice is the
-    wire-format identifier (used when the frontend button click posts back to
-    the endpoint) and stays unchanged.
-
-    ``invite_lang`` is normalized to a prompt-dict key first: the lookup is an
-    exact ``.get``, so an unnormalized tag (``zh_TW`` / ``zh-Hant`` / ``tchinese``)
-    would silently fall through to the Simplified labels."""
-    locale = normalize_mini_game_invite_locale(invite_lang)
-    if locale not in MINI_GAME_INVITE_OPTION_LABELS:
-        locale = 'zh'
+    Button display labels are localized on the frontend from
+    ``static/locales/*.json`` by ``(game_type, choice)``; ``label`` carries an
+    English fallback for callers without a loaded locale bundle, while
+    ``choice`` is the stable wire-format identifier posted back on click.
+    """
+    del invite_lang
     labels = {
-        **MINI_GAME_INVITE_OPTION_LABELS.get(locale, {}),
-        **MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES.get(game_type, {}).get(locale, {}),
+        **_INVITE_OPTION_FALLBACK_LABELS,
+        **_INVITE_OPTION_FALLBACK_OVERRIDES.get(game_type, {}),
     }
     options = [
-        {'choice': 'accept', 'label': labels.get('accept', 'Yes')},
-        {'choice': 'decline', 'label': labels.get('decline', 'No')},
-        {'choice': 'later', 'label': labels.get('later', 'Later')},
+        {'choice': 'accept', 'label': labels['accept']},
+        {'choice': 'decline', 'label': labels['decline']},
+        {'choice': 'later', 'label': labels['later']},
     ]
     return {
         'type': 'mini_game_invite_options',
@@ -1028,34 +1084,158 @@ async def _push_mini_game_invite_resolved(
         )
 
 
-# Match ASCII / Cyrillic keywords with word-boundary regex; other scripts (CJK / Hiragana /
-# Katakana / Hangul) use substrings. Python `\b` tests \w boundaries, but East Asian characters
-# are also \w, lacking internal boundaries; word-boundary matching misses 我好啊.
-# Cyrillic and Latin are letter-based, so \b works. Codex P1: prevent English false matches
-# such as yes in yesterday and no in no idea.
-_LETTER_ONLY_KW_RE = re.compile(r"^[A-Za-z0-9\s'\-Ѐ-ӿ]+$")
+# Match ASCII / accented Latin / Greek / Cyrillic keywords with letter-boundary
+# lookarounds; other scripts (CJK / Hiragana / Katakana / Hangul) use clause-anchored
+# matching so embedded substrings in ordinary sentences do not trigger false positives.
+_LETTER_ONLY_KW_RE = re.compile(r"^[0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ\s'\-]+$")
+_LETTER_BOUNDARY_CLASS = "0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
+_PUNCT_CLAUSE_SPLIT_RE = re.compile(
+    r"[,，.。!！?？;；:：、…~～\-—()（）\[\]【】「」『』\"']+"
+)
+_CJK_PREFIX_RE = re.compile(
+    r"^(?:但是|但|可是|不过|不過|嗯|唔|呃|哦|噢|啊|那|就|我们|我們|我|咱们|咱們|咱|先|还是|還是|"
+    r"现在|現在|今天|这次|這次|好吧|行吧|好啊|好的|行啊|来吧|來吧|うん|うーん|いや|でも|"
+    r"じゃあ|それ|ちょっと|また|もう|あとで|いま|응|어|음|아니|나는|나도|나|난|지금|좀|일단)*+$"
+)
+_CJK_SUFFIX_RE = re.compile(
+    r"^(?:吧|呀|啊|呢|啦|哦|嘛|呗|唄|咯|喔|哈|呵|了|的|儿|兒|玩|说|說|再说|再說|"
+    r"再玩|再聊|再看|一会|一會|一下|~|等下|等会|等會|一起玩|谢谢|謝謝|よ|ね|な|わ|さ|ぞ|ぜ|"
+    r"だ|です|ます|かな|かも|か|する|요|네|지|야|만|에|은|는|다|가)*+$"
+)
 
 
 _KEYWORD_PATTERN_CACHE: dict[str, "re.Pattern[str]"] = {}
+_ZH_ALL_KEYWORDS = frozenset(
+    kw
+    for locale in ("zh", "zh-TW")
+    for bucket in MINI_GAME_INVITE_KEYWORDS.get(locale, {}).values()
+    for kw in bucket
+)
+_ZH_ACCEPT_KEYWORDS = frozenset(
+    kw
+    for locale in ("zh", "zh-TW")
+    for kw in MINI_GAME_INVITE_KEYWORDS.get(locale, {}).get("accept", ())
+)
+_ZH_CLAUSE_OPEN_ACCEPT_KEYWORDS = frozenset({"好啊", "行啊", "来吧", "來吧"})
+_ZH_MODAL_CLAUSE_BREAK_RE = re.compile(r"^(?:[儿兒])?[吧呀啊呢啦哦嘛呗唄咯喔哈呵]")
+_ZH_LE_CLAUSE_BREAK_KEYWORDS = frozenset(
+    {"不玩", "不想", "不要", "没空", "沒空", "算了", "拒绝", "拒絕"}
+)
+_ZH_HAODE_CONTINUATION_RE = re.compile(r"^(?:我们|我們|我|咱们|咱們|咱|来|來|一起)")
+_ZH_DECLINE_OBJECT_RE = re.compile(
+    r"^(?:玩(?:这个|這個|那个|那個)?(?:小游戏|小遊戲|游戏|遊戲)?"
+    r"|(?:这个|這個|那个|那個)(?:小游戏|小遊戲|游戏|遊戲)?"
+    r"|(?:小游戏|小遊戲|游戏|遊戲))"
+)
+
+
+def _cjk_affixes_match(keyword: str, prefix: str, suffix: str) -> bool:
+    if not _CJK_PREFIX_RE.fullmatch(prefix):
+        return False
+    # Allow emphatic keyword reduplication (e.g. "不要不要", "不行不行", "算了算了").
+    if len(keyword) >= 2:
+        while suffix.startswith(keyword):
+            suffix = suffix[len(keyword):]
+    # Never treat a question ending in 吗/嗎 as affirmative consent
+    # (e.g. "一起玩需要下载吗", "好啊需要下载吗", "好的我们要下载吗").
+    if keyword in _ZH_ACCEPT_KEYWORDS and suffix.endswith(("吗", "嗎")):
+        return False
+    # Clause-initial Chinese accept phrases ending in a particle
+    # (never noun modifiers like "好的衣服" or noun compounds like "来吧台坐坐")
+    # accept trailing continuations; decline/later priority still wins when
+    # another clause declines or defers.
+    if keyword in _ZH_CLAUSE_OPEN_ACCEPT_KEYWORDS:
+        if keyword in {"来吧", "來吧"} and suffix.startswith(("台", "臺")):
+            return False
+        return True
+    if keyword == "好的" and _ZH_HAODE_CONTINUATION_RE.match(suffix):
+        return True
+    # Refusals and deferrals can name the game or object before trailing particles.
+    if keyword == "算了":
+        suffix = suffix.removeprefix("不玩")
+    if keyword in {"算了", "不玩", "不想", "没空", "沒空", "不要"}:
+        suffix = _ZH_DECLINE_OBJECT_RE.sub("", suffix)
+    elif keyword in {"等下", "等会", "等會", "回头", "回頭", "稍后", "稍後", "晚点", "晚點"}:
+        suffix = suffix.removeprefix("再看看")
+    # A Chinese clause-closing modal particle after the keyword starts a fresh clause
+    # (e.g. "好的呀我来", "算了吧我不玩", "等下吧我在忙").
+    if keyword in _ZH_ALL_KEYWORDS and _ZH_MODAL_CLAUSE_BREAK_RE.match(suffix):
+        return True
+    # Unambiguous Chinese decline keywords closed by "了" can be followed by any
+    # continuation (e.g. "不玩了谢谢", "不要了我在忙").
+    if keyword in _ZH_LE_CLAUSE_BREAK_KEYWORDS and suffix.startswith("了"):
+        return True
+    if not _CJK_SUFFIX_RE.fullmatch(suffix):
+        return False
+    # Korean "그래" only takes polite "요" ("그래요") as an affirmative reply;
+    # other Hangul suffixes form distinct discourse connectors or predicates
+    # (e.g. "그래서", "그래도", "그래야").
+    if keyword == "그래" and suffix and suffix != "요":
+        return False
+    return True
+
+
+def _match_east_asian_candidate(keyword: str, candidate: str) -> bool:
+    # A conversational reply has only short particles around the keyword.
+    # Bound the text inspected for each possible keyword position.
+    if len(candidate) > len(keyword) + 64:
+        return False
+    if candidate == keyword:
+        return True
+    start = 0
+    while True:
+        idx = candidate.find(keyword, start)
+        if idx < 0:
+            break
+        prefix = candidate[:idx]
+        suffix = candidate[idx + len(keyword):]
+        if _cjk_affixes_match(keyword, prefix, suffix):
+            return True
+        start = idx + 1
+    return False
 
 
 def _keyword_matches(keyword: str, norm_text: str) -> bool:
-    """Locale-aware substring/word-boundary match.
+    """Locale-aware boundary matching for mini-game invite keywords.
 
-    Keywords made of ASCII / digits / Cyrillic / spaces / apostrophes / hyphens
-    go through a word-boundary regex (``\\b...\\b``); other scripts (CJK /
-    Hiragana / Katakana / Hangul) use substring matching — Python's regex counts
-    those characters as \\w, so adding \\b would cause misses (in "我好啊" there
-    is no boundary before '好')."""  # noqa: DOCSTRING_CJK
+    Keywords made of Latin / accented Latin / Greek / Cyrillic / digits /
+    spaces / apostrophes / hyphens use explicit letter-class boundary
+    lookarounds; East Asian script keywords (CJK / Hiragana / Katakana /
+    Hangul) require clause-anchored matching with bounded conversational
+    prefixes and particles so embedded substrings in ordinary sentences do not
+    trigger false positives.
+    """
     if not keyword or not norm_text:
         return False
     if _LETTER_ONLY_KW_RE.fullmatch(keyword):
         pattern = _KEYWORD_PATTERN_CACHE.get(keyword)
         if pattern is None:
-            pattern = re.compile(r'\b' + re.escape(keyword) + r'\b', re.IGNORECASE)
+            pattern = re.compile(
+                rf"(?<![{_LETTER_BOUNDARY_CLASS}])"
+                + re.escape(keyword)
+                + rf"(?![{_LETTER_BOUNDARY_CLASS}])",
+                re.IGNORECASE,
+            )
             _KEYWORD_PATTERN_CACHE[keyword] = pattern
         return bool(pattern.search(norm_text))
-    return keyword in norm_text
+    kw_tokens = keyword.split()
+    kw_token_count = len(kw_tokens)
+    for punct_clause in _PUNCT_CLAUSE_SPLIT_RE.split(norm_text):
+        tokens = punct_clause.split()
+        if not tokens:
+            continue
+        if kw_token_count <= 1:
+            for token in tokens:
+                if _match_east_asian_candidate(keyword, token):
+                    return True
+        else:
+            if len(tokens) < kw_token_count:
+                continue
+            for idx in range(len(tokens) - kw_token_count + 1):
+                span = " ".join(tokens[idx : idx + kw_token_count])
+                if _match_east_asian_candidate(keyword, span):
+                    return True
+    return False
 
 
 def _match_mini_game_invite_keyword(text: str) -> str | None:

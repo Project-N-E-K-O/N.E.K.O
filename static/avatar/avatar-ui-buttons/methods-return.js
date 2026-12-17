@@ -169,11 +169,17 @@ function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {
     if (tier !== _NEKO_IDLE_TIER_CAT1) return false;
 
     const presentation = window.NekoCatIdlePresentation;
+    if (window.nekoCatMind?.recordCatBodyPoke?.() &&
+        presentation?.requestCat1Hiss?.({ button, interaction: 'contextmenu' })) {
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+    }
     const requestName = _pickNekoIdleCat1VisualActionContextMenuRequest();
     const request = presentation && presentation[requestName];
     if (typeof request !== 'function') return false;
 
-    const started = request.call(presentation, { button, userInitiated: true }) === true;
+    const started = request.call(presentation, { button, userInitiated: true, contextMenu: true }) === true;
     if (!started) return false;
     event.preventDefault();
     event.stopPropagation();
@@ -187,7 +193,7 @@ const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS = Object.freeze([500, 1500, 4000]);
 // multi-MB animation) would otherwise leave Chromium's broken-image icon with
 // the alt text until some later action happens to change the source. Retry the
 // same source a few times; give up as soon as anything else changes it.
-function _installNekoIdleReturnArtLoadRetry(art) {
+function _installNekoIdleReturnArtLoadRetry(art, button) {
     if (!art || typeof art.addEventListener !== 'function' || art.__nekoIdleReturnArtRetryInstalled) return;
     art.__nekoIdleReturnArtRetryInstalled = true;
     art.__nekoIdleReturnArtRetrySrc = '';
@@ -207,6 +213,22 @@ function _installNekoIdleReturnArtLoadRetry(art) {
     art.addEventListener('error', () => {
         const failedSrc = art.getAttribute('src') || '';
         if (!failedSrc) return;
+        const basePath = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(failedSrc);
+        // Owners compare full asset URLs, including the version query.
+        const baseSrc = basePath ? basePath + _getNekoIdleReturnAssetVersionSuffix() : '';
+        if (baseSrc) {
+            if (art.__nekoIdleHoverSrc === failedSrc) {
+                const fallback = art.__nekoIdleHoverFallback?.() || baseSrc;
+                art.__nekoIdleHoverFallback = null;
+                _setNekoIdleHoverSource(art, fallback);
+                // An early mouseleave may already have scheduled the failed image's end.
+                if (art.__nekoIdleHoverTimer) _finishNekoIdleHoverArtAfterPlayback(art, art.__nekoIdleHoverTier);
+            } else {
+                if (button) button.__nekoFailedIdleMoodSrc = failedSrc;
+                art.src = baseSrc;
+            }
+            return;
+        }
         if (art.__nekoIdleReturnArtRetrySrc !== failedSrc) {
             art.__nekoIdleReturnArtRetrySrc = failedSrc;
             art.__nekoIdleReturnArtRetryCount = 0;
@@ -273,7 +295,7 @@ Object.assign(AvatarButtonMixin.methods, {
 
             const returnArt = document.createElement('img');
             returnArt.className = 'neko-idle-return-art';
-            _installNekoIdleReturnArtLoadRetry(returnArt);
+            _installNekoIdleReturnArtLoadRetry(returnArt, returnBtn);
             const initialReturnArtUrl = _getNekoIdleReturnAssetUrl(currentTier);
             if (initialReturnArtUrl) returnArt.src = initialReturnArtUrl;
             returnArt.alt = window.t ? window.t('buttons.return') : '请她回来';
@@ -323,6 +345,11 @@ Object.assign(AvatarButtonMixin.methods, {
                 _handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event);
             });
 
+            // A bubble press can outlive a switch back to ordinary cat mode.
+            // A new ordinary press must not inherit its click suppression.
+            returnBtn.addEventListener('pointerdown', (event) => {
+                _prepareNekoIdleCat1PlaygroundBubbleInputHandoff(returnBtn, event);
+            });
             returnBtn.addEventListener('click', (e) => {
                 if (_isNekoIdleThoughtBubbleEventHit(returnBtn, e)) {
                     e.preventDefault();
@@ -421,10 +448,16 @@ Object.assign(AvatarButtonMixin.methods, {
             thoughtBubble.appendChild(thoughtBubbleBg);
             thoughtBubble.appendChild(thoughtBubbleItem);
 
+            const hitArea = document.createElement('div');
+            hitArea.className = 'neko-idle-return-hit-area';
+            hitArea.setAttribute('aria-hidden', 'true');
+
             returnBtn.appendChild(returnArt);
+            returnBtn.appendChild(hitArea);
             returnBtn.appendChild(thoughtBubble);
             returnButtonContainer.appendChild(returnBtn);
             document.body.appendChild(returnButtonContainer);
+            window.NekoCatArtInput?.attach(returnBtn, hitArea);
             this._returnButtonContainer = returnButtonContainer;
             _applyNekoIdleReturnPresentation(returnBtn, currentTier);
             // Keep the DOM drag owner available on every platform. The native
@@ -733,7 +766,11 @@ Object.assign(AvatarButtonMixin.methods, {
                 dragCursorPollInFlight = false;
                 dragCursorPollToken += 1;
                 if (dragCursorPollFrame) {
-                    cancelAnimationFrame(dragCursorPollFrame);
+                    if (typeof dragCursorPollFrame === 'function') {
+                        try { dragCursorPollFrame(); } catch (_) {}
+                    } else {
+                        cancelAnimationFrame(dragCursorPollFrame);
+                    }
                     dragCursorPollFrame = 0;
                 }
             };
@@ -943,17 +980,20 @@ Object.assign(AvatarButtonMixin.methods, {
                     0,
                     Math.min(point.virtualY - dragGrabOffsetY, virtualViewport.height - h)
                 );
-                const movedPastThreshold = Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5;
+                const movedPastThreshold = _isNekoIdleReturnCatDragMovement(deltaX, deltaY);
                 if (!movedPastThreshold) return;
                 const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);
                 container.setAttribute('data-dragging', 'true');
+                const activityId = dragActivity.activityId;
                 if (!dragActiveDispatched) {
                     dragActiveDispatched = true;
                     _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-active', {
+                        activityId,
                         dragSessionId: dragSafetyToken
                     });
                 }
                 _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-motion', {
+                    activityId,
                     dragSessionId: dragSafetyToken,
                     clientX: point.localX,
                     clientY: point.localY,
@@ -994,7 +1034,8 @@ Object.assign(AvatarButtonMixin.methods, {
             const scheduleDragCursorPollFrame = () => {
                 if (dragCursorPollStopped || dragCursorPollFrame || !isDragging) return;
                 const pollToken = dragCursorPollToken;
-                dragCursorPollFrame = requestAnimationFrame(() => {
+                const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                const runPoll = () => {
                     dragCursorPollFrame = 0;
                     if (pollToken !== dragCursorPollToken ||
                         dragCursorPollStopped || !isDragging || !canPollNiriDragCursor()) {
@@ -1021,7 +1062,10 @@ Object.assign(AvatarButtonMixin.methods, {
                             });
                     }
                     scheduleDragCursorPollFrame();
-                });
+                };
+                dragCursorPollFrame = (pacing && typeof pacing.requestPacedFrame === 'function')
+                    ? pacing.requestPacedFrame(runPoll)
+                    : requestAnimationFrame(runPoll);
             };
 
             const startDragCursorPolling = () => {
@@ -1031,7 +1075,12 @@ Object.assign(AvatarButtonMixin.methods, {
                 scheduleDragCursorPollFrame();
             };
 
+            const canBypassEdgePeekLock = (button, containerNode) =>
+                window.NekoEdgePeekController?.isCatOnWindowEdge?.(button)
+                || window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(containerNode);
+
             const isEdgePeekLockedForDrag = (button, containerNode = container) => {
+                if (canBypassEdgePeekLock(button, containerNode)) return false;
                 const controller = typeof window !== 'undefined' ? window.NekoEdgePeekController : null;
                 if (controller && typeof controller.shouldBlockReturnBallDrag === 'function' && controller.shouldBlockReturnBallDrag(button, containerNode)) return true;
                 if (containerNode && containerNode.getAttribute('data-edge-peek-locked') === 'true') return true;
@@ -1077,6 +1126,8 @@ Object.assign(AvatarButtonMixin.methods, {
                     sourceEvent, clientX, clientY
                 );
                 _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-start', {
+                    activityId: dragActivity.activityId,
+                    tier: button?.getAttribute('data-neko-idle-tier'),
                     dragSessionId: safetyToken,
                     screenX: dragScreenPoint.x,
                     screenY: dragScreenPoint.y,
@@ -1152,11 +1203,20 @@ Object.assign(AvatarButtonMixin.methods, {
                     // Let the final virtual position paint while the full carrier
                     // is still active. Releasing the crop hold in the same frame
                     // can make shape collection observe the previous kitten rect.
-                    requestAnimationFrame(() => {
+                    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                    if (!pacing || typeof pacing.requestPacedFrame !== 'function') {
                         requestAnimationFrame(() => {
-                            finishDragState(true, safetyToken);
+                            requestAnimationFrame(() => {
+                                finishDragState(true, safetyToken);
+                            });
                         });
-                    });
+                    } else {
+                        pacing.requestPacedFrame(() => {
+                            pacing.requestPacedFrame(() => {
+                                finishDragState(true, safetyToken);
+                            });
+                        });
+                    }
                 } else {
                     finishDragState(movedPastThreshold, safetyToken);
                 }
@@ -1194,9 +1254,10 @@ Object.assign(AvatarButtonMixin.methods, {
                         || name === 'is-cat1-desktop-window-edge-peek-walking'
                         || name === 'is-cat1-desktop-window-top-edge-active'
                         || name === 'is-cat1-desktop-window-top-edge-walking');
-                if (container.getAttribute('data-edge-peek-locked') === 'true'
+                const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
-                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual))) {
+                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
                     return;
@@ -1282,11 +1343,20 @@ Object.assign(AvatarButtonMixin.methods, {
                             dragPointerType = '';
                             dragUsesGlobalCursor = false;
                             container.style.cursor = 'grab';
-                            requestAnimationFrame(() => {
+                            const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                            if (!pacing || typeof pacing.requestPacedFrame !== 'function') {
                                 requestAnimationFrame(() => {
-                                    finishDragState(true, safetyToken);
+                                    requestAnimationFrame(() => {
+                                        finishDragState(true, safetyToken);
+                                    });
                                 });
-                            });
+                            } else {
+                                pacing.requestPacedFrame(() => {
+                                    pacing.requestPacedFrame(() => {
+                                        finishDragState(true, safetyToken);
+                                    });
+                                });
+                            }
                         }
                     };
                     const fallbackPoint = dragPendingPoint;
@@ -1322,9 +1392,10 @@ Object.assign(AvatarButtonMixin.methods, {
                     || name === 'is-cat1-desktop-window-edge-peek-walking'
                     || name === 'is-cat1-desktop-window-top-edge-active'
                     || name === 'is-cat1-desktop-window-top-edge-walking');
-                if (container.getAttribute('data-edge-peek-locked') === 'true'
+                const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
-                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual))) {
+                        && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.stopImmediatePropagation();
                     return;
                 }

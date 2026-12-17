@@ -19,7 +19,11 @@ from __future__ import annotations
 import pytest
 
 from config.prompts.prompts_visit import get_family_neutral_term
-from config.visit_settings import VISIT_RESPONSE_MAX_TOKENS
+from config.visit_settings import (
+    VISIT_HISTORY_MAX_MESSAGES,
+    VISIT_HISTORY_TRIM_TO_MESSAGES,
+    VISIT_RESPONSE_MAX_TOKENS,
+)
 from main_routers.visit_router import session_pool as sp
 from utils.llm_client import AIMessage, HumanMessage, SystemMessage
 
@@ -128,14 +132,61 @@ async def test_tag_last_turn_leaves_an_already_keyed_reply_alone():
     assert s.key_of(s.history[1]) == (5, 1) and s.key_of(s.history[2]) == (6, 0)
 
 
-async def test_trim_keeps_system_and_newest():
+def _add(s, k):
+    sp.append_visit_message(s, HumanMessage(content=str(k)), (k, 0))
+    sp.trim_visit_history(s)
+
+
+async def test_trim_defaults_are_cap_40_and_low_water_32():
+    assert VISIT_HISTORY_MAX_MESSAGES == 40 and VISIT_HISTORY_TRIM_TO_MESSAGES == 32
+
+
+async def test_trim_leaves_exactly_the_cap_alone():
+    s = await _session()
+    for k in range(40):
+        _add(s, k)
+    assert len(s.history) == 41 and s.history[1].content == "0" and len(s._keys) == 40
+
+
+async def test_trim_one_over_the_cap_cuts_to_the_newest_32():
+    s = await _session()
+    for k in range(41):
+        _add(s, k)
+    assert isinstance(s.history[0], SystemMessage) and len(s.history) == 33
+    assert s.history[1].content == "9" and s.history[-1].content == "40"
+    assert len(s._keys) == 32
+
+
+async def test_trim_keeps_the_start_fixed_until_the_cap_is_passed_again():
+    s = await _session()
+    for k in range(41):
+        _add(s, k)
+    for k in range(41, 49):                     # Grows back from 32 to 40: no cut, same first message.
+        _add(s, k)
+        assert s.history[1].content == "9" and len(s.history) == 1 + (k - 8)
+    assert len(s.history) == 41
+    _add(s, 49)                                  # 41 again: one more batch cut.
+    assert len(s.history) == 33 and s.history[1].content == "18" and s.history[-1].content == "49"
+
+
+async def test_trim_always_keeps_the_system_prompt():
+    s = await _session()
+    for k in range(200):
+        _add(s, k)
+        assert isinstance(s.history[0], SystemMessage) and s.history[0].content == "SYS"
+        assert 1 <= len(s.history) - 1 <= 40
+    assert sum(isinstance(m, SystemMessage) for m in s.history) == 1
+
+
+async def test_trim_explicit_bounds_and_clamped_low_water():
     s = await _session()
     for k in range(50):
         sp.append_visit_message(s, HumanMessage(content=str(k)), (k, 0))
-    sp.trim_visit_history(s, max_messages=40)
-    assert isinstance(s.history[0], SystemMessage) and len(s.history) == 41
-    assert s.history[1].content == "10" and s.history[-1].content == "49"
-    assert len(s._keys) == 40
+    sp.trim_visit_history(s, max_messages=40, keep_messages=40)  # The old behavior: newest 40.
+    assert len(s.history) == 41 and s.history[1].content == "10" and s.history[-1].content == "49"
+    sp.append_visit_message(s, HumanMessage(content="50"), (50, 0))
+    sp.trim_visit_history(s, max_messages=10, keep_messages=99)  # A low water above the cap is clamped to it.
+    assert len(s.history) == 11 and s.history[1].content == "41"
 
 
 async def test_trim_on_tiny_history_is_a_no_op():

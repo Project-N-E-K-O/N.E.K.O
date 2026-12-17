@@ -92,6 +92,31 @@ class _TestSmartTurnLease:
         self.released = True
 
 
+class _FakeOmniSession:
+    """Minimal realtime-session double exposing Core's neutral pause-guard contract."""
+
+    def __init__(self) -> None:
+        self.create_response = AsyncMock()
+        self.handle_interruption = AsyncMock()
+
+    def uses_response_arbiter(self) -> bool:
+        return bool(
+            getattr(self, "_response_arbiter", None) is not None
+            and not getattr(self, "_is_gemini", False)
+        )
+
+    def bind_external_turn_pause_guard(self, probe) -> bool:
+        if not self.uses_response_arbiter():
+            return False
+        self._response_arbiter.pause_owner_alive = probe
+        return True
+
+    def clear_external_turn_pause_guard(self, probe) -> None:
+        arbiter = getattr(self, "_response_arbiter", None)
+        if arbiter is not None and getattr(arbiter, "pause_owner_alive", None) is probe:
+            arbiter.pause_owner_alive = None
+
+
 class _Runtime(AsrRuntimeMixin):
     # The production helper, so the fake interrupts exactly as core does.
     from main_logic.core.turn import TurnMixin as _TurnMixin
@@ -105,15 +130,25 @@ class _Runtime(AsrRuntimeMixin):
     _collect_turn_context = _TurnContextMixin._collect_turn_context
     del _TurnContextMixin
 
+    # No speech-recognition slot unless a test installs one; the production
+    # method would read the developer's real core_config.json.
+    asr_slot_override = None
+
+    def _read_asr_config(self):
+        # An exception instance simulates an unreadable core config.
+        from main_logic.asr_client import AsrConfigRead
+
+        if isinstance(self.asr_slot_override, BaseException):
+            return AsrConfigRead(config=None)
+        return AsrConfigRead(config={}, slot=self.asr_slot_override)
+
     def __init__(self) -> None:
         self._init_asr_runtime_state()
         self._voice_lease_synchronized = True
         self._voice_lease_owner = "core"
         self._voice_input_suppressed = False
         self.lanlan_name = "Test"
-        self.session = type("Omni", (), {})()
-        self.session.create_response = AsyncMock()
-        self.session.handle_interruption = AsyncMock()
+        self.session = _FakeOmniSession()
         self.handle_new_message = AsyncMock()
         # TurnMixin in production: interrupting goes through the real helper
         # (so session.handle_interruption stays observable); closing the

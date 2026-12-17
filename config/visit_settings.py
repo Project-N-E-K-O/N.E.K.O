@@ -557,7 +557,17 @@ VISIT_RESPONSE_MAX_TOKENS = 160
 """``max_response_length`` of the isolated visit session."""
 
 VISIT_HISTORY_MAX_MESSAGES = 40
-"""History trim of the isolated visit session."""
+"""History trim of the isolated visit session: the most messages kept after the system prompt."""
+
+VISIT_HISTORY_TRIM_TO_MESSAGES = 32
+"""Messages left once the history goes over ``VISIT_HISTORY_MAX_MESSAGES``.
+
+The history is cut in one batch down to this many, then grows back to the
+cap before the next cut. Cutting one or two messages per line shifted the
+start of the history on every request, so the provider prefix cache never
+matched past the system prompt; batching keeps that start fixed between
+cuts. The model therefore sees the newest 32 to 40 messages.
+"""
 
 VISIT_CONTEXT_MAX_TOKENS = 2000
 """Total budget of the visit memory block (last-visit summary first, then scoped context)."""

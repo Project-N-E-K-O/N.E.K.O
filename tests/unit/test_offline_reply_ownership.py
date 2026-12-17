@@ -65,8 +65,11 @@ def _bind_like_lifecycle(mgr, client):
 
 
 def _turn_ends(mgr):
+    # Which user turn a turn end belongs to (``user_turn_serial``, for the
+    # builtin post-turn check) is covered in test_toolkit_turn_check.py.
     return [
-        m for m in mgr.sync_message_queue.messages
+        {k: v for k, v in m.items() if k != "user_turn_serial"}
+        for m in mgr.sync_message_queue.messages
         if isinstance(m, dict) and str(m.get("data", "")).startswith("turn end")
     ]
 
@@ -522,6 +525,7 @@ async def test_the_offline_client_is_born_bound_to_its_closer_and_its_idle_settl
         "handle_response_complete", "handle_repetition_detected",
         "handle_response_discarded", "send_status", "handle_proactive_complete",
         "_close_displaced_offline_turn", "_on_offline_session_idle",
+        "request_tts_preconnect",
     ):
         setattr(manager, callback, MagicMock(name=callback))
     endpoint = {"base_url": "https://x.test/v1", "api_key": "k", "model": "m"}
@@ -535,6 +539,7 @@ async def test_the_offline_client_is_born_bound_to_its_closer_and_its_idle_settl
     )
     assert session.on_response_displaced is manager._close_displaced_offline_turn
     assert session.on_idle is manager._on_offline_session_idle
+    assert session.on_response_start is manager.request_tts_preconnect
 
 
 # ── Findings 2-5: the owed wrap-up and the busy flag ─────────────────────────
@@ -2029,6 +2034,9 @@ async def test_a_declined_ephemeral_does_nothing_before_declining(monkeypatch, s
 
     if state == "completion_pending":
         async def cleanup(_seq):
+            # The outer active proactive prompt_ephemeral legitimately preloaded
+            # anti-repeat before streaming; assert only the declined inner call.
+            corpus.apreload.reset_mock()
             await callback_arrives()
 
         client._notify_reasoning_done = cleanup
@@ -2827,7 +2835,15 @@ async def test_a_final_discard_interrupts_tts_before_telling_the_frontend(monkey
     mgr.websocket.send_json = send_json
     await _drive_final_discard(session, mgr, reply_turn, "req-A")
     await _drain()
-    assert ("__interrupt__", None) in seen["requests"]
+    assert any(
+        isinstance(item, tuple)
+        and len(item) == 2
+        and item[0] == "__interrupt__"
+        and isinstance(item[1], int)
+        and not isinstance(item[1], bool)
+        and item[1] >= 1
+        for item in seen["requests"]
+    )
     assert ("__audio__", old_sid, b"old-audio") not in seen["responses"]
 
 

@@ -4,12 +4,13 @@ from dataclasses import dataclass, field
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+from types import SimpleNamespace
 import inspect
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Callable, Type, Optional, Iterable, cast
+from typing import Any, Dict, List, Callable, Mapping, Type, Optional, Iterable, cast
 
 from plugin.logging_config import logger
 
@@ -38,14 +39,33 @@ except ImportError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
 from plugin._types.events import EventHandler, EventMeta, EVENT_META_ATTR
-from plugin._types.entry_metadata import entry_contract_fields
+from plugin._types.entry_metadata import (
+    ENTRY_CONTRACT_BOOL_FIELDS,
+    ENTRY_CONTRACT_MAPPING_FIELDS,
+    ENTRY_PROJECTION_SHAPED_FIELDS,
+    entry_contract_fields,
+    unhandled_entry_contract_fields,
+)
 from plugin._types.version import SDK_VERSION
+from plugin.sdk.shared.core.events import EventMeta as SdkEventMeta
+from plugin.sdk.shared.core.router import router_entry_meta, router_entry_permissions, router_permissions
+from plugin.sdk.shared.permissions.narrowing import (
+    Component,
+    component_label,
+    read_declared_permission_ids,
+    resolve_component_permissions,
+    static_entry_hooks,
+    with_permissions,
+)
 from plugin.server.infrastructure.config_resolver import read_plugin_config_from_path, resolve_plugin_config_from_path
 from plugin.server.infrastructure.runtime_overrides import (
-    get_runtime_auto_start_override,
-    get_runtime_override,
+    RuntimeOverrideReadError,
+    read_start_preferences,
+    resolve_runtime_preferences,
 )
+from plugin.core.runtime_registry import PluginLifecycleState
 from plugin.core.state import state
+from plugin.core.status import notify_plugin_status_available
 from plugin.core.entry_points import normalize_plugin_entry_point
 from plugin._types.models import PluginMeta, PluginAuthor, PluginDependency
 from plugin._types.plugin_types import (
@@ -104,13 +124,31 @@ class PluginContext:
     sdk_conflicts_list: List[str]
     enabled: bool
     auto_start: bool
+    activation: str = "always"
+    idle_freeze_seconds: Optional[int] = None
+    runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
+    runtime_override_key: str = ""  # Empty if discovery could not verify the preference source.
+    runtime_override_conflicting: bool = False
 
 
 def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: Any) -> Optional[Dict[str, Any]]:
     _ = logger
     return normalize_plugin_ui_manifest(conf, plugin_id=plugin_id)
+
+
+def _extract_plugin_service_config(conf: Dict[str, Any], pdata: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = pdata.get("service")
+    if not isinstance(raw, Mapping):
+        plugin_sec = conf.get("plugin")
+        raw = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "enabled": parse_bool_config(raw.get("enabled"), default=False),
+        "websocket": parse_bool_config(raw.get("websocket"), default=False),
+    }
 
 
 # Mapping from (plugin_id, entry_id) -> actual python method name on the instance.
@@ -176,12 +214,100 @@ def _collect_plugin_python_requirements(
     return collected
 
 
+PYTHON_DEPENDENCIES_PENDING = "PythonDependenciesPending"
+
+
+def missing_dependencies_error_type(plugin_dir: Path) -> str:
+    """Error type for a plugin whose declared Python dependencies are missing.
+
+    ``PythonDependenciesPending`` when they install from the plugin's uv.lock
+    (no vendor/ shipped, or one the host installed from the lock), so the
+    plugin manager can offer that; ``MissingPythonDependencies`` otherwise.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
+
+    try:
+        # Built-in plugins keep the old path: the install endpoint refuses them.
+        applies = lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+    except OSError:
+        applies = False
+    return PYTHON_DEPENDENCIES_PENDING if applies else "MissingPythonDependencies"
+
+
+def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
+    """Under the built-in plugin root: its dependencies are never installed from a lock here."""
+    from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
+
+    try:
+        return Path(plugin_dir).resolve().is_relative_to(Path(BUILTIN_PLUGIN_CONFIG_ROOT).resolve())
+    except OSError:
+        return False
+
+
+def lock_dependencies_stale(plugin_dir: Path, *, plugin_id: str | None = None) -> bool:
+    """A lock-installed vendor/ made for another uv.lock, Python or platform.
+
+    Its versions may still satisfy the declared requirements, so the missing
+    check alone would list the plugin as stopped; the start gate refuses it
+    and the plugin manager offers to install again, so the list says so too.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
+
+    try:
+        if not (
+            lock_install_applies(plugin_dir)
+            and not is_builtin_plugin_dir(plugin_dir)
+        ):
+            return False
+    except OSError:
+        return False
+
+    try:
+        from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+        return bool(dependencies_pending(plugin_dir, plugin_id=plugin_id))
+    except Exception:
+        return True
+
+
 def _plugin_vendor_path(toml_path: Path) -> Path:
     return toml_path.parent / "vendor"
 
 
-def _collect_plugin_python_requirement_paths(toml_path: Path) -> List[Path]:
+def _collect_plugin_python_requirement_paths(
+    toml_path: Path,
+    plugin_id: str | None = None,
+) -> List[Path]:
+    plugin_dir = toml_path.parent
     vendor_dir = _plugin_vendor_path(toml_path)
+    try:
+        from plugin.neko_plugin_cli.core.uv_lock_install import (
+            lock_install_applies,
+            lock_vendor_stale,
+        )
+        from plugin.server.application.plugin_lock_dependencies import (
+            dependencies_pending,
+            resolve_effective_vendor_dir,
+        )
+
+        if lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir):
+            if lock_vendor_stale(plugin_dir):
+                if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                    ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                    if (
+                        ext_vendor is not None
+                        and ext_vendor.resolve(strict=False) != vendor_dir.resolve(strict=False)
+                        and ext_vendor.is_dir()
+                    ):
+                        return [ext_vendor]
+                return []
+            if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                if ext_vendor is not None and ext_vendor.is_dir():
+                    return [ext_vendor]
+            return []
+    except (ImportError, OSError):
+        pass
     if vendor_dir.is_dir():
         return [vendor_dir]
     return []
@@ -209,8 +335,6 @@ def _find_missing_python_requirements(
             e,
         )
         return []
-
-
 
 
 def get_plugins() -> List[Dict[str, Any]]:
@@ -508,14 +632,12 @@ def register_plugin(
     if resolved_id != plugin.id:
         plugin = plugin.model_copy(update={"id": resolved_id})
 
-    with state.acquire_plugins_write_lock():
-        plugin_dump = plugin.model_dump()
-        if config_path is not None:
-            plugin_dump["config_path"] = str(config_path)
-        if entry_point is not None:
-            plugin_dump["entry_point"] = entry_point
-        state.plugins[resolved_id] = plugin_dump
-    state.invalidate_snapshot_cache("plugins")
+    plugin_dump = plugin.model_dump()
+    if config_path is not None:
+        plugin_dump["config_path"] = str(config_path)
+    if entry_point is not None:
+        plugin_dump["entry_point"] = entry_point
+    state.runtime_registry.register_plugin_meta(resolved_id, plugin_dump)
 
     return resolved_id
 
@@ -592,6 +714,11 @@ def _iter_router_plugin_entries(cls: type) -> Iterable[tuple[str, Any, Any]]:
         except Exception as e:
             logger.warning("Failed to scan router {} for entries: {}", router_cls, e)
             continue
+        try:
+            router_level = router_permissions(router_cls)
+        except TypeError as e:
+            logger.warning("Router {} declares invalid permissions: {}", router_cls, e)
+            router_level = None
         for name, member in members:
             if name.startswith("_"):  # runtime _collect_decorated_entries skips these too
                 continue
@@ -600,6 +727,15 @@ def _iter_router_plugin_entries(cls: type) -> Iterable[tuple[str, Any, Any]]:
                 continue
             if (getattr(event_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
                 continue
+            if isinstance(event_meta, SdkEventMeta):
+                # Same router-class inference as the runtime collect_entries(),
+                # so a preview carries the contract the running entry will have.
+                try:
+                    event_meta = router_entry_meta(event_meta, getattr(member, "__func__", member), router_cls)
+                except Exception as e:
+                    logger.warning("Failed to infer router entry contract {}.{}: {}", router_cls, name, e)
+                # Entries that do not narrow inherit the router's narrowing, as at runtime.
+                event_meta = router_entry_permissions(event_meta, router_level)
             eid = str(getattr(event_meta, "id", None) or name)
             if eid:
                 router_entries[eid] = (event_meta, member)
@@ -607,26 +743,155 @@ def _iter_router_plugin_entries(cls: type) -> Iterable[tuple[str, Any, Any]]:
     yield from ((eid, meta, handler) for eid, (meta, handler) in router_entries.items())
 
 
-def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
+# Stand-in metadata for an entry only the manifest's ``entries`` table
+# declares (a plain method): no narrowing of its own, but entry hooks
+# targeting it are still checked.
+_MANIFEST_ONLY_ENTRY = SimpleNamespace(permissions=None)
+
+
+def _manifest_entry_ids(conf: dict, pdata: dict) -> List[str]:
+    ids: List[str] = []
+    for ent in _effective_entries(conf, pdata):
+        eid = ent.get("id") if isinstance(ent, dict) else str(ent)
+        if eid:
+            ids.append(str(eid))
+    return ids
+
+
+def _narrowed_components(
+    pid: str,
+    cls: type,
+    manifest_path: Optional[Path],
+    components: Dict[Any, tuple[str, str, Any]],
+    *,
+    report: bool,
+) -> Dict[Any, Any]:
+    """Registration check for component narrowing, as the plugin process runs it.
+
+    ``components`` maps a caller key to ``(event_type, entry_id, meta)``. The
+    result maps the same keys to the meta to register (recording the
+    effective ``permissions``), or ``None`` for a component that narrows
+    outside plugin.toml and is not registered. One decision for the static
+    tables and the plugin process (``resolve_component_permissions``), so
+    both list the same entries. ``report`` logs each refusal.
+
+    The declarations are read from the manifest file (``manifest_path``),
+    as the plugin process reads them, never from the effective
+    configuration. Without a path nothing is checked; hooks still merge.
+    """
+    hooks = static_entry_hooks(cls)
+    if all(getattr(meta, "permissions", None) is None for _, _, meta in components.values()) and all(
+        hook.permissions is None for hook in hooks
+    ):
+        return {key: meta for key, (_, _, meta) in components.items()}
+    resolved = resolve_component_permissions(
+        {
+            key: Component(
+                label=component_label(etype, eid),
+                event_type=etype,
+                entry_id=eid,
+                permissions=getattr(meta, "permissions", None),
+            )
+            for key, (etype, eid, meta) in components.items()
+        },
+        hooks,
+        read_declared_permission_ids(manifest_path),
+    )
+    result: Dict[Any, Any] = {}
+    for key, (_, _, meta) in components.items():
+        resolution = resolved[key]
+        if not resolution.registered:
+            if report:
+                for message in resolution.errors:
+                    logger.error("Plugin {}: component not registered: {}", pid, message)
+            result[key] = None
+        else:
+            result[key] = with_permissions(meta, resolution.permissions)
+    return result
+
+
+def scan_static_metadata(
+    pid: str, cls: type, conf: dict, pdata: dict, *, manifest_path: Optional[Path] = None,
+) -> None:
     """
     Scan class attributes without instantiation, extracting @EventHandler metadata into global tables.
+
+    ``manifest_path`` is the plugin.toml the permission narrowing check reads
+    its declarations from (see ``_narrowed_components``).
     """
     # Use module-level logger.
     handlers_updated = False
     decorated_entries: dict[str, EventHandler] = {}
-    for name, member in inspect.getmembers(cls):
-        event_meta = _member_event_meta(member)
-
+    scanned = [(name, member, _member_event_meta(member)) for name, member in inspect.getmembers(cls)]
+    # Two class members declaring one id: the later one overwrites the
+    # earlier in the tables below, as in the plugin process. Only the winner
+    # takes part, so a refused winner closes the id and a refused loser
+    # changes nothing.
+    winners: dict[tuple[str, str], str] = {}
+    for name, _member, event_meta in scanned:
         if event_meta:
+            winners[(getattr(event_meta, "event_type", None) or "plugin_entry", str(getattr(event_meta, "id", name)))] = name
+    members = [
+        (name, member, event_meta)
+        for name, member, event_meta in scanned
+        if not event_meta
+        or winners[(getattr(event_meta, "event_type", None) or "plugin_entry", str(getattr(event_meta, "id", name)))]
+        == name
+    ]
+    try:
+        router_items = list(_iter_router_plugin_entries(cls))
+        router_error: Exception | None = None
+    except Exception as e:
+        router_items, router_error = [], e
+    decorated_ids = {
+        str(getattr(event_meta, "id", name))
+        for name, _member, event_meta in members
+        if event_meta and (getattr(event_meta, "event_type", None) or "plugin_entry") == "plugin_entry"
+    } | {eid for eid, _meta, _handler in router_items}
+    narrowed = _narrowed_components(
+        pid,
+        cls,
+        manifest_path,
+        {
+            **{
+                ("class", name): (
+                    getattr(event_meta, "event_type", None) or "plugin_entry",
+                    str(getattr(event_meta, "id", name)),
+                    event_meta,
+                )
+                for name, _member, event_meta in members
+                if event_meta
+            },
+            **{("router", eid): ("plugin_entry", eid, event_meta) for eid, event_meta, _handler in router_items},
+            **{
+                ("manifest", eid): ("plugin_entry", eid, _MANIFEST_ONLY_ENTRY)
+                for eid in _manifest_entry_ids(conf, pdata)
+                if eid not in decorated_ids
+            },
+        },
+        report=True,
+    )
+    # Entry ids whose winning handler was refused: nothing else registers
+    # under them (the plugin process drops the id the same way).
+    closed_entries: set[str] = set()
+    for name, member, event_meta in members:
+        if event_meta:
+            narrowed_meta = narrowed[("class", name)]
+            if narrowed_meta is None:
+                if (getattr(event_meta, "event_type", None) or "plugin_entry") == "plugin_entry":
+                    closed_entries.add(str(getattr(event_meta, "id", name)))
+                continue
+            event_meta = narrowed_meta
             etype = getattr(event_meta, "event_type", None) or "plugin_entry"
             eid = getattr(event_meta, "id", name)
             handler_obj = EventHandler(meta=event_meta, handler=member)
-            with state.acquire_event_handlers_write_lock():
-                if etype == "plugin_entry":
-                    state.event_handlers[f"{pid}.{eid}"] = handler_obj
-                    state.event_handlers[f"{pid}:plugin_entry:{eid}"] = handler_obj
-                else:
-                    state.event_handlers[f"{pid}:{etype}:{eid}"] = handler_obj
+            state.runtime_registry.register_event_handler(
+                pid,
+                handler_obj,
+                entry_id=str(eid),
+                event_type=str(etype),
+                invalidate_cache=False,
+            )
             handlers_updated = True
             if etype == "plugin_entry":
                 decorated_entries[str(eid)] = handler_obj
@@ -636,13 +901,23 @@ def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
     # plugin class win on id clashes. The method is not on the plugin class, so
     # plugin_entry_method_map is not written.
     try:
-        for eid, event_meta, handler in _iter_router_plugin_entries(cls):
-            if eid in decorated_entries:
+        if router_error is not None:
+            raise router_error
+        for eid, event_meta, handler in router_items:
+            if eid in decorated_entries or eid in closed_entries:
+                continue
+            event_meta = narrowed[("router", eid)]
+            if event_meta is None:
+                closed_entries.add(eid)
                 continue
             handler_obj = EventHandler(meta=event_meta, handler=handler)
-            with state.acquire_event_handlers_write_lock():
-                state.event_handlers[f"{pid}.{eid}"] = handler_obj
-                state.event_handlers[f"{pid}:plugin_entry:{eid}"] = handler_obj
+            state.runtime_registry.register_event_handler(
+                pid,
+                handler_obj,
+                entry_id=str(eid),
+                event_type="plugin_entry",
+                invalidate_cache=False,
+            )
             handlers_updated = True
             decorated_entries[eid] = handler_obj
     except Exception as e:
@@ -651,7 +926,10 @@ def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
     for ent in entries:
         try:
             eid = ent.get("id") if isinstance(ent, dict) else str(ent)
-            if not eid:
+            if not eid or str(eid) in closed_entries:
+                continue
+            if narrowed.get(("manifest", str(eid)), _MANIFEST_ONLY_ENTRY) is None:
+                # An entry hook targeting it lists an undeclared permission.
                 continue
             decorated = decorated_entries.get(str(eid))
             try:
@@ -694,9 +972,13 @@ def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
             for field_name, value in controls.items():
                 setattr(entry_meta, field_name, value)
             eh = EventHandler(meta=entry_meta, handler=handler_fn)
-            with state.acquire_event_handlers_write_lock():
-                state.event_handlers[f"{pid}.{eid}"] = eh
-                state.event_handlers[f"{pid}:plugin_entry:{eid}"] = eh
+            state.runtime_registry.register_event_handler(
+                pid,
+                eh,
+                entry_id=str(eid),
+                event_type="plugin_entry",
+                invalidate_cache=False,
+            )
             handlers_updated = True
         except (AttributeError, KeyError, TypeError) as e:
             logger.warning("Error parsing entry {} for plugin {}: {}", ent, pid, e, exc_info=True)
@@ -706,24 +988,52 @@ def scan_static_metadata(pid: str, cls: type, conf: dict, pdata: dict) -> None:
 
 
 def _remove_scanned_metadata(pid: str) -> None:
-    removed_any = False
-    with state.acquire_event_handlers_write_lock():
-        prefix_dot = f"{pid}."
-        prefix_colon = f"{pid}:"
-        keys_to_remove = [
-            key
-            for key in list(state.event_handlers.keys())
-            if key.startswith(prefix_dot) or key.startswith(prefix_colon)
-        ]
-        for key in keys_to_remove:
-            del state.event_handlers[key]
-            removed_any = True
+    removed_any = state.runtime_registry.unregister_plugin_event_handlers(
+        pid,
+        invalidate_cache=False,
+    ) > 0
     for plugin_key in list(plugin_entry_method_map.keys()):
         if plugin_key[0] == pid:
             del plugin_entry_method_map[plugin_key]
             removed_any = True
     if removed_any:
         state.invalidate_snapshot_cache("handlers")
+
+
+def _extract_plugin_toolbar_config(pdata: dict) -> Optional[Dict[str, Any]]:
+    """Normalize optional ``[plugin.toolbar]`` recommendations without failing plugin load."""
+    raw = pdata.get("toolbar")
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        from plugin.config.schema import PluginToolbarSchema
+
+        validated = PluginToolbarSchema.model_validate(dict(raw))
+        dumped = validated.model_dump(exclude_none=True)
+        return dumped or None
+    except Exception:
+        return None
+
+
+def _normalize_quick_action_config(raw: Any) -> Optional[Dict[str, Any]]:
+    """Serialize ``QuickActionConfig`` dataclasses or dicts to a bounded wire mapping."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping):
+        icon_raw = raw.get("icon")
+        priority_raw = raw.get("priority", 0)
+    else:
+        icon_raw = getattr(raw, "icon", None)
+        priority_raw = getattr(raw, "priority", 0)
+    icon = icon_raw.strip() if isinstance(icon_raw, str) and icon_raw.strip() else None
+    try:
+        priority = int(priority_raw) if not isinstance(priority_raw, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        priority = 0
+    result: Dict[str, Any] = {"priority": priority}
+    if icon is not None:
+        result["icon"] = icon
+    return result
 
 
 def _build_plugin_meta(
@@ -737,6 +1047,7 @@ def _build_plugin_meta(
     dependencies: Optional[List[PluginDependency]] = None,
     input_schema: Optional[Dict[str, Any]] = None,
     plugin_ui: Optional[Dict[str, Any]] = None,
+    service_config: Optional[Dict[str, Any]] = None,
 ) -> PluginMeta:
     """Build PluginMeta centrally, removing disabled/normal duplication."""
     author_data = pdata.get("author")
@@ -788,6 +1099,11 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    toolbar_config = _extract_plugin_toolbar_config(pdata)
+    if toolbar_config is not None:
+        setattr(meta, "toolbar", toolbar_config)
+    if service_config is not None:
+        setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
     if not isinstance(i18n_config, dict):
         i18n_config = {}
@@ -844,14 +1160,20 @@ def _set_declared_result_fields(preview: Dict[str, Any], declared: Any) -> None:
         preview["llm_result_fields"] = _entry_string_list(declared)
 
 
-def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
-    """Build the static preview dict for one router-declared entry.
+def _entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]:
+    """Build the static preview dict for one entry.
 
-    Match branch 1 by reading event_meta.return_message, preserving router preview fields, meow.
+    One builder for decorator entries, router entries and the skeleton of a
+    config-only entry (``event_meta=None``), so the three previews cannot
+    drift apart when the entry contract grows.
     """
-    name_obj = getattr(event_meta, "name", None) or ""
-    description_obj = getattr(event_meta, "description", None) or ""
+    name_obj = getattr(event_meta, "name", None)
+    description_obj = getattr(event_meta, "description", None)
     return_message_obj = getattr(event_meta, "return_message", None)
+    if name_obj is None:
+        name_obj = ""
+    if description_obj is None:
+        description_obj = ""
     if return_message_obj is None:
         return_message_obj = ""
     preview: Dict[str, Any] = {
@@ -861,7 +1183,7 @@ def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]
         "event_key": f"{pid}.{eid}",
         "input_schema": _entry_mapping(getattr(event_meta, "input_schema", {}) or {}),
         "return_message": return_message_obj if isinstance(return_message_obj, (str, dict)) else str(return_message_obj),
-        "event_type": "plugin_entry",
+        "event_type": str(getattr(event_meta, "event_type", "plugin_entry") or "plugin_entry"),
         "kind": str(getattr(event_meta, "kind", "action") or "action"),
         "auto_start": bool(getattr(event_meta, "auto_start", False)),
         "timeout": getattr(event_meta, "timeout", None),
@@ -873,6 +1195,13 @@ def _router_entry_preview(pid: str, eid: str, event_meta: Any) -> Dict[str, Any]
     meta_dict = getattr(event_meta, "metadata", None)
     if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
         preview["llm_result_fields"] = meta_dict["llm_result_fields"]
+    if bool(getattr(event_meta, "quick_action", False)):
+        preview["quick_action"] = True
+        qa_cfg = _normalize_quick_action_config(getattr(event_meta, "quick_action_config", None))
+        if qa_cfg is not None:
+            preview["quick_action_config"] = qa_cfg
+    for name, value in unhandled_entry_contract_fields(event_meta, ENTRY_PROJECTION_SHAPED_FIELDS).items():
+        preview[name] = _entry_mapping(value) if name in ENTRY_CONTRACT_MAPPING_FIELDS else value
     return preview
 
 
@@ -892,10 +1221,8 @@ def _effective_entries(conf: dict, pdata: dict) -> Any:
 
 
 _ENTRY_DISPLAY_FIELDS = ("name", "description", "input_schema")
-_ENTRY_BOOL_FIELDS = ("auto_start", "enabled", "dynamic", "model_validate", "quick_action")
-_ENTRY_MAPPING_FIELDS = (
-    "input_schema", "llm_result_schema", "metadata", "extra", "quick_action_config",
-)
+_ENTRY_BOOL_FIELDS = ENTRY_CONTRACT_BOOL_FIELDS
+_ENTRY_MAPPING_FIELDS = ("input_schema", *ENTRY_CONTRACT_MAPPING_FIELDS)
 _ENTRY_TEXT_FIELDS = ("name", "description", "return_message")
 
 
@@ -910,6 +1237,13 @@ def _normalized_entry_declaration(declaration: Dict[str, Any]) -> Dict[str, Any]
     records never alias the mutable configuration tables.
     """
     fields = entry_contract_fields(declaration)
+    # The output contract runs in the plugin process from the decorator; a
+    # manifest override would be published but never enforced, so it is not
+    # taken (neko-plugin validate warns about it).
+    # ``permissions`` (component narrowing) is checked at registration from
+    # the decorator; a manifest value would skip that check, so it is not taken.
+    for name in ("output_schema", "strict_output", "permissions"):
+        fields.pop(name, None)
     for name in _ENTRY_DISPLAY_FIELDS:
         if name in declaration:
             fields[name] = declaration[name]
@@ -970,7 +1304,9 @@ def _overlay_entry_declaration(
     return results
 
 
-def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> List[Dict[str, Any]]:
+def _extract_entries_preview(
+    pid: str, cls: type, conf: dict, pdata: dict, *, manifest_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
     """Extract entry metadata for UI visibility without registering event handlers.
 
     NOTE: This function must not touch state.event_handlers. It is intended for disabled
@@ -980,6 +1316,8 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
     seen: set[str] = set()
 
     # 1) Decorator-based metadata (@plugin_entry / EVENT_META_ATTR)
+    class_items: list[tuple[str, Any]] = []
+    class_positions: dict[str, int] = {}
     try:
         for name, member in inspect.getmembers(cls):
             event_meta = _member_event_meta(member)
@@ -991,42 +1329,16 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
                 continue
 
             eid = str(getattr(event_meta, "id", None) or name)
-            if not eid or eid in seen:
+            if not eid:
+                continue
+            if eid in class_positions:
+                # Two members declare the id: the later one is what the
+                # registration scan and the plugin process keep.
+                class_items[class_positions[eid]] = (eid, event_meta)
                 continue
             seen.add(eid)
-
-            input_schema = _entry_mapping(getattr(event_meta, "input_schema", {}) or {})
-            name_obj = getattr(event_meta, "name", None)
-            description_obj = getattr(event_meta, "description", None)
-            return_message_obj = getattr(event_meta, "return_message", None)
-            if name_obj is None:
-                name_obj = ""
-            if description_obj is None:
-                description_obj = ""
-            if return_message_obj is None:
-                return_message_obj = ""
-            entry_preview: Dict[str, Any] = {
-                    "id": eid,
-                    "name": name_obj if isinstance(name_obj, (str, dict)) else str(name_obj),
-                    "description": description_obj if isinstance(description_obj, (str, dict)) else str(description_obj),
-                    "event_key": f"{pid}.{eid}",
-                    "input_schema": input_schema,
-                    "return_message": return_message_obj if isinstance(return_message_obj, (str, dict)) else str(return_message_obj),
-                    "event_type": str(getattr(event_meta, "event_type", "plugin_entry") or "plugin_entry"),
-                    "kind": str(getattr(event_meta, "kind", "action") or "action"),
-                    "auto_start": bool(getattr(event_meta, "auto_start", False)),
-                    "timeout": getattr(event_meta, "timeout", None),
-                    "model_validate": bool(getattr(event_meta, "model_validate", True)),
-                    "llm_result_schema": _entry_mapping(getattr(event_meta, "llm_result_schema", {}) or {}),
-                    "metadata": _entry_mapping(getattr(event_meta, "metadata", {}) or {}),
-                }
-            _set_declared_result_fields(
-                entry_preview, getattr(event_meta, "llm_result_fields", None)
-            )
-            meta_dict = getattr(event_meta, "metadata", None)
-            if isinstance(meta_dict, dict) and "llm_result_fields" in meta_dict:
-                entry_preview["llm_result_fields"] = meta_dict["llm_result_fields"]
-            results.append(entry_preview)
+            class_positions[eid] = len(class_items)
+            class_items.append((eid, event_meta))
     except Exception:
         # Best-effort: preview must never break plugin listing.
         pass
@@ -1039,14 +1351,45 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
     #
     #     For instances, prefer collect_entries() with resolved prefixes,
     #     preventing preview/runtime ID differences and false seen deduplication, meow.
+    router_items: list[tuple[str, Any]] = []
     try:
         for eid, event_meta, _handler in _iter_router_plugin_entries(cls):
             if eid in seen:
                 continue
             seen.add(eid)
-            results.append(_router_entry_preview(pid, eid, event_meta))
+            router_items.append((eid, event_meta))
     except Exception:
         pass
+
+    # Same narrowing decision as the registration scan (refusals are logged
+    # there, not on every preview). A refused id stays in ``seen``: no other
+    # declaration shows it, matching the registered tables.
+    items = class_items + router_items
+    manifest_only = [eid for eid in _manifest_entry_ids(conf, pdata) if eid not in seen]
+    try:
+        narrowed = _narrowed_components(
+            pid,
+            cls,
+            manifest_path,
+            {
+                **{index: ("plugin_entry", eid, meta) for index, (eid, meta) in enumerate(items)},
+                **{("manifest", eid): ("plugin_entry", eid, _MANIFEST_ONLY_ENTRY) for eid in manifest_only},
+            },
+            report=False,
+        )
+    except Exception:
+        narrowed = {index: meta for index, (_eid, meta) in enumerate(items)}
+    # Manifest-only ids an entry hook closes: shown nowhere.
+    seen.update(eid for eid in manifest_only if narrowed.get(("manifest", eid), _MANIFEST_ONLY_ENTRY) is None)
+    for index, (eid, _meta) in enumerate(items):
+        event_meta = narrowed[index]
+        if event_meta is None:
+            continue
+        try:
+            results.append(_entry_preview(pid, eid, event_meta))
+        except Exception:
+            # Best-effort, like the scans above.
+            continue
 
     # 2) Config-specified entries (conf/pdata). Only the skeleton is built here:
     #    the declared fields are written by the overlay below, the same way it
@@ -1056,23 +1399,7 @@ def _extract_entries_preview(pid: str, cls: type, conf: dict, pdata: dict) -> Li
         if not eid or eid in seen:
             continue
         seen.add(eid)
-        results.append(
-            {
-                "id": eid,
-                "name": "",
-                "description": "",
-                "event_key": f"{pid}.{eid}",
-                "input_schema": {},
-                "return_message": "",
-                "event_type": "plugin_entry",
-                "kind": "action",
-                "auto_start": False,
-                "timeout": None,
-                "model_validate": True,
-                "llm_result_schema": {},
-                "metadata": {},
-            }
-        )
+        results.append(_entry_preview(pid, eid, None))
 
     return _overlay_entry_declaration(results, conf, pdata)
 
@@ -1187,6 +1514,8 @@ def _parse_single_plugin_config(
     *,
     apply_user_overlays: bool = True,
     materialize_runtime_config: bool = True,
+    allow_conflict_rename: bool = True,
+    conflicting: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> Optional[PluginContext]:
     """
@@ -1291,34 +1620,45 @@ def _parse_single_plugin_config(
     enabled_val = True
     # 没写 plugin_runtime.auto_start 时默认关闭，和 PluginRuntimeSchema 一致。
     auto_start_val = False
+    activation_val = "always"
+    idle_freeze_seconds_val: Optional[int] = None
+    runtime_timeout_val: Optional[float] = None
     if isinstance(runtime_cfg, dict):
         enabled_val = parse_bool_config(runtime_cfg.get("enabled"), default=True)
         auto_start_val = parse_bool_config(runtime_cfg.get("auto_start"), default=False)
+        raw_activation = runtime_cfg.get("activation")
+        if isinstance(raw_activation, str):
+            norm_activation = raw_activation.strip().lower()
+            if norm_activation in {"always", "on_demand"}:
+                activation_val = norm_activation
+        raw_idle = runtime_cfg.get("idle_freeze_seconds")
+        if isinstance(raw_idle, int) and not isinstance(raw_idle, bool) and 10 <= raw_idle <= 86400:
+            idle_freeze_seconds_val = raw_idle
+        raw_timeout = runtime_cfg.get("timeout")
+        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool):
+            t_float = float(raw_timeout)
+            if 0 < t_float <= 300.0:
+                runtime_timeout_val = t_float
 
-    # Apply plugin_runtime_overrides.json user enablement written by plugin-manager
-    # disable/enable buttons, with precedence manifest -> profile overlay ->
-    # user override, the final authority.
-    override = get_runtime_override(str(pid)) if apply_user_overlays else None
-    if override is not None and override != enabled_val:
-        logger.debug(
-            "Plugin {} runtime_enabled overridden by user preference: {} -> {}",
-            pid,
-            enabled_val,
-            override,
-        )
-        enabled_val = override
-
-    auto_start_override = (
-        get_runtime_auto_start_override(str(pid)) if apply_user_overlays else None
-    )
-    if auto_start_override is not None and auto_start_override != auto_start_val:
-        logger.debug(
-            "Plugin {} runtime_auto_start overridden by user preference: {} -> {}",
-            pid,
-            auto_start_val,
-            auto_start_override,
-        )
-        auto_start_val = auto_start_override
+    # Resolve before building previews or checking dependencies: duplicate
+    # manifests can have different settings even before a runtime ID is picked.
+    preference_key = str(pid)
+    if apply_user_overlays:
+        try:
+            if allow_conflict_rename:
+                preference_key, enabled_val, auto_start_val = resolve_runtime_preferences(
+                    preference_key, toml_path, conflicting=conflicting,
+                    enabled=enabled_val, auto_start=auto_start_val,
+                )
+            else:
+                enabled_val, auto_start_val = read_start_preferences(
+                    preference_key, enabled=enabled_val, auto_start=auto_start_val,
+                )
+        except RuntimeOverrideReadError:
+            # Keep the manifest visible, but don't publish a guessed write
+            # target that would survive recovery until the next refresh.
+            logger.warning("Plugin {} preference source unreadable; using manifest defaults until refresh", pid)
+            preference_key = ""
 
     if not enabled_val:
         logger.debug(
@@ -1343,7 +1683,7 @@ def _parse_single_plugin_config(
     dependencies = _parse_plugin_dependencies(conf, logger, pid)
     # Parse third-party Python runtime dependencies.
     python_requirements = _collect_plugin_python_requirements(conf, toml_path, logger, pid)
-    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path)
+    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path, plugin_id=pid)
     
     return PluginContext(
         pid=pid,
@@ -1358,8 +1698,13 @@ def _parse_single_plugin_config(
         sdk_conflicts_list=sdk_conflicts_list,
         enabled=enabled_val,
         auto_start=auto_start_val,
+        activation=activation_val,
+        idle_freeze_seconds=idle_freeze_seconds_val,
+        runtime_timeout=runtime_timeout_val,
         python_requirements=python_requirements,
         python_requirement_paths=python_requirement_paths,
+        runtime_override_key=preference_key,
+        runtime_override_conflicting=conflicting,
     )
 
 
@@ -1505,6 +1850,24 @@ def _shutdown_host_safely(host: Any, logger: Any, plugin_id: str) -> None:
         logger.debug("Error shutting down plugin {}: {}", plugin_id, e)
 
 
+def _detach_host_safely(
+    plugin_id: str,
+    host: Any,
+    logger: Any,
+    *,
+    target_state: PluginLifecycleState = PluginLifecycleState.FAILED,
+) -> None:
+    """Best-effort detach of an already-attached host after a startup error."""
+    try:
+        state.runtime_registry.detach_host(
+            plugin_id,
+            expected_host=host,
+            target_state=target_state,
+        )
+    except Exception as e:
+        logger.debug("Error detaching plugin host {}: {}", plugin_id, e)
+
+
 def _migrate_plugin_id(
     old_pid: str,
     new_pid: str,
@@ -1525,42 +1888,34 @@ def _migrate_plugin_id(
         old_pid, new_pid
     )
     
-    # Update plugin_hosts.
-    with state.acquire_plugin_hosts_write_lock():
-        if old_pid in state.plugin_hosts:
-            existing_host = state.plugin_hosts.pop(old_pid)
-            state.plugin_hosts[new_pid] = existing_host
-            if hasattr(existing_host, 'plugin_id'):
-                existing_host.plugin_id = new_pid
-            logger.info("Plugin host moved from '{}' to '{}' in plugin_hosts", old_pid, new_pid)
-        else:
-            # old_pid not in plugin_hosts; register the passed-in host under new_pid
-            if host is not None:
-                state.plugin_hosts[new_pid] = host
-                if hasattr(host, 'plugin_id'):
-                    host.plugin_id = new_pid
-                logger.warning("Plugin host for '{}' not found during migration; registered passed-in host under '{}'", old_pid, new_pid)
-            else:
-                logger.warning("Plugin host for '{}' not found during migration and passed-in host is None; skipping host registration for '{}'", old_pid, new_pid)
+    # Migrate plugin_hosts, event_handlers, and runtime lifecycle record atomically.
+    host_status, _migrated_host = state.runtime_registry.migrate_plugin_id(
+        old_pid,
+        new_pid,
+        fallback_host=host,
+    )
+    if host_status == "moved":
+        logger.info("Plugin host moved from '{}' to '{}' in plugin_hosts", old_pid, new_pid)
+    elif host_status == "fallback":
+        logger.warning(
+            "Plugin host for '{}' not found during migration; registered passed-in host under '{}'",
+            old_pid,
+            new_pid,
+        )
+    else:
+        logger.warning(
+            "Plugin host for '{}' not found during migration and passed-in host is None; skipping host registration for '{}'",
+            old_pid,
+            new_pid,
+        )
+    if host_status != "missing":
+        notify_plugin_status_available()
     
     # Migrate downlink sender
     with state._plugin_downlink_senders_lock:
         sender = state._plugin_downlink_senders.pop(old_pid, None)
         if sender is not None:
             state._plugin_downlink_senders[new_pid] = sender
-
-    # Migrate event handlers.
-    with state.acquire_event_handlers_write_lock():
-        handlers_to_migrate = [
-            k for k in list(state.event_handlers.keys())
-            if k.startswith(f"{old_pid}.") or k.startswith(f"{old_pid}:")
-        ]
-        for old_key in handlers_to_migrate:
-            if old_key.startswith(f"{old_pid}."):
-                new_key = old_key.replace(f"{old_pid}.", f"{new_pid}.", 1)
-            else:
-                new_key = old_key.replace(f"{old_pid}:", f"{new_pid}:", 1)
-            state.event_handlers[new_key] = state.event_handlers.pop(old_key)
     
     # Migrate plugin_entry_method_map.
     for (p, eid), method in list(plugin_entry_method_map.items()):
@@ -1595,6 +1950,7 @@ def _load_disabled_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=ctx.pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     resolved_id = register_plugin(
@@ -1605,13 +1961,20 @@ def _load_disabled_plugin(
     )
     
     if resolved_id is not None:
-        with state.acquire_plugins_write_lock():
-            meta = state.plugins.get(resolved_id)
-            if isinstance(meta, dict):
-                meta["runtime_enabled"] = False
-                meta["runtime_auto_start"] = False
-                meta["entries_preview"] = entries_preview
-                state.plugins[resolved_id] = meta
+        def _apply_disabled_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            if not isinstance(meta, dict):
+                return None
+            meta["runtime_override_key"] = ctx.runtime_override_key
+            meta["runtime_enabled"] = False
+            meta["runtime_auto_start"] = False
+            meta["entries_preview"] = entries_preview
+            return meta
+
+        state.runtime_registry.update_plugin_meta(
+            resolved_id,
+            _apply_disabled_meta,
+            target_state=PluginLifecycleState.REGISTERED,
+        )
 
 
 def _register_failed_plugin(
@@ -1679,6 +2042,7 @@ def _register_failed_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
 
     resolved_id = register_plugin(
@@ -1690,19 +2054,27 @@ def _register_failed_plugin(
     if resolved_id is None:
         return
 
-    with state.acquire_plugins_write_lock():
-        meta = state.plugins.get(resolved_id)
-        if isinstance(meta, dict):
-            meta["runtime_enabled"] = bool(ctx.enabled)
-            meta["runtime_auto_start"] = bool(ctx.auto_start)
-            meta["runtime_load_state"] = "failed"
-            meta["runtime_load_error_type"] = str(error_type or "LoadFailed")
-            meta["runtime_load_error_message"] = str(error_message or "Unknown load error")
-            meta["runtime_load_error_phase"] = str(error_phase or "unknown")
-            meta["runtime_load_error_time"] = datetime.now(timezone.utc).isoformat()
-            meta["entries_preview"] = provided_entries_preview
-            state.plugins[resolved_id] = meta
-    state.invalidate_snapshot_cache("plugins")
+    def _apply_failed_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(meta, dict):
+            return None
+        meta["runtime_override_key"] = ctx.runtime_override_key
+        meta["runtime_enabled"] = bool(ctx.enabled)
+        meta["runtime_auto_start"] = bool(ctx.auto_start)
+        meta["runtime_load_state"] = "failed"
+        meta["runtime_load_error_type"] = str(error_type or "LoadFailed")
+        meta["runtime_load_error_message"] = str(error_message or "Unknown load error")
+        meta["runtime_load_error_phase"] = str(error_phase or "unknown")
+        meta["runtime_load_error_time"] = datetime.now(timezone.utc).isoformat()
+        meta["entries_preview"] = provided_entries_preview
+        return meta
+
+    state.runtime_registry.update_plugin_meta(
+        resolved_id,
+        _apply_failed_meta,
+        target_state=PluginLifecycleState.FAILED,
+        error=str(error_message or "Unknown load error"),
+        always_invalidate=True,
+    )
 
     logger.warning(
         "Plugin {} registered as load_failed (phase={}, error_type={}): {}",
@@ -1775,8 +2147,8 @@ def _load_adapter_plugin(
         mod = _import_plugin_entry_module(module_path, toml_path, logger)
         cls = getattr(mod, class_name)
         if isinstance(cls, type):
-            entries_preview = _extract_entries_preview(pid, cls, conf, pdata)
-            scan_static_metadata(pid, cls, conf, pdata)
+            entries_preview = _extract_entries_preview(pid, cls, conf, pdata, manifest_path=toml_path)
+            scan_static_metadata(pid, cls, conf, pdata, manifest_path=toml_path)
             scanned_metadata_registered = True
             scanned_class_name = cls.__name__
     except Exception:
@@ -1791,13 +2163,22 @@ def _load_adapter_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     # Create process hosts.
     host = None
+    attached_in_registry = False
     try:
         logger.debug("Adapter {}: creating process host...", pid)
         host = process_host_factory(pid, entry, toml_path)
+        set_service_config = getattr(host, "set_service_config", None)
+        if callable(set_service_config):
+            svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+            set_service_config(
+                enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+            )
         logger.info(
             "Adapter {}: process host created successfully (pid: {}, alive: {})",
             pid,
@@ -1805,13 +2186,17 @@ def _load_adapter_plugin(
             host.process.is_alive() if hasattr(host, 'process') and host.process else False
         )
         
-        # Register in plugin_hosts.
-        with state.acquire_plugin_hosts_write_lock():
-            state.plugin_hosts[pid] = host
-        state.invalidate_snapshot_cache("hosts")
+        # Register in plugin_hosts via unified runtime registry.
+        state.runtime_registry.attach_host(pid, host)
+        attached_in_registry = True
+        notify_plugin_status_available()
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)
+        if attached_in_registry and host is not None:
+            _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
+        if host is not None:
+            _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
         _register_failed_plugin(
             ctx,
@@ -1825,6 +2210,10 @@ def _load_adapter_plugin(
         return None
     except Exception:
         logger.exception("Unexpected error starting adapter process for {}", pid)
+        if attached_in_registry and host is not None:
+            _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
+        if host is not None:
+            _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
         _register_failed_plugin(
             ctx,
@@ -1849,25 +2238,33 @@ def _load_adapter_plugin(
         # Duplicate load: close host.
         if host is not None:
             _shutdown_host_safely(host, logger, pid)
-            with state.acquire_plugin_hosts_write_lock():
-                state.plugin_hosts.pop(pid, None)
-            state.invalidate_snapshot_cache("hosts")
+            state.runtime_registry.detach_host(
+                pid,
+                expected_host=host,
+                target_state=PluginLifecycleState.STOPPED,
+            )
         _remove_scanned_metadata(pid)
         return None
     
     # Update runtime state.
-    with state.acquire_plugins_write_lock():
-        meta = state.plugins.get(resolved_id)
-        if isinstance(meta, dict):
-            meta["runtime_enabled"] = ctx.enabled
-            meta["runtime_auto_start"] = ctx.auto_start
-            # type is authoritative; plugin_type is a compatibility mirror only.
-            meta["type"] = "adapter"
-            meta["plugin_type"] = meta["type"]
-            meta["entries_preview"] = entries_preview
-            meta["adapter_mode"] = adapter_mode
-            state.plugins[resolved_id] = meta
-    state.invalidate_snapshot_cache("plugins")
+    def _apply_adapter_meta(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(meta, dict):
+            return None
+        meta["runtime_override_key"] = ctx.runtime_override_key
+        meta["runtime_enabled"] = ctx.enabled
+        meta["runtime_auto_start"] = ctx.auto_start
+        # type is authoritative; plugin_type is a compatibility mirror only.
+        meta["type"] = "adapter"
+        meta["plugin_type"] = meta["type"]
+        meta["entries_preview"] = entries_preview
+        meta["adapter_mode"] = adapter_mode
+        return meta
+
+    state.runtime_registry.update_plugin_meta(
+        resolved_id,
+        _apply_adapter_meta,
+        always_invalidate=True,
+    )
 
     if resolved_id != pid:
         _migrate_plugin_id(pid, resolved_id, host, logger)
@@ -2080,6 +2477,30 @@ def load_plugins_from_roots(
             ctx.python_requirements,
             search_paths=ctx.python_requirement_paths,
         )
+        if (unsatisfied_python_requirements and missing_dependencies_error_type(toml_path.parent) == (
+            PYTHON_DEPENDENCIES_PENDING
+        )) or (
+            not unsatisfied_python_requirements
+            and lock_dependencies_stale(toml_path.parent, plugin_id=pid)
+        ):
+            logger.info(
+                "Plugin {}: Python dependencies not installed yet; they install from its uv.lock on first start: {}",
+                pid,
+                unsatisfied_python_requirements,
+            )
+            _register_failed_plugin(
+                ctx,
+                logger,
+                plugin_id=pid,
+                error_type=PYTHON_DEPENDENCIES_PENDING,
+                error_message=(
+                    f"Python dependencies not installed yet: {unsatisfied_python_requirements}"
+                    if unsatisfied_python_requirements
+                    else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                ),
+                error_phase="python_requirements",
+            )
+            continue
         if unsatisfied_python_requirements:
             logger.error(
                 "Plugin {}: unsatisfied Python dependencies: {}. "
@@ -2179,9 +2600,17 @@ def load_plugins_from_roots(
 
         host = None
         if enabled_val and auto_start_val:
+            attached_in_registry = False
             try:
                 logger.debug("Plugin {}: creating process host...", pid)
                 host = process_host_factory(pid, entry, toml_path)
+                set_service_config = getattr(host, "set_service_config", None)
+                if callable(set_service_config):
+                    svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+                    set_service_config(
+                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                    )
                 logger.info(
                     "Plugin {}: process host created successfully (pid: {}, alive: {})",
                     pid,
@@ -2194,49 +2623,49 @@ def load_plugins_from_roots(
                     host.plugin_id = pid
                     logger.debug("Updated host plugin_id to '{}'", pid)
                 
-                skip_register = False
-                with state.acquire_plugin_hosts_write_lock():
-                    # Check existing entries to prevent duplicate registration.
-                    if pid in state.plugin_hosts:
-                        existing_host = state.plugin_hosts[pid]
-                        existing_config = getattr(existing_host, 'config_path', None)
-                        if existing_config:
-                            try:
-                                if Path(existing_config).resolve() == toml_path.resolve():
-                                    logger.warning(
-                                        "Plugin {} from {} is already registered in plugin_hosts, skipping duplicate registration",
-                                        pid, toml_path
-                                    )
-                                    skip_register = True
-                            except (OSError, RuntimeError):
-                                pass
+                def _allow_host_registration(existing_host: Any) -> bool:
+                    if existing_host is None:
+                        return True
+                    existing_config = getattr(existing_host, "config_path", None)
+                    if existing_config:
+                        try:
+                            if Path(existing_config).resolve() == toml_path.resolve():
+                                logger.warning(
+                                    "Plugin {} from {} is already registered in plugin_hosts, skipping duplicate registration",
+                                    pid,
+                                    toml_path,
+                                )
+                                return False
+                        except (OSError, RuntimeError):
+                            # Ignore unresolvable paths and proceed with host registration check.
+                            pass
+                    return True
 
-                    if not skip_register:
-                        # Register hosts.
-                        state.plugin_hosts[pid] = host
-                        # Immediately verify registration succeeded.
+                attached, _host_count, _prev_host = state.runtime_registry.attach_host(
+                    pid,
+                    host,
+                    precheck=_allow_host_registration,
+                )
+                attached_in_registry = bool(attached)
+                skip_register = not attached
+                if attached:
+                    with state.acquire_plugin_hosts_read_lock():
                         registered_keys = list(state.plugin_hosts.keys())
-                        logger.info(
-                            "Plugin {}: registered in plugin_hosts. Current plugin_hosts keys: {}",
-                            pid, registered_keys
-                        )
-                        # Check host presence under the same lock, preventing intervening removal.
-                        if pid not in state.plugin_hosts:
-                            logger.error(
-                                "Plugin {} host was removed from plugin_hosts immediately after registration! "
-                                "This should not happen. Current plugin_hosts keys: {}. "
-                                "Re-registering host to continue...",
-                                pid, list(state.plugin_hosts.keys())
-                            )
-                            # Reregister hosts possibly cleared accidentally.
-                            state.plugin_hosts[pid] = host
-                            logger.debug("Plugin {}: re-registered in plugin_hosts", pid)
-
+                    logger.info(
+                        "Plugin {}: registered in plugin_hosts. Current plugin_hosts keys: {}",
+                        pid,
+                        registered_keys,
+                    )
+                    notify_plugin_status_available()
                 if skip_register:
                     _shutdown_host_safely(host, logger, pid)
                     continue
             except (OSError, RuntimeError) as e:
                 logger.error("Failed to start process for plugin {}: {}", pid, e, exc_info=True)
+                if attached_in_registry and host is not None:
+                    _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
+                if host is not None:
+                    _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(
                     ctx,
                     logger,
@@ -2248,6 +2677,10 @@ def load_plugins_from_roots(
                 continue
             except Exception:
                 logger.exception("Unexpected error starting process for plugin {}", pid)
+                if attached_in_registry and host is not None:
+                    _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
+                if host is not None:
+                    _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(
                     ctx,
                     logger,
@@ -2258,7 +2691,7 @@ def load_plugins_from_roots(
                 )
                 continue
 
-        scan_static_metadata(pid, cls, conf, pdata)
+        scan_static_metadata(pid, cls, conf, pdata, manifest_path=toml_path)
 
         plugin_meta = _build_plugin_meta(
             pid, pdata,
@@ -2269,6 +2702,7 @@ def load_plugins_from_roots(
             dependencies=dependencies,
             input_schema=getattr(cls, "input_schema", {}) or {"type": "object", "properties": {}},
             plugin_ui=_extract_plugin_ui_config(conf, plugin_id=pid, logger=logger),
+            service_config=_extract_plugin_service_config(conf, pdata),
         )
         
         # Verify plugin_hosts still contains the host before register_plugin.
@@ -2293,12 +2727,18 @@ def load_plugins_from_roots(
 
         # Mark runtime flags for dependency/conflict filtering.
         if resolved_id is not None:
-            with state.acquire_plugins_write_lock():
-                meta = state.plugins.get(resolved_id)
-                if isinstance(meta, dict):
-                    meta["runtime_enabled"] = True
-                    meta["runtime_auto_start"] = bool(auto_start_val)
-                    state.plugins[resolved_id] = meta
+            def _apply_loaded_runtime_flags(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+                if not isinstance(meta, dict):
+                    return None
+                meta["runtime_override_key"] = ctx.runtime_override_key
+                meta["runtime_enabled"] = True
+                meta["runtime_auto_start"] = bool(auto_start_val)
+                return meta
+
+            state.runtime_registry.update_plugin_meta(
+                resolved_id,
+                _apply_loaded_runtime_flags,
+            )
         
         logger.debug(
             "Plugin {}: register_plugin returned resolved_id={}, original pid={}",
@@ -2326,10 +2766,10 @@ def load_plugins_from_roots(
         # register_plugin returning None denotes duplicate loads.
         if resolved_id is None:
             logger.warning("Plugin {} from {} detected as duplicate in register_plugin, removing from plugin_hosts", pid, toml_path)
-            existing_host = None
-            with state.acquire_plugin_hosts_write_lock():
-                if pid in state.plugin_hosts:
-                    existing_host = state.plugin_hosts.pop(pid)
+            existing_host = state.runtime_registry.detach_host(
+                pid,
+                target_state=PluginLifecycleState.STOPPED,
+            )
             if existing_host is not None:
                 _shutdown_host_safely(existing_host, logger, pid)
             _remove_scanned_metadata(pid)

@@ -33,7 +33,7 @@ def _clients(monkeypatch, *, role=(), scene=(), fail=None, together=False, struc
 
     async def config(_):
         if structured:
-            return dict(model='qwen3.8-flash', base_url='https://dashscope.aliyuncs.com/compatible-mode/v1')
+            return dict(model='qwen3.8-flash', base_url='https://dashscope.aliyuncs.com/compatible-mode/v1', api_protocol='qwen')
         return dict(model='offline', base_url='https://example.invalid')
 
     class Client:

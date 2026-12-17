@@ -398,7 +398,8 @@ async def test_a_voice_onset_cutting_a_voice_reply_owes_its_wrap_up():
     assert await mgr._prepare_voice_input_turn(second) is True
     assert (log, mgr.wrap_ups) == ([], [])  # held while the user speaks
     assert mgr._turn_wrap_up_owed is True
-    assert mgr.sync_message_queue.messages[-1:] == [{"type": "system", "data": "turn end"}]
+    # Only the kind of message matters here; a turn end also carries the user turn serial.
+    assert [(m.get("type"), m.get("data")) for m in mgr.sync_message_queue.messages[-1:]] == [("system", "turn end")]
     await reply
     assert _dialog(client) == [("human", "问题一"), ("ai", "说到一半，")]
     assert (log, mgr._voice_turn_wrap_up_hold) == ([], _turn_id(second))
@@ -406,9 +407,9 @@ async def test_a_voice_onset_cutting_a_voice_reply_owes_its_wrap_up():
     await _final(mgr, second, text="问题二")
     assert log == [2]
     assert mgr.wrap_ups == _WRAP_UP
-    assert [m for m in mgr.sync_message_queue.messages if m.get("data") == "turn end"] == [
-        {"type": "system", "data": "turn end"},
-        {"type": "system", "data": "turn end"},
+    assert [(m.get("type"), m.get("data")) for m in mgr.sync_message_queue.messages if m.get("data") == "turn end"] == [
+        ("system", "turn end"),
+        ("system", "turn end"),
     ]
     assert _dialog(client) == [
         ("human", "问题一"), ("ai", "说到一半，"), ("human", "问题二"), ("ai", "第二句回复。"),

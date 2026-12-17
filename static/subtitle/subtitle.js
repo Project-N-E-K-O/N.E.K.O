@@ -571,19 +571,34 @@ function clearSubtitleTextOnly() {
     clearSubtitleDanmakuLayer();
 }
 
+// Monotonic counter incremented on explicit commitUserLanguage calls so a slow
+// lazy-init /api/config/user_language response never overwrites a newer choice.
+var userLanguageMutationSeq = 0;
+
 /**
  * 设置用户语言并同步到 appState
  */
 function commitUserLanguage(lang, options) {
+    userLanguageMutationSeq += 1;
+    var shouldPersist = !options || options.persist !== false;
     var next = applySharedSubtitleSettings({
         userLanguage: normalizeLanguageCode(lang)
     }, {
         source: options && options.source ? options.source : 'subtitle-language',
-        persist: !options || options.persist !== false
+        persist: shouldPersist
     });
     userLanguage = next.userLanguage;
     if (options && options.saveSettings === false) {
         return userLanguage;
+    }
+    if (shouldPersist) {
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.userLanguage = userLanguage;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['userLanguage']);
+        }
     }
     if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
         window.appSettings.saveSettings();
@@ -603,10 +618,14 @@ async function getUserLanguage() {
     if (userLanguageInitPromise) {
         return await userLanguageInitPromise;
     }
+    const startSeq = userLanguageMutationSeq;
     userLanguageInitPromise = (async () => {
         try {
             const response = await fetch('/api/config/user_language');
             const data = await response.json();
+            if (userLanguageMutationSeq !== startSeq && userLanguage !== null) {
+                return userLanguage;
+            }
             if (data.success && data.language) {
                 commitUserLanguage(normalizeLanguageCode(data.language), {
                     source: 'subtitle-api-language',
@@ -616,6 +635,9 @@ async function getUserLanguage() {
             }
         } catch (error) {
             console.warn('从API获取用户语言失败，尝试使用缓存或浏览器语言:', error);
+        }
+        if (userLanguageMutationSeq !== startSeq && userLanguage !== null) {
+            return userLanguage;
         }
         const cachedLang = localStorage.getItem('userLanguage');
         if (cachedLang) {
@@ -1405,22 +1427,6 @@ async function initSubtitleAfterStorageBarrier() {
     syncSubtitleRenderState('subtitle-dom-ready');
     window.addEventListener('neko-assistant-turn-start', onAssistantTurnStart);
     bindGoodbyeSubtitleVisibility();
-
-    // 通用引导管理器：index.html / chat.html 都加载 subtitle.js，
-    // 但自身模板没有 init 调用，历史上靠这里兜底（其他子页面模板各自 init）。
-    // 幂等保护防止跨页面重复 init。
-    if (!window.__universalTutorialManagerInitialized &&
-        typeof initUniversalTutorialManager === 'function') {
-        try {
-            const initialized = await initUniversalTutorialManager();
-            if (initialized !== false) {
-                window.__universalTutorialManagerInitialized = true;
-                console.log('[App] 通用引导管理器已初始化');
-            }
-        } catch (error) {
-            console.error('[App] 通用引导管理器初始化失败:', error);
-        }
-    }
 }
 
 // 初始化字幕模块（DOM 就绪后绑定拖拽 & turn 事件）
@@ -1443,12 +1449,24 @@ window.subtitleBridge = {
     setSubtitleEnabled: function(enabled, options) {
         var requestOptions = options || {};
         subtitleEnabled = !!enabled;
+        var shouldPersist = requestOptions.persist !== false;
+        var source = requestOptions.source || 'subtitle-bridge-set-enabled';
         applySharedSubtitleSettings({
             subtitleEnabled: subtitleEnabled
         }, {
-            persist: requestOptions.persist !== false,
-            source: requestOptions.source || 'subtitle-bridge-set-enabled'
+            persist: shouldPersist,
+            source: source
         });
+        if (shouldPersist) {
+            if (window.appState && typeof window.appState === 'object') {
+                window.appState.subtitleEnabled = subtitleEnabled;
+            }
+            if (requestOptions.saveSettings !== false
+                && typeof window.appSettings !== 'undefined'
+                && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+                window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled']);
+            }
+        }
 
         if (subtitleEnabled) {
             showSubtitleWithoutOriginalAndRestartCurrentTurn();
@@ -1457,7 +1475,7 @@ window.subtitleBridge = {
             hideSubtitle();
         }
         syncSettingsPanel();
-        syncSubtitleRenderState(requestOptions.source || 'subtitle-bridge-set-enabled');
+        syncSubtitleRenderState(source);
     },
     /** 完整切换：翻转开关 + 执行运行时副作用（隐藏/补显字幕，并在开启时翻译当前文本） */
     toggle: function() {
@@ -1467,6 +1485,13 @@ window.subtitleBridge = {
         }, {
             source: 'subtitle-bridge-toggle'
         });
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.subtitleEnabled = subtitleEnabled;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled'], { force: true });
+        }
         if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
             window.appSettings.saveSettings();
         }
@@ -1486,16 +1511,24 @@ window.subtitleBridge = {
 
         return subtitleEnabled;
     },
-    setUserLanguage: function(lang) {
+    setUserLanguage: function(lang, options) {
+        var requestOptions = options || {};
         if (!lang || typeof lang !== 'string') {
             lang = 'zh';
         }
+        var shouldPersist = requestOptions.persist !== false;
+        var shouldSaveSettings = requestOptions.saveSettings !== undefined
+            ? requestOptions.saveSettings !== false
+            : shouldPersist;
+        var source = requestOptions.source || 'subtitle-bridge-language';
         userLanguage = commitUserLanguage(lang.trim().toLowerCase(), {
-            source: 'subtitle-bridge-language'
+            persist: shouldPersist,
+            saveSettings: shouldSaveSettings,
+            source: source
         });
         syncSettingsPanel();
         retranslateCurrentSubtitle();
-        syncSubtitleRenderState('subtitle-bridge-language');
+        syncSubtitleRenderState(source);
     },
     /** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage 分支首个 chunk 前调用 */
     beginTurn: beginSubtitleTurn,

@@ -797,6 +797,38 @@ async def _run_commit_locked(visit_id: str, trigger: str) -> tuple[int, dict]:
         return await _commit_held(visit_id, trigger, spool, state, epoch)
 
 
+async def _experience_forget_keys(state: Mapping[str, Any]) -> list[str]:
+    """Subject keys the diary's shared-experience card is tagged with: the visit pair's group subject.
+
+    Every "forget this person" plan erases that subject, so the card goes
+    with it. No keys means no card (memory_server writes none for a diary
+    that names nobody), and that is the answer whenever this person was
+    forgotten since the visit: the forget wiped who the visit was with, or
+    it is still running. A diary commit retries with no attempt cap, so a
+    retry can come long after the forget; this check reads the forget's own
+    records and does not depend on how long ago it was. Unreadable records
+    count as a forget in progress.
+    """
+    from main_logic.visit.forget import subject_key
+    from main_logic.visit.memory_bridge import forget_in_progress
+    from main_logic.visit.subjects import group_chat_subject
+    from main_routers.visit_router import runtime
+
+    pair_id, peer_uid = state.get("pair_id"), state.get("peer_uid")
+    own_uid, own_char_uid = state.get("own_uid"), state.get("own_char_uid")
+    if not all(isinstance(value, str) and value for value in (pair_id, peer_uid, own_uid, own_char_uid)):
+        return []
+    try:
+        if await forget_in_progress(
+            runtime.runtime_deps().config_dir(), own_char_uid, peer_uid, own_uid=own_uid,
+        ):
+            return []
+    except Exception as exc:  # noqa: BLE001 - Cannot tell: leave the card out rather than write one that outlives a forget.
+        logger.info("visit debrief: forget state unreadable, diary card left out: %s", type(exc).__name__)
+        return []
+    return [subject_key(group_chat_subject(pair_id))]
+
+
 async def _commit_held(visit_id: str, trigger: str, spool: Any, state: Mapping[str, Any],
                        epoch: int) -> tuple[int, dict]:
     from config.visit_settings import VISIT_DEBRIEF_COMMIT_BACKOFF_S
@@ -814,7 +846,10 @@ async def _commit_held(visit_id: str, trigger: str, spool: Any, state: Mapping[s
         # Persist before commit_diary continues, retaining evidence of possible writes after in-flight crashes.
         await spool.update_state(debrief_writes=writes)
 
-    result = await debrief_writers.commit_diary(own_char, visit_id, state["debrief_pending"], writes, on_transition)
+    result = await debrief_writers.commit_diary(
+        own_char, visit_id, state["debrief_pending"], writes, on_transition,
+        forget_keys=await _experience_forget_keys(state),
+    )
     lang = _lang()
     if result.kind == "done":
         await spool.update_state(debrief_choice="diary", debrief_pending=None, debrief_retry=None,

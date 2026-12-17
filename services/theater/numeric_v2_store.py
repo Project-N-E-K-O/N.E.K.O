@@ -15,6 +15,7 @@ from weakref import WeakValueDictionary
 
 import portalocker
 
+from .numeric_v2_action_projection import PLAYER_ACTION_PROJECTION_SCHEMA
 from .numeric_v2_archive import _retry_windows_permission_error
 from .numeric_v2_context import pending_transition_record
 from .numeric_v2_storage_transaction import discard_temporary_file, run_storage_mutation
@@ -54,6 +55,36 @@ class NumericV2StoreRevisionConflictError(NumericV2StoreError):
 class NumericV2StoredSession:
     session: "ScriptSessionV2"
     ledger_events: tuple[dict[str, Any], ...]
+
+
+def _v2_departure_projection_view(projection: Any) -> dict[str, Any] | None:
+    """Extract the deterministic departure-related slice of a v2 player_action_projection for replay verification."""
+    if not isinstance(projection, Mapping):
+        return None
+    if projection.get("schema") != PLAYER_ACTION_PROJECTION_SCHEMA:
+        return None
+    left_scene = projection.get("player_left_current_scene")
+    departure_pending = projection.get("player_departure_pending")
+    if type(left_scene) is not bool or type(departure_pending) is not bool:
+        return None
+    actions = projection.get("confirmed_actions")
+    future_references = projection.get("future_references")
+    if not isinstance(actions, list) or not isinstance(future_references, list):
+        return None
+    departure_actions: list[dict[str, Any]] = []
+    for row in actions:
+        if not isinstance(row, Mapping):
+            return None
+        kind = row.get("kind")
+        if not isinstance(kind, str):
+            return None
+        if kind in {"leave_current_scene", "approach_scene_exit"}:
+            departure_actions.append(dict(row))
+    return {
+        "player_left_current_scene": left_scene,
+        "player_departure_pending": departure_pending,
+        "departure_actions": departure_actions,
+    }
 
 
 # A coroutine holding or waiting for a lock retains a strong reference; idle locks are reclaimed from the weak-reference table to prevent unbounded accumulation of Session/script IDs.
@@ -1280,6 +1311,38 @@ class NumericV2SessionStore:
                 if self.engine.node_uses_fact_routes(source) or self.engine.node_has_completion_advance(source):
                     if not isinstance(event.get("routing_fact_operations"), list):
                         raise ValueError("routing_fact_operations_missing")
+                handoff_guard_version = event.get("player_handoff_guard_version")
+                if handoff_guard_version is not None and not (
+                    type(handoff_guard_version) is int and handoff_guard_version == 2
+                ):
+                    raise ValueError("player_handoff_guard_version_invalid")
+                is_v2_handoff = type(handoff_guard_version) is int and handoff_guard_version == 2
+                raw_authorized_handoffs = event.get("handoff_authorized_keys")
+                if not is_v2_handoff and (
+                    "handoff_authorized_keys" in event
+                    or "player_departure_state" in event
+                    or "player_departure_quote" in event
+                ):
+                    raise ValueError("legacy_v2_guard_metadata_unexpected")
+                if raw_authorized_handoffs is not None:
+                    if (
+                        not isinstance(raw_authorized_handoffs, list)
+                        or not raw_authorized_handoffs
+                        or any(not isinstance(key, str) or not key for key in raw_authorized_handoffs)
+                        or raw_authorized_handoffs != sorted(set(raw_authorized_handoffs))
+                    ):
+                        raise ValueError("handoff_authorized_keys_shape")
+                raw_departure_state = event.get("player_departure_state", "none")
+                if not isinstance(raw_departure_state, str):
+                    raise ValueError("player_departure_state_shape")
+                raw_departure_quote = event.get("player_departure_quote", "")
+                if not isinstance(raw_departure_quote, str):
+                    raise ValueError("player_departure_quote_shape")
+                stripped_departure_quote = raw_departure_quote.strip()
+                if raw_departure_state != "none" and not stripped_departure_quote:
+                    raise ValueError("player_departure_quote_missing")
+                if stripped_departure_quote and stripped_departure_quote not in request.message:
+                    raise ValueError("player_departure_quote_ungrounded")
                 replayed = self.engine.resolve_turn(
                     replay_session,
                     request,
@@ -1298,6 +1361,10 @@ class NumericV2SessionStore:
                         for operation in event.get("fact_operations") or []
                         if isinstance(operation, Mapping)
                     ),
+                    authorized_handoff_keys=tuple(raw_authorized_handoffs or ()) if is_v2_handoff else (),
+                    departure_state=raw_departure_state,
+                    departure_quote=raw_departure_quote,
+                    legacy_handoff_replay=not is_v2_handoff,
                 )
                 performance = stored.session.performance_history[event_index]
                 if not isinstance(performance, Mapping):
@@ -1326,8 +1393,30 @@ class NumericV2SessionStore:
                 "routing_fact_operations",
                 "accepted_offer_route_id",
                 "delivery_hold",
+                "player_departure_state",
+                "player_departure_quote",
             ):
                 if event.get(field) != expected_event.get(field):
+                    raise NumericV2StoreError("numeric_ledger_replay_mismatch")
+            if is_v2_handoff:
+                if event.get("handoff_authorized_keys") != expected_event.get("handoff_authorized_keys"):
+                    raise NumericV2StoreError("numeric_ledger_replay_mismatch")
+                if performance.get("input_text") != event.get("input_text"):
+                    raise NumericV2StoreError("numeric_ledger_replay_mismatch")
+                expected_departure_view = _v2_departure_projection_view(
+                    expected_event.get("player_action_projection")
+                )
+                ledger_departure_view = _v2_departure_projection_view(
+                    event.get("player_action_projection")
+                )
+                perf_departure_view = _v2_departure_projection_view(
+                    performance.get("player_action_projection")
+                )
+                if (
+                    expected_departure_view is None
+                    or ledger_departure_view != expected_departure_view
+                    or perf_departure_view != expected_departure_view
+                ):
                     raise NumericV2StoreError("numeric_ledger_replay_mismatch")
             replayed_session = replayed.session
             if "delivery_hold" in event and event["delivery_hold"] is not True:

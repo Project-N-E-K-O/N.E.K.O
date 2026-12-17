@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{% if role_runtime_enabled is defined and role_runtime_enabled() %} data-neko-role-runtime="1"{% endif %}>
 
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
@@ -35,6 +35,14 @@
          timer，业务代码之后加载就抓不到早期注册的那些。默认关，靠
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
+    <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
+    <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
+    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
@@ -44,20 +52,30 @@
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/index.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/music_ui.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/social-embed.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/social-hub.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/visit-cat-scene.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/visit-cat-world.css?v={{ static_asset_version }}">
-    <style>/* React chat adapter: hide old chat */
-    #chat-container { display: none !important; visibility: hidden !important; }</style>
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
-    <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-yarn-ball.css?v={{ react_chat_asset_version }}">
     <!-- 暗色模式样式 -->
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <!-- 「星辉」界面样式：设计变量和通用组件，再加她身边的菜单（圆钮、快捷面板、设置窗口）。要排在 dark-mode.css 后面 -->
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
+    <!-- 存储位置引导与迁移完成卡（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
+    <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
+    <!-- 首页页内浮层与弹窗（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
+    <link rel="stylesheet" href="/static/css/survey-modal.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/visit-cat-scene.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/social-embed.css?v={{ static_asset_version }}">
+    <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
+    <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <!-- 主题与界面透明度管理器（在 body 前同步恢复，避免首帧闪烁） -->
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
 
@@ -68,90 +86,21 @@
     <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
 </head>
 
-<body class="subtitle-web-host"{% if initial_chat_surface_mode is defined and initial_chat_surface_mode %}
+<body class="subtitle-web-host nk-dialogs"{% if initial_chat_surface_mode is defined and initial_chat_surface_mode %}
       data-initial-chat-surface-mode="{{ initial_chat_surface_mode }}"{% endif %}>
     <!-- 同步把 Electron Pet 标记补到 body（head 脚本执行时 body 尚不存在）；
-         在 chat-container 等内容解析之前执行，避免窄窗口下手机布局闪一帧。 -->
+         在主体内容解析之前执行，避免窄窗口下手机布局闪一帧。 -->
     <script>(function () {
         if (window.__LANLAN_IS_ELECTRON_PET__) {
             document.body.classList.add('lanlan-pet-mode');
         }
     })();</script>
 
-    <!-- 旧的按钮面板已迁移到浮动按钮系统（live2d.js），保留隐藏的旧按钮元素供功能触发使用 -->
-    <div id="sidebar" style="display: none;">
-        <div id="sidebarbox">
-            <button id="micButton" class="side-btn" data-i18n="voiceControl.startVoice">🎤 开始语音</button>
-            <button id="muteButton" class="side-btn" disabled data-i18n="voiceControl.rest">⏸️ 休息一下</button>
-            <button id="screenButton" class="side-btn" disabled data-i18n="voiceControl.screenShare">🖥️ 屏幕共享</button>
-            <button id="stopButton" class="side-btn" disabled data-i18n="voiceControl.stopShare">🛑 停止共享</button>
-            <button id="resetSessionButton" class="side-btn" data-i18n="voiceControl.leave">👋 请她离开</button>
-            <button id="returnSessionButton" class="side-btn" data-i18n="voiceControl.return">🫴 请她回来</button>
-            <div id="status"></div>
-        </div>
-    </div>
+    <!-- 状态文本宿主（供 app-audio-capture / app-ui 写入读取；保持隐藏，不占视口） -->
+    <div id="status" style="display: none;"></div>
 
     <!-- Status 气泡框 -->
     <div id="status-toast"></div>
-    <div id="chat-container">
-        <div id="chat-header">
-            <img src="/static/icons/chat_icon.png" data-i18n-alt="chat.title" alt="对话" style="width: 28px; height: 28px; object-fit: contain; margin-right: 6px; vertical-align: middle; image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;">
-            <span id="chat-title" data-i18n="chat.title">对话</span>
-        </div>
-        <button id="toggle-chat-btn" data-i18n-title="common.minimize" title="最小化"><img
-                src='/static/icons/expand_icon_off.png' alt="最小化" data-i18n-alt="common.minimize"
-                width="32" height="32"
-                style="object-fit: cover; pointer-events: none;"></button>
-        <div id="chat-tooltip" data-i18n="chat.tooltip">✨ 对话区</div>
-        <div id="chat-content-wrapper">
-            <div id="chat-content-actions">
-                <button id="avatarPreviewButton" class="chat-header-action-btn chat-header-action-btn-avatar" type="button"
-                    data-i18n-title="chat.avatarPreview"
-                    data-i18n-aria="chat.avatarPreview">
-                    <svg class="chat-header-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 12a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5Z" />
-                        <path d="M5.5 19.25a6.5 6.5 0 0 1 13 0" />
-                    </svg>
-                    <span class="chat-header-btn-label" data-i18n="chat.avatarPreviewLabel"></span>
-                </button>
-                <button id="reactChatWindowButton" class="chat-header-action-btn chat-header-action-btn-react-window" type="button"
-                    data-i18n-title="chat.reactWindowOpen"
-                    data-i18n-aria="chat.reactWindowOpen">
-                    <svg class="chat-header-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4.75 6.75h14.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4.75a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5Z" />
-                        <path d="M8 17.25v1.5h8v-1.5" />
-                        <path d="M3.25 10.25h17.5" />
-                    </svg>
-                    <span class="chat-header-btn-label" data-i18n="chat.reactWindowLabel">聊天框</span>
-                </button>
-            </div>
-            <div id="chatContainer"></div>
-        </div>
-        <div id="text-input-area">
-            <div id="screenshot-thumbnail-container">
-                <div id="screenshots-header">
-                    <span id="screenshots-title" data-i18n="chat.screenshotsTitle">📸 待发送截图</span><span
-                        id="screenshot-count-wrapper"> (<span id="screenshot-count">0</span>)</span>
-                    <button id="clear-all-screenshots" data-i18n="chat.clearAll">清空全部</button>
-                </div>
-                <div id="screenshots-list">
-                    <!-- 截图项将动态添加到这里 -->
-                </div>
-            </div>
-            <div id="text-input-row">
-                <textarea id="textInputBox" data-i18n-placeholder="chat.textInputPlaceholder"
-                    placeholder="文字聊天模式...回车发送，Shift+回车换行" tabindex="0"></textarea>
-                <div id="button-group">
-                    <button id="textSendButton"><img src="/static/icons/send_icon.png" alt=""><span
-                            data-i18n="chat.send">发送</span></button>
-                    <button id="screenshotButton"><img src="/static/icons/chat_shot.png" alt=""><span
-                            class="desktop-text" data-i18n="chat.screenshot">截图</span><span class="mobile-text"
-                            data-i18n="chat.takePhoto">拍照</span></button>
-                </div>
-            </div>
-        </div>
-        <!-- 字幕提示框现在通过JavaScript动态创建为系统消息，不再需要静态HTML -->
-    </div>
     <!-- 字幕显示区域 -->
     <div id="subtitle-display" class="hidden">
         <div id="subtitle-scroll">
@@ -224,7 +173,8 @@
             </div>
         </div>
     </div>
-    <div id="react-chat-window-overlay" hidden>
+    <!-- 聊天窗自己画滑块（消息列表、历史），不用样式库的浮动滚动条：保持它原来的样子 -->
+    <div id="react-chat-window-overlay" data-nk-scrollbar="native" hidden>
         <div id="react-chat-window-backdrop"></div>
         <div id="react-chat-window-shell" role="dialog" aria-modal="true" aria-labelledby="react-chat-window-title">
             <div id="react-chat-window-drag-handle" aria-hidden="true"></div>
@@ -348,6 +298,8 @@
     <script src="/static/libs/pixi.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/libs/index.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-runtime-host.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-3d-ui-anchor.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-model.js?v={{ static_asset_version }}"></script>
@@ -355,17 +307,24 @@
     <script src="/static/avatar/avatar-touch-gestures.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-click-shake.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-interaction.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-popup-common.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-popup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-popup-config.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-desktop-keys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/collision-deformation.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-home-extras"></script>
     <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/edge-peek-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
@@ -381,6 +340,8 @@
     <script src="/static/live2d/live2d-ui-buttons.js?v={{ static_asset_version }}"></script>
     <script src="/static/pngtuber-core.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-tooltip.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
@@ -412,6 +373,8 @@
     </script>
 
     <script type="module" src="/static/js/APlayer/main.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
@@ -432,18 +395,10 @@
     <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}"></script>
     <!-- Apply shared physics before evaluating optional edge presentations. -->
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-window-drag.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/surface-floating-controls.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/wrapup-final-guards.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-desktop-window"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="ui"></script>
     <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-music-dispatch.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}"></script>
@@ -451,12 +406,14 @@
     <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-audio-playback.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-muted-lipsync.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-widget-interaction.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-spatial-audio.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
     <script src="/static/app/app-voice-readiness.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-audio-capture.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-capture-mask.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-screen.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-activity-signal.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-crop.js?v={{ static_asset_version }}"></script>
@@ -470,13 +427,7 @@
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}"></script>
@@ -484,6 +435,7 @@
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
     <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}"></script>
@@ -499,6 +451,11 @@
     <script src="/static/social-embed.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-buttons.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/avatar/avatar-music-mood.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-music-listening.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ambient-reactions.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-music-groove.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-game-voice-control.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-drop-parser.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-drop-intake.js?v={{ static_asset_version }}"></script>
@@ -511,11 +468,24 @@
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app.js?v={{ static_asset_version }}"></script>
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
+    <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
+    <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-01-surface-protocol.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
+    <!-- 毛线球和聊天条同窗时才起作用（只在桌面聊天页里）；这里加载只是保持两页的宿主脚本一致 -->
+    <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/standalone-window-adapter.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/legacy-desktop-shim.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/game-lease-bridge.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
@@ -527,6 +497,8 @@
     <script src="/static/app/app-react-chat-window/resize-drag-and-api.js?v={{ react_chat_asset_version }}"></script>
     <!-- 小剧场本体与选择页共用同一份消息和请求协议。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
+    <!-- Theater curtain: only this small loader runs up front; the staging stack loads when a show starts. -->
+    <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-export.js?v={{ static_asset_version }}"></script>
@@ -656,61 +628,15 @@
             var detail = ev && ev.detail ? ev.detail : {};
             applyGameWindowState(detail.action || '');
         });
-        // Bootstrap reconciliation：edge-triggered WS 事件只在 activate /
-        // finalize 推送，pet 主窗加载时若 game 已经先跑起来了会听不到历史
-        // opened，body class 不会加 neko-game-active → live2d/vrm/mmd 仍可见
-        // 挡屏。init 路径主动查 /api/game/route/active 对齐。codex P1。
-        // chat.html 用同一逻辑（在该模板 IIFE 内独立实现一份）。
-        function syncGameWindowStateOnInit() {
-            var lan = '';
-            try {
-                if (window.appState && typeof window.appState.lanlan_name === 'string') {
-                    lan = window.appState.lanlan_name;
-                }
-                if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
-                    lan = window.lanlan_config.lanlan_name;
-                }
-            } catch (_) {}
-            if (!lan) { setTimeout(syncGameWindowStateOnInit, 100); return; }
-            // Bootstrap snapshot vs. live socket: this fetch can start while route
-            // A is active and resolve after A's `closed` event has already been
-            // handled, and the dispatch below would then re-open a dead route on
-            // this page. Every close path advances the route state revision, so
-            // compare it across the request the same way the reconnect
-            // reconciliation in app-websocket.js does.
-            var routeRevisionAtBootstrap = -1;
-            try {
-                if (window.appState) {
-                    routeRevisionAtBootstrap = Number(window.appState.gameRouteStateRevision) || 0;
-                }
-            } catch (_) {}
-            fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
-                .then(function(resp) { return resp && resp.ok ? resp.json() : null; })
-                .then(function(data) {
-                    if (!data || !data.active) return;
-                    try {
-                        if (routeRevisionAtBootstrap >= 0 && window.appState
-                            && (Number(window.appState.gameRouteStateRevision) || 0)
-                                !== routeRevisionAtBootstrap) {
-                            console.log('[GameWindow] 忽略晚到的启动路由快照');
-                            return;
-                        }
-                    } catch (_) {}
-                    try {
-                        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-                            detail: {
-                                action: 'opened',
-                                lanlanName: data.lanlan_name || lan,
-                                gameType: data.game_type || '',
-                                sessionId: data.session_id || '',
-                                routeInstanceId: data.sdk_route_instance_id || ''
-                            }
-                        }));
-                    } catch (_) {}
-                })
-                .catch(function() {});
-        }
-        syncGameWindowStateOnInit();
+        try {
+            var initialGameRoute = window.nekoGameRouteSync
+                && typeof window.nekoGameRouteSync.getActiveRouteDetail === 'function'
+                ? window.nekoGameRouteSync.getActiveRouteDetail()
+                : null;
+            if (initialGameRoute && initialGameRoute.action === 'opened') {
+                applyGameWindowState('opened');
+            }
+        } catch (_) {}
     })();
     </script>
     <!-- 注意：初始化由 app.js 统一处理，避免重复初始化 -->

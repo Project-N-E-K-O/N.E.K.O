@@ -25,7 +25,9 @@
 # 插件路由刻意不同：转发链上不能出现可被客户端伪造的伪回环地址。
 # 见 docs/design/security/local-mutation-auth.md。
 location = /security/csrf-token {
+    client_max_body_size 64k;
     proxy_pass http://127.0.0.1:@@NEKO_USER_PLUGIN_SERVER_PORT@@;
+    proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -47,6 +49,39 @@ location ~ ^/ws/(run|admin|logs)(/|$) {
     include @@NGINX_NEKO_DIR@@/snippets/proxy-timeouts.conf;
 }
 
+# Jukebox 压缩包导入、文件夹打包及歌曲/动作批量上传（单文件上限 MAX_FILE_SIZE = 1 GiB，压缩包上限 MAX_ZIP_SIZE = 10 GiB，预留表单开销）
+location = /api/jukebox/import {
+    client_max_body_size 11g;
+    proxy_pass http://127.0.0.1:@@NEKO_MAIN_SERVER_PORT@@;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-extended.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-websocket.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-timeouts.conf;
+}
+
+location = /api/jukebox/pack-folder {
+    client_max_body_size 11g;
+    proxy_pass http://127.0.0.1:@@NEKO_MAIN_SERVER_PORT@@;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-extended.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-websocket.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-timeouts.conf;
+}
+
+location = /api/jukebox/songs {
+    client_max_body_size 11g;
+    proxy_pass http://127.0.0.1:@@NEKO_MAIN_SERVER_PORT@@;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-extended.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-websocket.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-timeouts.conf;
+}
+
+location = /api/jukebox/actions {
+    client_max_body_size 11g;
+    proxy_pass http://127.0.0.1:@@NEKO_MAIN_SERVER_PORT@@;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-extended.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-websocket.conf;
+    include @@NGINX_NEKO_DIR@@/snippets/proxy-timeouts.conf;
+}
+
 # 代理到 N.E.K.O 主服务
 location / {
     proxy_pass http://127.0.0.1:@@NEKO_MAIN_SERVER_PORT@@;
@@ -57,13 +92,17 @@ location / {
 
 # 代理到记忆服务
 location /memory/ {
+    client_max_body_size 32m;
     proxy_pass http://127.0.0.1:@@NEKO_MEMORY_SERVER_PORT@@;
+    proxy_http_version 1.1;
     include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-basic.conf;
 }
 
 # 代理到 Agent 服务
 location /agent/ {
+    client_max_body_size 32m;
     proxy_pass http://127.0.0.1:@@NEKO_TOOL_SERVER_PORT@@;
+    proxy_http_version 1.1;
     include @@NGINX_NEKO_DIR@@/snippets/proxy-headers-basic.conf;
 }
 

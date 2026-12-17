@@ -15,6 +15,9 @@
 
 """``/internal/knowledge/*``: the public-knowledge subsystem's HTTP surface.
 
+The domain implementation lives in services.knowledge; this module retains the
+Memory Server adapter and its injected shared encoder, not the domain's state.
+
 Data isolation, process co-location: the subsystem lives in the Memory Server
 process but owns its own root (``<app docs>/knowledge``), its own database, its
 own router and its own background tasks, and never touches memory data. It
@@ -42,26 +45,33 @@ from __future__ import annotations
 
 import asyncio
 import json
+import contextlib
+import re
+import uuid
 from pathlib import Path
+from urllib.parse import unquote
 from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
-from starlette.datastructures import FormData, UploadFile
-from starlette.formparsers import MultiPartParser
+from fastapi.responses import JSONResponse, FileResponse
+from starlette.datastructures import UploadFile
+from starlette.requests import ClientDisconnect
+from starlette.formparsers import MultiPartParser, MultiPartException
 
-from knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
-from knowledge.subscriptions import (
+from memory._embeddings.schema import EmbeddingPurpose, apply_purpose_prefix
+from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
+from services.knowledge.models import KnowledgePackError
+from services.knowledge.subscriptions import (
     SUBSCRIPTION_PROTOCOL_VERSION,
-    KnowledgeSubscription,
     SubscriptionError,
     parse_expected_identity,
     parse_releases,
     parse_subscription_json,
 )
-from utils.http.knowledge_proxy import JSON_BODY_MAX_BYTES, PACK_BODY_MAX_BYTES
+from utils.http.knowledge_proxy import JSON_BODY_MAX_BYTES, PACK_BODY_MAX_BYTES, SOURCE_BODY_MAX_BYTES, capped_body, BodyTooLarge
 
 from ._shared import logger
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 
 
 async def _refuse_browsers(request: Request) -> None:
@@ -93,10 +103,17 @@ class _SharedEmbedder:
 
     The adapter never asks the service to load: warming the model is the
     memory warmup worker's decision (it waits for cold start to finish).
+    Everything knowledge needs beyond memory's public ``embed`` /
+    ``embed_batch`` lives here, so memory's own paths stay untouched:
+    index batches run one at a time (the indexer also pauses between them),
+    and the model fingerprint / token counts are computed on demand.
     """
 
     def __init__(self, service: Any) -> None:
         self._service = service
+        # Only knowledge's background indexing is serialized; memory's own
+        # callers and knowledge's interactive queries never wait on it.
+        self._index_lock = asyncio.Lock()
 
     def state(self) -> str:
         service = self._service
@@ -105,31 +122,117 @@ class _SharedEmbedder:
         if service.is_available():
             return "ready"
         if service.is_disabled():
-            return "disabled"
+            # Only a user opt-out is "off". A failed load won't retry on its own.
+            reason = service.disable_reason()
+            if reason == "model_file_missing":
+                return "model_missing"
+            return "disabled" if reason == "user_disabled_via_config" else "unavailable"
         return "loading"
 
     def model_id(self) -> str | None:
-        return self._service.model_id() if self._service is not None else None
+        """The id cards are embedded under: the prefixed encoding memory uses too.
+
+        Packs and local indexes made before the prefixes carry the id without
+        its marker; their vectors are recomputed under this one.
+        """
+        if self._service is None:
+            return None
+        return self._service.model_id()
+
+    def spec(self) -> dict | None:
+        """Fingerprint the local model files; blocking IO, callers run it off-loop.
+
+        A failure only affects knowledge packs and never disables vectors.
+        """
+        if self._service is None:
+            return None
+        try:
+            from memory._embeddings.spec import specification
+            from memory.embeddings import DEFAULT_VECTORS_MAX_LENGTH
+            return specification(self._service, max_length=DEFAULT_VECTORS_MAX_LENGTH)
+        except (ImportError, AttributeError):
+            return None
+
+    def count_tokens(self, texts: list[str]) -> list[int] | None:
+        """Count complete card inputs with an untruncated tokenizer; callers run it off-loop.
+
+        A card is embedded behind the "Document: " prefix, so the prefix is
+        counted too: a chunk that fits must still fit with it.
+        """
+        if self._service is None:
+            return None
+        try:
+            from memory._embeddings.spec import count_tokens
+            from memory.embeddings import DEFAULT_VECTORS_MAX_LENGTH
+            return count_tokens(
+                self._service, apply_purpose_prefix(list(texts), EmbeddingPurpose.DOCUMENT),
+                max_length=DEFAULT_VECTORS_MAX_LENGTH,
+            )
+        except (ImportError, AttributeError):
+            return None
 
     # Knowledge only borrows the loaded model: an inference error on its
     # (third-party) text fails that call alone and never disables vectors
     # for memory; the indexer's own attempt count handles retries.
+    #
+    # The model's two forms, as memory uses them. Cards (packs, local
+    # indexes) take the "Document: " form; what a card is searched with - the
+    # user's message, a tool query and the small-talk probes the passive bars
+    # are measured with - takes the "Query: " form, so a short line and the
+    # same line with a final full stop land close together. The probes must
+    # share the message's form, or the bars would be measured in another space.
     async def embed(self, text: str) -> list[float] | None:
+        """One card text, in the card (document) form."""
         if self._service is None:
             return None
-        return await self._service.embed(text, sticky_failure=False)
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
+        )
 
     async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
+        """Card texts, in the card (document) form."""
         if self._service is None:
             return [None] * len(texts)
-        vectors = await self._service.embed_batch(texts, sticky_failure=False)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed)
+
+    async def embed_query(self, text: str) -> list[float] | None:
+        """A text cards are searched with; goes straight to the shared model, never queued."""
+        if self._service is None:
+            return None
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float] | None]:
+        """Texts in the form of ``embed_query``: the calibration probes."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed_query)
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float] | None]:
+        """Index knowledge sources one batch at a time."""
+        async with self._index_lock:
+            return await self.embed_batch(texts)
+
+    async def _retry_alone(
+        self,
+        texts: list[str],
+        vectors: list[list[float] | None],
+        embed_one: Callable[[str], Awaitable[list[float] | None]],
+    ) -> list[list[float] | None]:
         if len(texts) > 1 and all(v is None for v in vectors) and self._service.is_available():
             # The whole batch failed while the model is fine: one bad text
             # (a non-sticky failure) would otherwise cost its neighbours an
             # attempt each. Retry every one of them alone, so only texts that
             # really fail are counted as failed. A general fault costs one
             # such pass per round: the indexer ends a round that stored none.
-            vectors = [await self.embed(text) for text in texts]
+            vectors = [await embed_one(text) for text in texts]
         return vectors
 
 
@@ -160,7 +263,7 @@ async def start_knowledge_runtime(knowledge_root: Path) -> None:
         _service = service
         await service.start()
     except Exception as exc:
-        logger.warning("[Knowledge] runtime start failed: %s", type(exc).__name__, exc_info=True)
+        logger.warning("[Knowledge] runtime start failed: %s", type(exc).__name__)
 
 
 def spawn_knowledge_runtime(knowledge_root: Path) -> None:
@@ -208,8 +311,12 @@ async def _call(
         payload = await func(service)
     except KnowledgeUnavailable as exc:
         return {"ok": False, "reason": exc.reason, **service.availability()}
+    except KnowledgePackError as exc:
+        return {"ok": False, "reason": exc.reason, **service.availability()}
     except Exception as exc:
-        logger.warning("[Knowledge] request failed: %s", type(exc).__name__, exc_info=True)
+        # Parser/storage exceptions can carry private text or filenames in
+        # their message and chained cause; diagnostics retain only the type.
+        logger.warning("[Knowledge] request failed: %s", type(exc).__name__)
         return _failure("knowledge_error", 500)
     # ``payload`` may carry its own ``ok`` (a refused cancel, a rejected pack).
     return {"ok": True, **payload, **service.availability()}
@@ -258,6 +365,10 @@ def _pack_id(payload: dict[str, Any]) -> str:
 
 
 @router.post("/query")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def query_knowledge(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -285,6 +396,10 @@ async def query_knowledge(request: Request):
 
 
 @router.post("/turn_context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_turn_context(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -344,13 +459,16 @@ async def knowledge_status():
 
 @router.get("/entries")
 async def knowledge_entries(
-    # Not limited here: the service cuts the search to its maximum, so a long
-    # pasted text still gets a normal answer instead of a validation error.
-    query: str = Query(default=""),
+    request: Request,
     pack_id: str = Query(default="", max_length=64),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=20_000),
 ):
+    # The service bounds decoded search text; private input never belongs in URLs.
+    try:
+        query = unquote(request.headers.get("x-knowledge-query", ""), errors="strict")
+    except UnicodeError:
+        return _failure("invalid_request", 400)
     return await _call(
         lambda svc: svc.list_entries(query=query, pack_id=pack_id, limit=limit, offset=offset)
     )
@@ -358,9 +476,16 @@ async def knowledge_entries(
 
 @router.get("/entry")
 async def knowledge_entry(
+    request: Request,
     pack_id: str = Query(..., min_length=2, max_length=64),
-    title: str = Query(..., min_length=1, max_length=500),
 ):
+    # Titles include source filenames, so they arrive only in the explicit header.
+    try:
+        title = unquote(request.headers.get("x-knowledge-title", ""), errors="strict")
+    except UnicodeError:
+        return _failure("invalid_request", 400)
+    if not 1 <= len(title) <= 500:
+        return _failure("invalid_request", 400)
     return await _call(lambda svc: svc.get_entry(pack_id, title))
 
 
@@ -392,6 +517,10 @@ async def knowledge_diagnostics():
 
 
 @router.post("/settings")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_settings(request: Request):
     payload = await _json_object(request)
     if payload is None or not isinstance(payload.get("enabled"), bool):
@@ -399,67 +528,141 @@ async def knowledge_settings(request: Request):
     return await _call(lambda svc: svc.set_enabled(payload["enabled"]))
 
 
-async def _parse_form(request: Request, body: bytes) -> FormData | None:
-    """Parse an already size-capped ``multipart/form-data`` body: one file, a few small fields."""
+async def _streamed_pack_import(request: Request, service: KnowledgeService, *, subscribed: bool = False):
+    """Spool bounded input to disk and retain ownership through cancellation.
 
-    async def stream():
-        yield body
-
-    try:
-        return await MultiPartParser(
-            request.headers, stream(), max_files=1, max_fields=8,
-            max_part_size=_JSON_BODY_MAX_BYTES,
-        ).parse()
-    except Exception:
-        return None
-
-
-async def _pack_from_multipart(request: Request, body: bytes) -> bytes | None:
-    """Return the uploaded file of a ``multipart/form-data`` import body.
-
-    The ``pack`` field wins; otherwise the only uploaded file is used.
+    The browser-facing proxies already stream bytes. Multipart files use
+    Starlette's disk spool; a bounded copy gives the import worker a stable
+    pathname, rather than materializing a 64 MiB ZIP in a bytes object.
     """
-    form = await _parse_form(request, body)
-    if form is None:
-        return None
+    async def owned():
+        folder = service.root / ".staging"
+        path = folder / (uuid.uuid4().hex + ".upload")
+        form = None
+        try:
+            await service._thread(folder.mkdir, parents=True, exist_ok=True)
+            subscription = None
+            if _media_type(request) == "multipart/form-data":
+                parser = MultiPartParser(
+                    request.headers, capped_body(request, _PACK_BODY_MAX_BYTES),
+                    max_files=1, max_fields=8, max_part_size=_JSON_BODY_MAX_BYTES,
+                )
+                try:
+                    form = await parser.parse()
+                except BaseException:
+                    # Starlette closes these only for its own parser errors;
+                    # a capped stream/disconnect can abort before FormData exists.
+                    def close_partial_files():
+                        for handle in parser._files_to_close_on_error:
+                            handle.close()
+                    await service._thread(close_partial_files)
+                    raise
+                uploads = [value for value in form.values() if isinstance(value, UploadFile)]
+                upload = form.get("pack") if isinstance(form.get("pack"), UploadFile) else None
+                # Keep the subscription transport's explicit pack field;
+                # only ordinary local imports accept a sole unnamed file.
+                if not subscribed:
+                    upload = upload or (uploads[0] if len(uploads) == 1 else None)
+                if upload is None:
+                    return _failure("invalid_request", 400)
+                if subscribed:
+                    if form.get("protocol_version") != str(SUBSCRIPTION_PROTOCOL_VERSION):
+                        return _failure("unsupported_protocol", 400)
+                    metadata = form.get("subscription")
+                    if not isinstance(metadata, str):
+                        return _failure("invalid_request", 400)
+                    try:
+                        subscription = parse_subscription_json(metadata)
+                    except SubscriptionError as error:
+                        return _failure(error.reason, 400)
+
+                async def blocks():
+                    while chunk := await upload.read(64 * 1024):
+                        yield chunk
+            else:
+                blocks = lambda: capped_body(request, _PACK_BODY_MAX_BYTES)
+            handle = await service._thread(path.open, "xb")
+            try:
+                async for chunk in blocks():
+                    await service._thread(handle.write, chunk)
+            finally:
+                await service._thread(handle.close)
+            # Local JSON/ZIP can contain private personal material just like
+            # source documents. Only verified market subscriptions retain the
+            # existing opt-in policy of the subscription transport.
+            options = None if subscribed else {"origin": "imported", "enabled": False}
+            if subscribed and ("install_id" in form or "installed_sha256" in form):
+                installation, digest = form.get("install_id"), form.get("installed_sha256")
+                if (not isinstance(installation, str) or not 1 <= len(installation) <= 100
+                        or not isinstance(digest, str) or len(digest) != 64):
+                    return _failure("invalid_request", 400)
+                options = {"frozen_input": {"update_base": [installation, digest]}}
+            return await _call(lambda svc: svc.import_pack(path, subscription=subscription, _options=options))
+        except BodyTooLarge:
+            return _failure("pack_too_large", 413)
+        except ConnectionError:
+            # A reset or broken client stream is a request failure, not a
+            # storage fault, even though Python models it as an OSError.
+            return _failure("invalid_request", 400)
+        except OSError as exc:
+            # Scratch I/O failures are server faults; never expose a private
+            # path from the exception or misreport a valid file as bad input.
+            logger.warning("[Knowledge] pack upload storage failed: %s", type(exc).__name__)
+            return _failure("knowledge_error", 500)
+        except (ValueError, MultiPartException, ClientDisconnect):
+            return _failure("invalid_request", 400)
+        finally:
+            if form is not None:
+                await form.close()
+            with contextlib.suppress(OSError):
+                await service._thread(path.unlink, missing_ok=True)
+
+    # A disconnected caller cannot delete the spool while a native parser or
+    # admission thread still reads it. Drain the actual owner before cleanup.
+    return await _await_file_owner(owned())
+
+
+async def _await_file_owner(operation):
+    """Drain a request's file owner before disconnect can release its scratch."""
+    task = asyncio.create_task(operation)
     try:
-        uploads = [value for value in form.values() if isinstance(value, UploadFile)]
-        upload = form.get("pack") if isinstance(form.get("pack"), UploadFile) else None
-        upload = upload or (uploads[0] if len(uploads) == 1 else None)
-        return await upload.read() if upload is not None else None
-    finally:
-        await form.close()
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if task.done() and not task.cancelled():
+            task.exception()
+        raise
 
 
 @router.post("/packs/import")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_import_pack(request: Request):
-    """Import a pack sent as the raw JSON body or as a multipart file upload."""
+    """Import unchanged v1 JSON or a bounded v2 ZIP through the same pack path."""
     service = _service
     if service is None:
         return _failure("knowledge_starting", 503)
-    # The most destructive write takes only the two types its callers send,
-    # never a CORS-simple text/plain body.
-    media_type = _media_type(request)
-    if media_type not in ("application/json", "multipart/form-data"):
+    if _media_type(request) not in {"application/json", "application/zip", "application/octet-stream", "multipart/form-data"}:
         return _failure("invalid_request", 400)
-    # A body up to the pack limit is read into memory: refuse before reading
-    # when imports are already full, and never buffer more bodies than the
-    # service would take.
     if _import_slots.locked() or service.import_busy():
         return {"ok": False, "reason": "knowledge_busy", **service.availability()}
-    # Not locked, so this acquires without waiting.
     async with _import_slots:
-        raw = await _read_body(request, max_bytes=_PACK_BODY_MAX_BYTES)
-        if raw is None:
-            return _failure("pack_too_large", 413)
-        if media_type == "multipart/form-data":
-            raw = await _pack_from_multipart(request, raw)
-            if raw is None:
-                return _failure("invalid_request", 400)
-        return await _call(lambda svc: svc.import_pack(raw))
+        return await _streamed_pack_import(request, service)
 
 
 @router.post("/packs/jobs/cancel")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_cancel_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -473,6 +676,10 @@ async def knowledge_cancel_job(request: Request):
 
 
 @router.post("/packs/jobs/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_discard_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -480,12 +687,44 @@ async def knowledge_discard_job(request: Request):
         return _failure("invalid_request", 400)
 
     async def run(svc: KnowledgeService) -> dict[str, Any]:
-        return {"ok": svc.discard_job(job_id), "job_id": job_id}
+        return {"ok": await svc.discard_job(job_id), "job_id": job_id}
 
     return await _call(run)
 
 
+@router.post("/packs/jobs/retry")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_retry_job(request: Request):
+    """Retry the retained task input; the client cannot substitute source text."""
+    payload = await _json_object(request)
+    job_id = payload.get("job_id") if payload else None
+    if not isinstance(job_id, str) or not job_id:
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.retry_job(job_id))
+
+
+@router.post("/packs/exports/delete")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_delete_export(request: Request):
+    """Delete a completed local export through the existing mutation boundary."""
+    payload = await _json_object(request)
+    job_id = payload.get("job_id") if payload else None
+    if payload is None or set(payload) != {"job_id"} or not isinstance(job_id, str) or not job_id:
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.delete_export(job_id))
+
+
 @router.post("/entry/disabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_entry_disabled(request: Request):
     payload = await _json_object(request)
     if (
@@ -501,6 +740,10 @@ async def knowledge_entry_disabled(request: Request):
 
 
 @router.post("/packs/auto-context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_auto_context(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload) or not isinstance(payload.get("enabled"), bool):
@@ -508,7 +751,180 @@ async def knowledge_pack_auto_context(request: Request):
     return await _call(lambda svc: svc.set_pack_auto_context(_pack_id(payload), payload["enabled"]))
 
 
+@router.post("/packs/enabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_pack_enabled(request: Request):
+    """Apply participation policy to every pack origin, independently of indexing."""
+    payload = await _json_object(request)
+    if payload is None or not _pack_id(payload) or not isinstance(payload.get("enabled"), bool):
+        return _failure("invalid_request", 400)
+    # Browser-facing enable requests must bind their disclosure to a body;
+    # disabling remains available without a previously observed content hash.
+    expected = payload.get("expected_pack_sha256") if payload["enabled"] else None
+    if payload["enabled"] and (not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.set_pack_enabled(
+        _pack_id(payload), payload["enabled"], expected_pack_sha256=expected,
+    ))
+
+
+@router.get("/sources")
+async def knowledge_sources(pack_id: str = Query(...)):
+    return await _call(lambda svc: svc.list_sources(pack_id))
+
+
+@router.get("/sources/versions")
+async def knowledge_source_versions(pack_id: str = Query(...), doc_id: str = Query(...)):
+    return await _call(lambda svc: svc.source_versions(pack_id, doc_id))
+
+
+@router.post("/sources/preview")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_source_preview(request: Request, pack_id: str = "", doc_id: str = ""):
+    """Keep private names in headers rather than ordinary HTTP access-log URLs."""
+    if _media_type(request) != "application/octet-stream":
+        return _failure("invalid_request", 400)
+    if _import_slots.locked():
+        return _failure("knowledge_busy", 429)
+    try:
+        filename = unquote(request.headers.get("x-knowledge-filename", ""), errors="strict")
+        name = unquote(request.headers.get("x-knowledge-name", ""), errors="strict")
+    except UnicodeError:
+        return _failure("invalid_request", 400)
+    if not filename:
+        return _failure("invalid_request", 400)
+    service = _service
+    if service is None:
+        return _failure("knowledge_starting", 503)
+
+    async def owned():
+        folder = service.root / ".staging"
+        path = folder / (uuid.uuid4().hex + ".source")
+        try:
+            await service._thread(folder.mkdir, parents=True, exist_ok=True)
+            handle = await service._thread(path.open, "xb")
+            try:
+                async for block in capped_body(request, SOURCE_BODY_MAX_BYTES):
+                    await service._thread(handle.write, block)
+            finally:
+                await service._thread(handle.close)
+            # The parser receives a bounded spool, not another complete HTTP
+            # bytearray/bytes copy; keep it alive through native parsing.
+            return await _call(lambda svc: svc.preview_source(filename, path, pack_id=pack_id, doc_id=doc_id, name=name))
+        except BodyTooLarge:
+            return _failure("document_too_large", 413)
+        except ConnectionError:
+            return _failure("invalid_request", 400)
+        except OSError as exc:
+            # Match the package spool's storage-error and privacy boundary.
+            logger.warning("[Knowledge] source upload storage failed: %s", type(exc).__name__)
+            return _failure("knowledge_error", 500)
+        except (ValueError, ClientDisconnect):
+            return _failure("invalid_request", 400)
+        finally:
+            with contextlib.suppress(OSError):
+                await service._thread(path.unlink, missing_ok=True)
+
+    async with _import_slots:
+        return await _await_file_owner(owned())
+
+
+@router.post("/sources/commit")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_source_commit(request: Request):
+    payload = await _json_object(request)
+    if (payload is None or not isinstance(payload.get("preview_id"), str)
+            or not isinstance(payload.get("sha256"), str) or type(payload.get("enabled", False)) is not bool
+            or type(payload.get("enabled_confirmed", False)) is not bool):
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.commit_source(payload["preview_id"], payload["sha256"], enabled=payload.get("enabled", False),
+                                                       enabled_confirmed=payload.get("enabled_confirmed", False)))
+
+
+@router.post("/sources/preview/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_source_preview_discard(request: Request):
+    payload = await _json_object(request)
+    if payload is None or not isinstance(payload.get("preview_id"), str):
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.discard_preview(payload["preview_id"]))
+
+
+@router.post("/sources/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_source_remove(request: Request):
+    payload = await _json_object(request)
+    if payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str):
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.remove_source(_pack_id(payload), payload["doc_id"]))
+
+
+@router.post("/sources/restore")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_source_restore(request: Request):
+    payload = await _json_object(request)
+    if (payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str)
+            or type(payload.get("version")) is not int
+            or type(payload.get("enabled_confirmed", False)) is not bool):
+        return _failure("invalid_request", 400)
+    # Restoration carries the same explicit disclosure acknowledgement as a
+    # source commit; omitted acknowledgement stays false, never truthy-coerced.
+    return await _call(lambda svc: svc.restore_source(
+        _pack_id(payload), payload["doc_id"], payload["version"],
+        enabled_confirmed=payload.get("enabled_confirmed", False),
+    ))
+
+
+@router.post("/packs/export")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_pack_export(request: Request):
+    payload = await _json_object(request)
+    # Both the ZIP format and release-version policy belong to the server.
+    # Refuse caller-supplied versions instead of silently ignoring manual input.
+    if (payload is None or not _pack_id(payload) or type(payload.get("format_version", 2)) is not int
+            or payload.get("format_version", 2) != 2 or "version" in payload):
+        return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.export_pack(_pack_id(payload), format_version=payload.get("format_version", 2)))
+
+
+@router.get("/packs/artifacts")
+async def knowledge_pack_artifact(artifact_id: str = Query(...)):
+    service = _service
+    if service is None:
+        return _failure("knowledge_starting", 503)
+    try:
+        path, filename = await service.artifact_download(artifact_id)
+    except KnowledgePackError as error:
+        return _failure(error.reason, 404)
+    return FileResponse(path, filename=filename, media_type="application/zip")
+
+
 @router.post("/packs/index-policy")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_index_policy(request: Request):
     payload = await _json_object(request)
     enabled = payload.get("local_embedding_enabled") if payload else None
@@ -518,6 +934,10 @@ async def knowledge_pack_index_policy(request: Request):
 
 
 @router.post("/packs/material-type")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_material_type(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -529,6 +949,10 @@ async def knowledge_pack_material_type(request: Request):
 
 
 @router.post("/packs/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_remove(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -536,58 +960,22 @@ async def knowledge_pack_remove(request: Request):
     return await _call(lambda svc: svc.remove_pack(_pack_id(payload)))
 
 
-async def _subscription_from_multipart(
-    request: Request, body: bytes
-) -> tuple[bytes, KnowledgeSubscription] | str:
-    """The pack file and subscription metadata of an apply body, or a refusal reason."""
-    form = await _parse_form(request, body)
-    if form is None:
-        return "invalid_request"
-    try:
-        if form.get("protocol_version") != str(SUBSCRIPTION_PROTOCOL_VERSION):
-            return "unsupported_protocol"
-        metadata = form.get("subscription")
-        upload = form.get("pack")
-        if not isinstance(metadata, str) or not isinstance(upload, UploadFile):
-            return "invalid_request"
-        try:
-            subscription = parse_subscription_json(metadata)
-        except SubscriptionError as exc:
-            return exc.reason
-        return await upload.read(), subscription
-    finally:
-        await form.close()
-
-
 @router.post("/subscriptions/apply")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_apply_subscription(request: Request):
-    """Install a plugin-market artifact the plugin server downloaded and verified.
-
-    Reached only through Main's ``/api/public-knowledge/subscriptions/apply``
-    (CSRF + Origin), which the plugin server calls; the browser-facing bridge
-    does not forward this path. The pack must be the exact artifact named by
-    the subscription (same SHA-256, pack id and material type).
-    """
+    """Install the market's hash-bound artifact without buffering a whole ZIP."""
     service = _service
     if service is None:
         return _failure("knowledge_starting", 503)
     if _media_type(request) != "multipart/form-data":
         return _failure("invalid_request", 400)
-    # The body is read into memory, at most as many at once as local imports
-    # (the same slots). Unlike a local import it is read even when imports are
-    # full: a repeat of an apply already staged must reach the service, which
-    # answers it with that import and refuses anything else before parsing.
     if _import_slots.locked():
         return {"ok": False, "reason": "knowledge_busy", **service.availability()}
     async with _import_slots:
-        raw = await _read_body(request, max_bytes=_PACK_BODY_MAX_BYTES)
-        if raw is None:
-            return _failure("pack_too_large", 413)
-        parsed = await _subscription_from_multipart(request, raw)
-        if isinstance(parsed, str):
-            return _failure(parsed, 400)
-        pack, subscription = parsed
-        return await _call(lambda svc: svc.import_pack(pack, subscription=subscription))
+        return await _streamed_pack_import(request, service, subscribed=True)
 
 
 @router.get("/subscriptions")
@@ -600,7 +988,32 @@ async def knowledge_subscriptions():
     return await _call(run)
 
 
+@router.post("/subscriptions/notices")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
+async def knowledge_notices(request: Request):
+    data = await _json_object(request)
+    if not data or data.get("action") not in ("claim", "release", "shown", "manual"):
+        return _failure("invalid_request", 400)
+    owner, items = data.get("owner"), data.get("items")
+    if (not isinstance(owner, str) or not 1 <= len(owner) <= 64
+            or not isinstance(items, list) or not 1 <= len(items) <= 500):
+        return _failure("invalid_request", 400)
+    for item in items:
+        if (not isinstance(item, dict) or not _pack_id(item) or type(item.get("release_number")) is not int
+                or not 0 < item["release_number"] <= 2**31 - 1 or not isinstance(item.get("install_id"), str)
+                or not isinstance(item.get("installed_sha256"), str)):
+            return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.update_notices(data["action"], owner, items))
+
+
 @router.post("/subscriptions/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_remove_subscription(request: Request):
     """Unsubscribe: remove the named releases of a market package, installed or on the way.
 

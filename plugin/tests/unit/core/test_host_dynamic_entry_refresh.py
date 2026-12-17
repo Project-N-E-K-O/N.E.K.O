@@ -46,7 +46,9 @@ async def test_host_rebuilds_entry_map_for_dynamic_entry(tmp_path) -> None:
     )
 
     try:
-        await host.start()
+        # Wait for the startup result: late_entry is registered in on_startup,
+        # so without it the 2s trigger budget also covers process boot.
+        await host.start(startup_timeout=10.0)
         result = await host.trigger("late_entry", {}, timeout=2.0)
         assert result == {"ok": True, "source": "dynamic"}
     finally:
@@ -65,7 +67,7 @@ async def test_host_prefers_dynamic_entry_timeout_metadata(tmp_path) -> None:
     )
 
     try:
-        await host.start()
+        await host.start(startup_timeout=10.0)
         # The caller budget is also the parent IPC deadline. It stays above
         # the entry's 0.05s timeout, and long enough for a busy runner to
         # deliver that shorter timeout instead of aborting at the deadline.

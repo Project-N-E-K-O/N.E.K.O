@@ -160,7 +160,7 @@ def test_electron_idle_dock_uses_desktop_return_ball_bridge():
 
 
 def test_full_chat_min_height_guard_recognizes_native_88px_collapsed_window():
-    source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    source = (APP_REACT_CHAT_WINDOW_PATH / "standalone-window-adapter.js").read_text(encoding="utf-8")
 
     assert "var ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
     assert "b.width <= ELECTRON_COLLAPSED_MAX_SIZE" in source
@@ -174,10 +174,12 @@ def test_app_ui_broadcasts_return_ball_screen_rect_for_desktop_idle_dock():
     assert "action: 'idle_return_ball_state'" in source
     assert "function canPostIdleReturnBallDesktopState()" in source
     assert "electron-chat-window" in source
-    assert "function getIdleReturnBallScreenRect(container)" in source
+    assert "function getIdleReturnBallScreenRect(container" in source
     assert "window.screenX" in source
     assert "window.appInterpage && window.appInterpage.nekoBroadcastChannel" in source
-    assert "detail.source === 'return-ball-drag-demotion' ? 'return-ball-drag-demotion' : 'visual-tier'" in source
+    # Drag demotion and the cat waking up on her own are forwarded by name so the
+    # Electron chat can tell them apart from a user-caused tier change.
+    assert "detail.source === 'return-ball-drag-demotion' || detail.source === 'cat-sleep-wake-demotion'" in source
     assert "'return-ball-dragging'" in source
     assert "scheduleIdleReturnBallDesktopDragState" in source
     assert "clearIdleReturnBallDesktopDragStateFrame" in source
@@ -384,7 +386,8 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
     assert "document.addEventListener('visibilitychange'" in bridge_block
     assert "dispatchElectronChatIdleTargetUnavailable('visibility-hidden')" in bridge_block
 
-    assert "isIdleChatSurfaceAvailable = function isIdleChatSurfaceAvailable()" in interpage_source
+    assert "function isIdleChatSurfaceAvailable(): boolean" in interpage_source
+    assert "rt.isIdleChatSurfaceAvailable = isIdleChatSurfaceAvailable;" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('heartbeat-window-hidden')" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('visibility-hidden')" in interpage_source
     assert "republishCompactSurfaceLayoutChange('visibility-visible')" in interpage_source
@@ -398,9 +401,13 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
 def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync():
     source = _read(CHAT_TEMPLATE_PATH)
 
-    assert 'class="electron-chat-window subtitle-web-host"' in source
-    assert source.index('/static/app/app-interpage') < source.index('/static/app/app-react-chat-window')
-    assert '/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}' in source
+    assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
+    assert (
+        source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
+        < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
+        < source.index('/static/app/app-react-chat-window')
+    )
+    assert '/static/app/app-interpage' not in source
 
 
 def test_react_chat_applies_desktop_cat1_pair_move_bounds_when_collapsed():
@@ -655,7 +662,7 @@ def test_idle_dock_minimize_fallback_preserves_pending_surface_mode():
     assert "commitPendingMinimizedSurfaceMode();" in fallback_block
     assert "flushPendingChatSurfaceModeIfNeeded();" in fallback_block
     assert (
-        "if (!minimized || getCurrentChatSurfaceMode() !== 'minimized') {"
+        "if (!isSurfaceMinimized() || getCurrentChatSurfaceMode() !== 'minimized') {"
     ) in fallback_block
 
     flush_index = fallback_block.index("flushPendingChatSurfaceModeIfNeeded();")
@@ -688,7 +695,7 @@ def test_toggle_minimized_restores_position_before_expand_when_idle_docked():
         "function toggleMinimized() {",
         "function prewarmUserDisplayName()",
     )
-    assert "minimized && idleDockActive && idleDockSavedPosition" in toggle_block
+    assert "wasMinimized && idleDockActive && idleDockSavedPosition" in toggle_block
     assert "idleDockSavedPosition.left" in toggle_block
     assert "idleDockSavedPosition.top" in toggle_block
     assert "is-idle-docked" in toggle_block
@@ -700,7 +707,9 @@ def test_idle_dock_exit_clears_cat2_to_cat1_drag_binding():
     assert "function exitIdleDock(options)" in source
     assert "function exitElectronIdleDock(options)" in source
     assert "preserveCurrentPosition" in source
-    assert "idleDockActive && detail.source === 'return-ball-drag-demotion'" in source
+    assert "detail.source === 'return-ball-drag-demotion' || catWokeUpAlone" in source
+    assert "parkRestoreForReturn: catWokeUpAlone" in source
+    assert "detail.reason === 'cat-sleep-wake-demotion'" in source
     assert "detail.reason === 'return-ball-drag-demotion'" in source
     assert "detail.reason === 'return-ball-drag-end'" in source
     assert "detail.reason === 'viewport-resize'" in source
@@ -714,5 +723,28 @@ def test_idle_dock_exit_clears_cat2_to_cat1_drag_binding():
     assert "preserveScreenRect: shouldPreserveCurrentPosition ? detail.screenRect : null" in source
     assert "await commitElectronIdleDockCollapsedBounds(bridge, preserveBounds, exitGeneration)" in source
     assert "wasActive && saved && !preserveCurrentPosition" in source
-    assert "wasActive && triggered && minimized && preserveCurrentPosition" in source
+    assert "wasActive && triggered && isSurfaceMinimized() && preserveCurrentPosition" in source
     assert "setChatSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode));" in source
+
+
+def test_close_window_drops_both_owed_reopens_after_cat_woke_alone():
+    source = _read(APP_REACT_CHAT_WINDOW_PATH)
+
+    close_block = _between(source, "function closeWindow() {", "neko:main-ui-hidden-by-model-manager-changed")
+    assert "idleDockParkedRestore = null;" in close_block
+    assert "electronIdleDockParkedRestoreBounds = null;" in close_block
+
+
+def test_any_real_surface_change_drops_the_web_owed_reopen():
+    source = _read(APP_REACT_CHAT_WINDOW_PATH)
+
+    set_mode_block = _between(source, "function setChatSurfaceMode(nextMode) {", "clearCompactMinimizePressTimer();")
+    # Unconditional: a later manual minimize after the chat was opened some
+    # other way (e.g. the theater) must not inherit the reopen.
+    # Anchor on the transition-queue return; an earlier guard may also return previousMode.
+    before_clear = _between(
+        set_mode_block,
+        "transitionOptions: transitionOptions\n            };\n            return previousMode;",
+        "idleDockParkedRestore = null;",
+    )
+    assert "if (" not in before_clear

@@ -62,10 +62,12 @@ export default function MusicRecommendationBlock({ block, message, interactive, 
     <div role="status">{block.error ? i18n('music.recommendation.saveFailed', 'Could not save your choice. Please try again.') : status}</div>
     {interactive && block.state === 'pending' ? <div className="message-block-buttons">
       <button type="button" className="message-action-button variant-primary" onClick={() => choose('accepted')}>
-        √ {i18n('music.recommendation.accept', 'Listen')}
+        <svg className="music-recommendation-btn-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8 3 3 6-6" /></svg>
+        <span>{i18n('music.recommendation.accept', 'Listen')}</span>
       </button>
       <button type="button" className="message-action-button variant-secondary" onClick={() => choose('skipped')}>
-        × {i18n('music.recommendation.skip', 'Not now')}
+        <svg className="music-recommendation-btn-icon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m5 5 6 6m0-6-6 6" /></svg>
+        <span>{i18n('music.recommendation.skip', 'Not now')}</span>
       </button>
     </div> : null}
     {deadline > 0 && seconds > 0 ? <div className="music-recommendation-countdown">

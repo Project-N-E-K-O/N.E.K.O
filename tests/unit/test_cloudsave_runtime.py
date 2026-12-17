@@ -1,6 +1,7 @@
 import copy
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -805,6 +806,49 @@ def test_runtime_root_summary_ignores_dotfiles_in_memory(tmp_path):
     assert summary["memory_character_names"] == set()
     assert summary["has_user_content"] is False
     assert _runtime_root_has_user_content(Path(cm.app_docs_dir)) is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("side, directory, error", [
+    ("current", "config", PermissionError),
+    ("current", "memory", FileNotFoundError),
+    ("legacy", "memory", OSError),
+])
+def test_bootstrap_defers_legacy_import_when_directory_scan_fails(tmp_path, monkeypatch, side, directory, error):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment, runtime_root_has_user_content
+
+    legacy = tmp_path / "legacy"
+    cm = _make_config_manager(tmp_path / "current", legacy_candidates=[legacy])
+    record = legacy / "memory" / "Alice" / "recent.json"
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"[]")
+    root = cm.app_docs_dir if side == "current" else legacy
+    blocked = root / directory
+    blocked.mkdir(parents=True, exist_ok=True)
+    local_file = blocked / "keep.txt"
+    local_file.write_bytes(b"preserve me")
+    original_iterdir = Path.iterdir
+
+    def failing_iterdir(path):
+        if path == blocked:
+            raise error("directory scan failed")
+        yield from original_iterdir(path)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(Path, "iterdir", failing_iterdir)
+        result = bootstrap_local_cloudsave_environment(cm)["legacy_import"]
+        assert runtime_root_has_user_content(root, config_manager=cm) is True
+
+    assert not result["migrated"]
+    assert result["result"] == "legacy_root_scan_failed"
+    assert cm.load_root_state().get("last_migration_source") != str(legacy)
+    assert local_file.read_bytes() == b"preserve me"
+    assert record.read_bytes() == b"[]"
+    imported = cm.app_docs_dir / record.relative_to(legacy)
+    assert not imported.exists()
+    if side == "legacy":
+        assert bootstrap_local_cloudsave_environment(cm)["legacy_import"]["migrated"]
+        assert imported.read_bytes() == record.read_bytes()
 
 
 @pytest.mark.unit
@@ -3677,6 +3721,159 @@ def test_single_character_import_commits_and_restores_recent_runtime_state(tmp_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("cutoff_before_restore", [True, False])
+def test_download_rollback_keeps_persona_cutoffs_for_each_pending_row(tmp_path, cutoff_before_restore):
+    """A failed clear can publish its cutoff before or after a rollback."""
+    from memory.recent import CompressedRecentHistoryManager
+    from utils import recent_file
+    from utils.cloudsave_runtime import (
+        export_cloudsave_character_unit,
+        import_cloudsave_character_unit,
+        restore_cloudsave_operation_backup,
+    )
+    from utils.llm_client import HumanMessage, messages_to_dict
+
+    cm = _make_config_manager(tmp_path)
+    name = "Alice"
+    _write_runtime_state(cm, character_name=name)
+    export_cloudsave_character_unit(cm, name)
+    path = cm.memory_dir / name / "recent.json"
+    recent_file.write_recent_payload(path, [])
+    with patch("memory.recent.get_config_manager", return_value=cm):
+        manager = CompressedRecentHistoryManager()
+    old = recent_file.next_recent_context()
+    cutoff = recent_file.next_recent_context()
+    live = recent_file.next_recent_context()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=PermissionError("busy")):
+        for text, context in (("separate", None), ("retired", old), ("live", live)):
+            _, written = manager._append_and_persist_locked(
+                path, name, [HumanMessage(text)], recent_context=context,
+            )
+            assert not written
+
+    # File-only backups leave a later cutoff sidecar in place on restore.
+    result = import_cloudsave_character_unit(
+        cm, name, overwrite=True, backup_before_overwrite=not cutoff_before_restore,
+    )
+    if not cutoff_before_restore:
+        restore_cloudsave_operation_backup(cm, result["backup_path"])
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=PermissionError("busy")):
+        with pytest.raises(PermissionError):
+            recent_file.write_recent_payload(path, [], retire_context=cutoff)
+    if cutoff_before_restore:
+        restore_cloudsave_operation_backup(cm, result["backup_path"])
+
+    pending = recent_file.get_recent_pending(path)
+    assert [row.content for row in pending] == ["separate", "live"]
+    assert [getattr(row, "_recent_context", None) for row in pending] == [None, live]
+    _, written = manager._append_and_persist_locked(path, name, [HumanMessage("next")], recent_context=live)
+    assert written
+    assert json.loads(path.read_bytes()) == messages_to_dict([
+        HumanMessage("separate"), HumanMessage("live"), HumanMessage("next"),
+    ])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tail", [[], ["later"]])
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confirmed):
+    from memory.recent import _history_with_pending
+    from utils import recent_file
+    from utils.cloudsave_runtime import (
+        export_cloudsave_character_unit,
+        finalize_cloudsave_character_import,
+        import_cloudsave_character_unit,
+        restore_cloudsave_operation_backup,
+        rollback_cloudsave_character_import_registry,
+    )
+    from utils.llm_client import HumanMessage, message_metadata, messages_from_dict
+
+    cm = _make_config_manager(tmp_path)
+    name = "Alice"
+    _write_runtime_state(cm, character_name=name)
+    export_cloudsave_character_unit(cm, name)
+    path = cm.memory_dir / name / "recent.json"
+    atomic_write_json(path, [{"role": "user", "content": "settled"}])
+    pending = recent_file.RecentPending(HumanMessage(content=text) for text in tail)
+    pending.disk_boundary_id = "B"
+    pending.disk_boundary_context = recent_file.next_recent_context()
+    if confirmed:
+        pending.disk_boundary_anchor = recent_file.legacy_boundary_anchor(0, "human", "settled", {})
+    with recent_file.recent_file_locks([path]):
+        recent_file.set_recent_pending_unlocked(path, pending)
+
+    result = import_cloudsave_character_unit(cm, name, overwrite=True, retain_recent_locks=True)
+    try:
+        assert recent_file.get_recent_pending_unlocked(path).disk_boundary_id is None
+        restore_cloudsave_operation_backup(cm, result["backup_path"], recent_locks_held=True)
+        rollback_cloudsave_character_import_registry(result)
+        restored = recent_file.get_recent_pending_unlocked(path)
+    finally:
+        recent_file.set_recent_pending_unlocked(path, [])
+        finalize_cloudsave_character_import(result)
+
+    assert restored.disk_boundary_id == "B"
+    assert restored.disk_boundary_anchor == pending.disk_boundary_anchor
+    assert restored.disk_boundary_context == pending.disk_boundary_context
+    disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    history = _history_with_pending(disk, restored)
+    assert [message.content for message in history] == ["settled", *tail]
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    expected = ["B" if confirmed else None] + [None] * len(tail)
+    assert [message_metadata(message).get(key) for message in history] == expected
+    remaining = restored.after_flush(history)
+    assert remaining.disk_boundary_id == (None if confirmed else "B")
+    assert remaining.disk_boundary_context == (None if confirmed else pending.disk_boundary_context)
+
+
+def _restore_pending_backup(tmp_path, contents, **extra):
+    from utils import recent_file
+    from utils.cloudsave_runtime import restore_cloudsave_operation_backup
+
+    cm = _make_config_manager(tmp_path)
+    path = cm.memory_dir / "Alice" / "recent.json"
+    backup = tmp_path / "backup"
+    entry = {
+        "relative_path": "runtime/memory/Alice/recent.json",
+        "messages": [{"role": "user", "content": text} for text in contents],
+        **extra,
+    }
+    atomic_write_json(backup / "_operation.json", {"schema_version": 2, "recent_state": {"pending": [entry]}})
+    restore_cloudsave_operation_backup(cm, backup)
+    with recent_file.recent_file_locks([path]):
+        restored = recent_file.get_recent_pending_unlocked(path)
+        recent_file.set_recent_pending_unlocked(path, [])
+    return restored
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extra", [{}, {"disk_boundary_id": 3}, {"disk_boundary_id": "x" * 129}])
+def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, extra):
+    restored = _restore_pending_backup(tmp_path, ["pending"], **extra)
+    assert [message.content for message in restored] == ["pending"]
+    assert restored.disk_boundary_id is None
+    assert getattr(restored[0], "_recent_context", None) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("damage", ["wrong-type", "short", "long", "invalid-values"])
+def test_backup_restore_preserves_row_alignment_with_damaged_contexts(tmp_path, damage):
+    from utils import recent_file
+
+    context = recent_file.next_recent_context()
+    contexts = {
+        "wrong-type": {"0": context},
+        "short": [context],
+        "long": [context] * 4,
+        "invalid-values": [42, context, "bad"],
+    }[damage]
+    restored = _restore_pending_backup(tmp_path, ["a", "b", "c"], message_contexts=contexts)
+    assert [row.content for row in restored] == ["a", "b", "c"]
+    expected = context if damage == "invalid-values" else None
+    assert [getattr(row, "_recent_context", None) for row in restored] == [None, expected, None]
+
+
+@pytest.mark.unit
 def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_path):
     from utils import recent_file
     from utils.cloudsave_runtime import (
@@ -3690,10 +3887,10 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
     _write_runtime_state(cm, character_name=character_name)
     recent_path = Path(cm.memory_dir) / character_name / "recent.json"
     disk_before = recent_path.read_bytes()
+    message = HumanMessage(content="pending-export")
+    message._recent_context = recent_file.next_recent_context()
     with recent_file.recent_file_locks([recent_path]):
-        recent_file.set_recent_pending_unlocked(
-            recent_path, [HumanMessage(content="pending-export")],
-        )
+        recent_file.set_recent_pending_unlocked(recent_path, [message])
 
     export_cloudsave_character_unit(cm, character_name)
     for relative_path in (
@@ -3701,6 +3898,7 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
         Path("characters") / character_name / "memory" / "recent.json",
     ):
         payload = json.loads((cm.cloudsave_dir / relative_path).read_text(encoding="utf-8"))
+        assert message._recent_context not in json.dumps(payload)
         assert [item.get("data", item)["content"] for item in payload] == [
             "你好", "pending-export",
         ]
@@ -3711,6 +3909,7 @@ def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_p
         Path("characters") / character_name / "memory" / "recent.json",
     ):
         payload = json.loads((cm.cloudsave_dir / relative_path).read_text(encoding="utf-8"))
+        assert message._recent_context not in json.dumps(payload)
         assert [item.get("data", item)["content"] for item in payload] == [
             "你好", "pending-export",
         ]
@@ -5568,14 +5767,25 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
     os.chmod(inner, stat_module.S_IREAD | stat_module.S_IEXEC)
     os.chmod(tree, stat_module.S_IREAD | stat_module.S_IEXEC)
 
-    requested = []
-    real_chmod = os.chmod
+    directory_modes = []
+    if os.name == "posix":
+        real_fchmod = os.fchmod
 
-    def _record(path, mode, *args, **kwargs):
-        requested.append((os.path.basename(str(path)), mode))
-        return real_chmod(path, mode, *args, **kwargs)
+        def _record_fd(fd, mode):
+            assert stat_module.S_ISDIR(os.fstat(fd).st_mode)
+            directory_modes.append(mode)
+            return real_fchmod(fd, mode)
 
-    monkeypatch.setattr(migrations_module.os, "chmod", _record)
+        monkeypatch.setattr(migrations_module.os, "fchmod", _record_fd)
+    else:
+        real_chmod = os.chmod
+
+        def _record(path, mode, *args, **kwargs):
+            if os.path.isdir(path):
+                directory_modes.append(mode)
+            return real_chmod(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(migrations_module.os, "chmod", _record)
     try:
         migrations_module._force_rmtree(tree)
         assert not tree.exists(), "a read-only tree survived the removal"
@@ -5585,15 +5795,45 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
             if path.exists():
                 os.chmod(path, 0o700)
 
-    directory_modes = [
-        mode for name, mode in requested if name in {"tree", "inner"}
-    ]
     assert directory_modes, (
         "the handler never chmodded a directory, so nothing was exercised"
     )
     for mode in directory_modes:
         assert mode & stat_module.S_IREAD, "a directory was left unreadable"
         assert mode & stat_module.S_IEXEC, "a directory was left untraversable"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory write permissions")
+def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_path, monkeypatch):
+    from utils.config_manager.migrations import _force_rmtree
+
+    outside = tmp_path / "outside"
+    outside.write_text("preserved", encoding="utf-8")
+    outside.chmod(0o400)
+    parent = tmp_path / "parent"
+    staging = parent / "staging"
+    staging.mkdir(parents=True)
+    (staging / "link").symlink_to(outside)
+    staging.chmod(0o500)
+    parent.chmod(0o500)
+    real_chmod = os.chmod
+
+    def no_lchmod(path, mode, *args, **kwargs):
+        if not kwargs.get("follow_symlinks", True):
+            raise NotImplementedError("chmod does not support follow_symlinks=False")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", no_lchmod)
+    try:
+        _force_rmtree(staging)
+        assert not (staging / "link").is_symlink()
+        assert outside.read_text(encoding="utf-8") == "preserved"
+        assert outside.stat().st_mode & 0o777 == 0o400
+        assert parent.stat().st_mode & 0o777 == 0o500
+    finally:
+        parent.chmod(0o700)
+        if staging.exists():
+            staging.chmod(0o700)
 
 
 def test_a_deletion_is_recorded_even_with_cloudsave_disabled(tmp_path, monkeypatch):
@@ -5775,3 +6015,182 @@ def test_keyed_write_bookkeeping_names_match_the_memory_server():
     assert set(KEYED_WRITE_BOOKKEEPING_FILENAMES) == {idempotency.IDEMPOTENCY_KEYS_FILENAME}
     assert KEYED_WRITE_TOMBSTONES_FILENAME == idempotency.TOMBSTONES_FILENAME
     assert KEYED_WRITE_STAGING_DIRNAME == idempotency.STAGING_DIRNAME
+
+
+@pytest.mark.parametrize('state', ['pending', 'unreadable'])
+def test_legacy_bootstrap_preserves_old_root_with_unfinished_workshop(tmp_path, state):
+    from utils.cloudsave_runtime import import_legacy_runtime_root_if_needed
+    from utils.model_workshop_storage import inspect_model_workshop_metadata
+    cm = _make_config_manager(tmp_path / 'new')
+    cm.app_docs_dir.mkdir(parents=True, exist_ok=True)
+    old = tmp_path / 'old'; workshop = old / 'model_workshop'; workshop.mkdir(parents=True)
+    if state == 'pending':
+        transactions = workshop / 'transactions'; transactions.mkdir()
+        (transactions / ('a' * 32 + '.json')).write_text('{}', encoding='utf-8')
+    else:
+        (workshop / 'installed.json').write_text('{', encoding='utf-8')
+    cm.get_legacy_app_root_candidates = lambda: [old]
+    before = {str(p.relative_to(old)): p.read_bytes() for p in old.rglob('*') if p.is_file()}
+    result = import_legacy_runtime_root_if_needed(cm)
+    assert not result['migrated'] and result['result'].startswith('legacy_root_model_workshop_')
+    assert not (cm.app_docs_dir / 'model_workshop').exists()
+    assert inspect_model_workshop_metadata(cm.app_docs_dir) is None
+    assert {str(p.relative_to(old)): p.read_bytes() for p in old.rglob('*') if p.is_file()} == before
+
+
+@pytest.mark.parametrize('state,error', [
+    ('pending', 'model_workshop_pending'),
+    ('unreadable', 'model_workshop_state_unreadable'),
+])
+def test_legacy_bootstrap_does_not_replace_current_workshop_with_unfinished_state(tmp_path, state, error):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+
+    cm = _make_config_manager(tmp_path / 'current')
+    cm._get_localized_characters_source = lambda: None
+    cm.project_config_dir = tmp_path / 'empty_project_config'
+    cm.ensure_config_directory()
+    atomic_write_json(cm.config_dir / 'characters.json', cm.get_default_characters())
+    old = tmp_path / 'old'
+    shutil.copytree(cm.config_dir, old / 'config')
+    legacy_characters = old / 'config/characters.json'
+    characters = cm.get_default_characters()
+    next(iter(characters['猫娘'].values()))['性格'] = 'Edited legacy character'
+    atomic_write_json(legacy_characters, characters)
+    workshop = cm.app_docs_dir / 'model_workshop'
+    evidence = workshop / ('transactions/' + 'a' * 32 + '.json' if state == 'pending' else 'installed.json')
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text('{}' if state == 'pending' else '{', encoding='utf-8')
+    evidence_before = evidence.stat(), evidence.read_bytes()
+    legacy_before = legacy_characters.read_bytes()
+    current_before = (cm.config_dir / 'characters.json').read_bytes()
+    cm.get_legacy_app_root_candidates = lambda: [old]
+
+    result = bootstrap_local_cloudsave_environment(cm)['legacy_import']
+
+    assert not result['migrated'] and result['result'] == 'legacy_root_' + error
+    assert result['backup_path'] == '' and result['copied_paths'] == []
+    assert os.path.samestat(evidence.stat(), evidence_before[0])
+    assert evidence.read_bytes() == evidence_before[1]
+    assert legacy_characters.read_bytes() == legacy_before
+    assert (cm.config_dir / 'characters.json').read_bytes() == current_before
+    root_state = cm.load_root_state()
+    assert root_state.get('last_migration_source') != str(old)
+    root_state['last_successful_boot_at'] = '2026-11-27T00:00:00Z'
+    if state == 'pending':
+        # Recover a state file previously written by a build with the bug.
+        root_state.update(last_migration_source=str(old), last_migration_result=result['result'])
+    cm.save_root_state(root_state)
+    evidence.unlink()
+
+    retry = bootstrap_local_cloudsave_environment(cm)['legacy_import']
+
+    assert retry['migrated'] and retry['result'] == 'legacy_root_imported'
+    assert cm.load_root_state()['last_migration_source'] == str(old)
+    assert cm.load_root_state()['last_migration_result'] == retry['result']
+
+
+def test_legacy_bootstrap_preserves_both_completed_workshop_registries(tmp_path):
+    from utils.cloudsave_runtime import import_legacy_runtime_root_if_needed
+    from services.model_workshop.registry import make_record, REGISTRY_SCHEMA
+    from services.model_workshop.formats import validate_model_bundle
+    from tests.unit.test_model_workshop_formats import live2d_files, make_native_bundle
+    cm = _make_config_manager(tmp_path / 'current')
+    cm._get_localized_characters_source = lambda: None
+    cm.project_config_dir = tmp_path / 'empty_project_config'
+    cm.ensure_config_directory()
+    atomic_write_json(cm.config_dir / 'characters.json', cm.get_default_characters())
+    old = tmp_path / 'old'; shutil.copytree(cm.config_dir, old / 'config')
+    characters = cm.get_default_characters()
+    next(iter(characters['猫娘'].values()))['性格'] = 'Edited legacy character'
+    atomic_write_json(old / 'config' / 'characters.json', characters)
+    for index, root in enumerate((old, cm.app_docs_dir)):
+        files = live2d_files(); files['LICENSE.txt'] = str(index).encode()
+        bundle = validate_model_bundle(make_native_bundle(tmp_path, files=files))
+        record = make_record(bundle, str(index + 1) * 32)
+        workshop = root / 'model_workshop'; workshop.mkdir()
+        atomic_write_json(workshop / 'installed.json', {'schema': REGISTRY_SCHEMA,
+            'installed': {bundle.sha256: record}, 'attempts': {bundle.sha256: record['install_id']}})
+        for item in record['files']:
+            path = root / item['local_path']; path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(files[item['path']])
+    def snapshot(root): return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    before = snapshot(old), snapshot(cm.app_docs_dir)
+    cm.get_legacy_app_root_candidates = lambda: [old]
+    result = import_legacy_runtime_root_if_needed(cm)
+    assert not result['migrated'] and result['result'] == 'legacy_root_model_workshop_root_conflict'
+    assert (snapshot(old), snapshot(cm.app_docs_dir)) == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "existing_result",
+    ["legacy_root_imported", "failed:target_not_empty"],
+)
+def test_cloud_apply_fence_preserves_last_migration_result(tmp_path, existing_result):
+    """Entering and exiting cloud_apply_fence must not clobber last_migration_result."""
+    cm = _make_config_manager(tmp_path)
+
+    from utils.cloudsave_runtime import (
+        ROOT_MODE_BOOTSTRAP_IMPORTING,
+        cloud_apply_fence,
+        get_root_state,
+        set_root_mode,
+    )
+
+    set_root_mode(cm, "normal", last_migration_result=existing_result)
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap") as entered:
+        assert entered["last_migration_result"] == existing_result
+        assert entered["last_cloud_fence_reason"] == "launcher_phase0_bootstrap"
+        assert get_root_state(cm)["last_migration_result"] == existing_result
+
+    after = get_root_state(cm)
+    assert after["last_migration_result"] == existing_result
+    assert after["last_cloud_fence_reason"] == "launcher_phase0_bootstrap"
+
+
+@pytest.mark.unit
+def test_cloud_apply_fence_boot2_does_not_reimport_legacy_root_after_user_deletes(tmp_path, monkeypatch):
+    """Boot 2 inside launcher bootstrap fence must see Boot 1's legacy_root_imported marker."""
+    from utils.cloudsave_runtime import (
+        ROOT_MODE_BOOTSTRAP_IMPORTING,
+        bootstrap_local_cloudsave_environment,
+        cloud_apply_fence,
+        export_local_cloudsave_snapshot,
+        get_root_state,
+        set_root_mode,
+    )
+
+    cm = _make_config_manager(tmp_path)
+    legacy_root = tmp_path / "legacy-root"
+    (legacy_root / "config").mkdir(parents=True)
+    (legacy_root / "config" / "characters.json").write_text(
+        json.dumps({"当前猫娘": "小黑", "猫娘": {"小黑": {"voice_id": "v1"}}, "主人": {}}),
+        encoding="utf-8",
+    )
+    (legacy_root / "memory" / "小黑").mkdir(parents=True)
+    (legacy_root / "memory" / "小黑" / "facts.json").write_text("[]", encoding="utf-8")
+
+    monkeypatch.setattr(cm, "get_legacy_app_root_candidates", lambda: [legacy_root])
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap"):
+        boot1 = bootstrap_local_cloudsave_environment(cm)
+    assert boot1["legacy_import"]["migrated"] is True
+    assert get_root_state(cm)["last_migration_result"].startswith("legacy_root_")
+    set_root_mode(cm, "normal", last_successful_boot_at="2026-11-22T00:00:00Z")
+
+    _write_runtime_state(cm, character_name="小黑")
+    export_local_cloudsave_snapshot(cm)
+
+    # User deletes the character on the active root before restarting.
+    cm.get_config_path("characters.json").write_text(
+        json.dumps({"当前猫娘": "", "猫娘": {}, "主人": {}}),
+        encoding="utf-8",
+    )
+
+    with cloud_apply_fence(cm, mode=ROOT_MODE_BOOTSTRAP_IMPORTING, reason="launcher_phase0_bootstrap"):
+        boot2 = bootstrap_local_cloudsave_environment(cm)
+
+    assert boot2["legacy_import"]["migrated"] is False
+    chars_after = json.loads(cm.get_config_path("characters.json").read_text(encoding="utf-8"))
+    assert chars_after["猫娘"] == {}

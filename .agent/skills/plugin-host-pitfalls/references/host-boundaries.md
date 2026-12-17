@@ -2,18 +2,18 @@
 
 ## 1. 任务大脑只看正在运行的插件
 
-NekoClaw 的任务大脑挑插件时，候选集是这样筛出来的：
+NekoPower 的任务大脑挑插件时，候选集是这样筛出来的：
 
-1. `nekoclaw/host/plugin_runs.py` 的 `PluginCatalog.plugins()`：只留 `status == "running"` 的。`status` 由插件服务的 `query_service._resolve_plugin_status` 给出，只有进程真的在跑才是 `running`，其余是 `stopped` / `load_failed` / `source_missing`。
-2. `nekoclaw/host/selection.py` 的 `routable_plugins`：去掉 `passive` 的插件和没有可见入口的插件。
+1. `nekopower/host/plugin_runs.py` 的 `PluginCatalog.plugins()`：只留 `status == "running"` 的。`status` 由插件服务的 `query_service._resolve_plugin_status` 给出，只有进程真的在跑才是 `running`，其余是 `stopped` / `load_failed` / `source_missing`。
+2. `nekopower/host/selection.py` 的 `routable_plugins`：去掉 `passive` 的插件和没有可见入口的插件。
 3. 入口可见性（`is_entry_hidden`）：入口元数据里 `agent_auto` / `agent_exposed` / `llm_exposed` 任一为 `False`，或 `agent_hidden` 为 `True`，就不可见。`entries` 字段缺失时算有一个默认入口 `run`；是空列表则这个插件没有可见入口。
 4. id 以 `__llm_tool__` 开头的入口先被摘掉。那些是注册给主对话模型的工具，归另一条派发路径，留着会让两边抢着派发。
 
-这些规则是从旧分析器原样搬过来的，因为对插件作者承诺过「入口怎么被选中」不变。`tests/unit/nekoclaw/test_contract_plugin_selection.py` 守着这份契约，改筛选规则前先看它。
+这些规则是从旧分析器原样搬过来的，因为对插件作者承诺过「入口怎么被选中」不变。`tests/unit/nekopower/test_contract_plugin_selection.py` 守着这份契约，改筛选规则前先看它。
 
 对宿主这边的含义：
 
-- **一个插件只要在运行、不是 `passive`、带可见入口，它的入口描述（含参数提示）就会进每一次选择**，和它当下有没有活干无关。`nekoclaw/host/decision.py` 的做法是：全部候选的描述加起来不超过 `AGENT_PLUGIN_DESC_BM25_THRESHOLD` 个 token 时，整份直接进选择提示词；超过了才先做本地文本匹配加一次粗筛的模型调用来收窄。也就是说常驻入口越多，要么提示词越长，要么每次选择多一次模型调用。
+- **一个插件只要在运行、不是 `passive`、带可见入口，它的入口描述（含参数提示）就会进每一次选择**，和它当下有没有活干无关。`nekopower/host/decision.py` 的做法是：全部候选的描述加起来不超过 `AGENT_PLUGIN_DESC_BM25_THRESHOLD` 个 token 时，整份直接进选择提示词；超过了才先做本地文本匹配加一次粗筛的模型调用来收窄。也就是说常驻入口越多，要么提示词越长，要么每次选择多一次模型调用。
 - 所以内置插件的 `[plugin_runtime].auto_start` 默认值不只是「开机启不启动」，它还决定这个插件的入口描述会不会长期占着选择提示词。入口多的适配器类插件尤其明显：`mcp_adapter` 即使一个 MCP 服务器都没配，自带的静态管理入口也有好几个。它现在默认不自启；代价是真要用 MCP 得先手动启动它。
 - 给内置插件开自启动、或给一个常驻插件加一批对模型可见的入口之前，先想清楚这笔常驻开销。只给界面或别的插件用的入口，标成对模型不可见。
 
@@ -88,3 +88,10 @@ NekoClaw 的任务大脑挑插件时，候选集是这样筛出来的：
 - 退订请求带上已知的全部版本，只作废列出的版本；包不在、或装的是列表外的版本，都算成功。重复发送是安全的。
 - 插件服务从不直接和记忆服务说话，知识相关的读写都经主服务的代理。
 - 配对用的令牌沿用插件市场已有的那一个，不为知识包另设权限更窄的令牌。「应该用更窄的令牌」这类意见按「和现有插件市场配对一致，没有引入新权限」回复。
+
+**`PluginRuntimeRegistry` 锁序、读锁回调与运行取消宿主绑定**（`plugin/core/runtime_registry.py`、`plugin/server/application/plugin_projects.py`、`plugin/runs/manager.py`、`plugin/runs/trigger_service.py`）。几条已定不变量与取舍：
+
+- **按 `1 -> 2` 锁序预取宿主读锁防半提交 + 锁内严禁重 I/O**：`update_plugins_batch`、`update_plugin_meta`（涉及 `remove_if_none` / 历史加载失败 / `pending_load_recovery` 分支）以及 `_remove_project_entry_sync`（当项目存在已加载插件时）在修改元数据或落盘 `store.remove_record()` 之前按 `1 (_plugins_rwlock write) -> 2 (_plugin_hosts_rwlock read)` 预取宿主读锁，并在回调 / `store.remove_record()` 返回后按需获取 `5 (_lifecycle_lock)`（回调本身不持 `_lifecycle_lock`），确保锁超时干净中止、不会留下「磁盘已删但运行时元数据残留且无法重试」的半提交。现状上 `store.remove_record()` 位于宿主读锁窗口内，会获取项目存储自身的叶级 `RLock`（绝不反向取注册表锁）并读写整个项目清单 JSON（含 `fsync` 及 Windows 占用退避重试，首次退避 5ms）；因此应将 `<1ms` 视为优化目标而非既有约束，同时守住硬红线：读锁窗口内严禁引入重 I/O、网络调用或嵌套获取注册表锁。
+- **`bind_execution_handle(None)` 延迟恢复用 `timeout=0` 非阻塞探查**：`SharedPool.detach_tenant` 等异步清理路径会调用 `bind_execution_handle(None)`；触发 `FAILED + pending_load_recovery` 恢复检查时使用 `acquire_plugin_hosts_read_lock(timeout=0)`（`RWLock` 对 `timeout <= 0` 走纯非阻塞快速路径，不受时钟回拨影响且不刷 `ERROR` 日志），绝不阻塞事件循环；若遇写锁争用，保留 `pending_load_recovery=True`，交由后续无错误/非手工 `detach_host`（`target_state is None`、`not manual`、`error is None`，覆盖无 `expected_host` 分支以及 `SharedPluginHost._pop_host_table_entry_sync` 所走的 `expected_host` 失配分支——只要在 `2 (write) -> 5` 锁下确认 `existing is None and rec.execution_handle is None`）或后续健康元数据刷新（`register_plugin_meta` / `update_plugin_meta`）自愈。
+- **`detach_host` 在宿主表与句柄均清空时完成延迟恢复**：无论是无 `expected_host` 分支（`popped is None` 且无条件清空 `rec.execution_handle = None`），还是带 `expected_host` 的失配分支（`existing is None` 且 `rec.execution_handle` 为 `expected_host` 或已为 `None`），只要满足 `target_state is None`、`not manual`、`error is None` 且记录处于 `FAILED + pending_load_recovery=True`，都在 `2 (_plugin_hosts_rwlock write) -> 5 (_lifecycle_lock)` 锁保护下原子完成恢复转 `REGISTERED`（手工冻结则转 `FROZEN` 并保留 `last_error`）；这既保持状态机自洽，也是 `bind_execution_handle(None)` 遇写锁争用放弃探查后、生产路径经 `SharedPluginHost._pop_host_table_entry_sync` 调用 `detach_host(..., expected_host=self)` 仍能自愈的关键分支，不收「仅在 `popped is not None` 时才恢复」或「仅在 `rec.execution_handle is expected_host` 时才恢复」的收紧建议。
+- **`RunRecord` 执行期宿主句柄直投取消 + 快照新鲜度回退边界（闭环 `#4951`）**：`RunRecord` 是 Pydantic `BaseModel`，活宿主实例不进入可序列化字段，而是存放在 `plugin/runs/manager.py` 的线程安全、fork 隔离侧表 `_RUN_EXECUTION_HOSTS`（优先 `weakref.ref(host)`，仅对不支持弱引用的测试桩兜底强引用；`trigger_service.py` 通过 `on_host_resolved` 在派发前绑定、遇 `HostFreezingError` 拒绝后恢复为等待派发态 `_BOUND_HOST_PENDING_DISPATCH` 并在唤醒 `woken_host` 后重绑，且若运行在首次待机唤醒或 `HostFreezingError` 重唤醒窗口内已被取消则在进入 `_execute_trigger` 前直接中止派发并落终态 `canceled`；终态提交、完成队列驱逐、关停 `shutdown_runs`、`set_run_store` 与 `os.register_at_fork` 均必清理）。`cancel_run` / `_propagate_cancel_to_plugin` 优先直投已绑定的原执行宿主（不查全局 `plugin_hosts` 快照、不争 RWLock、绝不误杀重启后的新一代宿主；原宿主已被 GC 回收时写入墓碑直接放弃，受 `on_host_resolved` 管理但尚在待派发/唤醒窗口内的运行亦直接跳过全局快照回退，避免向旧冻结宿主或刚唤醒的新宿主发送无意义 `CANCEL_RUN`）。仅当运行未被 `on_host_resolved` 接管（旧调用方或单测直接调用 `_propagate_cancel_to_plugin`）时回退到 `PluginRuntimeRegistry` 快照缓存新鲜度 + `_deferred_cancel`，严格区分显式写锁作废（`timestamp == 0.0`，绝不对旧宿主误发取消）与普通 TTL 过期（耗尽重试后兜底取消）。

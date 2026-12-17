@@ -2,7 +2,9 @@
 
 Project N.E.K.O. 是包含形象渲染、实时/文本交互、持久记忆、Agent 执行与插件的开源 AI 伴侣平台。本站面向当前仓库的贡献者和集成者，不是价格、额度或 Provider 能力宣传页。
 
-主要边界包括 `app/` 的 Python 3.11 服务、`main_logic/` 与 `memory/`、`nekoclaw/`（Agent 执行）、Jinja/static + 共享 React 聊天、Vue plugin manager、N.E.K.O.-PC Electron shell，以及 `docker/`。
+主要边界包括 `app/` 的 Python 3.11 服务、`main_logic/` 与 `memory/`、`nekopower/`（Agent 执行）、Jinja/static + 共享 React 聊天、Vue plugin manager、N.E.K.O.-PC Electron shell，以及 `docker/`。
+
+**第一次参与开发？** 先读[《为什么我们要把 N.E.K.O. 做成一个复杂系统？》](/zh-CN/guide/design-philosophy)。你开口时，她怎么停下来听你说，又不忘记手头的事？这篇文章从这里讲起，解释哪些部分需要分工，哪些地方又必须一起做决定。
 
 ## 使用前评估 N.E.K.O
 

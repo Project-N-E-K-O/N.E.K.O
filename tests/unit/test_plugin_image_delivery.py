@@ -127,7 +127,17 @@ def test_proactive_bridge_cleans_aggregate_text_without_mutating_parts() -> None
     ]
 
 
-def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None:
+@pytest.mark.parametrize("behavior", ["read", "respond"])
+@pytest.mark.parametrize("word_count", [300, 2000])
+@pytest.mark.parametrize("force_fallback", [False, True])
+def test_proactive_bridge_uses_callback_budget_without_mutating_parts(
+    behavior, word_count, force_fallback, monkeypatch
+) -> None:
+    from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS, TASK_DETAIL_MAX_TOKENS
+    from utils import tokenize
+
+    if force_fallback:
+        monkeypatch.setattr(tokenize, "_get_encoder", lambda *args, **kwargs: None)
     from plugin.server.messaging.proactive_bridge import ProactiveBridge
 
     sent: list[dict[str, object]] = []
@@ -136,13 +146,17 @@ def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None
         def send_json(self, payload, _flags) -> None:
             sent.append(payload)
 
-    raw_text = "word " * 2_000
+    line = "I could use a nap."
+    raw_text = "go " * word_count + line
+    raw_tokens = tokenize.count_tokens(raw_text)
+    assert raw_tokens > TASK_DETAIL_MAX_TOKENS
+    assert (raw_tokens <= AGENT_CALLBACK_TEXT_MAX_TOKENS) == (word_count == 300)
     ProactiveBridge()._dispatch(
         {
             "plugin_id": "ordered",
             "schema": "push_message.v2",
-            "visibility": ["chat"],
-            "ai_behavior": "blind",
+            "visibility": ["chat", "hud"],
+            "ai_behavior": behavior,
             "parts": [
                 {"type": "image", "url": "http://127.0.0.1:48916/media/first"},
                 {"type": "text", "text": raw_text},
@@ -154,8 +168,17 @@ def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None
 
     proactive = next(item for item in sent if item["event_type"] == "proactive_message")
     assert proactive["parts"][1]["text"] == raw_text
-    assert proactive["text"].endswith("…")
-    assert len(proactive["text"]) < len(raw_text)
+    preview = proactive["text"]
+    callback_text = proactive["summary"]
+    assert proactive["detail"] == callback_text
+    assert preview.endswith("…")
+    assert tokenize.count_tokens(preview) <= TASK_DETAIL_MAX_TOKENS
+    assert tokenize.count_tokens(callback_text) <= AGENT_CALLBACK_TEXT_MAX_TOKENS
+    if word_count == 300:
+        assert callback_text == raw_text
+    else:
+        assert callback_text.endswith("…")
+        assert line not in callback_text
 
 
 def test_proactive_bridge_preserves_blank_text_part_and_later_caption_order() -> None:

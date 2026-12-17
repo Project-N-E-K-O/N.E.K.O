@@ -45,8 +45,21 @@ from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
 
-from ._shared import _deep_copy_day, _file_lock, _merge_day_stats, logger
-from .call_context import _current_call_type, llm_call_context, set_call_type
+from ._shared import (
+    _deep_copy_day,
+    _file_lock,
+    _merge_day_stats,
+    classify_call_type_module,
+    logger,
+)
+from .call_context import (
+    _current_call_type,
+    _suppress_token_tracking,
+    is_token_tracking_suppressed,
+    llm_call_context,
+    set_call_type,
+    suppress_token_tracking,
+)
 from .telemetry import (
     _CONTROL_PROACTIVE_INTERVAL,
     _DEVICE_HW_CACHE,
@@ -110,11 +123,14 @@ class TokenTracker(_StorageMixin, _RecordingMixin, _ReportingMixin):
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._report_lock = threading.Lock()
+        self._bypass_report_interval = False
         self._config_manager = get_config_manager()
 
         # Unpersisted incremental data (cleared after a successful save)
         self._delta_daily: dict = {}
         self._delta_records: deque = deque(maxlen=200)
+        self._pending_records: deque = deque()
 
         # Persistence controls
         self._save_interval = 60  # Seconds
@@ -133,6 +149,11 @@ class TokenTracker(_StorageMixin, _RecordingMixin, _ReportingMixin):
         # seen_batches can deduplicate retries after a network timeout when the server already committed.
         # Clear after a successful 200; allocate a new seq for the next window. Persist alongside _unsent_daily.
         self._pending_batch_seq: Optional[str] = None
+        self._pending_report_daily: dict = {}
+        self._pending_report_records: list = []
+        self._unsent_queue_loaded = False
+        self._storage_dir_sync_pending: bool = False
+        self._storage_dir_sync_epoch: int = 0
         self._has_recorded_app_start: bool = False  # 🔒 One-time app_start reporting lock
         self._session_start_ts: float = 0.0  # Used to calculate session_end duration
         self._session_process: str = "unknown"
@@ -158,10 +179,12 @@ class TokenTracker(_StorageMixin, _RecordingMixin, _ReportingMixin):
 from .hooks import (
     _AsyncStreamWrapper,
     _CACHED_TOKEN_FIELDS,
+    _CACHE_WRITE_TOKEN_FIELDS,
     _NESTED_DETAIL_FIELDS,
     _SyncStreamWrapper,
     _add_to_blocklist,
     _blocklist_lock,
+    _extract_cache_write_tokens,
     _extract_cached_tokens,
     _get_base_url,
     _handle_async_stream,
@@ -185,6 +208,7 @@ def _install_state_proxy() -> None:
 
     owners = {
         "_current_call_type": call_context,
+        "_suppress_token_tracking": call_context,
         "_DEVICE_HW_CACHE": telemetry,
         "_telemetry_branch_cache": telemetry,
         "_stream_options_blocklist": hooks,

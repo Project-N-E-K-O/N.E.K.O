@@ -91,9 +91,14 @@
   function playDropSound(rarity) {
     try {
       if (window.forgeDropEffectsEnabled === false) return;
+      // 系统音效音量（设置 › 语音）：0–1 的倍数，静音时是 0，这时不播
+      var sfxGain = typeof window.getSfxGain === 'function' ? Number(window.getSfxGain()) : 1;
+      if (!isFinite(sfxGain)) sfxGain = 1;
+      if (sfxGain <= 0) return;
       var normalized = tokens().normalizeRarity(rarity);
       var audio = dropSoundAudioByRarity[normalized] || createDropSoundAudio(normalized);
       if (!audio) return;
+      audio.volume = Math.min(1, sfxGain);
       audio.currentTime = 0;
       var playResult = audio.play();
       if (playResult && typeof playResult.catch === 'function') {
@@ -189,11 +194,30 @@
     lastSocialCenter = { x: x, y: y };
   }
 
+  function readLayoutRect(element) {
+    var bounds = element.getBoundingClientRect();
+    // 裁剪会平移 body。getBoundingClientRect 读到窗口内坐标，券卡的 left/top 仍用整屏布局坐标。
+    try {
+      var crop = window.__nekoNiriPetPhysicalCrop;
+      var convert = typeof crop?.toLayoutVirtualRect === 'function'
+        ? crop.toLayoutVirtualRect
+        : crop?.toVirtualRect;
+      if (typeof convert === 'function') {
+        var layout = convert.call(crop, { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height });
+        if (layout && [layout.x, layout.y, layout.width, layout.height].every(Number.isFinite)
+            && layout.width >= 0 && layout.height >= 0) {
+          return { left: layout.x, top: layout.y, width: layout.width, height: layout.height };
+        }
+      }
+    } catch (_) {}
+    return bounds;
+  }
+
   /** 从可见 DOM 读按钮中心；不可见时返回 null。 */
   function readVisibleSocialCenter() {
     var btn = findSocialButton();
     if (!btn) return null;
-    var rect = btn.getBoundingClientRect();
+    var rect = readLayoutRect(btn);
     if (!(rect.width > 0 && rect.height > 0)) return null;
     var center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     rememberSocialCenter(center.x, center.y);
@@ -575,7 +599,7 @@
             // 1) 停掉 float 动画，冻结当前像素位置（避免 animation 与 transition 抢 transform）
             card.classList.remove('holding');
             card.style.animation = 'none';
-            var cur = card.getBoundingClientRect();
+            var cur = readLayoutRect(card);
             card.style.left = Math.round(cur.left) + 'px';
             card.style.top = Math.round(cur.top) + 'px';
             card.style.transform = 'scale(1)';

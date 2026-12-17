@@ -40,3 +40,28 @@ def test_repair_pages_all_versions_and_preserves_silent_cues(tmp_path, monkeypat
     assert repaired['events'][0]['duration'] == 0
     assert [event['at'] for event in repaired['events']] == [0, 3]
     assert repaired['audio_repair_source_version'] == '100'
+
+
+def test_repair_skips_analysis_frames_that_maintenance_deleted(tmp_path, monkeypatch):
+    rows = [{'job': 'job', 'version': '1', 'status': 'ready'}]
+    timeline = {'duration': 10, 'events': [{'at': 3, 'audio': '/media/job/bad.wav', 'duration': 1}]}
+    (tmp_path / 'timeline.json').write_text(json.dumps(timeline))
+    header = bytearray(44)
+    header[:4] = b'RIFF'
+    header[36:40] = b'data'
+    header[40:44] = (4).to_bytes(4, 'little')
+    (tmp_path / 'bad.wav').write_bytes(header + b'OggS')
+    imports = []
+    library = SimpleNamespace(root=tmp_path,
+        history_page=lambda limit, offset: {'analyses': rows, 'next_offset': None},
+        history=lambda: [], timeline=lambda job, version: timeline,
+        # The frame's object no longer exists: library maintenance deleted it.
+        manifest=lambda *args: {'timeline.json': {}, 'bad.wav': {}, 'frames/0001.jpg': {}},
+        resource=lambda job, version, name: tmp_path / name,
+        import_sources=lambda paths, **kwargs: imports.extend(paths))
+    monkeypatch.setattr(repair, 'Library', lambda root: library)
+    monkeypatch.setattr(repair, 'write_speech_wav', lambda chunks, path: path.write_bytes(b'fixed'))
+    monkeypatch.setattr(repair, 'duration', lambda path: 1)
+    repair.repair(tmp_path)
+    [staging] = imports
+    assert sorted(path.name for path in (staging / 'job').iterdir()) == ['bad.wav', 'timeline.json']

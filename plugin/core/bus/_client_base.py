@@ -20,7 +20,7 @@ from plugin.core.message_plane_transport import (
     MessagePlaneRpcClient as _MessagePlaneRpcClient,
 )
 from plugin.core.message_plane_transport import format_rpc_error
-from plugin.settings import resolve_message_plane_rpc_endpoint
+from plugin.core.child_settings import resolve_message_plane_rpc_endpoint
 
 from .types import BusList, BusOp, BusRecord, GetNode
 

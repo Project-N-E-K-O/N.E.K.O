@@ -35,8 +35,8 @@ Current commands:
 - `init`
 - `setup-repo`
 - `check` (use `check -r` / `check --release` for the pre-release readiness check, `check --release --market-release` for the Market-publication variant)
-- `sync` (deps): reinstall all declared dependencies into `vendor/` from `pyproject.toml`
-- `build`
+- `sync` (deps): reinstall all declared dependencies into `vendor/` from `pyproject.toml`; a plugin with a `uv.lock` gets exactly what the lock pins (see below)
+- `build` (`--include-vendor` also packs `vendor/` of a plugin with a `uv.lock`)
 - `install` (compatibility command; runtime installation is handled by Plugin Center)
 - `analyze`
 - `publish`
@@ -168,7 +168,7 @@ Each plugin directory must contain:
 Recommended:
 
 - `pyproject.toml`
-- `vendor/` when `pyproject.toml [project].dependencies` declares runtime Python packages
+- `vendor/` when `pyproject.toml [project].dependencies` declares runtime Python packages, unless the plugin ships a `uv.lock` instead (see below)
 - plugin source files
 - static assets
 - runtime resources that belong to the distributed plugin
@@ -178,7 +178,15 @@ Python dependency rules:
 - `[plugin].dependencies` in `plugin.toml` declares dependencies on other N.E.K.O plugins only.
 - Python runtime dependencies must be declared in `pyproject.toml [project].dependencies`.
 - `requirements.txt` is not supported for plugin packages.
-- Python runtime dependencies must not be installed into the shared N.E.K.O interpreter. Packages that need third-party libraries must vendor them under their own `vendor/` directory or use a future managed isolated dependency store.
+- Python runtime dependencies must not be installed into the shared N.E.K.O interpreter. Packages that need third-party libraries must vendor them under their own `vendor/` directory, or ship `pyproject.toml` + `uv.lock` and let N.E.K.O install them into `vendor/` on the user's machine.
+
+Plugins with a `uv.lock`:
+
+- `neko-plugin sync` installs exactly what the lock pins, with the same uv arguments N.E.K.O uses on users' machines: hashes required, wheels only, no resolution (`--no-deps`), the plugin's own uv configuration ignored, for the target Python (`--python`). It installs into a staging directory and swaps it in, so `vendor/` ends up holding only what the lock pins, and stays as it was when the install fails. A lock out of date with `pyproject.toml` is refused (`uv lock --check`). The index is `UV_DEFAULT_INDEX` / `UV_INDEX_URL` from the environment (pip's `PIP_INDEX_URL` is not read), else PyPI. uv is required.
+- `neko-plugin build` packs `pyproject.toml` and `uv.lock` (whatever the build rules say) and leaves `vendor/` out, unless `--include-vendor` is given; a package with `vendor/` is used as it is.
+- `build` refuses to pack the lock when it is out of date with `pyproject.toml` (`uv lock --check`), when a package has no wheel (only a source archive), comes from git, a local path or a URL, or from an index other than PyPI or one of its mirrors (Tsinghua, Aliyun, USTC, Tencent).
+- It also refuses when `requires-python` (the project's or the lock's) excludes N.E.K.O's Python version, and only warns when a package has no wheel for that version on Windows, macOS or Linux for each x64 and ARM64 machine of those where the lock needs it (on Linux a `manylinux` wheel: N.E.K.O's release builds run on glibc, so a `musllinux` one does not count).
+- A plugin whose lock has nothing for users' machines to install (no dependencies beyond what N.E.K.O provides) is packed and synced as before: no uv needed, nothing checked, and `sync` treats it like a plugin without a lock.
 
 Must not include:
 
@@ -220,7 +228,7 @@ Contents (for reference only):
 - host-provided Python requirements (e.g. `N.E.K.O`)
 - simple plugin dependencies (from `[plugin].dependencies`)
 - advanced plugin dependency tables (from `[[plugin.dependency]]`)
-- whether `vendor/` was present at build time
+- whether the package ships `vendor/`
 
 ## Package Type Rules
 

@@ -32,7 +32,11 @@ def record_mentions(
     cutoff = now - timedelta(hours=window_hours)
     changed = False
     for reflection in reflections:
-        if not isinstance(reflection, dict) or reflection.get("status") != "confirmed":
+        if (
+            not isinstance(reflection, dict)
+            or reflection.get("status") != "confirmed"
+            or is_permanently_suppressed(reflection)
+        ):
             continue
         if not is_mentioned(
             reflection.get("text", ""), response_text, stop_names=stop_names
@@ -66,13 +70,14 @@ def update_suppressions(
     for reflection in reflections:
         if not isinstance(reflection, dict):
             continue
-        mentions = reflection.get("recent_mentions", [])
-        cleaned = [
-            timestamp for timestamp in mentions if is_in_window(timestamp, cutoff)
-        ]
-        if len(cleaned) != len(mentions):
-            reflection["recent_mentions"] = cleaned
-            changed = True
+        if not is_permanently_suppressed(reflection):
+            mentions = reflection.get("recent_mentions", [])
+            cleaned = [
+                timestamp for timestamp in mentions if is_in_window(timestamp, cutoff)
+            ]
+            if len(cleaned) != len(mentions):
+                reflection["recent_mentions"] = cleaned
+                changed = True
         if not reflection.get("suppress"):
             continue
         suppressed_at = reflection.get("suppressed_at")

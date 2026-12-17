@@ -9,6 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
 DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
+# Shared UI component factories (switch / slider / button). The voice menu and the
+# screen-source list build their controls through window.NekoUI, so every harness
+# page that runs those production sources must load it first.
+NEKO_UI = ROOT / "static" / "neko-ui.js"
+# The components get their size and look from this stylesheet (not from inline styles),
+# so geometry-sensitive tests need it loaded just like the real pages do.
+NEKO_UI_CSS = ROOT / "static" / "css" / "neko-ui.css"
 VOICE_POPOVER_LOCAL_LISTENERS = (
     "document:pointerdown",
     "document:keydown",
@@ -16,13 +23,17 @@ VOICE_POPOVER_LOCAL_LISTENERS = (
 )
 VOICE_POPOVER_GLOBAL_LISTENERS = (
     "window:resize",
+    "window:neko:speaker-device-changed",
+    "window:neko:screen-source-changed",
+)
+# Events the panel listened to for its former "independent speech recognition"
+# row. That row moved to the settings window; the panel must not register them.
+VOICE_POPOVER_RETIRED_LISTENERS = (
     "window:voice-input-lifecycle-changed",
     "window:neko:voice-session-started",
     "window:neko:voice-settings-pending-changed",
     "window:neko:core-api-capability-changed",
     "window:neko:conversation-settings-hydrated",
-    "window:neko:speaker-device-changed",
-    "window:neko:screen-source-changed",
 )
 
 
@@ -45,9 +56,29 @@ def extract_voice_popover_sources() -> tuple[str, str]:
     return permission_source, render_expression[:-1]
 
 
+def extract_mic_popup_lookup_source() -> str:
+    """Module-level helpers renderFloatingMicList uses to find the open menu.
+
+    The toolbar calls renderFloatingMicList() without an argument, so the render
+    function resolves the popup through these helpers instead of being handed one.
+    """
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    start = source.index("var MIC_POPUP_IDS")
+    end = source.index("// 时域采样 buffer", start)
+    return source[start:end].strip()
+
+
 def extract_device_change_source() -> str:
     source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
     start = source.index("async function enumerateAndCacheMediaDevices()")
+    end = source.index("/** 为浮动弹出框渲染麦克风列表 */", start)
+    return source[start:end].strip()
+
+
+def extract_voice_settings_pending_source() -> str:
+    """Module-level helpers persist/mark/settle plus their session listener."""
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    start = source.index("function persistVoiceSettingChange()")
     end = source.index("/** 为浮动弹出框渲染麦克风列表 */", start)
     return source[start:end].strip()
 
@@ -62,10 +93,14 @@ def install_voice_popover_harness(
         '<button id="outside-target" '
         'style="position:fixed;left:700px;top:500px;width:80px;height:40px">'
         "outside</button>"
+        '<button id="screenButton" hidden></button>'
     )
 
     harness = r"""
 (() => {
+    // app-audio-capture.js runs in strict mode; run the extracted sources the
+    // same way so an undeclared variable throws here as it does in production.
+    'use strict';
     const listenerBalance = Object.create(null);
     const trackedListenerKeys = new Set(__TRACKED_LISTENER_KEYS__);
     let failWindowListenerType = null;
@@ -213,16 +248,15 @@ def install_voice_popover_harness(
         }
     }
     function ensureMicPopupScrollbarStyle() {}
-    function attachTransientMicPopupScrollbar() { return () => {}; }
+    // Sharing state is the hidden #screenButton's .active class in production;
+    // tests flip either that class (the panel watches it) or __screenActive.
     window.__screenToggleCalls = 0;
-    function isScreenShareActive() { return !!window.__screenActive; }
-    function createScreenShareToggleButton() {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.nekoScreenShareAction = 'toggle';
-        button.addEventListener('click', () => { window.__screenToggleCalls += 1; });
-        return button;
+    function screenButton() { return document.getElementById('screenButton'); }
+    function isScreenShareActive() {
+        return !!window.__screenActive
+            || !!screenButton()?.classList.contains('active');
     }
+    async function toggleScreenSharingFromPanel() { window.__screenToggleCalls += 1; }
     let deferScreenSources = false;
     const screenSourceResolvers = [];
     // 可选的桌面来源桥（desktop_bridge=True）：复用缓存的屏幕面板前会用它
@@ -329,6 +363,7 @@ def install_voice_popover_harness(
     let disposeVoiceRecognitionPopover = null;
     let voiceRecognitionPopoverRenderGeneration = 0;
 
+    __MIC_POPUP_LOOKUP_SOURCE__
     __PERMISSION_SOURCE__
     window.renderFloatingMicList = __RENDER_EXPRESSION__;
 
@@ -377,21 +412,10 @@ def install_voice_popover_harness(
         action: (key) => document.querySelector(
             '[data-neko-mic-main-action="' + key + '"]'
         ),
-        voiceAction: () => document.querySelector(
-            '[data-neko-mic-main-action="voice-recognition"]'
-        ),
         actionRow: (key) => document.querySelector(
             '[data-neko-mic-main-action-row="' + key + '"]'
         ),
-        voiceToggle: () => document.querySelector(
-            '[data-neko-mic-main-action-row="voice-recognition"] '
-            + '.neko-voice-setting-toggle-input'
-        ),
-        screenToggle: () => document.querySelector(
-            '[data-neko-mic-main-action-row="screen"] '
-            + '[data-neko-screen-share-action="toggle"]'
-        ),
-        panel: (key = 'voice-recognition') => document.querySelector(
+        panel: (key) => document.querySelector(
             '.neko-mic-subwindow[data-neko-mic-action-key="' + key + '"]'
         ),
         ownedPanels: () => document.querySelectorAll(
@@ -404,7 +428,11 @@ def install_voice_popover_harness(
     harness = harness.replace(
         "__TRACKED_LISTENER_KEYS__",
         json.dumps(
-            [*VOICE_POPOVER_LOCAL_LISTENERS, *VOICE_POPOVER_GLOBAL_LISTENERS]
+            [
+                *VOICE_POPOVER_LOCAL_LISTENERS,
+                *VOICE_POPOVER_GLOBAL_LISTENERS,
+                *VOICE_POPOVER_RETIRED_LISTENERS,
+            ]
         ),
     )
     harness = harness.replace(
@@ -413,7 +441,12 @@ def install_voice_popover_harness(
     harness = harness.replace(
         "__DESKTOP_BRIDGE__", "true" if desktop_bridge else "false"
     )
+    harness = harness.replace(
+        "__MIC_POPUP_LOOKUP_SOURCE__", extract_mic_popup_lookup_source()
+    )
     harness = harness.replace("__PERMISSION_SOURCE__", permission_source)
     harness = harness.replace("__RENDER_EXPRESSION__", render_expression)
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_script_tag(path=str(NEKO_UI))
     page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
     page.add_script_tag(content=harness)

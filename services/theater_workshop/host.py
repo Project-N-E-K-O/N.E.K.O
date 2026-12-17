@@ -69,7 +69,7 @@ class NekoWorkshopModel:
         return isinstance(other, NekoWorkshopModel) and self._settings == other._settings
 
     def __call__(self, messages, *, max_tokens, max_retries, response_format,
-                 thinking, operation, temperature=None):
+                 thinking, operation):
         from utils.llm_client import (
             create_chat_llm, set_active_character, reset_active_character,
             set_dialog_slop_lang, reset_dialog_slop_lang,
@@ -98,14 +98,19 @@ class NekoWorkshopModel:
         focused_review = operation in {"numeric_v2_exit_fact_review", "numeric_v2_fact_evidence_review"}
         if (model == "qwen3.8-flash" and (staged_writing or branch_writing or focused_review)
                 and response_format_for(settings, "workshop_quality", {}) is not None):
-            from config.providers import focus_extra_body
+            from config.providers import API_PROTOCOL_CHAT_TEMPLATE, focus_extra_body, normalize_api_protocol
 
             # Reserve reasoning/output space for staged prose. Structured
             # reviews retain their requested JSON mode.
             if staged_writing:
                 response_format = None
             budget = min(2048, max_tokens // 2) if staged_writing or branch_writing else 2048
-            quality_options["extra_body"] = {**focus_extra_body(model), "thinking_budget": budget}
+            quality_options["extra_body"] = {
+                **focus_extra_body(model, settings.get("api_protocol")), "thinking_budget": budget,
+            }
+            if normalize_api_protocol(settings.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE:
+                # Focus turn marker; only the chat_template protocol reads it.
+                quality_options["thinking_on"] = True
         messages = _with_workshop_watermark(messages)
         # Count the exact request. A quality format retry can omit only its
         # malformed completion excerpt, retaining the author input and correction.
@@ -125,11 +130,12 @@ class NekoWorkshopModel:
         try:
             client = create_chat_llm(model=model, base_url=settings.get("base_url"),
                 # Explicit keyless endpoints must not inherit a process-wide key.
-                api_key=settings.get("api_key") or "", provider_type=settings.get("provider_type"),
+                api_key=settings.get("api_key") or "", provider_type=settings.get("provider_type"), api_protocol=settings.get("api_protocol"),
                 timeout=self.request_timeout(max_tokens), max_retries=0,
                 max_completion_tokens=max_tokens, **quality_options)
-            # User-selected providers use the host's token/thinking/temperature
-            # policy; preserve the operation budget and do not add retries.
+            # User-selected providers use the host's token/thinking policy and
+            # their own default temperature; preserve the operation budget and
+            # do not add retries.
             response = client.invoke(messages, response_format=response_format)  # noqa: LLM_INPUT_BUDGET # Complete messages are counted and rejected above against the caller's max_input_tokens.
             usage = (response.response_metadata or {}).get("token_usage") or None
             if usage and "input_tokens" in usage and "prompt_tokens" not in usage:

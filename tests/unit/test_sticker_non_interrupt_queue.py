@@ -1,0 +1,688 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for non-interrupting sticker queueing, TTS-done flushing, and voice protection."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic.core.manager import LLMSessionManager
+from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.omni_realtime_client import OmniRealtimeClient
+
+
+def _make_manager(tmp_path: Path, *, session, use_tts: bool = True):
+    mgr = LLMSessionManager.__new__(LLMSessionManager)
+    stickers_dir = tmp_path / "user_stickers"
+    project_root = Path(__file__).resolve().parents[2]
+    mgr._config_manager = SimpleNamespace(
+        app_docs_dir=tmp_path,
+        anchor_root=tmp_path,
+        user_stickers_dir=stickers_dir,
+        project_root=project_root,
+        ensure_user_stickers_directory=lambda: (stickers_dir.mkdir(parents=True, exist_ok=True), True)[1],
+    )
+    mgr.lanlan_name = "Yui"
+    mgr.user_language = "zh-CN"
+    mgr.is_active = True
+    mgr.session = session
+    mgr.session_ready = True
+    mgr.lock = asyncio.Lock()
+    mgr.input_cache_lock = asyncio.Lock()
+    mgr.pending_input_data = []
+    mgr._starting_session_count = 0
+    mgr._reply_setup_depth = 0
+    mgr._bg_tasks = set()
+    mgr.pending_agent_callbacks = []
+    mgr.is_hot_swap_imminent = False
+    mgr.is_preparing_new_session = False
+    mgr.use_tts = use_tts
+    mgr.tts_thread = SimpleNamespace(is_alive=lambda: True) if use_tts else None
+    mgr._tts_completion_supported = use_tts
+    mgr._tts_audio_output_supported = use_tts
+    mgr.current_speech_id = "speech-1"
+    mgr._tts_replay_speech_id = "speech-1" if use_tts else None
+    mgr._tts_audio_done_speech_id = None
+    mgr._open_reply_turn = None
+    mgr._pending_sticker_items = []
+    mgr._pending_sticker_meta = None
+    mgr._pending_sticker_flush_scheduled = False
+    mgr._pending_sticker_epoch = 0
+    mgr._turn_wrap_up_owed = False
+    mgr._voice_turn_wrap_up_hold = None
+
+    sent_ws: list[dict] = []
+
+    from starlette.websockets import WebSocketState
+
+    class _FakeWS:
+        client_state = WebSocketState.CONNECTED
+
+        async def send_json(self, payload: dict):
+            sent_ws.append(payload)
+
+    mgr.websocket = _FakeWS()
+    mgr._sent_ws = sent_ws
+    return mgr
+
+
+@pytest.mark.asyncio
+async def test_stickers_do_not_interrupt_llm_or_tts_and_merge_on_audio_done(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = True
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+
+    interrupt_mock = AsyncMock()
+    clear_tts_mock = AsyncMock()
+    user_activity_mock = AsyncMock()
+    flushed_calls: list[dict] = []
+
+    mgr._interrupt_offline_reply = interrupt_mock
+    mgr._clear_tts_pipeline = clear_tts_mock
+    mgr.send_user_activity = user_activity_mock
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+
+    # 1. Assistant is generating LLM text -> sticker 1 queues without interrupting.
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-1",
+        }
+    )
+    assert len(mgr._pending_sticker_items) == 1
+    assert interrupt_mock.await_count == 0
+    assert clear_tts_mock.await_count == 0
+    assert user_activity_mock.await_count == 0
+    assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
+
+    # 2. LLM finishes text, but TTS generation has NOT emitted audio_done yet ->
+    #    sticker 2 ALSO queues and merges into the same batch.
+    offline._is_responding = False
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-angry"}],
+            "request_id": "req-2",
+        }
+    )
+    assert len(mgr._pending_sticker_items) == 2
+    assert interrupt_mock.await_count == 0
+
+    # 3. TTS generation finishes (audio_done) -> queued stickers flush as ONE merged turn.
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_process(msg: dict, **_kw):
+        flushed_calls.append(msg)
+
+    mgr._process_stream_input = _capture_process
+    mgr._note_tts_audio_generation_done("speech-1")
+
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed_calls:
+            break
+
+    assert len(flushed_calls) == 1
+    merged = flushed_calls[0]
+    assert merged["input_kind"] == "sticker"
+    assert merged["no_interrupt"] is True
+    assert [it["id"] for it in merged["sticker_items"]] == [
+        "builtin-cat-happy",
+        "builtin-cat-angry",
+    ]
+    assert mgr._pending_sticker_items == []
+
+    # Verify the merged items resolve to BOTH full AI descriptions and short memory labels.
+    prompt_text, memory_text, count = await mgr._resolve_sticker_items_text(merged["sticker_items"])
+    assert count == 2
+    assert "粉色小花" in prompt_text
+    assert "红十字怒气符号" in prompt_text
+    assert "开心转圈" in memory_text and "气鼓鼓" in memory_text
+
+
+@pytest.mark.asyncio
+async def test_stickers_flush_immediately_at_turn_end_when_tts_disabled(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._pending_sticker_items = [{"id": "builtin-cat-calm"}]
+    mgr._pending_sticker_meta = {"request_id": "req-calm"}
+
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_process(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_process
+    await mgr._finalize_turn_after_emit()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm"}]
+
+
+@pytest.mark.asyncio
+async def test_sticker_never_tears_down_active_realtime_voice_session(tmp_path):
+    realtime = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr = _make_manager(tmp_path, session=realtime, use_tts=False)
+    handoff_mock = AsyncMock(return_value=True)
+    mgr._ensure_offline_session_for_text_input = handoff_mock
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-voice",
+        }
+    )
+    assert handoff_mock.await_count == 0
+    assert any(
+        msg.get("type") == "sticker_deferred" and msg.get("reason") == "voice_session_active"
+        for msg in mgr._sent_ws
+    )
+
+
+def test_clear_pending_stickers_empties_queue(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._pending_sticker_items = [{"id": "builtin-cat-sad"}]
+    mgr._pending_sticker_meta = {"request_id": "req-sad"}
+    mgr._pending_sticker_flush_scheduled = True
+
+    mgr._clear_pending_stickers()
+    assert mgr._pending_sticker_items == []
+    assert mgr._pending_sticker_meta is None
+    assert mgr._pending_sticker_flush_scheduled is False
+
+
+@pytest.mark.asyncio
+async def test_stickers_flush_after_owed_wrap_up_hold_releases_with_tts_disabled(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_process(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_process
+
+    async def _simulated_text_turn():
+        # While _with_owed_wrap_up_held is active, _reply_setup_depth == 1.
+        mgr._pending_sticker_items.append({"id": "builtin-cat-happy"})
+        mgr._pending_sticker_meta = {"request_id": "req-hold"}
+        # Mimic OmniOfflineClient.stream_text firing response_done_callback BEFORE returning.
+        await mgr._finalize_turn_after_emit()
+        assert mgr._pending_sticker_flush_scheduled is False
+        return "done"
+
+    await mgr._with_owed_wrap_up_held(_simulated_text_turn())
+    assert mgr._reply_setup_depth == 0
+
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-happy"}]
+
+
+@pytest.mark.asyncio
+async def test_dummy_tts_worker_does_not_block_sticker_flush(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+    # DISABLE_TTS selects dummy_tts_worker: alive thread, replay speech_id set,
+    # no audio_done ever arrives, completion/audio_output flags are False.
+    mgr._tts_completion_supported = False
+    mgr._tts_audio_output_supported = False
+    mgr._tts_replay_speech_id = "speech-1"
+    mgr._tts_audio_done_speech_id = None
+
+    assert mgr._is_speaking_for_sticker() is False
+
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_process(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_process
+    mgr._pending_sticker_items = [{"id": "builtin-cat-surprise"}]
+
+    async def _dummy_turn():
+        return None
+
+    await mgr._with_owed_wrap_up_held(_dummy_turn())
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-surprise"}]
+
+
+@pytest.mark.asyncio
+async def test_internal_merged_batch_preserves_17_to_24_stickers_while_client_caps_at_16(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = True
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+
+    # Client single-frame limit remains 16 (even if untrusted JSON passes _internal_sticker_batch=True).
+    client_20 = [{"id": "builtin-cat-happy", "label": f"c{i}"} for i in range(20)]
+    extracted_client = mgr._extract_sticker_items(
+        {"sticker_items": client_20, "_internal_sticker_batch": True}
+    )
+    assert len(extracted_client) == 16
+
+    # Enqueue 16 stickers, then 5 more while busy -> 21 queued.
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy", "label": f"s{i}"} for i in range(16)],
+        }
+    )
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-angry", "label": f"s{i}"} for i in range(16, 21)],
+        }
+    )
+    assert len(mgr._pending_sticker_items) == 21
+
+    # Flush builds an internal batch token message so _extract_sticker_items keeps all 21 items.
+    offline._is_responding = False
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    replayed: list[dict] = []
+
+    async def _capture_replay(msg: dict, **_kw):
+        replayed.append(msg)
+
+    mgr._process_stream_input = _capture_replay
+    mgr._schedule_deferred_sticker_flush()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if replayed:
+            break
+
+    assert len(replayed) == 1
+    extracted_internal = mgr._extract_sticker_items(replayed[0])
+    assert len(extracted_internal) == 21
+    assert extracted_internal[20]["label"] == "s20"
+
+
+def _wire_minimal_stream_text_stubs(mgr, captured_calls: list[dict]):
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+    mgr._start_turn_context = lambda *_a, **_kw: None
+    mgr.note_user_engagement = lambda **_kw: None
+    mgr._get_text_guard_max_length = lambda: 200
+    mgr._interrupt_offline_reply = AsyncMock()
+    mgr.audio_resampler = SimpleNamespace(clear=lambda: None)
+    mgr._clear_tts_pipeline = AsyncMock()
+    mgr.send_user_activity = AsyncMock()
+    mgr.state = SimpleNamespace(
+        mark_user_input_preempt=lambda: None,
+        fire=AsyncMock(),
+    )
+    mgr._note_user_turn = lambda **_kw: None
+    mgr._publish_user_utterance_to_plugin_bus = lambda *_a, **_kw: None
+    mgr._inject_pending_user_directives = AsyncMock()
+    mgr._dispatch_mini_game_invite_keyword = AsyncMock()
+    mgr._focus_inline_decision = AsyncMock(return_value=False)
+    mgr._collect_turn_context = AsyncMock(return_value=None)
+    mgr._prune_request_staged_images = lambda: None
+    mgr._push_focus_thinking = AsyncMock()
+    mgr.session.update_max_response_length = lambda *_a, **_kw: None
+
+    async def _fake_stream_text(text: str, **kwargs):
+        captured_calls.append({"text": text, "kwargs": kwargs})
+
+    mgr.session.stream_text = _fake_stream_text
+
+
+@pytest.mark.asyncio
+async def test_ordinary_long_text_absorbing_queued_stickers_preserves_full_text_over_500_chars(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+
+    mgr._pending_sticker_items = [{"id": "builtin-cat-happy"}]
+    long_user_text = "头" + ("这是一段超过五百字的普通聊天正文内容" * 40) + "尾"
+    assert len(long_user_text) > 600
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "data": long_user_text,
+            "source": "chat",
+        }
+    )
+    assert len(captured) == 1
+    sent_text = captured[0]["text"]
+    hist_replacement = captured[0]["kwargs"].get("history_replacement_text") or ""
+    assert long_user_text in sent_text
+    assert long_user_text in hist_replacement
+    assert hist_replacement.endswith("尾")
+    assert "开心转圈" in hist_replacement
+
+
+@pytest.mark.asyncio
+async def test_sticker_requeues_if_ordinary_reply_starts_during_async_resolution(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+
+    orig_resolve = mgr._resolve_sticker_items_text
+
+    async def _racing_resolve(items):
+        res = await orig_resolve(items)
+        # Simulate an ordinary reply starting while sticker resolution was awaiting.
+        offline._is_responding = True
+        mgr.current_speech_id = "ordinary-speech-2"
+        return res
+
+    mgr._resolve_sticker_items_text = _racing_resolve
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-race",
+        }
+    )
+    assert captured == []
+    assert mgr.current_speech_id == "ordinary-speech-2"
+    assert mgr._pending_sticker_items == [{"id": "builtin-cat-happy", "label": "", "description": ""}]
+    assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
+
+
+@pytest.mark.asyncio
+async def test_plain_text_with_no_interrupt_still_runs_normal_interrupt_path(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = True
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "data": "普通文字消息",
+            "no_interrupt": True,
+            "source": "chat",
+        }
+    )
+    assert mgr._interrupt_offline_reply.await_count == 1
+    assert len(captured) == 1
+
+
+@pytest.mark.asyncio
+async def test_request_end_session_clears_queued_stickers_only_after_ownership_check(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    stale_session = OmniOfflineClient.__new__(OmniOfflineClient)
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._init_session_lifecycle_state()
+    mgr._snapshot_tts_runtime = lambda: None
+    mgr._retry_session_retirement = lambda _rec: None
+    mgr._retire_session_locked = AsyncMock()
+    mgr._pending_sticker_items = [{"id": "builtin-cat-sad"}]
+
+    # 1. Stale expected_session is rejected without clearing current session's queued stickers.
+    stale_task = mgr.request_end_session(expected_session=stale_session)
+    await stale_task
+    assert mgr._pending_sticker_items == [{"id": "builtin-cat-sad"}]
+
+    # 2. Internal in-place handoff (preserve_pending_input=True) keeps queued stickers.
+    mgr._retire_session_resources = AsyncMock()
+    handoff_task = mgr.request_end_session(by_server=True, preserve_pending_input=True)
+    await handoff_task
+    assert mgr._pending_sticker_items == [{"id": "builtin-cat-sad"}]
+
+    # 3. Direct user request_end_session() clears queued stickers.
+    mgr.session = offline
+    end_task = mgr.request_end_session()
+    await end_task
+    assert mgr._pending_sticker_items == []
+
+
+@pytest.mark.asyncio
+async def test_in_flight_stickers_are_discarded_when_session_ends_during_resolution_no_spin(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+
+    orig_resolve = mgr._resolve_sticker_items_text
+
+    async def _teardown_during_resolve(items):
+        res = await orig_resolve(items)
+        # Simulate user ending/pausing the session while resolution was awaiting.
+        mgr._clear_pending_stickers()
+        mgr.is_active = False
+        mgr.session = None
+        return res
+
+    mgr._resolve_sticker_items_text = _teardown_during_resolve
+
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-teardown",
+        }
+    )
+
+    # Stickers must be discarded cleanly, NOT requeued, and NO flush loop scheduled.
+    assert captured == []
+    assert mgr._pending_sticker_items == []
+    assert mgr._pending_sticker_flush_scheduled is False
+    assert len(mgr._bg_tasks) == 0
+
+    # Even if items existed while inactive, _flush_deferred_stickers must NOT reschedule itself.
+    mgr._pending_sticker_items = [{"id": "builtin-cat-sad"}]
+    await mgr._flush_deferred_stickers()
+    assert mgr._pending_sticker_flush_scheduled is False
+    assert len(mgr._bg_tasks) == 0
+
+
+@pytest.mark.asyncio
+async def test_buffered_tts_pending_chunks_keep_sticker_deferred_until_audio_done(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+    # Reply finished before TTS worker became ready: replay speech_id is not set yet,
+    # but text is buffered in tts_pending_chunks awaiting synthesis.
+    mgr._tts_replay_speech_id = None
+    mgr.tts_pending_chunks = [("speech-1", "还没合成完的话")]
+    mgr._tts_done_pending_until_ready = True
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+
+    assert mgr._is_speaking_for_sticker() is True
+
+    await mgr._process_stream_data_internal(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-happy"}],
+            "request_id": "req-pending-tts",
+        }
+    )
+    assert len(mgr._pending_sticker_items) == 1
+    assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
+
+    # Once audio_done arrives for speech-1, speaking clears cleanly.
+    mgr._tts_audio_done_speech_id = "speech-1"
+    assert mgr._is_speaking_for_sticker() is False
+
+
+@pytest.mark.asyncio
+async def test_dropped_tts_speech_on_fatal_error_releases_queued_stickers(tmp_path, monkeypatch):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=True)
+    mgr._tts_replay_speech_id = None
+    mgr.tts_pending_chunks = [("speech-1", "未能合成的话")]
+    mgr._tts_done_pending_until_ready = True
+    mgr._pending_sticker_items = [{"id": "builtin-cat-happy"}]
+    mgr._pending_sticker_meta = {"request_id": "req-drop-tts"}
+    mgr._game_speech_completion_waiter = None
+    mgr._game_speech_delivery_state = None
+
+    assert mgr._is_speaking_for_sticker() is True
+
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_flush(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_flush
+
+    # Non-retryable / API_QUOTA_TIME TTS failure clears tts_pending_chunks and calls _fail_dropped_tts_speech.
+    dropped = {chunk[0] for chunk in mgr.tts_pending_chunks}
+    mgr.tts_pending_chunks.clear()
+    mgr._fail_dropped_tts_speech(dropped)
+
+    assert mgr._tts_done_pending_until_ready is False
+    assert mgr._is_speaking_for_sticker() is False
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-happy"}]
+
+
+@pytest.mark.asyncio
+async def test_same_conversation_hot_swap_keeps_ordinary_text_and_absorbed_stickers(tmp_path):
+    offline1 = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline1._is_responding = False
+    offline2 = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline2._is_responding = False
+
+    mgr = _make_manager(tmp_path, session=offline1, use_tts=False)
+    captured: list[dict] = []
+    _wire_minimal_stream_text_stubs(mgr, captured)
+    offline2.update_max_response_length = lambda *_a, **_kw: None
+
+    async def _fake_stream_text2(text: str, **kwargs):
+        captured.append({"session": "offline2", "text": text, "kwargs": kwargs})
+
+    offline2.stream_text = _fake_stream_text2
+    mgr._pending_sticker_items = [{"id": "builtin-cat-happy"}]
+
+    orig_resolve = mgr._resolve_sticker_items_text
+
+    async def _hot_swap_during_resolve(items):
+        res = await orig_resolve(items)
+        # Same-conversation hot swap replaces self.session with another active OmniOfflineClient
+        # WITHOUT bumping _pending_sticker_epoch.
+        mgr.session = offline2
+        return res
+
+    mgr._resolve_sticker_items_text = _hot_swap_during_resolve
+
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "data": "热切换时发出的普通文字",
+            "source": "chat",
+        }
+    )
+    assert len(captured) == 1
+    assert captured[0]["session"] == "offline2"
+    assert "热切换时发出的普通文字" in captured[0]["text"]
+    assert "粉色小花" in captured[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_proactive_phase2_defers_stickers_and_flushes_on_proactive_done(tmp_path, monkeypatch):
+    from main_logic.session_state import SessionEvent, SessionStateMachine
+
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = False
+    mgr = _make_manager(tmp_path, session=offline, use_tts=False)
+    mgr._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+    mgr.state = SessionStateMachine(lanlan_name="Yui")
+    mgr.state.subscribe(SessionEvent.PROACTIVE_DONE, mgr._on_proactive_done_for_stickers)
+
+    # Enter proactive Phase 2 generation (offline._is_responding stays False, _open_reply_turn is None).
+    await mgr.state.fire(SessionEvent.PROACTIVE_START, round_id="r-1")
+    await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, sid="proactive-sid-1", round_id="r-1")
+    await mgr.state.fire(SessionEvent.PROACTIVE_PHASE2, round_id="r-1")
+
+    assert mgr._is_speaking_for_sticker() is True
+    await mgr._process_stream_input(
+        {
+            "action": "stream_data",
+            "input_type": "text",
+            "input_kind": "sticker",
+            "sticker_items": [{"id": "builtin-cat-calm"}],
+            "request_id": "req-proactive",
+        }
+    )
+    # Sticker queued cleanly without preempting proactive generation!
+    assert mgr.state.is_proactive_preempted() is False
+    assert len(mgr._pending_sticker_items) == 1
+
+    # Once proactive round finishes (PROACTIVE_DONE), queued sticker flushes cleanly.
+    flushed: list[dict] = []
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+
+    async def _capture_flush(msg: dict, **_kw):
+        flushed.append(msg)
+
+    mgr._process_stream_input = _capture_flush
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE, round_id="r-1")
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if flushed:
+            break
+
+    assert len(flushed) == 1
+    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm", "label": "", "description": ""}]

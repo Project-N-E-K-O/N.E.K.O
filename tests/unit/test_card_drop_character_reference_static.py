@@ -1,6 +1,9 @@
+import re
 from pathlib import Path
 
 import pytest
+
+from tests.static_app_parts import read_path_or_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -11,7 +14,7 @@ GUIDE_MESSAGE_RELAY_PATH = (
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 @pytest.mark.unit
@@ -29,13 +32,17 @@ def test_card_drop_character_reference_retries_independently_of_avatar_cache():
     assert "scheduleCharacterReferenceSync('avatar-sync');" in source
     assert (
         "if (hasUsableCachedPreview()) {\n"
-        "            scheduleCharacterReferenceSync(reason || 'cached-preview');"
+        "            if (!cachedPreview.displayOnly) "
+        "scheduleCharacterReferenceSync(reason || 'cached-preview');\n"
+        "            return;"
     ) in source
     assert (
-        "if (cachedPreview && cachedPreview.dataUrl && cachedPreview.cacheKey === newCacheKey) {\n"
+        "if (hasUsableCachedPreview()) {\n"
         "            // 不同猫娘可能复用同一模型/cache key；即使头像无需重抓，也要把当前名称\n"
         "            // 和缓存预览重新同步到 card-drop 角色快照。该函数内部也会安排参考图同步。\n"
-        "            syncAvatarToCardDrop(cachedPreview.dataUrl);"
+        "            if (!cachedPreview.displayOnly) "
+        "syncAvatarToCardDrop(cachedPreview.dataUrl);\n"
+        "            return;"
     ) in source
     assert "scheduleCharacterReferenceSync(reason || 'cached-avatar-model-loaded');" not in source
     assert "captureCharacterReferenceDataUrl().then(function (characterReferenceDataUrl)" not in source
@@ -46,12 +53,8 @@ def test_card_drop_snapshot_is_bound_to_current_model_identity():
     source = _read(APP_CHAT_AVATAR_PATH)
 
     assert "if (modelType === 'pngtuber') return 'pngtuber';" in source
-    assert "config.layered_metadata" in source
-    assert "config.idle_image" in source
-    assert "config.talking_image" in source
-    assert "function normalizeModelIdentityPart(value)" in source
-    assert "Object.keys(nestedValue).sort()" in source
-    assert "return 'pngtuber:' + JSON.stringify(identity);" in source
+    # PNGTuber identity (including canonical metadata and image fallbacks) is
+    # asserted against the actual Card Drop POST in chat_avatar_follower_storage.test.cjs.
     assert "window.vrmManager?.currentModel?.url" in source
     assert "window.vrmModel" in source
     assert "function appendCardDropModelIdentity(body, options = {})" in source
@@ -66,7 +69,9 @@ def test_card_drop_snapshot_is_bound_to_current_model_identity():
     assert "cacheKey !== getCurrentModelCacheKey()" in source
     assert "captureRevision !== cardDropModelRevision" in source
     assert "const captureRevision = cardDropModelRevision;" in source
-    assert "applyPreviewResult(result, cacheKey, captureRevision);" in source
+    assert re.search(
+        r"applyPreviewResult\(result, cacheKey, captureRevision(?:, captureIdentity)?\);", source
+    )
     assert "pendingAutoCapture = true;" in source
     assert "window.addEventListener('pngtuber-model-loaded'" in source
 
@@ -148,9 +153,15 @@ def test_same_cache_key_reload_invalidates_inflight_capture_revision():
         "function captureCharacterReferenceDataUrl(captureRevision)", 1
     )[1].split("/**\n     * 把当前头像", 1)[0]
 
+    reusable_preview = source.split("function hasUsableCachedPreview()", 1)[1].split(
+        "function getExternalAvatarScope(",
+        1,
+    )[0]
     assert model_loaded_block.index("advanceCardDropModelRevision();") < model_loaded_block.index(
-        "var newCacheKey = getCurrentModelCacheKey();"
+        "if (hasUsableCachedPreview()) {"
     )
+    assert "cachedPreview.cacheKey === getCurrentModelCacheKey() &&" in reusable_preview
+    assert "getExternalAvatarScope(cachedPreview) !== 'stale'" in reusable_preview
     assert "const captureRevision = cardDropModelRevision;" in avatar_capture_block
     assert "if (captureRevision !== cardDropModelRevision)" in avatar_capture_block
     assert "pendingCharacterReferenceRevision === captureRevision" in reference_capture_block
@@ -272,7 +283,7 @@ def test_character_reference_pending_capture_is_bound_to_model_revision():
 def test_card_drop_character_reference_keeps_full_body_capture_contract():
     source = _read(GUIDE_MESSAGE_RELAY_PATH)
     character_reference_block = source.split(
-        "var captureOptions = captureMode === 'character_reference'",
+        "const captureOptions = captureMode === 'character_reference'",
         1,
     )[1].split(
         ": {",

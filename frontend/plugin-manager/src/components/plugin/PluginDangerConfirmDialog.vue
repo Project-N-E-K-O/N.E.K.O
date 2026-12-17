@@ -48,7 +48,7 @@
 
     <template #footer>
       <div class="danger-dialog__footer">
-        <el-button :disabled="loading" @click="emit('close')">
+        <el-button text :disabled="loading" @click="emit('close')">
           {{ cancelLabel }}
         </el-button>
       </div>
@@ -175,66 +175,70 @@ onBeforeUnmount(() => {
 <style scoped>
 .danger-dialog {
   display: grid;
-  gap: 14px;
+  gap: var(--nk-s-3);
 }
 
 .danger-dialog__hero,
 .danger-dialog__notice {
-  border-radius: 18px;
-  padding: 16px 18px;
+  border-radius: var(--nk-r-ctl);
+  padding: var(--nk-s-4) 18px;
 }
 
 .danger-dialog__hero {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--el-color-warning) 14%, transparent) 0%,
-    color-mix(in srgb, var(--el-color-danger) 8%, transparent) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--el-color-danger) 16%, transparent);
+  position: relative;
+  overflow: hidden;
+  background: var(--nk-card);
+  border: 1px solid var(--nk-card-edge);
+  box-shadow: var(--nk-card-shadow);
+}
+.danger-dialog__hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-danger);
+  pointer-events: none;
 }
 
 .danger-dialog__badge {
   display: inline-flex;
   align-items: center;
-  min-height: 24px;
+  min-height: 22px;
   padding: 0 10px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-card) 72%, transparent);
-  color: var(--el-color-danger);
-  font-size: 12px;
-  font-weight: 600;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
 }
 
 .danger-dialog__title {
   margin: 10px 0 6px;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-danger);
 }
 
 .danger-dialog__message,
 .danger-dialog__notice-text {
   margin: 0;
+  font-size: var(--nk-fs-sm);
   line-height: 1.6;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
 }
 
 .danger-dialog__notice {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--el-color-info) 14%, transparent) 0%,
-    color-mix(in srgb, var(--el-color-info) 8%, transparent) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--el-color-info) 14%, transparent);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-line);
 }
 
 .danger-dialog__notice-title {
   margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   text-transform: uppercase;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink);
 }
 
 .danger-dialog__hold {
@@ -245,45 +249,48 @@ onBeforeUnmount(() => {
   position: relative;
   overflow: hidden;
   width: 100%;
-  min-height: 52px;
+  min-height: 48px;
   border: none;
-  border-radius: 16px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--el-color-danger) 18%, transparent) 0%,
-    color-mix(in srgb, var(--el-color-danger) 14%, transparent) 100%
-  );
-  box-shadow: 0 10px 24px color-mix(in srgb, var(--el-color-danger) 14%, transparent);
-  color: var(--el-color-danger);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
   cursor: pointer;
-  transition: transform 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  transition:
+    transform var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease);
   touch-action: none;
 }
 
-.danger-dialog__hold-button:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 14px 28px color-mix(in srgb, var(--el-color-danger) 18%, transparent);
+.danger-dialog__hold-button:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+.danger-dialog__hold-button:active:not(:disabled),
+.danger-dialog__hold-button--holding:not(:disabled) {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
 }
 
 .danger-dialog__hold-button--holding {
-  transform: translateY(-1px) scale(0.996);
+  transform: scale(var(--nk-press));
 }
 
 .danger-dialog__hold-button--loading,
 .danger-dialog__hold-button:disabled {
   cursor: wait;
-  opacity: 0.82;
+  opacity: 0.72;
 }
 
 .danger-dialog__hold-progress {
   position: absolute;
   inset: 0;
   transform-origin: left center;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--el-color-danger) 18%, transparent) 0%,
-    color-mix(in srgb, var(--el-color-danger) 34%, transparent) 100%
-  );
+  background: color-mix(in srgb, var(--nk-danger) 24%, transparent);
   transition: transform 0.08s linear;
 }
 
@@ -294,10 +301,10 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   width: 100%;
-  padding: 15px 18px;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  padding: 13px 18px;
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
 }
 
 .danger-dialog__footer {
@@ -305,12 +312,18 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
 }
 
-:global(.plugin-danger-dialog .el-dialog) {
-  border-radius: 24px;
-  overflow: hidden;
-}
-
 :global(.plugin-danger-dialog .el-dialog__body) {
   padding-top: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .danger-dialog__hold-button,
+  .danger-dialog__hold-progress {
+    transition: none;
+  }
+
+  .danger-dialog__hold-button--holding {
+    transform: none;
+  }
 }
 </style>

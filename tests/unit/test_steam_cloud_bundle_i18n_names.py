@@ -363,6 +363,10 @@ def test_download_cloudsave_bundle_preserves_newer_local_autocloud_snapshot(tmp_
     assert json.loads((local_cm.cloudsave_dir / "manifest.json").read_text(encoding="utf-8"))[
         "fingerprint"
     ] == local_export["manifest"]["fingerprint"]
+    # This remote was looked at: later uploads need not beat its export time.
+    from utils.steam_cloud_bundle import _reconciled_remote_fingerprints
+
+    assert _reconciled_remote_fingerprints[str(local_cm.cloudsave_dir)] == remote_meta["manifest_fingerprint"]
 
 
 @pytest.mark.unit

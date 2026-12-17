@@ -661,7 +661,11 @@ async def _embedding_scenario(args: argparse.Namespace) -> dict[str, Any]:
             interval=args.interval,
         )
     )
-    vector = await service.embed("N.E.K.O runtime memory baseline")
+    from memory._embeddings.schema import EmbeddingPurpose
+
+    vector = await service.embed(
+        "N.E.K.O runtime memory baseline", purpose=EmbeddingPurpose.DOCUMENT,
+    )
     if vector is None:
         raise RuntimeError(
             f"embedding inference failed after READY: {service.disable_reason()}"
@@ -759,11 +763,11 @@ async def _ocr_scenario(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _browser_tools_session(*, headless: bool) -> Any:
-    """Return a session of the NekoClaw browser tools on a throwaway profile directory."""
+    """Return a session of the NekoPower browser tools on a throwaway profile directory."""
     import tempfile
 
-    from nekoclaw.builtin.browser.session import BrowserSession
-    from nekoclaw.builtin.browser.settings import BrowserSettings, BrowserSettingsStore
+    from nekopower.builtin.browser.session import BrowserSession
+    from nekopower.builtin.browser.settings import BrowserSettings, BrowserSettingsStore
 
     store = BrowserSettingsStore(Path(tempfile.mkdtemp(prefix="neko-browser-memory-")))
     store.save(BrowserSettings(headless=headless))
@@ -899,17 +903,7 @@ def _http_probe_validation_errors(
 
 
 def _assert_ports_available(ports: list[int]) -> None:
-    busy: list[int] = []
-    for port in ports:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            busy.append(port)
-        finally:
-            probe.close()
+    busy = [port for port in ports if not _port_released(port)]
     if busy:
         raise RuntimeError(
             "benchmark ports must be free before startup; refusing launcher "
@@ -1025,22 +1019,33 @@ async def _run_synthetic_chat(
     counts: Counter[str] = Counter()
     status_codes: Counter[str] = Counter()
     started_at = time.perf_counter()
+    start_session = json.dumps(
+        {
+            "action": "start_session",
+            "input_type": "text",
+            "new_session": True,
+            "language": "en",
+        }
+    )
     async with websockets.connect(uri, max_size=32 * MIB) as websocket:
-        await websocket.send(
-            json.dumps(
-                {
-                    "action": "start_session",
-                    "input_type": "text",
-                    "new_session": True,
-                    "language": "en",
-                }
-            )
-        )
+        await websocket.send(start_session)
         while True:
             raw = await asyncio.wait_for(websocket.recv(), timeout=timeout)
             message = json.loads(raw)
             message_type = str(message.get("type") or "unknown")
             counts[message_type] += 1
+            if message_type == "terminal_control":
+                # Another terminal (e.g. the desktop shell from --electron-command)
+                # holds input, so this connection is read-only and its
+                # start_session was dropped: take control, then start again.
+                event = message.get("event")
+                if event == "role" and message.get("role") == "readonly":
+                    await websocket.send(json.dumps({"action": "terminal_control", "op": "take_now"}))
+                elif event == "role" and message.get("role") == "controller":
+                    await websocket.send(start_session)
+                elif event == "denied":
+                    raise RuntimeError(f"synthetic chat could not take control: {message.get('reason')}")
+                continue
             if message_type == "status":
                 try:
                     status = json.loads(message.get("message") or "{}")

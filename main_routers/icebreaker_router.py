@@ -371,6 +371,11 @@ async def icebreaker_context(request: Request):
     requested_session_id = str(data.get("session_id") or "")
     event = data.get("event") if isinstance(data.get("event"), dict) else {}
     request_id = str(data.get("request_id") or event.get("request_id") or "").strip()
+    # The page reuses one request id for a free-text exchange: the user's line
+    # and the reply to it both carry the composer's id. append_context treats
+    # the id as one line's retry key, so it is keyed per speaker here;
+    # otherwise the reply is dropped as a duplicate of the user's line.
+    append_request_id = f"{request_id}:{role}" if request_id else None
     state = _get_active_icebreaker_route_state(lanlan_name)
     if not state:
         return {
@@ -388,6 +393,14 @@ async def icebreaker_context(request: Request):
     )
     if stale_response:
         return stale_response
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": lanlan_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "project_session_history",
+        }
     request_language = _absorb_request_language(data, lanlan_name)
     request_render_language = _normalize_request_language(data.get("render_language"))
     session_id = requested_session_id or str(state.get("session_id") or "")
@@ -416,7 +429,7 @@ async def icebreaker_context(request: Request):
             audience="model",
             timing="when_ready",
             lifetime="session_family",
-            request_id=request_id or None,
+            request_id=append_request_id,
             ordering_key=session_id or None,
             metadata={
                 "source": ICEBREAKER_SOURCE,
@@ -476,7 +489,6 @@ async def icebreaker_context(request: Request):
             memory_cache_error,
         )
 
-    touch_icebreaker_route(state)
     result = {
         "ok": True,
         "method": "project_session_history",
@@ -533,10 +545,19 @@ async def icebreaker_free_text_interpret(request: Request):
     if not options:
         return {"ok": False, "reason": "missing_options", "lanlan_name": lanlan_name}
 
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": lanlan_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "free_text_interpreter",
+        }
+
     _absorb_request_language(data, lanlan_name)
 
     try:
-        api_config = await get_config_manager().aget_model_api_config("emotion")
+        api_config = await get_config_manager().aget_model_api_config("recognition")
     except Exception as exc:
         logger.warning("icebreaker free-text: failed to read emotion API config: %s", exc)
         return {"ok": False, "reason": "llm_api_not_configured", "error": str(exc)}
@@ -551,6 +572,7 @@ async def icebreaker_free_text_interpret(request: Request):
             (api_config or {}).get("base_url"),
             (api_config or {}).get("api_key"),
             provider_type=(api_config or {}).get("provider_type"),
+            api_protocol=(api_config or {}).get("api_protocol"),
             timeout=ICEBREAKER_FREE_TEXT_INTERPRETER_TIMEOUT_SECONDS,
             max_retries=1,
             max_completion_tokens=ICEBREAKER_FREE_TEXT_OUTPUT_MAX_TOKENS,
@@ -586,7 +608,6 @@ async def icebreaker_free_text_interpret(request: Request):
             except Exception:
                 logger.debug("icebreaker free-text llm close failed", exc_info=True)
 
-    touch_icebreaker_route(state)
     return {"ok": True, **decision}
 
 
@@ -655,6 +676,15 @@ async def icebreaker_choice(request: Request):
             "ok": False,
             "reason": "invalid_choice",
             "source": ICEBREAKER_SOURCE,
+        }
+
+    if not touch_icebreaker_route(active_state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": lanlan_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "tutorial_choices",
         }
 
     payload = {
@@ -739,6 +769,15 @@ async def icebreaker_speak(request: Request):
     )
     if stale_response:
         return stale_response
+    if not touch_icebreaker_route(state):
+        return {
+            "ok": False,
+            "reason": "route_not_active",
+            "lanlan_name": lanlan_name,
+            "source": ICEBREAKER_SOURCE,
+            "method": "project_tts",
+            "audio_sent": False,
+        }
     _absorb_request_language(data, lanlan_name)
     session_id = requested_session_id or str(state.get("session_id") or "")
     mgr = get_session_manager().get(lanlan_name)
@@ -769,7 +808,6 @@ async def icebreaker_speak(request: Request):
             "audio_sent": False,
             "voice_source": {"provider": "project_tts", "method": "project_tts"},
         }
-    touch_icebreaker_route(state)
     result.setdefault("lanlan_name", lanlan_name)
     result.setdefault("method", "project_tts")
     result.setdefault("voice_source", {"provider": "project_tts", "method": "project_tts"})

@@ -168,3 +168,93 @@ def test_fallback_voice_change_restarts_worker(manager, name):
 
     assert first[0] == second[0] == name
     assert first != second
+
+
+@pytest.mark.parametrize("selected_by", [
+    {"ttsModelProvider": "qwen_token_plan"},
+    # The worker is also selected through TTS_PROVIDER / ttsProvider alone.
+    {"TTS_PROVIDER": "qwen_token_plan"},
+    {"ttsProvider": " Qwen_Token_Plan "},
+])
+@pytest.mark.parametrize("field, value", [
+    ("ttsModelId", "qwen-audio-3.0-tts-flash"),
+    ("ttsModelUrl", "https://token-plan.maas.qianwenaiapi.com"),
+])
+def test_token_plan_endpoint_or_model_change_restarts_worker(manager, field, value, selected_by):
+    # The Token Plan slot is not in tts_custom, so the runtime key must carry it itself.
+    base = {
+        **selected_by, "assistApiKeyQwenTokenPlan": "sk-sp-key",
+        "ttsModelUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com",
+        "ttsModelId": "qwen-audio-3.0-tts-plus", "ttsVoiceId": "longanlingxin",
+    }
+    session = _session(manager)
+    session._effective_tts_route = lambda: ("", False)
+
+    manager.set_config(dict(base))
+    first = session._build_tts_runtime_key()
+    first_cache = session.game_speech_audio_cache_identity("x", render_language="zh")[1]
+    manager.set_config({**base, field: value})
+    second = session._build_tts_runtime_key()
+    second_cache = session.game_speech_audio_cache_identity("x", render_language="zh")[1]
+
+    assert first[0] == second[0] == "qwen_token_plan"
+    assert first != second
+    # Mini-game speech audio cached under the old model must not be reused.
+    assert first_cache != second_cache
+
+
+@pytest.mark.parametrize("name, base, field, value", [
+    ("custom", {**CUSTOM, "ttsVoiceId": "af_heart"}, "ttsModelUrl", "http://127.0.0.1:9999/v1"),
+    ("custom", {**CUSTOM, "ttsVoiceId": "af_heart"}, "ttsModelId", "kokoro-v2"),
+    (
+        "doubao_tts",
+        {"ttsModelProvider": "doubao_tts", "assistApiKeyDoubaoTts": "doubao-key", "ttsVoiceId": "zh_female_demo"},
+        "ttsModelUrl",
+        "https://openspeech-alt.bytedance.com",
+    ),
+    (
+        "doubao_tts",
+        {"ttsModelProvider": "doubao_tts", "assistApiKeyDoubaoTts": "doubao-key", "ttsVoiceId": "zh_female_demo"},
+        "ttsModelId",
+        "seed-icl-2.1",
+    ),
+])
+def test_editable_endpoint_change_restarts_worker_for_all_registered_providers(
+    manager, name, base, field, value,
+):
+    """Changing URL or model on any editable_endpoint TTS provider must rotate the runtime key."""
+    session = _session(manager)
+    session._effective_tts_route = lambda: ("", False)
+
+    manager.set_config(dict(base))
+    first = session._build_tts_runtime_key()
+    first_cache = session.game_speech_audio_cache_identity("x", render_language="zh")[1]
+    manager.set_config({**base, field: value})
+    second = session._build_tts_runtime_key()
+    second_cache = session.game_speech_audio_cache_identity("x", render_language="zh")[1]
+
+    assert first[0] == second[0] == name
+    assert first != second
+    assert first_cache != second_cache
+
+
+def test_vllm_omni_explicit_choice_uses_unified_realtime_override(manager):
+    """vLLM-Omni follows the same registry realtime_output_override gate as other explicit providers."""
+    config = {"ENABLE_CUSTOM_API": True, "ttsModelProvider": "vllm_omni", "ttsVoiceId": ""}
+    manager.set_config(config)
+
+    assert tts_client.selected_realtime_output_tts_provider_key(config, manager, "") == "vllm_omni"
+    assert tts_client.realtime_output_tts_provider_ready(config, manager, "", "vllm_omni") is True
+    assert _session(manager)._resolve_session_use_tts("audio", {}, config) is True
+
+    # Native Gemini voice is overridden when vLLM-Omni is explicitly selected and ready.
+    gemini_session = _session(manager, "Puck")
+    gemini_session.core_api_type = "gemini"
+    assert gemini_session._resolve_session_use_tts(
+        "audio", {"base_url": "https://generativelanguage.googleapis.com"}, config,
+    ) is True
+
+    # If reading raw config fails, vLLM-Omni resolves to unavailable and keeps realtime voice.
+    manager.load_json_config.side_effect = OSError("disk error")
+    assert tts_client.realtime_output_tts_provider_ready(config, manager, "", "vllm_omni") is False
+    assert _session(manager)._resolve_session_use_tts("audio", {}, config) is False

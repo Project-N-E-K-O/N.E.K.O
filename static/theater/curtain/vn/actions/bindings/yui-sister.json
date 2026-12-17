@@ -1,0 +1,50 @@
+{
+ "model_key": "yui-sister",
+ "model_fingerprint": {
+  "params": 138,
+  "cdi3": "yui-sister.cdi3.json",
+  "cdi3_sha": "d244938296bd"
+ },
+ "bindings": {
+  "idle.breath": {
+   "motion3_group": "Idle"
+  },
+  "idle.breath_sway": {
+   "motion3_group": "Idle"
+  },
+  "idle.look_around": {
+   "motion3_group": "Idle"
+  },
+  "idle.daze": {
+   "motion3_group": "Idle"
+  },
+  "idle.sleepy": {
+   "motion3_group": "Idle"
+  },
+  "idle.wait": {
+   "motion3_group": "Idle"
+  },
+  "emo.happy.giggle": {
+   "exp3": "expressions/swz.exp3.json"
+  },
+  "emo.embarrassed.cover": {
+   "exp3": "expressions/swz.exp3.json"
+  },
+  "gest.wave.right": {
+   "exp3": "expressions/syhs.exp3.json"
+  },
+  "gest.wave.left": {
+   "exp3": "expressions/szhs.exp3.json"
+  },
+  "gest.heart": {
+   "exp3": "expressions/sbx.exp3.json"
+  },
+  "gest.cover_mouth": {
+   "exp3": "expressions/swz.exp3.json"
+  }
+ },
+ "unsupported": [],
+ "generated_by": "match_bindings.py",
+ "reviewed": true,
+ "reviewed_note": "已由验收方目视确认语义正确：左右挥手/比心/捂嘴/捂嘴偷笑/尴尬捂脸/待机动作。已删除 5 条：4 条因动作自带 expression 不生效（闭眼笑/惊讶/星星眼/闹别扭），1 条 emo.dizzy 语义已不使用。"
+}

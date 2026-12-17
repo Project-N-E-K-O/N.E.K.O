@@ -71,13 +71,14 @@ uv run pytest tests/unit/test_check_llm_budget.py -q
 
 新增 LLM 调用时同时回答：输入各段上限是多少、输出上限是多少、timeout 是多少、失败如何降级、审计是否泄露正文。
 
-### NekoClaw plugin query planning and schema projection
+### NekoPower plugin query planning and schema projection
 
 The main dialogue resolves the current request into a dispatched task; the task
 brain receives that task and the user's original wording separately. The existing
-`DISPATCH_TEXT_MAX_TOKENS` and `DISPATCH_USER_TEXT_MAX_TOKENS` limits remain 300
-tokens each. Fine selection retains separate `TASK` and `USER_SAID` fields and the
-existing bounded ledger/preferences view. It does not regain the removed analyzer's
+`DISPATCH_TEXT_MAX_TOKENS` and `DISPATCH_USER_TEXT_MAX_TOKENS` limits in
+`config/nekopower_settings.py` continue to bound the two fields independently.
+Fine selection retains separate `TASK` and `USER_SAID` fields and the existing
+bounded ledger/preferences view. It does not regain the removed analyzer's
 12,000-token conversation buffer or splice a latest-request marker across old turns.
 
 The selection prompt asks the model to derive search queries and other semantic

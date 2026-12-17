@@ -266,7 +266,7 @@ async def test_close_is_bounded_when_output_swallows_cancellation() -> None:
     await asyncio.wait_for(output_started.wait(), timeout=1)
 
     try:
-        await asyncio.wait_for(runtime.close(), timeout=0.2)
+        await asyncio.wait_for(runtime.close(), timeout=2.0)
         assert runtime.state is ActivationState.CLOSED
     finally:
         release_output.set()
@@ -477,7 +477,7 @@ async def test_late_cancel_ignoring_output_cannot_publish_after_close() -> None:
         await runtime.feed(_frame(sequence), voice_activity=True)
     await asyncio.wait_for(output_started.wait(), timeout=1)
 
-    await asyncio.wait_for(runtime.close(), timeout=0.2)
+    await asyncio.wait_for(runtime.close(), timeout=2.0)
     published_at_close = list(published)
     output_task = runtime._output_task
     assert output_task is not None

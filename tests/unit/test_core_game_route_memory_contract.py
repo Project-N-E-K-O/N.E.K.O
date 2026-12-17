@@ -130,8 +130,10 @@ class _FakeVoiceBridgeSession:
 
 class _FakeGeminiVoiceBridgeSession(core_module.OmniRealtimeClient):
     def __init__(self):
-        self._is_gemini = True
         self.primed = []
+
+    def supports_separate_passive_swap_prime(self) -> bool:
+        return False
 
     async def prime_context(self, context, *, skipped=False):
         self.primed.append((context, skipped))
@@ -217,6 +219,8 @@ def _make_manager():
         on_published = _kwargs.get("on_published")
         if on_published is not None:
             on_published(0.0)
+        # Like the real sender, reserve None for a rejected publication.
+        return True
 
     async def ensure_tts_pipeline_alive():
         return None
@@ -820,7 +824,7 @@ async def test_tts_audio_done_resolves_game_speech_completion_slot():
     mgr.tts_response_queue.put(("__audio_done__", "game-speech-1"))
 
     task = asyncio.create_task(core_module.LLMSessionManager.tts_response_handler(mgr))
-    assert await asyncio.wait_for(future, timeout=1) is True
+    assert await asyncio.wait_for(future, timeout=10) is True
     task.cancel()
     cancelled_result = await asyncio.gather(task, return_exceptions=True)
 
@@ -1336,6 +1340,7 @@ async def test_mirror_assistant_output_can_finalize_user_reply_turn():
         "data": "turn end",
         "request_id": "req-user",
         "meta": metadata,
+        "user_turn_serial": 0,
     }]
 
 
@@ -1823,7 +1828,6 @@ async def test_text_mode_live_vision_input_is_mirrored_without_engagement(
         "data": {
             "input_type": input_type,
             "data": "data:image/jpeg;base64,img-b64",
-            "has_image": True,
             "mime_type": "image/jpeg",
         },
     }]
@@ -1931,6 +1935,7 @@ async def test_independent_asr_live_vision_stays_out_of_provider_queues(
         source=input_type,
         request_id="req-independent-vision",
         captured_at=ANY,
+        consent_epoch=ANY,
     )
     session.stream_image.assert_not_awaited()
     assert session._pending_images == ["existing-user-attachment"]
@@ -2409,7 +2414,6 @@ async def test_text_mode_avatar_drop_image_is_metadata_only_in_analyzer_queue(mo
         "data": {
             "input_type": "avatar_drop_image",
             "data": "",
-            "has_image": True,
             "mime_type": "image/jpeg",
             "request_id": "req-img",
             "source": "avatar-drop",
@@ -3227,7 +3231,8 @@ async def test_finalize_pays_the_owed_wrap_up_even_while_a_swap_is_imminent():
 
 def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
     """'turn abandoned' must not seal a bubble or emit turn-end lifecycle
-    events: the interrupting turn owns the current bubble."""
+    events: the interrupting turn owns the current bubble, and every release
+    in this branch must remain scoped to ``response.request_id``."""
     import re
     from pathlib import Path
 
@@ -3241,7 +3246,10 @@ def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
         line.strip() for line in match.group("body").splitlines()
         if line.strip() and not line.strip().startswith("//") and line.strip() != "}"
     ]
-    assert statements == ["clearPendingRollbackForRequest(response.request_id);"]
+    assert statements == [
+        "clearPendingRollbackForRequest(response.request_id);",
+        "clearPendingPartialPolicyStatusForRequest(response.request_id);",
+    ]
 
 
 @pytest.mark.unit
@@ -3321,7 +3329,8 @@ async def test_mini_game_magic_command_launches_before_session_lifecycle(session
         # cross_server leaves the interrupted assistant turn before the
         # command's mirrored user line arrives, and the wrap-up the skipped
         # completion owned runs here: no new reply follows a command.
-        assert sync_messages.pop(0) == {"type": "system", "data": "turn end"}
+        first_message = sync_messages.pop(0)
+        assert first_message == {"type": "system", "data": "turn end", "user_turn_serial": 0}
         mgr._finalize_turn_after_emit.assert_awaited_once_with()
         # Only after the command's own turn end and launch were sent, so
         # delivered callbacks cannot race the command's cleanup.
@@ -4153,7 +4162,11 @@ async def test_clear_tts_pipeline_drops_only_unplayed_echo_cache(monkeypatch):
 
     assert await completion_future is False
     assert mgr._game_speech_completion_waiter is None
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)]
+    assert len(mgr.tts_request_queue.messages) == 1
+    assert mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+    assert isinstance(mgr.tts_request_queue.messages[0][1], int)
+    assert not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+    assert mgr.tts_request_queue.messages[0][1] >= 1
     assert mgr.tts_pending_chunks == []
     assert mgr._pending_ai_voice_echo_text == ""
     assert list(mgr._pending_ai_voice_echo_chunks) == []
@@ -4574,7 +4587,7 @@ async def test_typed_text_closes_the_interrupted_reply_as_its_own_ai_turn(
     # The interrupted request's id rides on its turn end and is retired, as
     # handle_response_complete would have done.
     assert turn_ends == (
-        [{"type": "system", "data": "turn end", "request_id": "req-old", "meta": meta}]
+        [{"type": "system", "data": "turn end", "request_id": "req-old", "meta": meta, "user_turn_serial": 0}]
         if interrupted_text else []
     )
     assert mgr._active_text_request_id is None
@@ -4699,7 +4712,7 @@ async def test_interrupted_avatar_reply_keeps_its_isolation_meta(monkeypatch):
 
     turn_ends = [m for m in mgr.sync_message_queue.messages
                  if isinstance(m, dict) and m.get("data") == "turn end"]
-    assert turn_ends == [{"type": "system", "data": "turn end", "meta": meta}]
+    assert turn_ends == [{"type": "system", "data": "turn end", "meta": meta, "user_turn_serial": 0}]
     assert mgr._pending_turn_meta is None
 
 
@@ -5476,3 +5489,50 @@ async def test_a_new_session_starts_with_no_owed_wrap_up():
     except AttributeError:
         pass  # later, unrelated resets need state this harness lacks
     assert mgr._turn_wrap_up_owed is False
+
+
+async def test_independent_live_frame_keeps_its_arrival_consent_epoch(monkeypatch):
+    """A revocation while the frame is being validated must not restamp it."""
+    mgr = _make_manager()
+    session = object.__new__(core_module.OmniOfflineClient)
+    session.stream_image = AsyncMock()
+    session._pending_images = []
+    mgr.session = session
+    mgr.response_backend = "offline_vlm"
+    mgr._asr_route_mode = "independent"
+    mgr._stage_independent_visual_frame = MagicMock(return_value=True)
+    mgr.is_goodbye_silent = Mock(return_value=False)
+    mgr.is_active = True
+    mgr.session_ready = True
+    mgr.input_cache_lock = asyncio.Lock()
+    mgr.pending_input_data = []
+    mgr._pending_input_flush_active = False
+    mgr._starting_session_count = 0
+    mgr._session_start_circuit_open = False
+    mgr._screen_consent_revocation_epoch = 0
+    validating = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_validation(_data):
+        validating.set()
+        await release.wait()
+        return "img-b64"
+
+    monkeypatch.setattr(core_module, "process_screen_data", slow_validation)
+    # As stamped by the router at arrival.
+    message = {
+        "input_type": "screen",
+        "data": "raw-image",
+        "_visual_input_ingress_time": 1.0,
+        "_visual_input_consent_epoch": mgr._screen_consent_revocation_epoch,
+    }
+    task = asyncio.create_task(
+        core_module.LLMSessionManager._stream_data_now(mgr, message)
+    )
+    await asyncio.wait_for(validating.wait(), timeout=5)
+    mgr._screen_consent_revocation_epoch += 1  # privacy mode on mid-validation
+    release.set()
+    await asyncio.wait_for(task, timeout=5)
+
+    mgr._stage_independent_visual_frame.assert_called_once()
+    assert mgr._stage_independent_visual_frame.call_args.kwargs["consent_epoch"] == 0

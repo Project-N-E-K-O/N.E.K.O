@@ -136,7 +136,7 @@ describe('compact input state click stability', () => {
     expect(stateChanges).toEqual(['default']);
   });
 
-  it('does not collapse on window blur while the tool fan is open', async () => {
+  it('does not collapse on window blur while the tool drawer is open', async () => {
     const { stateChanges } = await renderFocusedCompactInput();
 
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
@@ -146,7 +146,7 @@ describe('compact input state click stability', () => {
     });
 
     expect(stateChanges).toEqual([]);
-    expect(document.body.querySelector('.compact-input-tool-fan'))
-      .toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    expect(document.body.querySelector('.compact-input-tool-drawer'))
+      .toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 });

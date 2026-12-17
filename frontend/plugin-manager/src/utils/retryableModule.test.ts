@@ -46,4 +46,16 @@ describe('retryableModule', () => {
         && error.message === 'Optional module loading timed out'
     })
   })
+
+  it('keeps a nested optional load\'s verdict, so a nested timeout stays retryable', async () => {
+    vi.useFakeTimers()
+    const inner = retryableModule(() => new Promise(() => {}), 100)
+    const outer = retryableModule(() => inner())
+
+    const verdict = expect(outer()).rejects.toSatisfy((error: unknown) => {
+      return error instanceof OptionalModuleError && error.reloadRequired === false
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    await verdict
+  })
 })

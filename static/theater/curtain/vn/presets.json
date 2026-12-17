@@ -1,0 +1,172 @@
+{
+  "version": 2,
+  "doc": "Stage effect presets read by vn-stage-fx.js. filter: css / tint / glow apply to the background, char_css / char_tint (light, optional) to the character. particles: canvas particle parameters. Only the ids DemoVNDirector.sceneEnv() can produce are listed.",
+  "categories": {
+    "filter": [
+      {
+        "id": "none",
+        "css": "none"
+      },
+      {
+        "id": "memory",
+        "css": "sepia(0.5) contrast(0.92) brightness(1.04) saturate(0.8)",
+        "char_css": "sepia(0.18) saturate(0.95)",
+        "vignette": 0.35
+      },
+      {
+        "id": "dream",
+        "css": "blur(2px) brightness(1.08) saturate(1.1)",
+        "char_css": "brightness(1.03) saturate(1.05)",
+        "tint": "rgba(205,185,255,0.12)",
+        "glow": 0.3,
+        "vignette": 0.2
+      },
+      {
+        "id": "night",
+        "css": "brightness(0.62) saturate(0.75) contrast(1.05)",
+        "char_css": "brightness(0.9) saturate(0.92)",
+        "tint": "rgba(30,50,130,0.30)",
+        "char_tint": "rgba(40,60,140,0.07)",
+        "vignette": 0.35
+      },
+      {
+        "id": "dusk",
+        "css": "sepia(0.2) saturate(1.2) brightness(0.98)",
+        "char_css": "sepia(0.08) saturate(1.05)",
+        "tint": "rgba(255,140,60,0.18)",
+        "char_tint": "rgba(255,150,80,0.05)"
+      },
+      {
+        "id": "tension",
+        "css": "contrast(1.2) saturate(0.65) brightness(0.8)",
+        "char_css": "contrast(1.04) saturate(0.92)",
+        "vignette": 0.55
+      },
+      {
+        "id": "sad",
+        "css": "saturate(0.5) brightness(0.9)",
+        "char_css": "saturate(0.85) brightness(0.97)",
+        "tint": "rgba(60,80,120,0.16)",
+        "char_tint": "rgba(70,90,140,0.05)",
+        "vignette": 0.3
+      },
+      {
+        "id": "sweet",
+        "css": "brightness(1.05) saturate(1.1)",
+        "char_css": "saturate(1.04)",
+        "tint": "rgba(255,150,190,0.12)",
+        "glow": 0.25
+      }
+    ],
+    "particles": [
+      {
+        "id": "none"
+      },
+      {
+        "id": "rain",
+        "kind": "streak",
+        "count": 140,
+        "speed": [
+          14,
+          20
+        ],
+        "angle": 12,
+        "color": "rgba(190,210,255,0.55)",
+        "len": [
+          10,
+          18
+        ]
+      },
+      {
+        "id": "heavy_rain",
+        "kind": "streak",
+        "count": 320,
+        "speed": [
+          22,
+          30
+        ],
+        "angle": 18,
+        "color": "rgba(200,215,255,0.6)",
+        "len": [
+          16,
+          28
+        ]
+      },
+      {
+        "id": "snow",
+        "kind": "dot",
+        "count": 120,
+        "speed": [
+          0.6,
+          1.6
+        ],
+        "color": "rgba(255,255,255,0.9)",
+        "size": [
+          1.5,
+          4
+        ],
+        "drift": 0.8
+      },
+      {
+        "id": "sakura",
+        "kind": "petal",
+        "count": 45,
+        "speed": [
+          0.8,
+          1.8
+        ],
+        "color": "rgba(255,183,205,0.9)",
+        "size": [
+          5,
+          9
+        ],
+        "drift": 1.4
+      },
+      {
+        "id": "leaves",
+        "kind": "petal",
+        "count": 30,
+        "speed": [
+          1.0,
+          2.0
+        ],
+        "color": "rgba(226,128,58,0.9)",
+        "size": [
+          6,
+          11
+        ],
+        "drift": 1.6
+      },
+      {
+        "id": "fireflies",
+        "kind": "glow",
+        "count": 40,
+        "speed": [
+          0.2,
+          0.6
+        ],
+        "color": "rgba(255,240,140,0.9)",
+        "size": [
+          2,
+          4
+        ],
+        "drift": 0.6
+      },
+      {
+        "id": "dust",
+        "kind": "glow",
+        "count": 50,
+        "speed": [
+          0.1,
+          0.35
+        ],
+        "color": "rgba(255,245,220,0.55)",
+        "size": [
+          1.5,
+          3.5
+        ],
+        "drift": 0.3
+      }
+    ]
+  }
+}

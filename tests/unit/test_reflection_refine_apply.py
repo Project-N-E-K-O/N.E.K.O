@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Phase A-3: ReflectionEngine.apply_refine_actions: immutable facts and the four-field set.
 
-Facts in clusters are read-only information sources; reject all split / discard / modify actions targeting fact IDs
-and merge actions whose source_ids include facts.
+Facts in clusters are read-only information sources; reject all split / discard / modify actions targeting fact IDs.
+A fact listed among a merge's source_ids is read as one of its absorbed facts.
 Facts may be absorbed_from_fact_ids for merge / modify, with their information entering the result's
 source_fact_ids."""
 from __future__ import annotations
@@ -130,8 +130,9 @@ async def test_fact_cannot_be_discard_source(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_merge_rejected_when_source_ids_contains_fact(tmp_path):
-    """Reject the entire merge action rather than applying it partially."""
+async def test_merge_reads_a_listed_fact_as_absorbed(tmp_path):
+    """A fact among a merge's source_ids is an information source: the merge
+    applies with the fact absorbed, and the fact itself is never consumed."""
     engine = _install(str(tmp_path))
     r1 = await _seed_refl(engine, "小天", id='r1', text='r1')
     r2 = await _seed_refl(engine, "小天", id='r2', text='r2')
@@ -146,10 +147,12 @@ async def test_merge_rejected_when_source_ids_contains_fact(tmp_path):
         'produce': {'text': 'merged'},
     }]
     applied = await engine.apply_refine_actions("小天", "master", cluster, actions, 'h2')
-    assert applied == 0
+    assert applied == 1
     refls = await engine.aload_reflections("小天")
     ids = [r.get('id') for r in refls]
-    assert 'r1' in ids and 'r2' in ids
+    assert 'r1' not in ids and 'r2' not in ids
+    merged = next(r for r in refls if r.get('text') == 'merged')
+    assert 'f1' in merged['source_fact_ids']
 
 
 @pytest.mark.asyncio
@@ -265,3 +268,101 @@ async def test_empty_actions_still_stamps_cluster_reflections(tmp_path):
     assert by_id['r_a']['last_refine_cluster_hash'] == 'h_noop'
     assert by_id['r_b']['last_refine_cluster_hash'] == 'h_noop'
     assert by_id['r_a']['last_refine_at'] and by_id['r_b']['last_refine_at']
+
+
+@pytest.mark.asyncio
+async def test_split_and_merge_preserve_disputation_sub_zero_days_and_signal_clocks(tmp_path):
+    """Split and merge must preserve disputation, sub_zero_days, and signal/increment clocks."""
+    engine = _install(str(tmp_path))
+    disputed = await _seed_refl(engine, "小天", id='r_disp', text='disputed claim')
+    disputed.update(
+        reinforcement=1.0,
+        disputation=4.0,
+        sub_zero_days=5,
+        rein_last_signal_at='2026-04-01T10:00:00',
+        disp_last_signal_at='2026-04-05T10:00:00',
+        sub_zero_last_increment_date='2026-04-06',
+    )
+    peer = await _seed_refl(engine, "小天", id='r_peer', text='peer claim')
+    peer.update(
+        reinforcement=2.0,
+        disputation=1.0,
+        sub_zero_days=2,
+        rein_last_signal_at='2026-04-03T10:00:00',
+        disp_last_signal_at='2026-04-02T10:00:00',
+        sub_zero_last_increment_date='2026-04-04',
+    )
+    await engine.asave_reflections("小天", [disputed, peer])
+
+    # Split disputed reflection into two pieces.
+    split_cluster = [_annot_refl(disputed)]
+    split_actions = [{
+        'action': 'split',
+        'source_id': 'r_disp',
+        'produce': [{'text': 'split part 1'}, {'text': 'split part 2'}],
+    }]
+    assert await engine.apply_refine_actions("小天", "master", split_cluster, split_actions, 'h_split') == 1
+    refls = await engine.aload_reflections("小天")
+    parts = [r for r in refls if r['text'].startswith('split part')]
+    assert len(parts) == 2
+    for part in parts:
+        assert part['reinforcement'] == pytest.approx(0.5)
+        assert part['disputation'] == pytest.approx(2.0)
+        assert part['sub_zero_days'] == 5
+        assert part['rein_last_signal_at'] == '2026-04-01T10:00:00'
+        assert part['disp_last_signal_at'] == '2026-04-05T10:00:00'
+        assert part['sub_zero_last_increment_date'] == '2026-04-06'
+
+    # Merge split part 1 with peer.
+    p1 = parts[0]
+    merge_cluster = [_annot_refl(p1), _annot_refl(peer)]
+    merge_actions = [{
+        'action': 'merge',
+        'source_ids': [p1['id'], 'r_peer'],
+        'produce': {'text': 'merged disputed'},
+    }]
+    assert await engine.apply_refine_actions("小天", "master", merge_cluster, merge_actions, 'h_merge') == 1
+    merged = next(r for r in await engine.aload_reflections("小天") if r['text'] == 'merged disputed')
+    assert merged['reinforcement'] == pytest.approx(2.0)
+    assert merged['disputation'] == pytest.approx(2.0)
+    # The archive countdown follows the liveliest source (5 vs 2), so a
+    # merge is not archived on the next day by its stalest source.
+    assert merged['sub_zero_days'] == 2
+    assert merged['rein_last_signal_at'] == '2026-04-03T10:00:00'
+    assert merged['disp_last_signal_at'] == '2026-04-05T10:00:00'
+    # The countdown's debounce date comes with the count (the peer's).
+    assert merged['sub_zero_last_increment_date'] == '2026-04-04'
+
+
+@pytest.mark.asyncio
+async def test_merge_preserves_negative_reinforcement_and_sub_zero_archive_countdown(tmp_path):
+    """Merging reflections with negative reinforcement must keep the true max rather than clamping to 0."""
+    from memory.evidence import maybe_mark_sub_zero
+
+    engine = _install(str(tmp_path))
+    r1 = await _seed_refl(engine, "小天", id='r_neg_1', text='ignored once')
+    r1.update(
+        reinforcement=-0.4,
+        disputation=0.0,
+        rein_last_signal_at='2026-04-01T10:00:00',
+    )
+    r2 = await _seed_refl(engine, "小天", id='r_neg_2', text='ignored less')
+    r2.update(
+        reinforcement=-0.2,
+        disputation=0.0,
+        rein_last_signal_at='2026-04-02T10:00:00',
+    )
+    await engine.asave_reflections("小天", [r1, r2])
+
+    merge_cluster = [_annot_refl(r1), _annot_refl(r2)]
+    merge_actions = [{
+        'action': 'merge',
+        'source_ids': ['r_neg_1', 'r_neg_2'],
+        'produce': {'text': 'merged negative'},
+    }]
+    assert await engine.apply_refine_actions("小天", "master", merge_cluster, merge_actions, 'h_neg') == 1
+    merged = next(r for r in await engine.aload_reflections("小天") if r['text'] == 'merged negative')
+    assert merged['reinforcement'] == pytest.approx(-0.2)
+    assert merged['disputation'] == 0.0
+    assert maybe_mark_sub_zero(merged, datetime(2026, 4, 10, 12, 0, 0)) is True
+    assert merged['sub_zero_days'] == 1

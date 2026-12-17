@@ -37,7 +37,9 @@ window.safeT = function (key, fallback) {
 let currentMusicSearchEpoch = 0;
 window.invalidatePendingMusicSearch = function () {
     currentMusicSearchEpoch++;
-    window._pendingMusicCommand = '';
+    if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.clearPendingMusicCommand === 'function') {
+        window.AssistantTurnPipeline.clearPendingMusicCommand();
+    }
     console.log(`[Music] 搜索纪元更新至: ${currentMusicSearchEpoch}, 已失效所有在途请求`);
 };
 
@@ -79,29 +81,13 @@ function init_app() {
     const S = window.appState;
 
     // --- 缓存 DOM 引用 ---
-    S.dom.micButton = document.getElementById('micButton');
-    S.dom.muteButton = document.getElementById('muteButton');
-    S.dom.screenButton = document.getElementById('screenButton');
-    S.dom.stopButton = document.getElementById('stopButton');
-    S.dom.resetSessionButton = document.getElementById('resetSessionButton');
-    S.dom.returnSessionButton = document.getElementById('returnSessionButton');
     S.dom.statusElement = document.getElementById('status');
     S.dom.statusToast = document.getElementById('status-toast');
-    S.dom.chatContainer = document.getElementById('chatContainer');
-    S.dom.textInputBox = document.getElementById('textInputBox');
-    S.dom.textInputArea = document.getElementById('text-input-area');
-    S.dom.textSendButton = document.getElementById('textSendButton');
-    S.dom.screenshotButton = document.getElementById('screenshotButton');
-    S.dom.avatarPreviewButton = document.getElementById('avatarPreviewButton');
-    S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
-    S.dom.screenshotsList = document.getElementById('screenshots-list');
-    S.dom.screenshotCount = document.getElementById('screenshot-count');
-    S.dom.clearAllScreenshots = document.getElementById('clear-all-screenshots');
 
     // --- 初始化音乐消息提示词模块 ---
     if (typeof window.MusicPrompt !== 'undefined') {
         try {
-            window.MusicPrompt.initMusicPromptModule(S.dom.textInputBox, S.dom.textInputArea);
+            window.MusicPrompt.initMusicPromptModule(null, null);
             console.log('[MusicPrompt] 模块已初始化');
         } catch (e) {
             console.error('[MusicPrompt] 初始化失败:', e);
@@ -241,18 +227,78 @@ if (document.readyState === 'complete' || document.readyState === 'interactive')
 async function waitForStorageLocationStartupBarrierInternal() {
     if (typeof window.waitForStorageLocationStartupBarrier === 'function') {
         try {
-            await window.waitForStorageLocationStartupBarrier();
+            return await window.waitForStorageLocationStartupBarrier();
         } catch (error) {
             console.warn('[Init] waitForStorageLocationStartupBarrier failed', error);
+            return null;
         }
     } else if (window.__nekoStorageLocationStartupBarrier
         && typeof window.__nekoStorageLocationStartupBarrier.then === 'function') {
         try {
-            await window.__nekoStorageLocationStartupBarrier;
+            return await window.__nekoStorageLocationStartupBarrier;
         } catch (error) {
             console.warn('[Init] __nekoStorageLocationStartupBarrier failed', error);
+            return null;
         }
     }
+    return null;
+}
+
+// 通用引导管理器统一启动入口（从 subtitle.js 剥离归位到应用启动编排器）：
+// 在 DOM 就绪且存储位置启动闸门放行后初始化；chat.html 等未加载 universal-manager.js
+// 的页面直接早退，已由其他入口初始化过的页面受幂等标记与在途 Promise 保护不重复 init。
+let universalTutorialBootstrapPromise = null;
+function resolveUniversalTutorialInitFn() {
+    if (typeof window.initUniversalTutorialManager === 'function') {
+        return window.initUniversalTutorialManager;
+    }
+    if (typeof initUniversalTutorialManager === 'function') {
+        return initUniversalTutorialManager;
+    }
+    return null;
+}
+
+function initUniversalTutorialManagerAfterStorageBarrier() {
+    if (window.__universalTutorialManagerInitialized || !resolveUniversalTutorialInitFn()) {
+        return Promise.resolve(false);
+    }
+    if (universalTutorialBootstrapPromise) {
+        return universalTutorialBootstrapPromise;
+    }
+    universalTutorialBootstrapPromise = (async () => {
+        const storageDecision = await waitForStorageLocationStartupBarrierInternal();
+        if (storageDecision && storageDecision.canContinue === false) {
+            return false;
+        }
+        const initFn = resolveUniversalTutorialInitFn();
+        if (window.__universalTutorialManagerInitialized || !initFn) {
+            return false;
+        }
+        try {
+            const initialized = await initFn();
+            if (initialized !== false) {
+                window.__universalTutorialManagerInitialized = true;
+                console.log('[App] 通用引导管理器已初始化');
+            }
+            return initialized;
+        } catch (error) {
+            console.error('[App] 通用引导管理器初始化失败:', error);
+            return false;
+        }
+    })().finally(() => {
+        universalTutorialBootstrapPromise = null;
+    });
+    return universalTutorialBootstrapPromise;
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+        void initUniversalTutorialManagerAfterStorageBarrier();
+    });
+} else {
+    setTimeout(() => {
+        void initUniversalTutorialManagerAfterStorageBarrier();
+    }, 0);
 }
 
 // 启动提示（chat 独立窗口不弹）
@@ -415,8 +461,19 @@ window.addEventListener('load', async () => {
         await _ensureI18nReady();
 
         // 1) 版本更新日志（先讲背景）
+        const PERSONA_V2_NOTICE_ACK_KEY = 'neko_persona_v2_upgrade_notice_ack';
+        const PERSONA_V2_NOTICE_ELIGIBLE_KEY = 'neko_persona_v2_upgrade_notice_eligible';
         try {
             const lastVer = localStorage.getItem('neko_last_notified_version') || '';
+            // 人格底板 v2 升级一次性告知资格：在 step 1 改写 neko_last_notified_version 之前
+            // 判定并持久化。全新首装用户（lastVer 为空）直接标记 ack 跳过；已有版本历史的老用户
+            // 落盘 eligible marker，弹窗关闭后再写入 ack 并清理 eligible，避免单次刷新丢失。
+            if (!lastVer) {
+                localStorage.setItem(PERSONA_V2_NOTICE_ACK_KEY, '1');
+                localStorage.removeItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY);
+            } else if (localStorage.getItem(PERSONA_V2_NOTICE_ACK_KEY) !== '1') {
+                localStorage.setItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY, '1');
+            }
             const lang = _resolveUiLang();
             const cr = await fetch(`/api/changelog?since=${encodeURIComponent(lastVer)}&lang=${encodeURIComponent(lang)}`);
             const cdata = await cr.json();
@@ -459,6 +516,33 @@ window.addEventListener('load', async () => {
                 if (cdata.current_version) {
                     localStorage.setItem('neko_last_notified_version', cdata.current_version);
                 }
+            }
+        } catch (_) { }
+
+        // 1.2) 人格底板 v2 升级一次性告知（仅对升级老用户弹一次）
+        try {
+            if (
+                localStorage.getItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY) === '1'
+                && localStorage.getItem(PERSONA_V2_NOTICE_ACK_KEY) !== '1'
+                && typeof window.showProminentNotice === 'function'
+            ) {
+                const titleKey = 'notice.personaV2Upgrade.title';
+                const messageKey = 'notice.personaV2Upgrade.message';
+                const resolvedTitle = typeof window.t === 'function' ? window.t(titleKey) : '';
+                const resolvedMessage = typeof window.t === 'function' ? window.t(messageKey) : '';
+                const title = (typeof resolvedTitle === 'string' && resolvedTitle && resolvedTitle !== titleKey)
+                    ? resolvedTitle
+                    : '默认人设已升级至 v2';
+                const body = (typeof resolvedMessage === 'string' && resolvedMessage && resolvedMessage !== messageKey)
+                    ? resolvedMessage
+                    : '本次更新已将内置人设与默认底板升级为 v2，对话更自然简短。如需恢复旧版体验，可随时在角色卡中通过版本滑钮切回原版 v1。';
+                await window.showProminentNotice({
+                    kind: 'persona_v2_upgrade',
+                    title,
+                    message: `**${title}**\n\n${body}`,
+                });
+                localStorage.setItem(PERSONA_V2_NOTICE_ACK_KEY, '1');
+                localStorage.removeItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY);
             }
         } catch (_) { }
 

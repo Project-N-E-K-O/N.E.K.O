@@ -33,6 +33,7 @@
   var RECOVER_TOTAL_MS = 10000;
   var RECOVER_MIN_MS = 3000;            // 页面加载已经吃掉大半预算时仍留给重载恢复的下限（查快照本身很快）
   var TOKEN_LOOKUP_TIMEOUT_MS = 5000;   // 取 CSRF token 卡住时按失败处理
+  var ROLE_CONFIRM_MS = 5000;           // 交 token 前等主连接确认本页身份的上限（主连接迟迟连不上时照旧交）
   var TOKEN_RETRY_BASE_MS = 1000;       // 取不到 token 时的重试间隔，之后翻倍
   var TOKEN_RETRY_MAX_MS = 15000;
   var RECOVER_TOKEN_WINDOW_MS = 12000;  // 重载恢复取 token 的时限（另受 RECOVER_TOTAL_MS 约束）
@@ -151,6 +152,7 @@
       firstFrame: null,
       publishing: false,
       voiceClosed: false,    // 这一场的语音已被收尾关掉（voice_off / ending）：之后的开启请求一律不理
+      closedSide: null,
       closedVisitId: null,   // 传输页已报 closed 的场次：ended / 新 pending 之前不再为它补建 iframe
       authRetryVisitId: null,  // 已经因 4403 重取 token 重建过一次的场次（同一场只重来一次）
       forceTokenRefresh: false,  // 下一次鉴权跳过缓存的 token、直接重取
@@ -298,9 +300,29 @@
       }
     }
 
+    // With several pages open, the visit transport belongs to the one holding
+    // input (no handover while visiting). A read-only page must not open one:
+    // its socket would replace the controller's (4409, no reconnect).
+    function readonlyTerminal() {
+      var control = win.nekoTerminalControl;
+      return !!(control && typeof control.isReadonly === 'function' && control.isReadonly());
+    }
+
+    // Until the main connection says otherwise a page counts as the
+    // controller, and recovery may ask for the token first: wait for the
+    // role before handing it over (bounded, for a connection that never comes).
+    function terminalRoleConfirmed(timeoutMs) {
+      var control = win.nekoTerminalControl;
+      if (!control || typeof control.confirmRole !== 'function') return Promise.resolve();
+      var limit = timeoutMs > 0 ? timeoutMs : ROLE_CONFIRM_MS;
+      return Promise.resolve().then(function () { return control.confirmRole(limit); })
+        .then(null, function () { /* hand over as before */ });
+    }
+
     function ensureFrame(side, visitId) {
       if (side !== 'host' && side !== 'guest') return;
       if (!VISIT_ID_RE.test(visitId || '')) return;
+      if (readonlyTerminal()) return;
       if (state.frame && state.visitId === visitId && state.side === side) return;
       removeFrame();
       var f = doc.createElement('iframe');
@@ -492,7 +514,16 @@
      */
     function authenticate(f, sink, attempt, gen) {
       boundedToken(attempt === 0 && !state.forceTokenRefresh ? getToken() : refreshTokenLookup()).then(function (token) {
+        return terminalRoleConfirmed().then(function () { return token; });
+      }).then(function (token) {
         if (state.frame !== f || gen !== state.authGen) return;
+        if (readonlyTerminal()) {
+          // Told it is read-only after the frame was built (or while its role
+          // was being confirmed): it never got a token, so the controller's
+          // transport is untouched.
+          removeFrame();
+          return;
+        }
         if (!token) {
           var delay = backoffMs(attempt);
           if (state.authTimer !== null) clearTimeoutFn(state.authTimer);
@@ -595,16 +626,19 @@
           if (live.hidden) setPeerHidden(true);
           return;
         }
-        if (normalEnd) {
+        if (normalEnd || data.code === CLOSE_UNKNOWN_VISIT) {
           // 正常收线就是这一场结束了。显示 WS 断着时 ended 事件可能丢、之后也补发不了（后端已经结束这一场）：
           // 和收到 ended 一样处理，离家样式已经在上面清掉，迟到的 ended / 辅助事件按已结束场次丢掉
           state.liveGen += 1;   // 和 ended 一样：在途的重载恢复快照作废，不再给已结束的场次补建 iframe
           state.endedVisitId = closedId;
-          state.closedVisitId = null;
+          if (closedSide === 'guest' && closedId) notifyReviewedVisit('ended', closedId, closedSide, data.code === CLOSE_UNKNOWN_VISIT);
+          state.closedVisitId = null; state.closedSide = null;
           state.phase = null;
           return;
         }
         state.closedVisitId = closedId;
+        state.closedSide = closedSide;
+
       }
     }
 
@@ -1058,9 +1092,18 @@
       applyStateChange(msg, false);
     }
 
+    function notifyReviewedVisit(action, visitId, side, recovery) {
+      var manager = win.pngtuberManager;
+      if (manager && typeof manager.handleReviewedVisit === 'function') {
+        try { manager.handleReviewedVisit({ action: action, visit_id: visitId, side: side, recovery: !!recovery }); }
+        catch (error) { logFrame('warn', 'PNGTuber notification failed: ' + String(error)); }
+      }
+    }
+
     function applyStateChange(msg, fromRecovery) {
       if (!msg || msg.type !== 'visit_state_change') return;
       var action = msg.action;
+      if (action === 'pending' && (!VISIT_ID_RE.test(msg.visit_id || '') || (msg.side !== 'host' && msg.side !== 'guest'))) return;
       // 别的场次迟到的事件在改任何状态之前就丢掉（closed 之后 visitId 已空，按记下的 closedVisitId 过滤）；
       // pending 开的是新场次，照常处理
       var current = state.visitId || state.closedVisitId;
@@ -1076,7 +1119,11 @@
       if (action === 'departed') state.auxGen.away += 1;
       if (msg.peer_crop === 'upper' || msg.peer_crop === 'full') state.peerCrop = msg.peer_crop;
       if (action === 'pending') {
-        state.closedVisitId = null;
+        // A new accepted session retires the old guest marker, even if its ended frame was lost.
+        if (current && current !== msg.visit_id && (state.side || state.closedSide) === 'guest') {
+          notifyReviewedVisit('ended', current, 'guest', true);
+        }
+        state.closedVisitId = null; state.closedSide = null;
         if (msg.visit_id === state.endedVisitId) state.endedVisitId = null;
         ensureFrame(msg.side, msg.visit_id);
       } else if (!state.frame && action !== 'ended' && PHASE_OF_ACTION[action] && msg.side && msg.visit_id &&
@@ -1096,6 +1143,12 @@
         state.voiceClosed = true;
         if (voice) voice.reset();
       }
+      // Only filtered live guest events for the current visit drive local YUI actions.
+      if (current && msg.visit_id === current && (msg.side || state.side || (state.closedVisitId === msg.visit_id && state.closedSide)) === 'guest'
+          && (!msg.side || !state.side || msg.side === state.side)
+          && (action === 'departed' || action === 'ended')) {
+        notifyReviewedVisit(action, msg.visit_id, 'guest', fromRecovery);
+      }
       if (action === 'departed') setAway(true);
       else if (action === 'peer_hidden') setPeerHidden(true);
       else if (action === 'peer_visible') setPeerHidden(false);
@@ -1103,7 +1156,7 @@
       if (action === 'ended') {
         // 记下结束的场次（不放进 closedVisitId：那个还参与场次过滤，会把同页新场次不经 pending 的事件挡掉）
         state.endedVisitId = msg.visit_id || state.visitId || state.closedVisitId || null;
-        state.closedVisitId = null;
+        state.closedVisitId = null; state.closedSide = null;
         retireFrame();
         state.phase = null;
         return;
@@ -1174,16 +1227,27 @@
         if (!token) return null;
         return fetchSnapshot(lanlanName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
       }).then(function (snap) {
+        // A visit to recover: know this page's role before the read-only
+        // check below, or a read-only page whose snapshot came first would
+        // set the visit up here (bounded by what is left of the budget).
+        if (!snap || snap === VISIT_UNAVAILABLE || !snap.active) return snap;
+        var left = Math.max(1, Math.min(ROLE_CONFIRM_MS, cap - now()));
+        return terminalRoleConfirmed(left).then(function () { return snap; });
+      }).then(function (snap) {
         // 新恢复请求、实时生命周期帧或传输 iframe 变化都会让在途快照作废。
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;
         var cfg = win.lanlan_config;
         if (cfg && cfg.lanlan_name && cfg.lanlan_name !== lanlanName) return false;
+        // A read-only page leaves the visit to the controller's page: nothing
+        // to recover here, so callers stop checking (true, as when visits are
+        // unavailable). false would make the display relay retry for good.
+        if (readonlyTerminal()) return true;
         // 本机访问限制或未提供串门接口时结束临时核对；拒绝访问不能证明已有场次结束。
         if (snap === VISIT_UNAVAILABLE) return true;
         if (snap.active === false) {
           var endedVisit = state.visitId || state.closedVisitId;
           if (!endedVisit) return true;
-          var endedFrame = { type: 'visit_state_change', action: 'ended', visit_id: endedVisit, side: state.side };
+          var endedFrame = { type: 'visit_state_change', action: 'ended', visit_id: endedVisit, side: state.side || state.closedSide };
           applyStateChange(endedFrame, true);
           if (typeof win.nekoRestoreVisitStateToDisplay === 'function') {
             try { win.nekoRestoreVisitStateToDisplay(endedFrame); } catch (_) { /* media cleanup already completed */ }
@@ -1201,7 +1265,7 @@
           // 先让旧传输页正常退房并清掉旧猫场景，否则后面的新 visit_id 会被过滤。
           var replacedFrame = {
             type: 'visit_state_change', action: 'ended',
-            visit_id: replacedVisitId, side: state.side
+            visit_id: replacedVisitId, side: state.side || state.closedSide
           };
           if (snap.cat_scene === 2) replacedFrame.reason = 'cat_replaced';
           applyStateChange(replacedFrame, true);
@@ -1238,6 +1302,10 @@
         if (auxGen.crop === state.auxGen.crop && (room.peer_crop === 'upper' || room.peer_crop === 'full')) state.peerCrop = room.peer_crop;
         if (auxGen.away !== state.auxGen.away) setAway(live.away);
         else if (snap.side === 'guest' && ACTIVE_PHASES[snap.phase]) setAway(true);
+        if (snap.side === 'guest' && ACTIVE_PHASES[state.phase] && state.away) {
+          // Restore ownership without replaying a departure animation.
+          notifyReviewedVisit('restored', snap.visit_id, 'guest', true);
+        }
         if (auxGen.hidden !== state.auxGen.hidden) setPeerHidden(live.hidden);
         else if (snap.peer && snap.peer.hidden) setPeerHidden(true);
         syncCapture();
@@ -1288,6 +1356,14 @@
       _onFrameMessage: onFrameMessage,
     };
 
+    win.addEventListener('pngtuber-model-loaded', function () {
+      // An abnormal transport close retains ownership until the visit really ends.
+      var side = state.side || state.closedSide;
+      var visitId = state.visitId || state.closedVisitId;
+      if (side === 'guest' && visitId && ACTIVE_PHASES[state.phase] && state.away) {
+        notifyReviewedVisit('restored', visitId, 'guest', true);
+      }
+    });
     win.addEventListener('message', onFrameMessage);
     win.addEventListener('neko-frame-rate-changed', onFrameRateChanged);
     return bridge;

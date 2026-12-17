@@ -1216,8 +1216,9 @@ async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
 
     Fix: the helper raises ``ShardCorruptError``; both reflection and
     persona handlers catch it, log, leave the active view untouched,
-    and return False. Operator can repair the shard and the next
-    reconciler boot will retry.
+    and return False so ``_periodic_archive_sweep_loop`` can re-archive
+    later while trailing events E2..En continue replaying normally
+    without risking being orphaned by the next live ``record_and_save``.
     """
     from unittest.mock import patch
     from memory.archive_shards import ShardCorruptError
@@ -1364,6 +1365,154 @@ async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
         assert f.read() == corrupt_payload, (
             "corrupt persona shard must NOT be overwritten"
         )
+
+
+@pytest.mark.asyncio
+async def test_reconciler_continues_trailing_events_on_corrupt_shard_keeping_active_view(
+    tmp_path,
+):
+    """End-to-end Reconciler check: when an archive event hits a corrupt shard,
+    the archive handler skips active-view removal and returns False so the entry
+    stays intact in the active view (for periodic sweep re-archival), the
+    corrupt shard is untouched, and trailing events E2..En still replay normally
+    rather than pausing and risking being orphaned by the next live
+    ``record_and_save`` (symmetric for reflection and persona archive handlers).
+    """
+    from memory.event_log import (
+        EVT_PERSONA_EVIDENCE_UPDATED,
+        EVT_PERSONA_FACT_ADDED,
+        EVT_REFLECTION_EVIDENCE_UPDATED,
+        EVT_REFLECTION_STATE_CHANGED,
+    )
+
+    corrupt_payload = "{ corrupt json [["
+
+    # ── reflection archive end-to-end ────────────────────────────────
+    ev, _fs, _pm, re_eng, rec, _cm = _install(str(tmp_path / "refl"))
+    rid = "ref_corrupt_reconcile"
+    refl_entry = {
+        "id": rid, "text": "reflection kept in active view", "entity": "master",
+        "status": "confirmed", "source_fact_ids": [],
+        "created_at": "2026-04-22T10:00:00",
+        "feedback": None, "next_eligible_at": "2026-04-22T10:00:00",
+    }
+    refl_trailing = {
+        "id": "ref_tail_reconcile", "text": "trailing reflection", "entity": "master",
+        "status": "confirmed", "source_fact_ids": [],
+        "created_at": "2026-04-22T10:05:00",
+        "reinforcement": 1.0, "disputation": 0.0,
+        "feedback": None, "next_eligible_at": "2026-04-22T10:05:00",
+    }
+    await re_eng.asave_reflections("小天", [refl_entry, refl_trailing])
+
+    prior_evt_id = ev.append("小天", EVT_PERSONA_FACT_ADDED, {"entry_id": "noop_prior"})
+    ev.advance_sentinel("小天", prior_evt_id)
+
+    shard_basename = "2026-04-22_deadbeef.json"
+    archived_snapshot = {
+        **refl_entry,
+        "status": "archived",
+        "archived_at": "2026-04-22T12:00:00",
+        "archive_shard_path": shard_basename,
+    }
+    ev.append("小天", EVT_REFLECTION_STATE_CHANGED, {
+        "reflection_id": rid,
+        "from": "confirmed",
+        "to": "archived",
+        "archive_shard_path": shard_basename,
+        "entry_snapshot": archived_snapshot,
+    })
+    tail_evt_id = ev.append("小天", EVT_REFLECTION_EVIDENCE_UPDATED, {
+        "reflection_id": "ref_tail_reconcile",
+        "reinforcement": 3.5,
+        "disputation": 0.0,
+        "rein_last_signal_at": "2026-04-22T12:01:00",
+        "disp_last_signal_at": None,
+        "sub_zero_days": 0,
+        "sub_zero_last_increment_date": None,
+        "source": "user_confirm",
+    })
+
+    archive_dir = re_eng._reflections_archive_dir("小天")
+    os.makedirs(archive_dir, exist_ok=True)
+    shard_path = os.path.join(archive_dir, shard_basename)
+    with open(shard_path, "w", encoding="utf-8") as f:
+        f.write(corrupt_payload)
+
+    # Archive event returns False (view untouched); trailing event replays and sentinel reaches tail_evt_id.
+    applied = await rec.areconcile("小天")
+    assert applied == 1
+    assert ev.read_sentinel("小天") == tail_evt_id
+    assert ev.replay_paused_in_process("小天") is False
+    rows_after = {
+        r["id"]: r for r in await re_eng.aload_reflections("小天", include_archived=True)
+    }
+    assert rid in rows_after
+    assert rows_after["ref_tail_reconcile"]["reinforcement"] == 3.5
+    with open(shard_path, encoding="utf-8") as f:
+        assert f.read() == corrupt_payload
+
+    # ── persona archive end-to-end (symmetric) ───────────────────────
+    p_ev, _p_fs, pm, _p_re, p_rec, _p_cm = _install(str(tmp_path / "persona"))
+    persona = await pm.aensure_persona("小天")
+    p_entry = {
+        "id": "p_corrupt_reconcile", "text": "persona kept in active view",
+        "source": "manual", "source_id": None, "protected": False,
+    }
+    p_trailing = {
+        "id": "p_tail_reconcile", "text": "trailing persona entry",
+        "source": "manual", "source_id": None, "protected": False,
+        "reinforcement": 1.0, "disputation": 0.0,
+    }
+    persona.setdefault("master", {}).setdefault("facts", []).extend([p_entry, p_trailing])
+    await pm.asave_persona("小天", persona)
+
+    p_prior_evt_id = p_ev.append("小天", EVT_PERSONA_FACT_ADDED, {"entry_id": "noop_prior"})
+    p_ev.advance_sentinel("小天", p_prior_evt_id)
+
+    p_shard_basename = "2026-04-22_cafebabe.json"
+    p_ev.append("小天", EVT_PERSONA_FACT_ADDED, {
+        "entity_key": "master",
+        "entry_id": "p_corrupt_reconcile",
+        "archive_shard_path": p_shard_basename,
+        "archived_at": "2026-04-22T12:00:00",
+        "entry_snapshot": {
+            **p_entry,
+            "archived_at": "2026-04-22T12:00:00",
+            "archive_shard_path": p_shard_basename,
+        },
+    })
+    p_tail_evt_id = p_ev.append("小天", EVT_PERSONA_EVIDENCE_UPDATED, {
+        "entity_key": "master",
+        "entry_id": "p_tail_reconcile",
+        "reinforcement": 3.5,
+        "disputation": 0.0,
+        "rein_last_signal_at": "2026-04-22T12:01:00",
+        "disp_last_signal_at": None,
+        "sub_zero_days": 0,
+        "sub_zero_last_increment_date": None,
+        "source": "user_confirm",
+    })
+
+    p_archive_dir = pm._persona_archive_dir("小天")
+    os.makedirs(p_archive_dir, exist_ok=True)
+    p_shard_path = os.path.join(p_archive_dir, p_shard_basename)
+    with open(p_shard_path, "w", encoding="utf-8") as f:
+        f.write(corrupt_payload)
+
+    # Archive event returns False (view untouched); trailing event replays and sentinel reaches p_tail_evt_id.
+    p_applied = await p_rec.areconcile("小天")
+    assert p_applied == 1
+    assert p_ev.read_sentinel("小天") == p_tail_evt_id
+    assert p_ev.replay_paused_in_process("小天") is False
+    p_view_after = await pm.aensure_persona("小天")
+    p_facts_by_id = {
+        f["id"]: f for f in p_view_after.get("master", {}).get("facts", [])
+    }
+    assert "p_corrupt_reconcile" in p_facts_by_id
+    assert p_facts_by_id["p_tail_reconcile"]["reinforcement"] == 3.5
+    with open(p_shard_path, encoding="utf-8") as f:
+        assert f.read() == corrupt_payload
 
 
 def test_archive_stamper_cross_day_retry_realigns_archived_at(tmp_path):
@@ -1872,6 +2021,23 @@ def _read_json(path):
         return json.load(fh)
 
 
+def _is_fact_archive_write(path) -> bool:
+    text = str(path).replace("\\", "/")
+    return text.endswith("facts_archive.json") or "/fact_archive/" in text
+
+
+def _read_fact_archive(fs, name: str):
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    return read_fact_archive_sync(
+        fs._character_dir(name),
+        strict=True,
+        identity_fn=_fact_scoped_identity,
+        legacy_path=fs._facts_archive_path(name),
+    )
+
+
 def _fail_facts_json_after_archive():
     """Patch context: let the archive write through, blow up on facts.json.
 
@@ -1884,7 +2050,7 @@ def _fail_facts_json_after_archive():
 
     def _guard(path, data, **kw):
         text = str(path)
-        if text.endswith("facts_archive.json"):
+        if _is_fact_archive_write(text):
             state["archive_written"] = True
             return real(path, data, **kw)
         if state["archive_written"] and text.endswith("facts.json"):
@@ -1909,7 +2075,7 @@ def test_archive_does_not_touch_cache_until_facts_json_is_durable(tmp_path):
     # The cache must not move ahead of the durable file: the save_facts eviction fallback covers only the previous try block,
     # so a fork here would remain alive until restart, then be read as a duplicate.
     assert _ids(fs._facts[name]) == _ids(disk)
-    assert _ids(_read_json(fs._facts_archive_path(name))) == ["old1", "old2"]
+    assert _ids(_read_fact_archive(fs, name)) == ["old1", "old2"]
 
 
 def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
@@ -1924,7 +2090,7 @@ def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
 
     def _guard(path, data, **kw):
         text = str(path)
-        if text.endswith("facts_archive.json"):
+        if _is_fact_archive_write(text):
             state["archive_written"] = True
         elif state["archive_written"] and text.endswith("facts.json"):
             # add_facts calls aload_facts and appends directly without holding _get_lock (existing repository convention),
@@ -1940,10 +2106,12 @@ def test_archive_keeps_a_fact_appended_during_the_two_file_commit(tmp_path):
     assert _ids(fs._facts[name]) == ["live", "concurrent"], _ids(fs._facts[name])
     # This run writes only the snapshot to disk (the new fact is persisted by the next save); archive normally.
     assert _ids(_read_json(fs._facts_path(name))) == ["live"]
-    assert _ids(_read_json(fs._facts_archive_path(name))) == ["old1"]
+    assert _ids(_read_fact_archive(fs, name)) == ["old1"]
 
 
 def test_archive_retry_is_idempotent_by_id(tmp_path):
+    from memory.archive_shards import fact_archive_file_paths
+
     fs = _archive_fact_store(str(tmp_path))
     name = "小天"
     fs._facts[name] = [
@@ -1954,7 +2122,8 @@ def test_archive_retry_is_idempotent_by_id(tmp_path):
 
     archive_path = fs._facts_archive_path(name)
     stale = (datetime.now() - timedelta(hours=48)).timestamp()
-    os.utime(archive_path, (stale, stale))
+    for p in fact_archive_file_paths(fs._character_dir(name), legacy_path=archive_path):
+        os.utime(p, (stale, stale))
     os.utime(archive_path + ".last_attempt", (stale, stale))
 
     # Replace with a fresh store = restart: disk is the sole source of truth.
@@ -1962,7 +2131,7 @@ def test_archive_retry_is_idempotent_by_id(tmp_path):
     fs2.load_facts(name)
     fs2.save_facts(name)
 
-    assert _ids(_read_json(archive_path)) == ["old1", "old2"]
+    assert _ids(_read_fact_archive(fs2, name)) == ["old1", "old2"]
     assert _ids(_read_json(fs2._facts_path(name))) == ["live"]
 
 
@@ -1979,9 +2148,9 @@ def test_archive_heals_duplicates_already_on_disk(tmp_path):
     fs._facts[name] = [_old_absorbed_fact("old2"), _live_fact()]
     fs.save_facts(name)
 
-    # Catch the incomplete "prevents new duplicates but does not fix existing ones" implementation: filtering incoming IDs against existing ones leaves
-    # the duplicate pair already on disk untouched.
-    assert _ids(_read_json(archive_path)) == ["old1", "old2"]
+    # Catch the incomplete "prevents new duplicates but does not fix existing ones" implementation:
+    # reading the sharded + legacy archive collapses the duplicate pair already on disk.
+    assert _ids(_read_fact_archive(fs, name)) == ["old1", "old2"]
 
 
 def test_archive_replay_keeps_the_incoming_copy_of_a_duplicate(tmp_path):
@@ -2005,7 +2174,7 @@ def test_archive_replay_keeps_the_incoming_copy_of_a_duplicate(tmp_path):
     ]
     fs.save_facts(name)
 
-    archived = _read_json(archive_path)
+    archived = _read_fact_archive(fs, name)
     assert _ids(archived) == ["old1"]
     assert archived[0]["signal_processed"] is True, archived[0]
     assert archived[0]["note"] == "live", archived[0]
@@ -2022,7 +2191,7 @@ def test_archive_keeps_every_row_without_a_usable_id(tmp_path):
     ]
     fs.save_facts(name)
 
-    archived = _read_json(fs._facts_archive_path(name))
+    archived = _read_fact_archive(fs, name)
     assert len(archived) == 3, (
         "rows without a usable id share no key, so folding them together "
         f"trades a duplicate for data loss: {_ids(archived)}"
@@ -2039,7 +2208,7 @@ def test_archive_failure_warns_and_touches_the_marker(tmp_path):
     real = facts_mod.atomic_write_json
 
     def _guard(path, data, **kw):
-        if str(path).endswith("facts_archive.json"):
+        if _is_fact_archive_write(path):
             raise OSError("simulated archive write failure")
         return real(path, data, **kw)
 
@@ -2097,3 +2266,79 @@ def test_load_facts_full_converges_id_overlap_to_the_active_copy(tmp_path):
     assert survivor["note"] == "active"
     warnings = sink.at_least(logging.WARNING)
     assert any("id 重叠" in m for m in warnings), warnings
+
+
+def test_archive_absorbed_normalizes_aware_timestamps_and_skips_non_dicts(tmp_path):
+    """F0233: aware ISO timestamps (Z / +offset / extreme year) and non-dict rows must not crash _archive_absorbed."""
+    from datetime import timezone
+
+    from memory.facts import _ARCHIVE_AGE_DAYS
+
+    fs = _archive_fact_store(str(tmp_path))
+    name = "小天"
+    old_utc = (datetime.now(timezone.utc) - timedelta(days=_ARCHIVE_AGE_DAYS + 2)).isoformat()
+    old_z = old_utc.replace("+00:00", "Z")
+    old_offset = (
+        datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        - timedelta(days=_ARCHIVE_AGE_DAYS + 2)
+    ).isoformat()
+    recent_z = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+
+    fs._facts[name] = [
+        {
+            "id": "old_z",
+            "hash": "h-old-z",
+            "text": "absorbed z",
+            "absorbed": True,
+            "created_at": old_z,
+        },
+        {
+            "id": "old_offset",
+            "hash": "h-old-offset",
+            "text": "absorbed offset",
+            "absorbed": True,
+            "created_at": old_offset,
+        },
+        {
+            "id": "old_extreme",
+            "hash": "h-old-extreme",
+            "text": "absorbed extreme",
+            "absorbed": True,
+            "created_at": "0001-01-01T00:00:00+14:00",
+        },
+        {
+            "id": "recent_z",
+            "hash": "h-recent-z",
+            "text": "recent absorbed z",
+            "absorbed": True,
+            "created_at": recent_z,
+        },
+        {
+            "id": "bad_ts",
+            "hash": "h-bad-ts",
+            "text": "bad ts",
+            "absorbed": True,
+            "created_at": "not-a-timestamp",
+        },
+        {
+            "id": "none_ts",
+            "hash": "h-none-ts",
+            "text": "none ts",
+            "absorbed": True,
+            "created_at": None,
+        },
+        "corrupt-non-dict-row",
+        None,
+    ]
+
+    with _capture_logger(_FACTS_LOGGER) as sink:
+        fs.save_facts(name)
+
+    assert sink.at_least(logging.WARNING) == []
+    archived = _read_fact_archive(fs, name)
+    assert sorted(r["id"] for r in archived) == ["old_extreme", "old_offset", "old_z"]
+    active = _read_json(fs._facts_path(name))
+    active_ids = [r["id"] for r in active if isinstance(r, dict)]
+    assert active_ids == ["recent_z", "bad_ts", "none_ts"]
+    assert "corrupt-non-dict-row" in active
+    assert None in active

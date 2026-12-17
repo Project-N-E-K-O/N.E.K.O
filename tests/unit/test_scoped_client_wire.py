@@ -839,7 +839,7 @@ async def test_forget_epochs_are_read_per_subject_and_fail_loudly():
 async def test_forget_epoch_lookups_are_chunked_at_the_server_limit():
     from memory import scoped_client
 
-    # The server accepts at most 64 keys at once (app/memory_server/routes.py _FORGET_EPOCHS_MAX_SUBJECTS)
+    # The server accepts at most 64 keys at once (app/memory_server/scoped_forget_routes.py _FORGET_EPOCHS_MAX_SUBJECTS)
     assert scoped_client._FORGET_EPOCHS_BATCH <= 64
     seen = []
 

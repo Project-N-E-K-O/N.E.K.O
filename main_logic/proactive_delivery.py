@@ -530,6 +530,7 @@ class ProactiveDeliveryManager:
         self._last_play_end_ts = 0.0
 
         self._pump_handle: Optional[asyncio.TimerHandle] = None
+        self._delivery_tasks: set[asyncio.Task[Any]] = set()
 
     # ── helpers ──────────────────────────────────────────────────────────
     @property
@@ -864,7 +865,9 @@ class ProactiveDeliveryManager:
             "[proactive%s] release batch n=%d keys=%s",
             self._suffix(), len(callbacks), [c.coalesce_key for c in batch],
         )
-        asyncio.create_task(self._run_deliver(callbacks))
+        deliver_task = asyncio.create_task(self._run_deliver(callbacks))
+        self._delivery_tasks.add(deliver_task)
+        deliver_task.add_done_callback(self._delivery_tasks.discard)
         # Arm the inflight-timeout: if no playback signal arrives (deliver
         # deferred by the inner gate / text with no audio / frontend
         # disconnect) the deadline pump frees the slot so later batches aren't

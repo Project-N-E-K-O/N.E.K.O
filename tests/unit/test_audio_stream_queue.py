@@ -245,6 +245,210 @@ def _authorize_core_lease(mgr: LLMSessionManager) -> None:
     mgr._voice_input_suppressed = False
 
 
+class _ActivityInterceptionFactory:
+    is_available = True
+
+    def create(self, generation, *, ingress_token):
+        raise AssertionError("activity-eligibility test must not invoke interception")
+
+    def close(self) -> None:
+        return None
+
+
+def _make_native_realtime_activity_manager():
+    mgr = LLMSessionManager.__new__(LLMSessionManager)
+    mgr.lanlan_name = "Test"
+    mgr._init_asr_runtime_state()
+    _authorize_core_lease(mgr)
+    mgr._set_microphone_route("native")
+    mgr.is_active = True
+    mgr.session_closed_by_server = False
+    mgr._ensure_audio_stream_worker = lambda: None
+    mgr._audio_stream_queue = AudioDurationQueue(
+        capacity_us=1_000_000,
+        max_frames=10,
+    )
+    session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    session._client_vad_threshold = 500.0
+    session._user_recent_activity_time = 0.0
+    session._fatal_error_occurred = False
+    session.stream_audio = AsyncMock()
+    mgr.session = session
+    return mgr, session
+
+
+async def test_native_realtime_loud_ingress_publishes_activity_before_worker():
+    """Backpressured proactive delivery must see 16 kHz speech before the worker."""
+    mgr, session = _make_native_realtime_activity_manager()
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [100] * 160,
+        },
+    )
+    assert session._user_recent_activity_time == 0.0
+
+    # Desktop 48 kHz input must keep the old boundary: Core DSP runs before
+    # the realtime transport decides whether the processed PCM is loud.
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 48_000,
+            "data": [2_000] * 480,
+        },
+    )
+    assert session._user_recent_activity_time == 0.0
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [2_000] * 160,
+        },
+    )
+
+    assert session._user_recent_activity_time > 0.0
+    assert mgr._audio_stream_queue.qsize() == 3
+
+
+async def test_game_owned_native_ingress_does_not_publish_core_activity():
+    mgr, session = _make_native_realtime_activity_manager()
+    mgr._voice_lease_owner = "game"
+    # Model the built-in game consumer accepting the shared microphone route;
+    # the early Core activity signal must still stay owned by Core chat.
+    mgr._voice_input_accepts_pcm = lambda: True
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [2_000] * 160,
+        },
+    )
+
+    assert mgr._audio_stream_queue.qsize() == 1
+    assert session._user_recent_activity_time == 0.0
+
+
+async def test_native_retry_does_not_publish_after_activation_is_required():
+    mgr, session = _make_native_realtime_activity_manager()
+    mgr._audio_stream_queue = AudioDurationQueue(
+        capacity_us=10_000,
+        max_frames=1,
+    )
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [100] * 160,
+        },
+    )
+    assert mgr._audio_stream_queue.qsize() == 1
+
+    asyncio.get_running_loop().call_soon(
+        lambda: mgr.require_voice_session_activation(
+            activation_generation="replacement-required"
+        )
+    )
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [2_000] * 160,
+        },
+    )
+
+    assert mgr._voice_session_activation_required is True
+    assert mgr._voice_session_activation_degraded is True
+    assert mgr._audio_stream_queue.qsize() == 1
+    assert session._user_recent_activity_time == 0.0
+
+
+async def test_native_retry_does_not_publish_after_audio_generation_changes():
+    mgr, session = _make_native_realtime_activity_manager()
+    mgr._audio_stream_queue = AudioDurationQueue(
+        capacity_us=10_000,
+        max_frames=1,
+    )
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [100] * 160,
+        },
+    )
+    original_generation = mgr._asr_runtime._asr_audio_generation
+
+    def advance_audio_generation() -> None:
+        queued = mgr._audio_stream_queue.get_nowait()
+        mgr._audio_stream_queue.task_done()
+        mgr._complete_hot_swap_ingress_sequence(queued.ingress_sequence)
+        mgr._asr_runtime._asr_audio_generation += 1
+
+    asyncio.get_running_loop().call_soon(advance_audio_generation)
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [2_000] * 160,
+        },
+    )
+
+    queued = mgr._audio_stream_queue.get_nowait()
+    assert queued.token.audio_generation == original_generation
+    assert mgr._capture_native_ingress_token().audio_generation == original_generation + 1
+    assert session._user_recent_activity_time == 0.0
+    mgr._audio_stream_queue.task_done()
+    mgr._complete_hot_swap_ingress_sequence(queued.ingress_sequence)
+
+
+async def test_installed_optional_interception_blocks_early_core_activity():
+    mgr, session = _make_native_realtime_activity_manager()
+    assert await mgr.set_active_session_interception_factory(
+        _ActivityInterceptionFactory(),
+        interception_required=False,
+    )
+    assert mgr._active_session_interception_required is False
+    assert mgr._active_session_interception_bridge is not None
+
+    await LLMSessionManager._enqueue_audio_stream_data(
+        mgr,
+        {
+            "input_type": "audio",
+            "sample_rate_hz": 16_000,
+            "data": [2_000] * 160,
+        },
+    )
+
+    assert mgr._audio_stream_queue.qsize() == 1
+    assert session._user_recent_activity_time == 0.0
+
+
+@pytest.mark.parametrize("samples", [[1.5] * 160, [40_000] * 160])
+def test_queued_mic_frame_rejects_samples_outside_pcm16_contract(samples):
+    with pytest.raises(ValueError, match="MIC_PCM_SAMPLES_INVALID"):
+        QueuedMicFrame.from_message(
+            {
+                "input_type": "audio",
+                "sample_rate_hz": 16_000,
+                "data": samples,
+            },
+            token=_queue_token(),
+        )
+
+
 async def test_native_audio_without_asr_lifecycle_reaches_internal_processor():
     mgr = LLMSessionManager.__new__(LLMSessionManager)
     mgr._init_asr_runtime_state()
@@ -407,6 +611,8 @@ async def test_audio_worker_leaves_runtime_generation_validation_to_submit():
         ingress_sequence=frame.ingress_sequence,
         received_at=frame.received_at,
         captured_at=frame.captured_at,
+        validated_pcm16=frame.pcm16,
+        validated_source_rate_hz=frame.source_rate_hz,
     )
     assert mgr._audio_stream_dropped_total == 0
 
@@ -453,6 +659,8 @@ async def test_audio_worker_does_not_wait_for_core_session_readiness():
         ingress_sequence=frame.ingress_sequence,
         received_at=frame.received_at,
         captured_at=frame.captured_at,
+        validated_pcm16=frame.pcm16,
+        validated_source_rate_hz=frame.source_rate_hz,
     )
 
 
@@ -1951,13 +2159,17 @@ async def test_native_route_overflow_clears_provider_input_buffer():
     mgr._ensure_audio_stream_worker = lambda: None
     mgr._bg_tasks = set()
     mgr._asr_runtime.abort = AsyncMock()
+    mgr.session._client_vad_threshold = 500.0
+    mgr.session._user_recent_activity_time = 0.0
 
     def message(seq: int) -> dict:
         return {
             "seq": seq,
             "input_type": "audio",
             "sample_rate_hz": 16_000,
-            "data": [seq] * 160,
+            # The third frame is loud but is the frame that loses the retry;
+            # a dropped ingress frame must not suppress proactive output.
+            "data": ([2_000] if seq == 3 else [seq]) * 160,
         }
 
     for seq in (1, 2, 3):
@@ -1967,6 +2179,7 @@ async def test_native_route_overflow_clears_provider_input_buffer():
     assert mgr._audio_stream_queue.empty()
     assert mgr._audio_stream_dropped_total == 3
     assert mgr._asr_route_mode == "native"
+    assert mgr.session._user_recent_activity_time == 0.0
     mgr.session.clear_audio_buffer.assert_awaited_once()
 
 
@@ -2215,8 +2428,8 @@ async def test_overflow_abort_prefix_lands_before_ingress_accepts_another_frame(
 
 async def test_voice_control_status_reaches_the_lease_holding_socket():
     # Codex P2. send_status targets the manager's CURRENT socket, and
-    # sync_message_queue feeds the monitor process on a separate port that no
-    # app window connects to -- there is no fan-out. So when a recorder is
+    # sync_message_queue feeds cross_server (memory ingest / turn checks)
+    # rather than app WebSocket connections -- there is no fan-out. So when a recorder is
     # superseded by a newer chat window, mic control-plane notices (lifecycle
     # BLOCKED, blocked-route notices, lease resync) reached only the window
     # holding no microphone, and the teardown never ran where the hardware was.
@@ -2963,6 +3176,40 @@ async def test_silence_timeout_does_not_stop_a_replacement_recorder():
     mgr.end_session.assert_awaited_once()
 
 
+async def test_free_silence_timeout_skips_the_display_when_replaced_during_the_toast():
+    # The free-service toast awaits before the display's auto_close_mic; a
+    # session installed meanwhile must not have its microphone stopped by it.
+    old_recorder, chat = _fake_socket_pair()
+    new_recorder, _unused = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", old_recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.end_session = AsyncMock()
+    timed_out_session = SimpleNamespace(_api_type="free", _model_lower="", model="")
+    mgr.session = timed_out_session
+    display_sent = []
+    chat.send_json = AsyncMock(side_effect=lambda payload: display_sent.append(payload))
+
+    async def _replace_session_during_toast(_status: str) -> None:
+        mgr.session = object()
+        mgr._begin_voice_input_connection("socket-b")
+        mgr._set_voice_input_websocket("socket-b", new_recorder)
+
+    mgr.send_status = _replace_session_during_toast
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=timed_out_session)
+
+    assert display_sent == []
+    assert new_recorder.sent == []
+    assert old_recorder.sent == []
+    mgr.end_session.assert_awaited_once()
+
+
 async def test_silence_timeout_skips_when_only_the_lease_moved():
     # The test above moves session AND lease together, so session_still_current
     # is already false and the lease half of the guard is never exercised.
@@ -3069,6 +3316,59 @@ async def test_silence_timeout_still_reaches_the_recorder_when_nothing_moved():
 
     assert [json.loads(x)["type"] for x in recorder.sent] == ["auto_close_mic"]
     mgr.end_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("api_type", "model", "reason"), [
+    ("free", "free-model", "free_api_silence_timeout"),
+    ("FREE", "", "free_api_silence_timeout"),
+    ("qwen", "qwen3.8-omni-flash-realtime", "silence_timeout"),
+    # The model name never makes a session the free service (it used to).
+    ("local", "free-model", "silence_timeout"),
+    ("openai", "gpt-realtime-free", "silence_timeout"),
+])
+async def test_silence_timeout_reason_follows_the_session_type(api_type, model, reason):
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = SimpleNamespace(_api_type=api_type, _model_lower=model.lower(), model=model)
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == [reason]
+
+
+async def test_silence_timeout_reason_matches_the_realtime_client_free_inference():
+    # The realtime client still reads an empty type with a free model on the
+    # lanlan route as the free service and times out on its 90 s budget; the
+    # notice must name that same cause.
+    client = OmniRealtimeClient(
+        base_url="wss://www.lanlan.tech/core", api_key="k", model="free-model", api_type="",
+    )
+    assert client._enable_silence_timeout
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = client
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == ["free_api_silence_timeout"]
 
 
 async def test_unreadable_settings_fail_closed_instead_of_selecting_native():
@@ -3274,6 +3574,58 @@ async def test_dead_display_socket_does_not_swallow_the_recorder_teardown(
     assert [json.loads(x) for x in recorder.sent] == [
         {"type": "session_ended_by_server", "input_mode": "audio"}
     ]
+
+
+@pytest.mark.parametrize("change", ["takeover", "new_session", "unchanged", "single_window", "recorder_display"])
+async def test_session_ended_only_reaches_the_original_recorder_once(change):
+    recorder, display = _fake_socket_pair()
+    replacement, newer_display = _fake_socket_pair()
+    if change == "single_window":
+        display = recorder
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    assert mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = display
+    mgr.input_mode = "audio"
+    mgr.session = None
+    mgr._session_generation = 7
+    started, resume = asyncio.Event(), asyncio.Event()
+    send = display.send_text
+
+    async def delayed_send(data):
+        started.set()
+        await resume.wait()
+        await send(data)
+
+    display.send_text = delayed_send
+    notice = asyncio.create_task(mgr.send_session_ended_by_server())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        if change == "takeover":
+            assert mgr._begin_voice_input_connection("socket-b")
+            _authorize_core_lease(mgr)
+            assert mgr._set_voice_input_websocket("socket-b", replacement)
+        elif change == "new_session":
+            mgr._session_generation += 1
+        elif change == "single_window":
+            # The recorder already got its copy via the original display send.
+            mgr.websocket = newer_display
+        elif change == "recorder_display":
+            # Still the same lease. The pending display send targeted another socket.
+            mgr.websocket = recorder
+    finally:
+        resume.set()
+        await notice
+
+    expected = [{"type": "session_ended_by_server", "input_mode": "audio"}]
+    assert [json.loads(data) for data in display.sent] == expected
+    assert replacement.sent == []
+    assert newer_display.sent == []
+    if recorder is not display:
+        assert [json.loads(data) for data in recorder.sent] == (
+            expected if change in {"unchanged", "recorder_display"} else []
+        )
 
 
 @pytest.mark.parametrize("display_error", _DEAD_DISPLAY_SENDS)

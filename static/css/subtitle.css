@@ -1,59 +1,80 @@
+/* =====================================================================
+   字幕常驻窗（/subtitle）、独立字幕设置窗（/static/subtitle-settings.html）
+   与首页页内字幕（index.html）共用样式
+   ---------------------------------------------------------------------
+   遵循「晴窗与星辉」设计语言（docs/design/ui-overhaul/00-design-language.md）：
+   - 桌面端独立窗保持 html/body 透明底、不用 backdrop-filter（2.4 节）
+   - 界面外观全部走 --nk-* 变量，同时保留 Theme Studio --nts-* 覆写优先
+   - 字幕正文挂 .nk-voice（随形象切手写体/圆体），界面控件用 --nk-type-* 与七档字号、字重 <= 500
+   - 用户自选的 7 种彩虹字色预设（红/橙/黄/绿/蓝/靛/紫）集中定义在文件末尾
+   ===================================================================== */
+
 html.subtitle-window-host,
-body.subtitle-window-host {
+body.subtitle-window-host,
+html.subtitle-settings-window-host,
+body.subtitle-settings-window-host {
     margin: 0;
     padding: 0;
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: transparent;
-    font-family: 'Segoe UI', Arial, sans-serif;
+    background: transparent !important;
+    font-family: var(--nk-font);
+    color: var(--nk-ink);
     --subtitle-window-edge-inset: 6px;
 }
 
-#subtitle-display {
+/* 使用 :root body #subtitle-display 提高优先级（1,1,1），在 index.html 中可自然盖过
+   dark-mode.css 的 [data-theme="dark"] #subtitle-display（1,1,0），同时无需按主题另写选择器 */
+:root body #subtitle-display {
     --subtitle-panel-alpha: 0.95;
     --subtitle-panel-soft-alpha: 0.95;
     --subtitle-panel-soft-mid-alpha: 0.95;
     --subtitle-panel-soft-edge-alpha: 0.95;
-    --subtitle-panel-bg-rgb: 255, 255, 255;
-    --subtitle-panel-text: #080a0d;
-    --subtitle-text-fill: #05070a;
-    --subtitle-text-stroke: rgba(255, 255, 255, 0.58);
-    --subtitle-placeholder-fill: rgba(5, 7, 10, 0.68);
-    --subtitle-placeholder-stroke: rgba(255, 255, 255, 0.52);
+    --subtitle-panel-surface-top: var(--nts-ai-bubble-bg, var(--nk-surface-solid));
+    --subtitle-panel-surface-bottom: var(
+        --nts-ai-bubble-bg,
+        color-mix(in srgb, var(--nk-sky-a) 22%, var(--nk-surface-solid))
+    );
+    --subtitle-panel-border-color: var(--nts-ai-bubble-border, var(--nk-line-strong));
+    --subtitle-panel-text: var(--nts-ai-bubble-text, var(--nk-ink));
+    --subtitle-text-fill: var(--nts-ai-bubble-text, var(--nk-ink));
+    --subtitle-text-stroke: color-mix(in srgb, var(--nk-surface-solid) 66%, transparent);
+    --subtitle-placeholder-fill: var(--nk-ink-3);
+    --subtitle-placeholder-stroke: color-mix(in srgb, var(--nk-surface-solid) 58%, transparent);
     --subtitle-panel-shadow: none;
-    --subtitle-panel-text-shadow: 0 1px 1px rgba(255, 255, 255, 0.72),
-        0 0 3px rgba(255, 255, 255, 0.36);
-    --subtitle-control-bg: rgba(255, 255, 255, 0.68);
-    --subtitle-control-hover-bg: rgba(255, 255, 255, 0.92);
-    --subtitle-control-border: rgba(36, 43, 49, 0.14);
-    --subtitle-control-fg: #6bbdf7;
-    --subtitle-corner-line: rgba(30, 165, 255, 0.7);
-    --subtitle-settings-bg: rgba(252, 252, 250, 0.96);
-    --subtitle-settings-text: #6bbdf7;
-    --subtitle-settings-muted: rgba(107, 189, 247, 0.72);
-    --subtitle-settings-border: rgba(36, 43, 49, 0.14);
-    --subtitle-settings-input-bg: rgba(255, 255, 255, 0.9);
-    --subtitle-scroll-thumb: rgba(32, 38, 45, 0.28);
-    --subtitle-scroll-thumb-hover: rgba(32, 38, 45, 0.42);
-    --subtitle-focus-ring: rgba(52, 112, 179, 0.32);
-    --subtitle-panel-padding-block: clamp(4px, calc(var(--subtitle-panel-height, 68px) * 0.18), 12px);
-    --subtitle-panel-padding-right: clamp(8px, calc(var(--subtitle-panel-width, 600px) * 0.14), 86px);
-    --subtitle-panel-padding-left: clamp(8px, calc(var(--subtitle-panel-width, 600px) * 0.04), 24px);
+    --subtitle-panel-text-shadow: 0 1px 2px color-mix(in srgb, var(--nk-surface-solid) 72%, transparent);
+    --subtitle-corner-line: var(--nk-primary);
+    --subtitle-control-bg: color-mix(in srgb, var(--nk-surface-solid) 86%, transparent);
+    --subtitle-control-hover-bg: var(--nk-primary-soft);
+    --subtitle-control-border: var(--nk-line);
+    --subtitle-control-fg: var(--nk-ink-2);
+    --subtitle-panel-padding-block: clamp(6px, calc(var(--subtitle-panel-height, 68px) * 0.16), 14px);
+    --subtitle-panel-padding-right: clamp(12px, calc(var(--subtitle-panel-width, 600px) * 0.14), 88px);
+    --subtitle-panel-padding-left: clamp(12px, calc(var(--subtitle-panel-width, 600px) * 0.04), 24px);
     padding: var(--subtitle-panel-padding-block) var(--subtitle-panel-padding-right) var(--subtitle-panel-padding-block) var(--subtitle-panel-padding-left);
     /* width, height, font-size are controlled by the shared subtitle bounds. */
-    background: rgba(var(--subtitle-panel-bg-rgb), var(--subtitle-panel-alpha));
+    /* 透明底 + 单层渐变承载 --subtitle-panel-alpha，避免双层叠色放大实际不透明度；
+       同时以 (1,1,1) 覆盖旧 dark-mode.css 的 background-color。 */
+    background-color: transparent;
+    background-image: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--subtitle-panel-surface-top) calc(var(--subtitle-panel-alpha) * 100%), transparent) 0%,
+        color-mix(in srgb, var(--subtitle-panel-surface-bottom) calc(var(--subtitle-panel-alpha) * 100%), transparent) 100%
+    );
     color: var(--subtitle-panel-text);
-    border-radius: 16px;
-    font-weight: 500;
-    line-height: 1.5;
+    border-radius: var(--nk-r-card, 22px);
+    border: var(--nk-stroke, 1.5px) solid color-mix(in srgb, var(--subtitle-panel-border-color) calc(var(--subtitle-panel-soft-edge-alpha) * 100%), transparent);
+    font-weight: var(--nk-fw-text);
+    line-height: var(--nts-line-height, 1.5);
     text-align: center;
     overflow-wrap: break-word;
     white-space: normal;
     overflow: visible;
-    box-shadow: none;
-    border: none;
+    box-shadow: var(--subtitle-panel-shadow);
     text-shadow: var(--subtitle-panel-text-shadow);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-sizing: border-box;
     display: flex;
     align-items: center;
@@ -66,26 +87,27 @@ body.subtitle-window-host {
     content: "";
     position: absolute;
     z-index: 0;
-    width: 46px;
-    height: 22px;
+    width: 38px;
+    height: 20px;
     pointer-events: none;
-    opacity: calc(var(--subtitle-panel-soft-edge-alpha) * 0.78);
+    opacity: calc(var(--subtitle-panel-soft-edge-alpha) * 0.82);
+    transition: opacity var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-base) ease;
 }
 
 #subtitle-display::before {
     top: 5px;
     left: 5px;
-    border-top: 3px solid var(--subtitle-corner-line);
-    border-left: 3px solid var(--subtitle-corner-line);
-    border-top-left-radius: 10px;
+    border-top: var(--nk-lit-stroke) solid var(--subtitle-corner-line);
+    border-left: var(--nk-lit-stroke) solid var(--subtitle-corner-line);
+    border-top-left-radius: calc(var(--nk-r-card) - 6px);
 }
 
 #subtitle-display::after {
     right: 5px;
     bottom: 5px;
-    border-right: 3px solid var(--subtitle-corner-line);
-    border-bottom: 3px solid var(--subtitle-corner-line);
-    border-bottom-right-radius: 10px;
+    border-right: var(--nk-lit-stroke) solid var(--subtitle-corner-line);
+    border-bottom: var(--nk-lit-stroke) solid var(--subtitle-corner-line);
+    border-bottom-right-radius: calc(var(--nk-r-card) - 6px);
 }
 
 body.subtitle-settings-window-host #subtitle-display::before,
@@ -93,148 +115,7 @@ body.subtitle-settings-window-host #subtitle-display::after {
     content: none;
 }
 
-html[data-theme="dark"] #subtitle-display,
-html.dark #subtitle-display {
-    --subtitle-panel-bg-rgb: 18, 20, 23;
-    --subtitle-panel-text: #ffffff;
-    --subtitle-text-fill: #ffffff;
-    --subtitle-text-stroke: rgba(0, 0, 0, 0.34);
-    --subtitle-placeholder-fill: rgba(255, 255, 255, 0.82);
-    --subtitle-placeholder-stroke: rgba(0, 0, 0, 0.34);
-    --subtitle-panel-shadow: none;
-    --subtitle-panel-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.38),
-        0 0 3px rgba(0, 0, 0, 0.18);
-    --subtitle-control-bg: rgba(25, 28, 32, 0.72);
-    --subtitle-control-hover-bg: rgba(44, 49, 55, 0.92);
-    --subtitle-control-border: rgba(255, 255, 255, 0.14);
-    --subtitle-control-fg: #9bd8ff;
-    --subtitle-corner-line: rgba(96, 205, 255, 0.7);
-    --subtitle-settings-bg: rgba(26, 29, 33, 0.96);
-    --subtitle-settings-text: #9bd8ff;
-    --subtitle-settings-muted: rgba(155, 216, 255, 0.74);
-    --subtitle-settings-border: rgba(255, 255, 255, 0.14);
-    --subtitle-settings-input-bg: rgba(255, 255, 255, 0.1);
-    --subtitle-scroll-thumb: rgba(244, 246, 248, 0.32);
-    --subtitle-scroll-thumb-hover: rgba(244, 246, 248, 0.5);
-    --subtitle-focus-ring: rgba(129, 173, 227, 0.4);
-    background: rgba(var(--subtitle-panel-bg-rgb), var(--subtitle-panel-alpha));
-    color: var(--subtitle-panel-text);
-    border: none;
-    box-shadow: none;
-    text-shadow: var(--subtitle-panel-text-shadow);
-}
-
-#subtitle-display[data-subtitle-color-scheme="red"] {
-    --subtitle-panel-text: #ff0000;
-    --subtitle-text-fill: #ff0000;
-    --subtitle-placeholder-fill: rgba(255, 0, 0, 0.62);
-    --subtitle-corner-line: #ff0000;
-}
-
-#subtitle-display[data-subtitle-color-scheme="orange"] {
-    --subtitle-panel-text: #ff8c00;
-    --subtitle-text-fill: #ff8c00;
-    --subtitle-placeholder-fill: rgba(255, 140, 0, 0.62);
-    --subtitle-corner-line: #ff8c00;
-}
-
-#subtitle-display[data-subtitle-color-scheme="yellow"] {
-    --subtitle-panel-text: #ffd400;
-    --subtitle-text-fill: #ffd400;
-    --subtitle-placeholder-fill: rgba(255, 212, 0, 0.62);
-    --subtitle-corner-line: #ffd400;
-}
-
-#subtitle-display[data-subtitle-color-scheme="green"] {
-    --subtitle-panel-text: #00a651;
-    --subtitle-text-fill: #00a651;
-    --subtitle-placeholder-fill: rgba(0, 166, 81, 0.62);
-    --subtitle-corner-line: #00a651;
-}
-
-#subtitle-display[data-subtitle-color-scheme="blue"] {
-    --subtitle-panel-text: #0066ff;
-    --subtitle-text-fill: #0066ff;
-    --subtitle-placeholder-fill: rgba(0, 102, 255, 0.62);
-    --subtitle-corner-line: #0066ff;
-}
-
-#subtitle-display[data-subtitle-color-scheme="indigo"] {
-    --subtitle-panel-text: #4b0082;
-    --subtitle-text-fill: #4b0082;
-    --subtitle-placeholder-fill: rgba(75, 0, 130, 0.62);
-    --subtitle-corner-line: #4b0082;
-}
-
-#subtitle-display[data-subtitle-color-scheme="violet"] {
-    --subtitle-panel-text: #8a2be2;
-    --subtitle-text-fill: #8a2be2;
-    --subtitle-placeholder-fill: rgba(138, 43, 226, 0.62);
-    --subtitle-corner-line: #8a2be2;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="red"],
-html.dark #subtitle-display[data-subtitle-color-scheme="red"] {
-    --subtitle-panel-text: #ff4d4d;
-    --subtitle-text-fill: #ff4d4d;
-    --subtitle-placeholder-fill: rgba(255, 77, 77, 0.72);
-    --subtitle-corner-line: #ff4d4d;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="orange"],
-html.dark #subtitle-display[data-subtitle-color-scheme="orange"] {
-    --subtitle-panel-text: #ffb347;
-    --subtitle-text-fill: #ffb347;
-    --subtitle-placeholder-fill: rgba(255, 179, 71, 0.72);
-    --subtitle-corner-line: #ffb347;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="yellow"],
-html.dark #subtitle-display[data-subtitle-color-scheme="yellow"] {
-    --subtitle-panel-text: #ffe066;
-    --subtitle-text-fill: #ffe066;
-    --subtitle-placeholder-fill: rgba(255, 224, 102, 0.72);
-    --subtitle-corner-line: #ffe066;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="green"],
-html.dark #subtitle-display[data-subtitle-color-scheme="green"] {
-    --subtitle-panel-text: #39d98a;
-    --subtitle-text-fill: #39d98a;
-    --subtitle-placeholder-fill: rgba(57, 217, 138, 0.72);
-    --subtitle-corner-line: #39d98a;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="blue"],
-html.dark #subtitle-display[data-subtitle-color-scheme="blue"] {
-    --subtitle-panel-text: #66a3ff;
-    --subtitle-text-fill: #66a3ff;
-    --subtitle-placeholder-fill: rgba(102, 163, 255, 0.72);
-    --subtitle-corner-line: #66a3ff;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="indigo"],
-html.dark #subtitle-display[data-subtitle-color-scheme="indigo"] {
-    --subtitle-panel-text: #8a7cff;
-    --subtitle-text-fill: #8a7cff;
-    --subtitle-placeholder-fill: rgba(138, 124, 255, 0.72);
-    --subtitle-corner-line: #8a7cff;
-}
-
-html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="violet"],
-html.dark #subtitle-display[data-subtitle-color-scheme="violet"] {
-    --subtitle-panel-text: #c084fc;
-    --subtitle-text-fill: #c084fc;
-    --subtitle-placeholder-fill: rgba(192, 132, 252, 0.72);
-    --subtitle-corner-line: #c084fc;
-}
-
-html.subtitle-window-host,
-html.subtitle-window-host body.subtitle-window-host,
-html[data-theme="dark"].subtitle-window-host,
-html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
-    background: transparent;
-}
+/* ---------- 宿主定位：首页内嵌 vs Electron 独立字幕窗 ---------- */
 
 body.subtitle-web-host #subtitle-display {
     position: fixed;
@@ -246,7 +127,12 @@ body.subtitle-web-host #subtitle-display {
     max-width: none;
     opacity: 0;
     visibility: hidden;
-    transition: opacity 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), visibility 0.4s, width 0.2s ease, height 0.2s ease, font-size 0.2s ease;
+    transition:
+        opacity var(--nk-t-base) var(--nk-ease),
+        visibility var(--nk-t-base),
+        width var(--nk-t-fast) ease,
+        height var(--nk-t-fast) ease,
+        font-size var(--nk-t-fast) ease;
     pointer-events: none;
 }
 
@@ -264,7 +150,7 @@ body.subtitle-window-host #subtitle-display {
     top: auto;
     bottom: var(--subtitle-window-edge-inset, 0px);
     left: var(--subtitle-window-edge-inset, 0px);
-    transition: width 0.2s ease, height 0.2s ease, font-size 0.2s ease;
+    transition: width var(--nk-t-fast) ease, height var(--nk-t-fast) ease, font-size var(--nk-t-fast) ease;
 }
 
 body.subtitle-window-host #subtitle-display[data-subtitle-danmaku-switching="true"] {
@@ -277,6 +163,8 @@ body.subtitle-window-host #subtitle-display[data-subtitle-danmaku-switching="tru
 body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     bottom: var(--subtitle-window-edge-inset, 0px);
 }
+
+/* ---------- 字幕滚区与正文（.nk-voice） ---------- */
 
 #subtitle-scroll {
     position: relative;
@@ -304,12 +192,12 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
 
 #subtitle-scroll::-webkit-scrollbar-track {
     background: transparent;
-    border-radius: 999px;
+    border-radius: var(--nk-r-pill);
 }
 
 #subtitle-scroll::-webkit-scrollbar-thumb {
     background: transparent;
-    border-radius: 999px;
+    border-radius: var(--nk-r-pill);
 }
 
 #subtitle-scroll::-webkit-scrollbar-thumb:hover {
@@ -320,6 +208,7 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     display: inline;
     margin-right: 0;
     font-size: var(--subtitle-font-size, inherit);
+    font-weight: var(--nk-fw-text);
     color: var(--subtitle-text-fill);
     white-space: pre-wrap;
     overflow-wrap: break-word;
@@ -343,6 +232,8 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     pointer-events: none;
 }
 
+/* ---------- 弹幕模式 ---------- */
+
 .subtitle-danmaku-layer {
     position: absolute;
     inset: 0;
@@ -350,7 +241,6 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     overflow: hidden;
     pointer-events: none;
     --subtitle-danmaku-edge-fade: 18px;
-
     -webkit-mask: linear-gradient(
         90deg,
         transparent 0,
@@ -409,12 +299,14 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     color: var(--subtitle-placeholder-fill);
     -webkit-text-stroke: 0.2px var(--subtitle-placeholder-stroke);
     text-shadow: var(--subtitle-panel-text-shadow);
-    opacity: 0.82;
+    opacity: 0.88;
 }
 
-#subtitle-display.hidden {
+:root body #subtitle-display.hidden {
     display: none;
 }
+
+/* ---------- 悬停控制栏（锁定 / 设置 / 关闭） ---------- */
 
 #subtitle-panel-controls {
     position: absolute;
@@ -424,13 +316,13 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 4px;
+    gap: var(--nk-s-1);
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
     transform: scale(var(--subtitle-control-scale, 1));
     transform-origin: top right;
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease), visibility var(--nk-t-fast);
 }
 
 #subtitle-display[data-subtitle-panel-state="controls"] #subtitle-panel-controls,
@@ -445,12 +337,18 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     width: 22px;
     height: 22px;
     flex: 0 0 auto;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    border-radius: 5px;
-    transition: all 0.2s ease;
+    border-radius: var(--nk-r-pill);
+    transition:
+        background-color var(--nk-t-fast) ease,
+        border-color var(--nk-t-fast) ease,
+        color var(--nk-t-fast) ease,
+        box-shadow var(--nk-t-fast) ease,
+        transform var(--nk-t-fast) var(--nk-ease),
+        opacity var(--nk-t-fast) ease;
     pointer-events: auto;
     background: var(--subtitle-control-bg);
     color: var(--subtitle-control-fg);
@@ -458,7 +356,7 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     border: 1px solid var(--subtitle-control-border);
     padding: 0;
     font-size: inherit;
-    box-shadow: 0 1px 4px rgba(17, 24, 39, 0.12);
+    box-shadow: var(--nk-shadow-1);
 }
 
 #subtitle-settings-btn {
@@ -481,9 +379,8 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
 
 #subtitle-settings-btn svg,
 .subtitle-panel-control-btn svg {
-    width: 13px;
-    height: 13px;
-    transition: transform 0.3s ease;
+    width: 12px;
+    height: 12px;
     fill: currentColor;
 }
 
@@ -492,38 +389,83 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     opacity: 1;
 }
 
-#subtitle-settings-btn:hover {
-    background: var(--subtitle-control-hover-bg);
-}
-
+#subtitle-settings-btn:hover,
 .subtitle-panel-control-btn:hover {
     background: var(--subtitle-control-hover-bg);
+    border-color: var(--nk-primary);
+    color: var(--nk-ink);
+    box-shadow: var(--nk-hover-ring);
 }
 
-#subtitle-settings-btn:hover svg {
-    transform: rotate(60deg);
+.subtitle-panel-control-btn:active,
+#subtitle-settings-btn:active {
+    transform: scale(var(--nk-press-sm));
 }
+
+#subtitle-lock-btn[aria-pressed="true"] {
+    background: var(--nk-lit);
+    border-color: transparent;
+    color: var(--nk-on-lit);
+    box-shadow: var(--nk-lit-glow);
+}
+
+#subtitle-lock-btn[aria-pressed="true"]:hover {
+    background: var(--nk-lit);
+    border-color: transparent;
+    color: var(--nk-on-lit);
+    filter: var(--nk-hover);
+    box-shadow: var(--nk-hover-ring), var(--nk-lit-glow);
+}
+
+#subtitle-settings-btn[aria-expanded="true"] {
+    background: var(--nk-primary-soft);
+    border-color: var(--nk-primary);
+    color: var(--nk-primary-ink-base);
+}
+
+#subtitle-close-btn:hover {
+    background: var(--nk-danger-soft);
+    border-color: var(--nk-danger);
+    color: var(--nk-danger);
+    box-shadow: none;
+}
+
+:root #subtitle-panel-controls .subtitle-panel-control-btn:focus-visible,
+:root #subtitle-display > #subtitle-settings-btn:focus-visible {
+    outline: 2px solid var(--nk-primary-ink-base);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+/* ---------- 字幕设置面板（晴空玻璃，兼容内嵌浮层与 Electron 独立设置窗） ---------- */
 
 #subtitle-settings-panel {
+    --nk-refract-opacity: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
     position: absolute;
     top: auto;
     right: 0;
-    bottom: calc(100% + 8px);
-    min-width: 236px;
-    padding: 8px 10px;
-    background: var(--subtitle-settings-bg);
-    border-radius: 8px;
-    border: 1px solid var(--subtitle-settings-border);
-    box-shadow: 0 8px 22px rgba(17, 24, 39, 0.18);
-    color: var(--subtitle-settings-text);
+    bottom: calc(100% + var(--nk-s-2, 8px));
+    min-width: 280px;
+    padding: var(--nk-s-3, 12px) var(--nk-s-4, 16px);
+    background: var(--nk-glass-sky);
+    border-radius: var(--nk-r-card, 22px);
+    border: var(--nk-stroke, 1.5px) solid var(--nk-line-strong);
+    box-shadow: var(--nk-shadow-2);
+    color: var(--nk-ink-sky);
+    text-align: left;
+    text-shadow: none;
     pointer-events: auto;
     z-index: 10;
+    isolation: isolate;
+    box-sizing: border-box;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
 }
 
 body.subtitle-window-host #subtitle-settings-panel {
     top: auto;
-    right: 4px;
-    bottom: calc(100% + 8px);
+    right: var(--nk-s-1, 4px);
+    bottom: calc(100% + var(--nk-s-2, 8px));
 }
 
 body.subtitle-settings-window-host {
@@ -532,10 +474,10 @@ body.subtitle-settings-window-host {
     min-width: 300px;
     min-height: 100vh;
     overflow: hidden;
-    background: transparent;
+    background: transparent !important;
 }
 
-body.subtitle-settings-window-host #subtitle-display {
+:root body.subtitle-settings-window-host #subtitle-display {
     position: fixed;
     inset: 0;
     width: auto !important;
@@ -544,67 +486,119 @@ body.subtitle-settings-window-host #subtitle-display {
     min-height: 188px;
     padding: 0;
     background: transparent;
+    border: 0;
+    border-radius: 0;
     box-shadow: none;
     pointer-events: auto;
+    display: block;
+    text-align: left;
+    text-shadow: none;
 }
 
 body.subtitle-settings-window-host #subtitle-settings-panel {
     position: fixed;
     inset: 0;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 188px;
     width: auto;
-    border-radius: 8px;
+    padding: var(--nk-s-3) var(--nk-s-4);
+    border-radius: var(--nk-r-card);
+    box-shadow: none;
+    overflow: hidden;
     box-sizing: border-box;
 }
 
 body.subtitle-window-host.subtitle-linux-host #subtitle-settings-panel {
     top: auto;
-    bottom: calc(100% + 8px);
+    bottom: calc(100% + var(--nk-s-2, 8px));
 }
 
+:root body #subtitle-settings-panel.hidden,
 #subtitle-settings-panel.hidden {
     display: none;
+}
+
+.subtitle-settings-header {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    padding: 2px 2px var(--nk-s-2);
+    margin-bottom: var(--nk-s-1);
+    border-bottom: 1px solid var(--nk-line);
+    user-select: none;
+}
+
+.subtitle-settings-header__star {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+
+.subtitle-settings-title {
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    color: var(--nk-ink);
+    text-box: trim-both cap alphabetic;
+}
+
+.subtitle-settings-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0 6px 4px;
+    margin: 0 -6px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nk-line-strong) transparent;
 }
 
 .subtitle-settings-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 4px 0;
-    color: var(--subtitle-settings-text);
-    font-size: 13px;
+    gap: var(--nk-s-3);
+    min-height: 40px;
+    padding: var(--nk-s-1) 0;
+    border-bottom: 1px solid var(--nk-line);
+    color: var(--nk-ink);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
     white-space: nowrap;
+    box-sizing: border-box;
+}
+
+.subtitle-settings-row:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
 }
 
 .subtitle-settings-label {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: var(--nk-s-2);
+    flex: 0 0 auto;
+    color: var(--nk-ink);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
+    cursor: pointer;
 }
 
 .subtitle-settings-label-text {
     display: inline-block;
-    color: #6bbdf7;
-}
-
-.subtitle-settings-label-svg {
-    display: block;
-    overflow: visible;
-}
-
-.subtitle-settings-label-svg-text {
-    font: inherit;
+    color: var(--nk-ink);
+    text-box: trim-both cap alphabetic;
 }
 
 .subtitle-settings-label::before {
     content: "";
-    width: 14px;
-    height: 14px;
-    flex: 0 0 14px;
-    background: linear-gradient(135deg, #9bd8ff 0%, #6bbdf7 48%, #409ce2 100%);
-    filter: drop-shadow(0 0 4px rgba(107, 189, 247, 0.36));
+    width: 15px;
+    height: 15px;
+    flex: 0 0 15px;
+    background: var(--nk-icon);
     -webkit-mask: var(--subtitle-settings-label-icon) center / contain no-repeat;
     mask: var(--subtitle-settings-label-icon) center / contain no-repeat;
 }
@@ -629,136 +623,205 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-settings-panel {
     --subtitle-settings-label-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Cpath d='M4 6.5A1.5 1.5 0 0 1 5.5 5h8a1.5 1.5 0 0 1 0 3h-8A1.5 1.5 0 0 1 4 6.5Zm0 5.5a1.5 1.5 0 0 1 1.5-1.5h5a1.5 1.5 0 0 1 0 3h-5A1.5 1.5 0 0 1 4 12Zm0 5.5A1.5 1.5 0 0 1 5.5 16h8a1.5 1.5 0 0 1 0 3h-8A1.5 1.5 0 0 1 4 17.5ZM16 10l4 2-4 2v-4Z'/%3E%3C/svg%3E");
 }
 
+/* ---------- 下拉控件（与 .nk-select 一脉相承，保留原生弹窗以便越出紧凑子窗） ---------- */
+
+.subtitle-select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 64%;
+    --subtitle-swatch-color: var(--nk-primary);
+}
+
+.subtitle-select-wrap::after {
+    content: "";
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    transform: translateY(-50%);
+    background: var(--nk-ink-ice-2);
+    opacity: 0.78;
+    pointer-events: none;
+    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+    mask: var(--nk-caret-mask) center / contain no-repeat;
+}
+
+.subtitle-select-wrap--color::before {
+    content: "";
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    border-radius: var(--nk-r-pill);
+    transform: translateY(-50%);
+    background: var(--subtitle-swatch-color);
+    border: 1px solid var(--nk-line-strong);
+    pointer-events: none;
+    z-index: 1;
+}
+
 #subtitle-lang-select,
 #subtitle-font-size-select,
 #subtitle-color-scheme-select {
-    background: var(--subtitle-settings-input-bg);
-    color: var(--subtitle-settings-text);
-    border: 1px solid var(--subtitle-settings-border);
-    border-radius: 5px;
-    padding: 2px 4px;
-    font-size: 12px;
+    appearance: none;
+    -webkit-appearance: none;
+    box-sizing: border-box;
+    min-width: 126px;
+    max-width: 100%;
+    height: 32px;
+    padding: 0 30px 0 12px;
+    border-radius: var(--nk-r-ctl);
+    border: var(--nk-stroke) solid var(--nk-edge);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink-ice);
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
     cursor: pointer;
     outline: none;
+    transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease, color var(--nk-t-base) ease;
+}
+
+.subtitle-select-wrap--color > #subtitle-color-scheme-select {
+    padding-left: 28px;
 }
 
 #subtitle-lang-select option,
 #subtitle-font-size-select option,
 #subtitle-color-scheme-select option {
-    background: var(--subtitle-settings-bg);
-    color: var(--subtitle-settings-text);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink-ice);
 }
 
-#subtitle-lang-select:focus-visible,
-#subtitle-font-size-select:focus-visible,
-#subtitle-color-scheme-select:focus-visible {
-    outline: 2px solid var(--subtitle-control-fg);
+#subtitle-lang-select:hover,
+#subtitle-font-size-select:hover,
+#subtitle-color-scheme-select:hover {
+    border-color: var(--nk-primary);
+    box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+:root #subtitle-settings-panel :is(#subtitle-lang-select, #subtitle-font-size-select, #subtitle-color-scheme-select):focus-visible {
+    border-color: var(--nk-primary);
+    outline: 2px solid var(--nk-primary-ink-base);
     outline-offset: 2px;
-    box-shadow: 0 0 0 3px var(--subtitle-focus-ring);
+    box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+/* ---------- 不透明度滑块与数值 ---------- */
+
+.subtitle-opacity-control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
 }
 
 #subtitle-opacity-slider {
-    width: 144px;
-    height: 30px;
-    margin-left: 18px;
-    -webkit-appearance: none;
+    width: auto;
+    min-width: 72px;
+    max-width: 156px;
+    flex: 1 1 124px;
+}
+
+/* 未经 NekoUI.enhanceSlider 挂载时的兜底滑条，仍全走 --nk-* 变量 */
+#subtitle-opacity-slider:not(.nk-slider) {
     appearance: none;
-    --subtitle-opacity-track: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 144 4'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='144' y2='0' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%239bd8ff' stop-opacity='0'/%3E%3Cstop offset='0.06' stop-color='%239bd8ff' stop-opacity='0.78'/%3E%3Cstop offset='0.30' stop-color='%2384ceff' stop-opacity='0.98'/%3E%3Cstop offset='0.58' stop-color='%234ca8ed' stop-opacity='1'/%3E%3Cstop offset='0.78' stop-color='%236bbdf7' stop-opacity='0.96'/%3E%3Cstop offset='0.94' stop-color='%23409ce2' stop-opacity='0.94'/%3E%3Cstop offset='1' stop-color='%23409ce2' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpolygon points='0,2 8,0 136,0 144,2 136,4 8,4' fill='url(%23g)'/%3E%3C/svg%3E");
-
-    background: var(--subtitle-opacity-track) center / 100% 4px no-repeat;
-    outline: none;
-    cursor: pointer;
-}
-
-#subtitle-opacity-slider::-webkit-slider-runnable-track {
-    height: 4px;
-    background: transparent;
-    border: 0;
-    border-radius: 999px;
-}
-
-#subtitle-opacity-slider::-moz-range-track {
-    height: 4px;
-    background: transparent;
-    border: 0;
-    border-radius: 999px;
-}
-
-#subtitle-opacity-slider::-moz-range-progress {
-    height: 4px;
-    background: transparent;
-}
-
-#subtitle-opacity-slider:focus-visible {
-    outline: 2px solid var(--subtitle-control-fg);
-    outline-offset: 3px;
-    box-shadow: 0 0 0 3px var(--subtitle-focus-ring);
-}
-
-#subtitle-opacity-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 30px;
-    height: 30px;
-    margin-top: -13px;
-    background-color: transparent;
-    background-image: url('/static/icons/emotion_model_icon.png');
-    background-position: center;
-    background-size: 30px 30px;
-    background-repeat: no-repeat;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
     border: 0;
     cursor: pointer;
-    position: relative;
-    z-index: 1;
+    outline: none;
 }
 
-#subtitle-opacity-slider::-moz-range-thumb {
-    width: 30px;
-    height: 30px;
-    background-color: transparent;
-    background-image: url('/static/icons/emotion_model_icon.png');
-    background-position: center;
-    background-size: 30px 30px;
-    background-repeat: no-repeat;
+#subtitle-opacity-slider:not(.nk-slider)::-webkit-slider-runnable-track {
+    height: 8px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-groove);
+}
+
+#subtitle-opacity-slider:not(.nk-slider)::-webkit-slider-thumb {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 24px;
+    height: 16px;
+    margin-top: -4px;
+    border-radius: var(--nk-r-pill);
     border: 0;
+    background: var(--nk-knob);
+    box-shadow: var(--nk-shadow-1);
     cursor: pointer;
-    position: relative;
-    z-index: 1;
 }
 
-#subtitle-opacity-slider:active::-webkit-slider-thumb {
-    background-image: url('/static/icons/exclamation.png');
-    background-size: 24px 24px;
+#subtitle-opacity-slider:not(.nk-slider)::-moz-range-track {
+    height: 8px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-groove);
 }
 
-#subtitle-opacity-slider:active::-moz-range-thumb {
-    background-image: url('/static/icons/exclamation.png');
-    background-size: 24px 24px;
+#subtitle-opacity-slider:not(.nk-slider)::-moz-range-thumb {
+    width: 24px;
+    height: 16px;
+    border-radius: var(--nk-r-pill);
+    border: 0;
+    background: var(--nk-knob);
+    box-shadow: var(--nk-shadow-1);
+    cursor: pointer;
 }
 
-#subtitle-opacity-slider:focus-visible::-webkit-slider-thumb {
-    filter: drop-shadow(0 0 4px var(--subtitle-focus-ring));
+:root #subtitle-settings-panel #subtitle-opacity-slider:focus-visible {
+    outline: 2px solid var(--nk-primary-ink-base);
+    outline-offset: 2px;
+    box-shadow: none;
 }
 
 #subtitle-opacity-value {
-    font-size: 11px;
-    min-width: 30px;
+    flex: 0 0 auto;
+    min-width: 38px;
     text-align: right;
-    color: var(--subtitle-settings-muted);
+    font: var(--nk-type-value);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    color: var(--nk-ink-2);
+    text-box: trim-both cap alphabetic;
 }
+
+/* ---------- 弹幕模式开关（复用 .nk-switch；旧宿主降级为同材质胶囊开关） ---------- */
 
 .subtitle-settings-switch {
     position: relative;
-    width: 36px;
-    height: 20px;
+    width: 56px;
+    height: 26px;
     cursor: pointer;
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex: 0 0 auto;
 }
 
-.subtitle-settings-switch-placeholder {
-    cursor: not-allowed;
+.subtitle-settings-switch.subtitle-danmaku-switch {
+    width: 56px;
+    height: 26px;
 }
 
-.subtitle-settings-switch input {
+.subtitle-settings-switch:has(> input.nk-switch) {
+    width: auto;
+    height: auto;
+}
+
+.subtitle-settings-switch:has(> input.nk-switch) > .subtitle-settings-track {
+    display: none;
+}
+
+.subtitle-settings-switch input:not(.nk-switch) {
     opacity: 0;
     width: 0;
     height: 0;
@@ -768,103 +831,75 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-settings-panel {
 .subtitle-settings-track {
     position: absolute;
     inset: 0;
-    background: var(--subtitle-settings-muted);
-    border-radius: 10px;
-    transition: 0.25s;
+    background: var(--nk-groove);
+    border: var(--nk-stroke) solid var(--nk-edge);
+    border-radius: var(--nk-r-pill);
+    transition: background var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 
 .subtitle-settings-track::before {
-    content: '';
+    content: "";
     position: absolute;
     left: 2px;
     top: 2px;
-    width: 16px;
-    height: 16px;
-    background: var(--subtitle-control-fg);
-    border-radius: 50%;
-    transition: 0.25s;
+    width: 26px;
+    height: 19px;
+    background: var(--nk-knob);
+    border-radius: var(--nk-r-row);
+    box-shadow: var(--nk-shadow-1);
+    transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base) ease;
 }
 
-.subtitle-settings-switch input:checked + .subtitle-settings-track {
-    background: rgba(76, 175, 116, 0.7);
-}
-
-#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track {
-    background: rgba(59, 130, 246, 0.9);
-}
-
-.subtitle-settings-switch input:checked + .subtitle-settings-track::before {
-    transform: translateX(16px);
-}
-
-.subtitle-settings-switch.subtitle-danmaku-switch {
-    width: 42px;
-    height: 22px;
-}
-
-#subtitle-danmaku-mode-btn + .subtitle-settings-track {
-    border-radius: 999px;
-}
-
-#subtitle-danmaku-mode-btn + .subtitle-settings-track::before {
-    left: 0;
-    top: 0;
-    width: 22px;
-    height: 22px;
-    background-color: transparent;
-    background-image: none;
-    background-position: center;
-    background-size: 25px 25px;
-    background-repeat: no-repeat;
-    border-radius: 0;
-}
-
-#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::before {
-    transform: translateX(20px);
-}
-
-#subtitle-danmaku-mode-btn + .subtitle-settings-track::after {
-    content: '';
+.subtitle-settings-track::after {
+    content: "";
     position: absolute;
-    left: -11px;
-    top: 50%;
-    width: 44px;
-    height: 44px;
-    background-image: url('/static/icons/emotion_model_icon.png');
-    background-position: center;
-    background-size: 44px 44px;
-    background-repeat: no-repeat;
-    filter: drop-shadow(0 1px 1px rgba(5, 12, 24, 0.18));
+    z-index: 1;
+    left: 2px;
+    top: 2px;
+    width: 26px;
+    height: 19px;
+    background: var(--nk-pink);
+    opacity: 0;
     pointer-events: none;
-    transform: translateY(-50%);
-    transition: 0.25s;
+    -webkit-mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
+    mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
+    transition: transform var(--nk-t-knob) var(--nk-ease-lit), opacity var(--nk-t-lit) ease;
 }
 
-#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::after {
-    background-image: url('/static/icons/exclamation.png');
-    background-size: 40px 40px;
-    transform: translate(20px, -50%);
+.subtitle-settings-switch input:not(.nk-switch):checked + .subtitle-settings-track {
+    background: var(--nk-lit) border-box;
+    border-color: transparent;
+    box-shadow: var(--nk-lit-glow);
 }
 
-.subtitle-settings-switch input:disabled + .subtitle-settings-track {
+.subtitle-settings-switch input:not(.nk-switch):checked + .subtitle-settings-track::before {
+    transform: translateX(23px);
+    background: var(--nk-knob-on);
+}
+
+.subtitle-settings-switch input:not(.nk-switch):checked + .subtitle-settings-track::after {
+    transform: translateX(23px);
+    opacity: 1;
+}
+
+.subtitle-settings-switch input:not(.nk-switch):disabled + .subtitle-settings-track {
     cursor: not-allowed;
-    opacity: 0.7;
-    background: var(--subtitle-settings-muted);
+    opacity: 0.5;
 }
 
-.subtitle-settings-switch input:disabled + .subtitle-settings-track::before {
-    background: var(--subtitle-settings-input-bg);
-}
-
-.subtitle-settings-switch input:focus-visible + .subtitle-settings-track {
-    outline: 2px solid var(--subtitle-control-fg);
+.subtitle-settings-switch input:not(.nk-switch):focus-visible + .subtitle-settings-track {
+    outline: 2px solid var(--nk-primary-ink-base);
     outline-offset: 2px;
-    box-shadow: 0 0 0 3px var(--subtitle-focus-ring);
+    box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
-.subtitle-settings-switch input:focus-visible + .subtitle-settings-track::before {
-    box-shadow: 0 0 0 2px var(--subtitle-settings-bg), 0 0 0 5px var(--subtitle-focus-ring);
+:root #subtitle-settings-panel input[type="checkbox"].nk-switch:focus-visible {
+    outline: 2px solid var(--nk-primary-ink-base);
+    outline-offset: 3px;
+    box-shadow: none;
 }
+
+/* ---------- 拖拽与缩放手柄 ---------- */
 
 body.subtitle-web-host #subtitle-display[data-subtitle-panel-locked="false"],
 body.subtitle-window-host #subtitle-display[data-subtitle-panel-locked="false"] {
@@ -878,6 +913,10 @@ body.subtitle-window-host #subtitle-display[data-subtitle-panel-locked="true"] {
 
 #subtitle-display.dragging {
     cursor: grabbing;
+    opacity: 0.9;
+    box-shadow: none;
+    transition: none !important;
+    user-select: none;
 }
 
 #subtitle-resize-handles {
@@ -974,60 +1013,252 @@ body.subtitle-window-host #subtitle-display[data-subtitle-native-resizing="true"
     user-select: none;
 }
 
-#subtitle-display.dragging {
-    opacity: 0.85;
-    box-shadow: none;
-    transition: none !important;
-    user-select: none;
-}
+/* ---------- 首页页内字幕进场（遵循双主题位移变量 --nk-rise-shift） ---------- */
 
 body.subtitle-web-host #subtitle-display.show {
     opacity: 1;
     visibility: visible;
-    animation: subtitleFadeIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+    animation: subtitleFadeIn var(--nk-t-slow) var(--nk-ease) backwards;
 }
 
 @keyframes subtitleFadeIn {
     0% {
         opacity: 0;
-        transform: translateX(-50%) translateY(20px) scale(0.95);
+        transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px));
     }
 
     100% {
         opacity: 1;
-        transform: translateX(-50%) translateY(0) scale(1);
+        transform: translateX(-50%) translateY(0);
     }
 }
 
+/* ---------- 窄屏（手机模式，仅限网页单窗口） ---------- */
+
 @media only screen and (max-width: 768px) {
-    body.subtitle-web-host #subtitle-display {
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-display {
         bottom: 80px;
         min-width: 0;
         max-width: none;
-        --subtitle-panel-padding-block: clamp(4px, calc(var(--subtitle-panel-height, 68px) * 0.18), 10px);
+        --subtitle-panel-padding-block: clamp(4px, calc(var(--subtitle-panel-height, 68px) * 0.16), 10px);
         --subtitle-panel-padding-right: clamp(8px, calc(var(--subtitle-panel-width, 600px) * 0.12), 58px);
         --subtitle-panel-padding-left: clamp(8px, calc(var(--subtitle-panel-width, 600px) * 0.035), 16px);
     }
 
-    #subtitle-panel-controls {
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-panel-controls {
         top: 4px;
         right: 4px;
         gap: 2px;
     }
 
-    #subtitle-settings-btn,
-    .subtitle-panel-control-btn {
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-btn,
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn {
         width: 20px;
         height: 20px;
     }
 
-    #subtitle-settings-btn svg,
-    .subtitle-panel-control-btn svg {
-        width: 12px;
-        height: 12px;
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-btn svg,
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) .subtitle-panel-control-btn svg {
+        width: 11px;
+        height: 11px;
     }
 
-    #subtitle-settings-panel {
-        min-width: min(236px, calc(100vw - 32px));
+    body.subtitle-web-host:not(.lanlan-pet-mode):not(.electron-chat-window) #subtitle-settings-panel {
+        min-width: min(260px, calc(100vw - 32px));
     }
+}
+
+/* ---------- 无障碍：减少动效与 Windows 高对比度模式 ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+    body.subtitle-web-host #subtitle-display,
+    body.subtitle-web-host #subtitle-display.show,
+    #subtitle-panel-controls,
+    #subtitle-settings-btn,
+    .subtitle-panel-control-btn,
+    #subtitle-display::before,
+    #subtitle-display::after,
+    .subtitle-settings-track,
+    .subtitle-settings-track::before,
+    .subtitle-settings-track::after {
+        animation: none !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+@media (forced-colors: active) {
+    :root body #subtitle-display,
+    #subtitle-settings-panel,
+    #subtitle-lang-select,
+    #subtitle-font-size-select,
+    #subtitle-color-scheme-select,
+    .subtitle-panel-control-btn,
+    #subtitle-settings-btn {
+        forced-color-adjust: auto;
+        border-color: ButtonText;
+    }
+
+    .subtitle-settings-track {
+        border: 1px solid ButtonText;
+    }
+
+    .subtitle-settings-track::before {
+        background: ButtonText;
+    }
+}
+
+/* ---------- 用户自选字幕彩虹字色预设（非界面 UI Chrome，仅在用户手动切换配色时生效） ---------- */
+
+:root body #subtitle-display[data-subtitle-color-scheme="red"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="red"],
+#subtitle-display[data-subtitle-color-scheme="red"] {
+    --subtitle-panel-text: #ff0000; /* 色板外：用户自选字幕彩虹字色（红） */
+    --subtitle-text-fill: #ff0000; /* 色板外：用户自选字幕彩虹字色（红） */
+    --subtitle-placeholder-fill: rgba(255, 0, 0, 0.62); /* 色板外：用户自选字幕彩虹字色（红） */
+    --subtitle-corner-line: #ff0000; /* 色板外：用户自选字幕彩虹字色（红） */
+    --subtitle-swatch-color: #ff0000; /* 色板外：用户自选字幕彩虹字色（红） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="orange"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="orange"],
+#subtitle-display[data-subtitle-color-scheme="orange"] {
+    --subtitle-panel-text: #ff8c00; /* 色板外：用户自选字幕彩虹字色（橙） */
+    --subtitle-text-fill: #ff8c00; /* 色板外：用户自选字幕彩虹字色（橙） */
+    --subtitle-placeholder-fill: rgba(255, 140, 0, 0.62); /* 色板外：用户自选字幕彩虹字色（橙） */
+    --subtitle-corner-line: #ff8c00; /* 色板外：用户自选字幕彩虹字色（橙） */
+    --subtitle-swatch-color: #ff8c00; /* 色板外：用户自选字幕彩虹字色（橙） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="yellow"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="yellow"],
+#subtitle-display[data-subtitle-color-scheme="yellow"] {
+    --subtitle-panel-text: #ffd400; /* 色板外：用户自选字幕彩虹字色（黄） */
+    --subtitle-text-fill: #ffd400; /* 色板外：用户自选字幕彩虹字色（黄） */
+    --subtitle-placeholder-fill: rgba(255, 212, 0, 0.62); /* 色板外：用户自选字幕彩虹字色（黄） */
+    --subtitle-corner-line: #ffd400; /* 色板外：用户自选字幕彩虹字色（黄） */
+    --subtitle-swatch-color: #ffd400; /* 色板外：用户自选字幕彩虹字色（黄） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="green"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="green"],
+#subtitle-display[data-subtitle-color-scheme="green"] {
+    --subtitle-panel-text: #00a651; /* 色板外：用户自选字幕彩虹字色（绿） */
+    --subtitle-text-fill: #00a651; /* 色板外：用户自选字幕彩虹字色（绿） */
+    --subtitle-placeholder-fill: rgba(0, 166, 81, 0.62); /* 色板外：用户自选字幕彩虹字色（绿） */
+    --subtitle-corner-line: #00a651; /* 色板外：用户自选字幕彩虹字色（绿） */
+    --subtitle-swatch-color: #00a651; /* 色板外：用户自选字幕彩虹字色（绿） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="blue"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="blue"],
+#subtitle-display[data-subtitle-color-scheme="blue"] {
+    --subtitle-panel-text: #0066ff; /* 色板外：用户自选字幕彩虹字色（蓝） */
+    --subtitle-text-fill: #0066ff; /* 色板外：用户自选字幕彩虹字色（蓝） */
+    --subtitle-placeholder-fill: rgba(0, 102, 255, 0.62); /* 色板外：用户自选字幕彩虹字色（蓝） */
+    --subtitle-corner-line: #0066ff; /* 色板外：用户自选字幕彩虹字色（蓝） */
+    --subtitle-swatch-color: #0066ff; /* 色板外：用户自选字幕彩虹字色（蓝） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="indigo"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="indigo"],
+#subtitle-display[data-subtitle-color-scheme="indigo"] {
+    --subtitle-panel-text: #4b0082; /* 色板外：用户自选字幕彩虹字色（靛） */
+    --subtitle-text-fill: #4b0082; /* 色板外：用户自选字幕彩虹字色（靛） */
+    --subtitle-placeholder-fill: rgba(75, 0, 130, 0.62); /* 色板外：用户自选字幕彩虹字色（靛） */
+    --subtitle-corner-line: #4b0082; /* 色板外：用户自选字幕彩虹字色（靛） */
+    --subtitle-swatch-color: #4b0082; /* 色板外：用户自选字幕彩虹字色（靛） */
+}
+
+:root body #subtitle-display[data-subtitle-color-scheme="violet"],
+.subtitle-select-wrap--color[data-subtitle-color-scheme="violet"],
+#subtitle-display[data-subtitle-color-scheme="violet"] {
+    --subtitle-panel-text: #8a2be2; /* 色板外：用户自选字幕彩虹字色（紫） */
+    --subtitle-text-fill: #8a2be2; /* 色板外：用户自选字幕彩虹字色（紫） */
+    --subtitle-placeholder-fill: rgba(138, 43, 226, 0.62); /* 色板外：用户自选字幕彩虹字色（紫） */
+    --subtitle-corner-line: #8a2be2; /* 色板外：用户自选字幕彩虹字色（紫） */
+    --subtitle-swatch-color: #8a2be2; /* 色板外：用户自选字幕彩虹字色（紫） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="red"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="red"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="red"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="red"],
+html.dark #subtitle-display[data-subtitle-color-scheme="red"] {
+    --subtitle-panel-text: #ff4d4d; /* 色板外：用户自选字幕彩虹字色（暗色红） */
+    --subtitle-text-fill: #ff4d4d; /* 色板外：用户自选字幕彩虹字色（暗色红） */
+    --subtitle-placeholder-fill: rgba(255, 77, 77, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色红） */
+    --subtitle-corner-line: #ff4d4d; /* 色板外：用户自选字幕彩虹字色（暗色红） */
+    --subtitle-swatch-color: #ff4d4d; /* 色板外：用户自选字幕彩虹字色（暗色红） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="orange"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="orange"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="orange"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="orange"],
+html.dark #subtitle-display[data-subtitle-color-scheme="orange"] {
+    --subtitle-panel-text: #ffb347; /* 色板外：用户自选字幕彩虹字色（暗色橙） */
+    --subtitle-text-fill: #ffb347; /* 色板外：用户自选字幕彩虹字色（暗色橙） */
+    --subtitle-placeholder-fill: rgba(255, 179, 71, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色橙） */
+    --subtitle-corner-line: #ffb347; /* 色板外：用户自选字幕彩虹字色（暗色橙） */
+    --subtitle-swatch-color: #ffb347; /* 色板外：用户自选字幕彩虹字色（暗色橙） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="yellow"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="yellow"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="yellow"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="yellow"],
+html.dark #subtitle-display[data-subtitle-color-scheme="yellow"] {
+    --subtitle-panel-text: #ffe066; /* 色板外：用户自选字幕彩虹字色（暗色黄） */
+    --subtitle-text-fill: #ffe066; /* 色板外：用户自选字幕彩虹字色（暗色黄） */
+    --subtitle-placeholder-fill: rgba(255, 224, 102, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色黄） */
+    --subtitle-corner-line: #ffe066; /* 色板外：用户自选字幕彩虹字色（暗色黄） */
+    --subtitle-swatch-color: #ffe066; /* 色板外：用户自选字幕彩虹字色（暗色黄） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="green"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="green"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="green"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="green"],
+html.dark #subtitle-display[data-subtitle-color-scheme="green"] {
+    --subtitle-panel-text: #39d98a; /* 色板外：用户自选字幕彩虹字色（暗色绿） */
+    --subtitle-text-fill: #39d98a; /* 色板外：用户自选字幕彩虹字色（暗色绿） */
+    --subtitle-placeholder-fill: rgba(57, 217, 138, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色绿） */
+    --subtitle-corner-line: #39d98a; /* 色板外：用户自选字幕彩虹字色（暗色绿） */
+    --subtitle-swatch-color: #39d98a; /* 色板外：用户自选字幕彩虹字色（暗色绿） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="blue"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="blue"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="blue"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="blue"],
+html.dark #subtitle-display[data-subtitle-color-scheme="blue"] {
+    --subtitle-panel-text: #66a3ff; /* 色板外：用户自选字幕彩虹字色（暗色蓝） */
+    --subtitle-text-fill: #66a3ff; /* 色板外：用户自选字幕彩虹字色（暗色蓝） */
+    --subtitle-placeholder-fill: rgba(102, 163, 255, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色蓝） */
+    --subtitle-corner-line: #66a3ff; /* 色板外：用户自选字幕彩虹字色（暗色蓝） */
+    --subtitle-swatch-color: #66a3ff; /* 色板外：用户自选字幕彩虹字色（暗色蓝） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="indigo"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="indigo"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="indigo"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="indigo"],
+html.dark #subtitle-display[data-subtitle-color-scheme="indigo"] {
+    --subtitle-panel-text: #8a7cff; /* 色板外：用户自选字幕彩虹字色（暗色靛） */
+    --subtitle-text-fill: #8a7cff; /* 色板外：用户自选字幕彩虹字色（暗色靛） */
+    --subtitle-placeholder-fill: rgba(138, 124, 255, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色靛） */
+    --subtitle-corner-line: #8a7cff; /* 色板外：用户自选字幕彩虹字色（暗色靛） */
+    --subtitle-swatch-color: #8a7cff; /* 色板外：用户自选字幕彩虹字色（暗色靛） */
+}
+
+html[data-theme="dark"] body #subtitle-display[data-subtitle-color-scheme="violet"],
+html.dark body #subtitle-display[data-subtitle-color-scheme="violet"],
+html[data-theme="dark"] .subtitle-select-wrap--color[data-subtitle-color-scheme="violet"],
+html[data-theme="dark"] #subtitle-display[data-subtitle-color-scheme="violet"],
+html.dark #subtitle-display[data-subtitle-color-scheme="violet"] {
+    --subtitle-panel-text: #c084fc; /* 色板外：用户自选字幕彩虹字色（暗色紫） */
+    --subtitle-text-fill: #c084fc; /* 色板外：用户自选字幕彩虹字色（暗色紫） */
+    --subtitle-placeholder-fill: rgba(192, 132, 252, 0.72); /* 色板外：用户自选字幕彩虹字色（暗色紫） */
+    --subtitle-corner-line: #c084fc; /* 色板外：用户自选字幕彩虹字色（暗色紫） */
+    --subtitle-swatch-color: #c084fc; /* 色板外：用户自选字幕彩虹字色（暗色紫） */
 }

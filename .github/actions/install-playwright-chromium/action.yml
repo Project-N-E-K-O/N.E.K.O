@@ -1,0 +1,87 @@
+name: Install Playwright Chromium
+description: >-
+  Install Chromium and the system packages it needs for an already installed
+  Playwright CLI, with a time limit on every attempt and the downloaded .deb
+  files cached per runner image.
+
+# Why this exists: `playwright install --with-deps chromium` has no time limit
+# of its own. On some runners azure.archive.ubuntu.com serves the ~35 MB of
+# .deb files at about 100 KB/s; apt never errors out on a slow download, so
+# the old three-attempt loop never got a second turn and jobs ran into their
+# own timeout. Here every attempt has a limit (apt resumes from the files it
+# already finished, so a retry picks up where the last one stopped), and a
+# warm cache installs the same .deb files without contacting the mirror.
+#
+# The browser itself is not cached: it comes from cdn.playwright.dev in about
+# ten seconds, and four Playwright versions in use would add ~800 MB to a
+# cache that is already over its quota.
+
+inputs:
+  playwright:
+    description: >-
+      Shell command that runs the Playwright CLI, e.g. `python -m playwright`
+      or `npx --no-install playwright`. Playwright must already be installed.
+      It is also run under sudo, so it must not rely on variables that sudo
+      drops; PATH is kept.
+    required: true
+  working-directory:
+    description: Directory the Playwright command is run from.
+    required: false
+    default: .
+
+runs:
+  using: composite
+  steps:
+    # The key covers the runner image (what is already installed decides what
+    # apt fetches) and the list of missing packages Playwright reports, so
+    # Playwright versions that need the same packages share one entry.
+    # `install-deps --dry-run` exits 1 whenever something is missing; its
+    # output is what we want, so the exit code is ignored.
+    - name: Work out the system package cache key
+      id: key
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PW: ${{ inputs.playwright }}
+      run: |
+        plan="$(bash -c "$PW install-deps --dry-run chromium" 2>&1 || true)"
+        echo "$plan"
+        if [ -z "$plan" ]; then
+          plan="$(bash -c "$PW --version")"
+          echo "::warning::install-deps --dry-run printed nothing; keying the package cache on the Playwright version instead"
+        fi
+        hash="$(printf '%s' "$plan" | sha256sum | cut -c1-16)"
+        echo "debs=playwright-debs-${RUNNER_ARCH}-${ImageOS:-unknown}-${ImageVersion:-unknown}-$hash" >> "$GITHUB_OUTPUT"
+
+    # Entries are saved as <key>-<run id>-<job> and restored by prefix, which
+    # picks the newest one. A run that hits an entry it cannot install falls
+    # back to apt and saves a fresh entry, which then wins over the bad one;
+    # an exact key would keep serving the bad entry until the image changes.
+    - name: Restore Chromium system packages
+      id: debs
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      env:
+        # Default is 10 minutes; a stuck restore should fall back to apt instead.
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
+      with:
+        path: ${{ runner.temp }}/playwright-debs
+        key: ${{ steps.key.outputs.debs }}-none
+        restore-keys: ${{ steps.key.outputs.debs }}-
+
+    - name: Install Chromium and its system packages
+      id: install
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PW: ${{ inputs.playwright }}
+        PW_DEB_DIR: ${{ runner.temp }}/playwright-debs
+        PW_DEBS_CACHED: ${{ steps.debs.outputs.cache-matched-key != '' }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
+
+    # debs-saved is only set when apt ran: a miss, or a hit that fell back.
+    - name: Save Chromium system packages
+      if: steps.install.outputs.debs-saved == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/playwright-debs
+        key: ${{ steps.key.outputs.debs }}-${{ github.run_id }}-${{ github.job }}

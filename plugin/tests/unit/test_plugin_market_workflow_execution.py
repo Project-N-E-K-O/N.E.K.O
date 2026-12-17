@@ -9,6 +9,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import zipfile
@@ -59,6 +61,7 @@ def environment(tmp_path, mode, directory="", name=""):
             "GITHUB_REPOSITORY": "alice/arbitrary-suite", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v0.7.1",
             "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
             "NEKO_REPOSITORY": "Project-N-E-K-O/N.E.K.O", "NEKO_REF": "main", "NEKO_COMMIT": "b" * 40,
+            "PLUGIN_TESTS_NEKO_COMMIT": "b" * 40,
             "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
 
 
@@ -137,33 +140,40 @@ def test_workflow_mount_build_and_evidence_use_actual_selected_plugin(tmp_path, 
     cli("sync", str(plugins / "voice_bridge"), "--clean", cwd=neko, env=env)
     checked = cli("check", "-r", "voice_bridge", "--plugins-root", str(plugins), "-t", str(target), cwd=neko, env=env)
     assert "payload_hash_verified=True" in checked.stdout
-    if mode == "release":
-        # Model the hand-off: only mount-step outputs and the uploaded build
-        # files reach the separate evidence job.
-        outputs = dict(line.split("=", 1) for line in (tmp_path / "github-output").read_text(encoding="utf-8").splitlines())
-        assert outputs == {"plugin-directory": expected_directory, "package-name": name or "voice_bridge.neko-plugin"}
-        (target / "voice_bridge.market-release-check.txt").write_text(checked.stdout, encoding="utf-8")
-        renamed = execute(mode, "Name release package", neko, env)
-        assert renamed.returncode == 0, renamed.stderr
-        # Follow the workflow's own upload paths and download directory.
-        context = {"inputs.plugin-id": "voice_bridge", "steps.mount.outputs.package-name": outputs["package-name"]}
-        paths = resolve(steps_of(mode, "release")[-1]["with"]["path"], context).splitlines()
-        uploaded = [tmp_path / path for path in paths if path.strip()]
-        download, write = steps_of(mode, "evidence")[:2]
-        assert write["name"] == "Write Market evidence" and "working-directory" not in write
-        assert f'Path("{download["with"]["path"]}")' in write["run"]
-        output = tmp_path / download["with"]["path"]
-        output.mkdir()
-        for file in uploaded:
-            (output / file.name).write_bytes(file.read_bytes())
-        env.update(MARKET_PLUGIN_DIRECTORY=outputs["plugin-directory"], MARKET_PACKAGE_NAME=outputs["package-name"])
-        target, cwd = output, tmp_path
-    else:
-        cwd = neko
-    evidence_result = execute(mode, "Write Market evidence", cwd, env, "evidence" if mode == "release" else None)
+    # Model the hand-off: only mount-step outputs and the uploaded build
+    # files reach the separate evidence job.
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "github-output").read_text(encoding="utf-8").splitlines())
+    expected_outputs = {"plugin-directory": expected_directory, "package-name": name or "voice_bridge.neko-plugin"}
+    if mode == "verify":
+        expected_outputs["plugin-version"] = "0.7.1"
+    assert outputs == expected_outputs
+    report_name = "voice_bridge.market-release-check.txt" if mode == "release" else "voice_bridge.check-release.txt"
+    (target / report_name).write_text(checked.stdout, encoding="utf-8")
+    rename_step = "Name release package" if mode == "release" else "Name verification package"
+    renamed = execute(mode, rename_step, neko, env)
+    assert renamed.returncode == 0, renamed.stderr
+    # Follow the workflow's own upload paths and download directory.
+    context = {"inputs.plugin-id": "voice_bridge", "steps.mount.outputs.package-name": outputs["package-name"]}
+    paths = resolve(steps_of(mode, mode)[-1]["with"]["path"], context).splitlines()
+    uploaded = [tmp_path / path for path in paths if path.strip()]
+    download, write = steps_of(mode, "evidence")[:2]
+    assert write["name"] == "Write Market evidence" and "working-directory" not in write
+    assert f'Path("{download["with"]["path"]}")' in write["run"]
+    output = tmp_path / download["with"]["path"]
+    output.mkdir()
+    for file in uploaded:
+        (output / file.name).write_bytes(file.read_bytes())
+    env.update(
+        MARKET_PLUGIN_DIRECTORY=outputs["plugin-directory"],
+        MARKET_PACKAGE_NAME=outputs["package-name"],
+        MARKET_PLUGIN_VERSION="0.7.1",
+    )
+    target, cwd = output, tmp_path
+    evidence_result = execute(mode, "Write Market evidence", cwd, env, "evidence")
     assert evidence_result.returncode == 0, evidence_result.stderr
     evidence = json.loads((target / "market-evidence.json").read_text(encoding="utf-8"))
     package = target / (name or "voice_bridge.neko-plugin")
+    assert evidence["mode"] == mode
     assert evidence["plugin_directory"] == expected_directory
     assert evidence["package"]["name"] == package.name
     assert evidence["package"]["sha256"] == hashlib.sha256(package.read_bytes()).hexdigest()
@@ -175,37 +185,95 @@ def test_workflow_mount_build_and_evidence_use_actual_selected_plugin(tmp_path, 
     if mode == "release":
         assert evidence["version"] == "0.7.1"
         assert evidence["ref_name"] == "v0.7.1"
-    steps = workflow(mode)["steps"]
-    if mode == "release":
-        assert "${{ steps.mount.outputs.package-name }}" in steps[-1]["with"]["path"]
-        attest = steps_of(mode, "attest")
-        assert attest[-1]["with"]["files"] == "signed-output/*"
-        upload = next(step for step in attest if step["name"] == "Upload Market evidence")
-        assert upload["with"]["name"] == "${{ inputs.plugin-id }}-market-evidence"
     else:
-        assert "${{ env.MARKET_PACKAGE_NAME }}" in steps[-1]["with"]["path"]
-        assert "${{ env.PLUGIN_ID }}-market-evidence" in str(steps)
+        assert "version" not in evidence
+        assert "ref_name" not in evidence
+    steps = workflow(mode)["steps"]
+    assert "${{ steps.mount.outputs.package-name }}" in steps[-1]["with"]["path"]
+    attest = steps_of(mode, "attest")
+    upload = next(step for step in attest if step["name"] == "Upload Market evidence")
+    assert upload["with"]["name"] == "${{ inputs.plugin-id }}-market-evidence"
+    if mode == "release":
+        assert attest[-1]["with"]["files"] == "signed-output/*"
+    else:
+        assert not any(step["name"] == "Upload verification artifact" for step in steps)
+        assert any(step["name"] == "Upload verification artifact" for step in steps_of(mode, "evidence"))
 
 
+@pytest.mark.parametrize("mode", ["release", "verify"])
 @pytest.mark.parametrize("files,error", [
-    ({"voice_bridge.market-release-check.txt": "forged", "market-evidence.json": "forged"}, "exactly the selected package"),
+    ({"__REPORT__": "forged", "market-evidence.json": "forged"}, "exactly the selected package"),
     # A package swapped after the check no longer matches the reported digest.
-    ({"voice_bridge.market-release-check.txt": f"[OK] voice_bridge: check passed\n  package_sha256={'0' * 64}\n"
-      "  payload_hash_verified=True\n"}, "passed the release check"),
+    ({"__REPORT__": f"[OK] voice_bridge: check passed\n  package_sha256={'0' * 64}\n"
+      "  payload_hash_verified=True\n"}, "passed the"),
 ])
-def test_release_evidence_rejects_unexpected_build_output(tmp_path, files, error):
+def test_evidence_rejects_unexpected_build_output(tmp_path, mode, files, error):
+    report_name = "voice_bridge.market-release-check.txt" if mode == "release" else "voice_bridge.check-release.txt"
+    resolved_files = {(report_name if k == "__REPORT__" else k): v for k, v in files.items()}
     output = tmp_path / "build-output"
     output.mkdir()
-    for file, content in {"voice_bridge.neko-plugin": "forged", **files}.items():
+    for file, content in {"voice_bridge.neko-plugin": "forged", **resolved_files}.items():
         (output / file).write_text(content, encoding="utf-8")
-    env = {**environment(tmp_path, "release"), "MARKET_PLUGIN_DIRECTORY": "",
-           "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin", "NEKO_COMMIT": "b" * 40}
-    result = execute("release", "Write Market evidence", tmp_path, env, "evidence")
+    env = {
+        **environment(tmp_path, mode),
+        "MARKET_PLUGIN_DIRECTORY": "",
+        "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin",
+        "MARKET_PLUGIN_VERSION": "0.7.1",
+        "NEKO_COMMIT": "b" * 40,
+    }
+    result = execute(mode, "Write Market evidence", tmp_path, env, "evidence")
     assert result.returncode != 0
     assert error in result.stderr
     evidence = output / "market-evidence.json"
     # Rejection happens before anything is written: forged evidence stays forged, none is created.
-    assert (evidence.read_text(encoding="utf-8") if evidence.exists() else None) == files.get("market-evidence.json")
+    assert (evidence.read_text(encoding="utf-8") if evidence.exists() else None) == resolved_files.get("market-evidence.json")
+
+
+@pytest.mark.parametrize("mode", ["release", "verify"])
+def test_evidence_rejects_commit_mismatch_between_build_and_plugin_tests(tmp_path, mode):
+    repo = tmp_path / "plugin-repo"
+    neko = tmp_path / "neko"
+    neko.mkdir()
+    env = environment(tmp_path, mode)
+    cli("init", "voice_bridge", "--output", str(repo), cwd=ROOT, env=env)
+    config = repo / "plugin.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('version = "0.1.0"', 'version = "0.7.1"'), encoding="utf-8")
+    (repo / ".github/workflows/release.yml").write_text("name: fixture release\n", encoding="utf-8")
+    for command in (["add", "."], ["commit", "-qm", "workflow fixture"]):
+        subprocess.run(
+            ["git", "-c", "user.name=Workflow Test", "-c", "user.email=workflow@example.com", *command],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+    mounted = execute(mode, "Mount plugin into N.E.K.O tree", tmp_path, env)
+    assert mounted.returncode == 0, mounted.stderr
+    plugins = neko / "plugin/plugins"
+    target = neko / "plugin/neko_plugin_cli/target"
+    checked = cli("check", "-r", "voice_bridge", "--plugins-root", str(plugins), "-t", str(target), cwd=neko, env=env)
+    report_name = "voice_bridge.market-release-check.txt" if mode == "release" else "voice_bridge.check-release.txt"
+    (target / report_name).write_text(checked.stdout, encoding="utf-8")
+
+    output = tmp_path / "build-output"
+    output.mkdir()
+    for name in ("voice_bridge.neko-plugin", report_name):
+        (output / name).write_bytes((target / name).read_bytes())
+
+    mismatch_env = {
+        **env,
+        "MARKET_PLUGIN_DIRECTORY": "",
+        "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin",
+        "MARKET_PLUGIN_VERSION": "0.7.1",
+        "NEKO_COMMIT": "b" * 40,
+        "PLUGIN_TESTS_NEKO_COMMIT": "c" * 40,
+    }
+    result = execute(mode, "Write Market evidence", tmp_path, mismatch_env, "evidence")
+    assert result.returncode != 0
+    assert "commit mismatch" in result.stderr
+    assert not (output / "market-evidence.json").exists()
 
 
 @pytest.mark.parametrize("mode", ["verify", "release"])
@@ -213,6 +281,24 @@ def test_selected_directory_is_validated_before_lint_and_dependency_execution(mo
     steps = [step["name"] for step in workflow(mode)["steps"]]
     assert steps.index("Mount plugin into N.E.K.O tree") < steps.index("Ruff check")
     assert steps.index("Ruff check") < steps.index("Sync plugin dependencies")
+    check_step = "Market release check" if mode == "release" else "Market verify check"
+    assert steps.index("Sync plugin dependencies") < steps.index(check_step)
+    assert "Run plugin tests" not in steps
+    test_steps = [step["name"] for step in workflow(mode, "plugin-tests")["steps"]]
+    assert "Sync plugin dependencies" not in test_steps
+    assert test_steps.index("Mount plugin into N.E.K.O tree") < test_steps.index("Ruff check")
+    download_step = (
+        "Download exact release build output" if mode == "release" else "Download exact verify build output"
+    )
+    restore_step = (
+        "Restore release vendor payload" if mode == "release" else "Restore verify vendor payload"
+    )
+    assert test_steps.index("Ruff check") < test_steps.index(download_step)
+    assert (
+        test_steps.index(download_step)
+        < test_steps.index(restore_step)
+        < test_steps.index("Run plugin tests")
+    )
 
 
 @pytest.mark.parametrize("mode", ["verify", "release"])
@@ -329,3 +415,280 @@ def test_plugin_owned_invalid_tooling_is_preserved_and_still_blocks_sdk_check(tm
     assert ".vscode/settings.json" in checked.stderr
     assert not (target / "voice_bridge.neko-plugin").exists()
     assert not (target / "market-evidence.json").exists()
+
+
+def _build_release_fixture(workspace: Path, *, vendor_files: dict[str, str] | None = None) -> tuple[dict[str, str], Path, Path]:
+    """Build a release package fixture plus release-build-output/ and mounted plugin/ tree."""
+    env = environment(workspace, "release")
+    neko = workspace / "neko"
+    plugins = neko / "plugin/plugins"
+    plugin_dir = plugins / "voice_bridge"
+    plugin_dir.parent.mkdir(parents=True, exist_ok=True)
+    cli("init", "voice_bridge", "--output", str(plugin_dir), cwd=ROOT, env=env)
+    shutil.rmtree(plugin_dir / ".git", ignore_errors=True)
+    config = plugin_dir / "plugin.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('version = "0.1.0"', 'version = "0.7.1"'),
+        encoding="utf-8",
+    )
+    if vendor_files:
+        for rel_path, content in vendor_files.items():
+            file_path = plugin_dir / "vendor" / rel_path
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(content, encoding="utf-8")
+
+    target = neko / "plugin/neko_plugin_cli/target"
+    checked = cli(
+        "check",
+        "-r",
+        "voice_bridge",
+        "--skip-tests",
+        "--plugins-root",
+        str(plugins),
+        "-t",
+        str(target),
+        cwd=neko,
+        env=env,
+    )
+    assert "payload_hash_verified=True" in checked.stdout
+
+    release_output = workspace / "release-build-output"
+    release_output.mkdir()
+    package_path = release_output / "voice_bridge.neko-plugin"
+    package_path.write_bytes((target / "voice_bridge.neko-plugin").read_bytes())
+    (release_output / "voice_bridge.market-release-check.txt").write_text(checked.stdout, encoding="utf-8")
+    return {**env, "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin"}, plugin_dir, release_output
+
+
+def test_plugin_tests_restores_exact_release_vendor_payload_and_replaces_stale_vendor(tmp_path):
+    """Restoring vendor/ from the release archive replaces divergent local vendor files and cleans stray dirs."""
+    with_vendor = tmp_path / "with-vendor"
+    with_vendor.mkdir()
+    env, plugin_dir, _release_output = _build_release_fixture(
+        with_vendor,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.2.3'\n"},
+    )
+    shutil.rmtree(plugin_dir / "vendor")
+    (plugin_dir / "vendor/demo_pkg").mkdir(parents=True)
+    (plugin_dir / "vendor/demo_pkg/__init__.py").write_text("VERSION = '9.9.9'\n", encoding="utf-8")
+    (plugin_dir / "vendor/stale.py").write_text("STALE = True\n", encoding="utf-8")
+
+    result = execute("release", "Restore release vendor payload", with_vendor, env, "plugin-tests")
+    assert result.returncode == 0, result.stderr
+    assert not (plugin_dir / "vendor/stale.py").exists()
+    assert (plugin_dir / "vendor/demo_pkg/__init__.py").read_text(encoding="utf-8") == "VERSION = '1.2.3'\n"
+
+    without_vendor = tmp_path / "without-vendor"
+    without_vendor.mkdir()
+    env_no_vendor, plugin_dir_no_vendor, _ = _build_release_fixture(without_vendor, vendor_files=None)
+    (plugin_dir_no_vendor / "vendor").mkdir()
+    (plugin_dir_no_vendor / "vendor/stale.py").write_text("STALE = True\n", encoding="utf-8")
+
+    result_no_vendor = execute("release", "Restore release vendor payload", without_vendor, env_no_vendor, "plugin-tests")
+    assert result_no_vendor.returncode == 0, result_no_vendor.stderr
+    assert not (plugin_dir_no_vendor / "vendor").exists()
+
+
+def test_plugin_tests_restore_vendor_rejects_tampered_or_unsafe_archive(tmp_path):
+    """Restore step must reject digest mismatches, path traversal entries, and symlink entries in vendor/."""
+    tampered = tmp_path / "tampered-digest"
+    tampered.mkdir()
+    env_t, _plugin_t, output_t = _build_release_fixture(
+        tampered,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_t = output_t / "voice_bridge.neko-plugin"
+    pkg_t.write_bytes(pkg_t.read_bytes() + b"tamper")
+    res_t = execute("release", "Restore release vendor payload", tampered, env_t, "plugin-tests")
+    assert res_t.returncode != 0
+    assert "passed the release check" in res_t.stderr
+
+    traversal = tmp_path / "traversal"
+    traversal.mkdir()
+    env_tr, plugin_tr, output_tr = _build_release_fixture(
+        traversal,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_tr = output_tr / "voice_bridge.neko-plugin"
+    rewritten_tr = output_tr / "rewritten.neko-plugin"
+    with zipfile.ZipFile(pkg_tr, "r") as src_zip, zipfile.ZipFile(rewritten_tr, "w") as dst_zip:
+        for item in src_zip.infolist():
+            dst_zip.writestr(item, src_zip.read(item.filename))
+        dst_zip.writestr("payload/plugins/voice_bridge/vendor/../escape.py", b"ESCAPE = True\n")
+    rewritten_tr.replace(pkg_tr)
+    report_tr = output_tr / "voice_bridge.market-release-check.txt"
+    new_sha_tr = hashlib.sha256(pkg_tr.read_bytes()).hexdigest()
+    report_tr.write_text(
+        re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha_tr}", report_tr.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    res_tr = execute("release", "Restore release vendor payload", traversal, env_tr, "plugin-tests")
+    assert res_tr.returncode != 0
+    assert "traversal" in res_tr.stderr.lower()
+    assert not (plugin_tr / "escape.py").exists()
+
+    symlink_case = tmp_path / "symlink"
+    symlink_case.mkdir()
+    env_sl, plugin_sl, output_sl = _build_release_fixture(
+        symlink_case,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_sl = output_sl / "voice_bridge.neko-plugin"
+    rewritten_sl = output_sl / "rewritten.neko-plugin"
+    with zipfile.ZipFile(pkg_sl, "r") as src_zip, zipfile.ZipFile(rewritten_sl, "w") as dst_zip:
+        for item in src_zip.infolist():
+            dst_zip.writestr(item, src_zip.read(item.filename))
+        link_info = zipfile.ZipInfo("payload/plugins/voice_bridge/vendor/link.py")
+        link_info.create_system = 3
+        link_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        dst_zip.writestr(link_info, b"/etc/passwd")
+    rewritten_sl.replace(pkg_sl)
+    report_sl = output_sl / "voice_bridge.market-release-check.txt"
+    new_sha_sl = hashlib.sha256(pkg_sl.read_bytes()).hexdigest()
+    report_sl.write_text(
+        re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha_sl}", report_sl.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    res_sl = execute("release", "Restore release vendor payload", symlink_case, env_sl, "plugin-tests")
+    assert res_sl.returncode != 0
+    assert "Symbolic link" in res_sl.stderr
+    assert not (plugin_sl / "vendor/link.py").exists()
+    assert not (plugin_sl / "vendor/link.py").is_symlink()
+
+
+def test_verify_workflow_restores_vendor_and_writes_evidence_on_branch_ref(tmp_path):
+    """Verify runs on ordinary branch pushes as well as tags, without requiring a tag ref."""
+    env = {
+        **environment(tmp_path, "verify"),
+        "GITHUB_REF_TYPE": "branch",
+        "GITHUB_REF_NAME": "main",
+    }
+    repo = tmp_path / "plugin-repo"
+    neko = tmp_path / "neko"
+    neko.mkdir()
+    cli("init", "voice_bridge", "--output", str(repo), cwd=ROOT, env=env)
+    config = repo / "plugin.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('version = "0.1.0"', 'version = "0.7.1"'),
+        encoding="utf-8",
+    )
+    vendor_file = repo / "vendor/demo_pkg/__init__.py"
+    vendor_file.parent.mkdir(parents=True)
+    vendor_file.write_text("VERSION = '2.0.0'\n", encoding="utf-8")
+    for command in (["add", "."], ["commit", "-qm", "branch verify fixture"]):
+        subprocess.run(
+            ["git", "-c", "user.name=Workflow Test", "-c", "user.email=workflow@example.com", *command],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+
+    mounted = execute("verify", "Mount plugin into N.E.K.O tree", tmp_path, env)
+    assert mounted.returncode == 0, mounted.stderr
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "github-output").read_text(encoding="utf-8").splitlines())
+    assert outputs["plugin-version"] == "0.7.1"
+
+    plugins = neko / "plugin/plugins"
+    target = neko / "plugin/neko_plugin_cli/target"
+    checked = cli(
+        "check",
+        "-r",
+        "voice_bridge",
+        "--skip-tests",
+        "--plugins-root",
+        str(plugins),
+        "-t",
+        str(target),
+        cwd=neko,
+        env=env,
+    )
+    assert "payload_hash_verified=True" in checked.stdout
+    (target / "voice_bridge.check-release.txt").write_text(checked.stdout, encoding="utf-8")
+
+    verify_output = tmp_path / "verify-build-output"
+    verify_output.mkdir()
+    (verify_output / "voice_bridge.neko-plugin").write_bytes((target / "voice_bridge.neko-plugin").read_bytes())
+    (verify_output / "voice_bridge.check-release.txt").write_text(checked.stdout, encoding="utf-8")
+
+    # Simulate stale vendor before plugin-tests restores the checked payload.
+    shutil.rmtree(plugins / "voice_bridge/vendor")
+    (plugins / "voice_bridge/vendor").mkdir()
+    (plugins / "voice_bridge/vendor/stale.py").write_text("STALE = True\n", encoding="utf-8")
+
+    restore_env = {
+        **env,
+        "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin",
+        "MARKET_PLUGIN_VERSION": outputs["plugin-version"],
+    }
+    restored = execute("verify", "Restore verify vendor payload", tmp_path, restore_env, "plugin-tests")
+    assert restored.returncode == 0, restored.stderr
+    assert not (plugins / "voice_bridge/vendor/stale.py").exists()
+    assert (plugins / "voice_bridge/vendor/demo_pkg/__init__.py").read_text(encoding="utf-8") == "VERSION = '2.0.0'\n"
+
+    build_output = tmp_path / "build-output"
+    build_output.mkdir()
+    (build_output / "voice_bridge.neko-plugin").write_bytes((target / "voice_bridge.neko-plugin").read_bytes())
+    (build_output / "voice_bridge.check-release.txt").write_text(checked.stdout, encoding="utf-8")
+
+    evidence_env = {
+        **restore_env,
+        "MARKET_PLUGIN_DIRECTORY": outputs["plugin-directory"],
+    }
+    ev_res = execute("verify", "Write Market evidence", tmp_path, evidence_env, "evidence")
+    assert ev_res.returncode == 0, ev_res.stderr
+    evidence = json.loads((build_output / "market-evidence.json").read_text(encoding="utf-8"))
+    assert evidence["mode"] == "verify"
+    assert "version" not in evidence
+    assert "ref_name" not in evidence
+
+
+def test_verify_workflow_flags_uv_lock_sync_only_when_package_omits_vendor(tmp_path):
+    """Verify plugin-tests signals lock sync when a uv.lock package ships without vendor/."""
+    base_env = {
+        **environment(tmp_path, "verify"),
+        "GITHUB_REF_TYPE": "branch",
+        "GITHUB_REF_NAME": "main",
+    }
+    for case_name, with_lock, with_reqs, expect_sync in (
+        ("lock-only", True, False, "1"),
+        ("lock-with-reqs", True, True, "0"),
+        ("vendored-no-lock", False, False, "0"),
+    ):
+        case_dir = tmp_path / case_name
+        case_dir.mkdir()
+        env, plugin_dir, build_out = _build_release_fixture(
+            case_dir,
+            vendor_files=None if with_lock else {"demo_pkg/__init__.py": "V = 1\n"},
+        )
+        env = {
+            **base_env,
+            "MARKET_PACKAGE_NAME": env["MARKET_PACKAGE_NAME"],
+            "MARKET_PLUGIN_VERSION": "0.7.1",
+            "GITHUB_OUTPUT": str(case_dir / "github-output"),
+        }
+        verify_out = case_dir / "verify-build-output"
+        verify_out.mkdir()
+        pkg = verify_out / "voice_bridge.neko-plugin"
+        src_pkg = build_out / "voice_bridge.neko-plugin"
+        if with_lock:
+            with zipfile.ZipFile(src_pkg, "r") as src_zip, zipfile.ZipFile(pkg, "w") as dst_zip:
+                for item in src_zip.infolist():
+                    dst_zip.writestr(item, src_zip.read(item.filename))
+                dst_zip.writestr("payload/plugins/voice_bridge/uv.lock", b"version = 1\n")
+                if with_reqs:
+                    dst_zip.writestr("payload/plugins/voice_bridge/requirements.txt", b"requests==2.32.3\n")
+        else:
+            pkg.write_bytes(src_pkg.read_bytes())
+        report_text = (build_out / "voice_bridge.market-release-check.txt").read_text(encoding="utf-8")
+        new_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+        report_text = re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha}", report_text)
+        (verify_out / "voice_bridge.check-release.txt").write_text(report_text, encoding="utf-8")
+
+        res = execute("verify", "Restore verify vendor payload", case_dir, env, "plugin-tests")
+        assert res.returncode == 0, res.stderr
+        outputs = dict(line.split("=", 1) for line in (case_dir / "github-output").read_text(encoding="utf-8").splitlines())
+        assert outputs["needs-lock-sync"] == expect_sync
+        assert (plugin_dir / "plugin.toml").is_file()

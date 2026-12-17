@@ -393,6 +393,50 @@
         }
     }
 
+    let bubbleSvgUid = 0;
+
+    function buildReactionBubbleShellSvg(uidSuffix) {
+        var suffix = uidSuffix || ('r' + (++bubbleSvgUid));
+        var artGradId = 'neko-rb-art-grad-' + suffix;
+        var wideGradId = 'neko-rb-wide-grad-' + suffix;
+        return (
+            '<svg class="avatar-reaction-bubble-svg avatar-reaction-bubble-svg--art" viewBox="0 0 300 200" fill="none" aria-hidden="true">' +
+                '<defs>' +
+                    '<linearGradient id="' + artGradId + '" x1="0" y1="0" x2="0" y2="1">' +
+                        '<stop offset="0%" class="avatar-reaction-bubble-stop-top"/>' +
+                        '<stop offset="100%" class="avatar-reaction-bubble-stop-bottom"/>' +
+                    '</linearGradient>' +
+                '</defs>' +
+                '<path class="avatar-reaction-bubble-body-fill" fill="url(#' + artGradId + ')" ' +
+                    'd="M 36 31 Q 43 29 60 36 C 78 33 95 31 110 30 C 142 27 174 30 193 38 Q 209 30 214 33 Q 218 36 220 50 Q 223 73 227 95 C 229 114 229 132 224 146 C 235 149 246 149 254 143 C 259 138 266 132 274 134 C 285 137 284 151 273 161 C 256 176 226 175 206 167 Q 200 172 188 176 C 158 187 118 188 84 185 C 42 181 20 162 18 134 C 16 112 18 93 24 76 Q 25 66 28 47 Q 30 33 36 31 Z"/>' +
+                '<path class="avatar-reaction-bubble-ear-inner" d="M 38 44 Q 40 41 44 42 L 51 45 Q 53 46 51 49 L 42 56 Q 39 58 38 54 Z"/>' +
+                '<path class="avatar-reaction-bubble-ear-inner" d="M 208 44 Q 206 41 202 42 L 195 45 Q 193 46 195 49 L 204 56 Q 207 58 208 54 Z"/>' +
+                '<path class="avatar-reaction-bubble-outline" d="M 60 36 Q 43 29 36 31 Q 30 33 28 47 Q 25 66 24 76 C 18 93 16 112 18 134 C 20 162 42 181 84 185 C 118 188 158 187 188 176 Q 200 172 206 167 C 226 175 256 176 273 161 C 284 151 285 137 274 134 C 266 132 259 138 254 143 C 246 149 235 149 224 146 C 228 135 229 122 228 109"/>' +
+                '<path class="avatar-reaction-bubble-outline" d="M 110 30 C 142 27 174 30 193 38 Q 209 30 214 33 Q 218 36 220 50 Q 222 68 225 81"/>' +
+                '<path class="avatar-reaction-bubble-whisker" d="M 224.5 91 L 233 88.5 M 226 101 L 234.5 100"/>' +
+                '<path class="avatar-reaction-bubble-sparkle" d="M 66 11 Q 71 25 84 25 Q 74 32 82 47 Q 71 36 60 35 Q 69 27 66 11 Z"/>' +
+                '<path class="avatar-reaction-bubble-sparkle" d="M 98 22 Q 98 30 104 33 Q 97 35 94 43 Q 93 35 88 32 Q 94 30 98 22 Z"/>' +
+            '</svg>' +
+            '<svg class="avatar-reaction-bubble-svg avatar-reaction-bubble-svg--wide" viewBox="0 0 300 154" fill="none" aria-hidden="true">' +
+                '<defs>' +
+                    '<linearGradient id="' + wideGradId + '" x1="0" y1="0" x2="0" y2="1">' +
+                        '<stop offset="0%" class="avatar-reaction-bubble-stop-top"/>' +
+                        '<stop offset="100%" class="avatar-reaction-bubble-stop-bottom"/>' +
+                    '</linearGradient>' +
+                '</defs>' +
+                '<path class="avatar-reaction-bubble-body-fill" fill="url(#' + wideGradId + ')" ' +
+                    'd="M 36 27 Q 43 25 60 32 C 78 29 95 27 110 26 C 142 23 174 26 193 34 Q 209 26 214 29 Q 218 32 220 46 Q 223 62 226 78 C 228 92 228 103 224 114 C 235 117 246 117 254 111 C 259 106 266 100 274 102 C 285 105 284 119 273 129 C 256 142 226 141 206 133 Q 200 138 188 141 C 158 147 118 148 84 145 C 42 141 20 126 18 102 C 16 86 18 72 24 60 Q 25 52 28 41 Q 30 29 36 27 Z"/>' +
+                '<path class="avatar-reaction-bubble-ear-inner" d="M 38 39 Q 40 36 44 37 L 51 40 Q 53 41 51 44 L 42 50 Q 39 52 38 48 Z"/>' +
+                '<path class="avatar-reaction-bubble-ear-inner" d="M 208 39 Q 206 36 202 37 L 195 40 Q 193 41 195 44 L 204 50 Q 207 52 208 48 Z"/>' +
+                '<path class="avatar-reaction-bubble-outline" d="M 60 32 Q 43 25 36 27 Q 30 29 28 41 Q 25 52 24 60 C 18 72 16 86 18 102 C 20 126 42 141 84 145 C 118 148 158 147 188 141 Q 200 138 206 133 C 226 141 256 142 273 129 C 284 119 285 105 274 102 C 266 100 259 106 254 111 C 246 117 235 117 224 114 C 227 104 228 96 227.5 87"/>' +
+                '<path class="avatar-reaction-bubble-outline" d="M 110 26 C 142 23 174 26 193 34 Q 209 26 214 29 Q 218 32 220 46 Q 222 57 224.5 66"/>' +
+                '<path class="avatar-reaction-bubble-whisker" d="M 224 73.5 L 232.5 71 M 225.5 81 L 234 80"/>' +
+                '<path class="avatar-reaction-bubble-sparkle" d="M 66 8 Q 71 21 84 21 Q 74 28 82 42 Q 71 32 60 31 Q 69 23 66 8 Z"/>' +
+                '<path class="avatar-reaction-bubble-sparkle" d="M 98 18 Q 98 26 104 29 Q 97 31 94 38 Q 93 31 88 28 Q 94 26 98 18 Z"/>' +
+            '</svg>'
+        );
+    }
+
     function ensureDom() {
         if (bubbleEl) {
             return;
@@ -400,7 +444,7 @@
 
         bubbleEl = document.createElement('div');
         bubbleEl.id = 'avatar-reaction-bubble';
-        bubbleEl.className = 'avatar-reaction-bubble is-hidden';
+        bubbleEl.className = 'avatar-reaction-bubble nk is-hidden';
         bubbleEl.dataset.theme = 'thinking';
         bubbleEl.dataset.phase = 'idle';
         bubbleEl.dataset.side = 'right';
@@ -412,6 +456,7 @@
         shellEl = document.createElement('div');
         shellEl.className = 'avatar-reaction-bubble-shell';
         shellEl.setAttribute('aria-hidden', 'true');
+        shellEl.innerHTML = buildReactionBubbleShellSvg('main');
 
         stageEl = document.createElement('div');
         stageEl.className = 'avatar-reaction-bubble-stage';
@@ -421,7 +466,7 @@
         mascotEl.setAttribute('aria-hidden', 'true');
 
         contentEl = document.createElement('span');
-        contentEl.className = 'avatar-reaction-bubble-content';
+        contentEl.className = 'avatar-reaction-bubble-content nk-voice';
         contentEl.textContent = '。。。';
 
         stageEl.appendChild(mascotEl);
@@ -2773,6 +2818,7 @@
         forceHide: function () { forceHide(true); },
         setDebugOverlayEnabled: setDebugOverlayEnabled,
         toggleDebugOverlay: toggleDebugOverlay,
+        createShellSvg: buildReactionBubbleShellSvg,
         getState: function () {
             return Object.assign({}, state);
         },

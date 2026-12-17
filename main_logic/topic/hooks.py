@@ -19,6 +19,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from config.prompts.prompts_activity import (
+    TOPIC_CLARIFICATION_CUE_INTROS,
+    TOPIC_CLARIFICATION_CUE_LABELS,
     TOPIC_COMMITMENT_CUE_INTROS,
     TOPIC_COMMITMENT_CUE_LABELS,
     TOPIC_MEMORY_CUE_INTROS,
@@ -67,11 +69,27 @@ def commitment_cue_text(commitment: Mapping[str, Any] | None) -> str:
     return clean_text(commitment.get("text"))
 
 
+def clarification_cue_texts(
+    clarification: Mapping[str, Any] | None,
+) -> tuple[str, str]:
+    """Cleaned ``(old_text, new_text)`` pair of a conflict clarification, or ``("", "")``."""
+    if not isinstance(clarification, Mapping):
+        return "", ""
+    # Producer already token-caps each side (PERSONA_CLARIFICATION_TEXT_MAX_TOKENS);
+    # avoid a second 120-char truncation that could collapse distinct texts into equal prefixes.
+    old_text = clean_text(clarification.get("old_text"), limit=None)
+    new_text = clean_text(clarification.get("new_text"), limit=None)
+    if not old_text or not new_text or old_text == new_text:
+        return "", ""
+    return old_text, new_text
+
+
 def build_topic_hook_prompt(
     lang: str,
     *,
     followup_topics: Iterable[Mapping[str, Any]] | None = None,
     commitment: Mapping[str, Any] | None = None,
+    clarification: Mapping[str, Any] | None = None,
     max_items: int = 3,
 ) -> str:
     """Render old reflection follow-up topics for the proactive prompt.
@@ -83,7 +101,9 @@ def build_topic_hook_prompt(
 
     ``commitment`` (``{text, due}``: a promise of the character's that comes
     due soon) renders first, under its own intro: it is worth leading with,
-    where the old topics are only there to pick up.
+    where the old topics are only there to pick up. ``clarification``
+    (``{old_text, new_text}``: an uncertain private-chat persona conflict)
+    renders next as a light, optional check-in.
     """
     key = _lang_key(lang)
     blocks: list[list[str]] = []
@@ -94,6 +114,12 @@ def build_topic_hook_prompt(
         intro = TOPIC_COMMITMENT_CUE_INTROS.get(key, TOPIC_COMMITMENT_CUE_INTROS["en"])
         due = clean_text(commitment.get("due"), limit=None)
         blocks.append([intro, f"- {label.format(due=due)}: {promise}"])
+
+    old_text, new_text = clarification_cue_texts(clarification)
+    if old_text and new_text:
+        label = TOPIC_CLARIFICATION_CUE_LABELS.get(key, TOPIC_CLARIFICATION_CUE_LABELS["en"])
+        intro = TOPIC_CLARIFICATION_CUE_INTROS.get(key, TOPIC_CLARIFICATION_CUE_INTROS["en"])
+        blocks.append([intro, f"- {label.format(old=old_text, new=new_text)}"])
 
     memory_texts = _iter_followup_texts(followup_topics)[:max_items]
     if memory_texts:

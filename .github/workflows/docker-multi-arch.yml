@@ -41,6 +41,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && 'main' || github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   REGISTRY_GHCR: ghcr.io
   # Embedding model pin (kept identical to .github/workflows/build-desktop.yml and
@@ -60,6 +63,7 @@ jobs:
     # validation path, which downstream Docker build jobs also allow.
     if: github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       image_version: ${{ steps.version_calc.outputs.VERSION }}
       skip_dockerhub: ${{ steps.calc_skip.outputs.SKIP_DOCKERHUB }}
@@ -67,20 +71,22 @@ jobs:
       image_name: ${{ steps.lowercase_image.outputs.IMAGE_NAME }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
 
       - name: Calculate is_main_commit flag
         id: calc_is_main
+        env:
+          INPUT_BUILD_MODE: ${{ github.event.inputs.build_mode }}
         run: |
           # True for: main branch push OR manual dispatch from main branch in CI mode
           # 必须同时锁定 ref==main，否则在 feature branch 上手动 dispatch ci 模式
           # 会让 ci-standard/ci-full 等共享别名被未合并代码覆盖
           if [[ "$GITHUB_REF" == refs/heads/main ]] && [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             echo "IS_MAIN_COMMIT=true" >> $GITHUB_OUTPUT
-          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && [[ "${{ github.event.inputs.build_mode }}" == "ci" ]] && [[ "$GITHUB_REF" == refs/heads/main ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && [[ "${INPUT_BUILD_MODE:-}" == "ci" ]] && [[ "$GITHUB_REF" == refs/heads/main ]]; then
             echo "IS_MAIN_COMMIT=true" >> $GITHUB_OUTPUT
           else
             echo "IS_MAIN_COMMIT=false" >> $GITHUB_OUTPUT
@@ -88,11 +94,14 @@ jobs:
 
       - name: Calculate skip_dockerhub flag
         id: calc_skip
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SKIP_DOCKERHUB: ${{ github.event.inputs.skip_dockerhub }}
         run: |
           # 策略：Docker Hub 只发 release（tag push）和手动 dispatch（按 input）。
           # 主线 commit / PR（如果重新启用）只推 GHCR，避免主线滚动版污染对外 channel。
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "SKIP_DOCKERHUB=${{ github.event.inputs.skip_dockerhub || 'false' }}" >> $GITHUB_OUTPUT
+          if [[ "${EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+            echo "SKIP_DOCKERHUB=${INPUT_SKIP_DOCKERHUB:-false}" >> $GITHUB_OUTPUT
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             # Release tag: 推 Docker Hub 作为对外公开发布 channel
             echo "SKIP_DOCKERHUB=false" >> $GITHUB_OUTPUT
@@ -103,30 +112,42 @@ jobs:
 
       - name: Calculate Docker image version
         id: version_calc
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUILD_MODE: ${{ github.event.inputs.build_mode }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           # 策略1: 如果是由 git tag 触发，则使用 tag 作为版本号 (去掉 'v' 前缀)
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VERSION=${GITHUB_REF#refs/tags/v}
             echo "版本号来源于Git标签: $VERSION"
           # 策略2: 如果手动触发且选择 CI 模式，使用 ci-{commit hash} 格式
-          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && [[ "${{ github.event.inputs.build_mode }}" == "ci" ]]; then
+          elif [[ "${EVENT_NAME:-}" == "workflow_dispatch" ]] && [[ "${INPUT_BUILD_MODE:-}" == "ci" ]]; then
             COMMIT_SHORT=$(git rev-parse --short HEAD)
             VERSION="ci-${COMMIT_SHORT}"
             echo "版本号来源于CI模式(手动触发): $VERSION"
           # 策略3: 如果手动触发且选择 custom 模式，使用自定义版本号
-          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && [[ "${{ github.event.inputs.build_mode }}" == "custom" ]]; then
-            VERSION="${{ github.event.inputs.version }}"
-            if [ -z "$VERSION" ] || [ "$VERSION" = "" ]; then
+          elif [[ "${EVENT_NAME:-}" == "workflow_dispatch" ]] && [[ "${INPUT_BUILD_MODE:-}" == "custom" ]]; then
+            VERSION="${INPUT_VERSION:-}"
+            if [ -z "$VERSION" ]; then
               COMMIT_SHORT=$(git rev-parse --short HEAD)
               DATE=$(date +%Y%m%d)
               VERSION="${DATE}-${COMMIT_SHORT}"
               echo "版本号为自动生成(未提供自定义版本): $VERSION"
             else
+              if [[ ! "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+                echo "::error::Invalid custom Docker image version tag"
+                exit 1
+              fi
               echo "版本号来源于手动输入: $VERSION"
             fi
           # 策略4: 如果是 PR 触发，使用 pr-{number}-ci 标签
-          elif [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            PR_NUMBER=${{ github.event.pull_request.number }}
+          elif [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
+            if [[ ! "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid pull request number"
+              exit 1
+            fi
             VERSION="pr-${PR_NUMBER}-ci"
             echo "版本号来源于PR编号: $VERSION"
           # 策略5: 如果是 main 分支 commit，使用 ci-{commit hash} 格式
@@ -158,7 +179,18 @@ jobs:
     # 仅在上游仓库运行：fork 上的 push / workflow_dispatch 用其 GITHUB_TOKEN 无法写入上游 GHCR namespace，会必然失败
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    # Each platform builds on a native runner (arm64 on GitHub's free arm
+    # runner for public repos), so nothing runs under QEMU emulation. The
+    # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    # ubuntu-24.04-arm is only free for public repos: on a private copy the
+    # arm64 job waits in the queue, and queue time does not count toward
+    # timeout-minutes.
+    runs-on: ${{ matrix.runner }}
+    # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
+    # cap leaves room for a cold build cache while stopping a hung build long
+    # before the 6 h default, which would otherwise hold the concurrency group
+    # and queue every later push.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -166,22 +198,28 @@ jobs:
       skipped: ${{ steps.check-dockerfile.outputs.skipped }}
     strategy:
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
 
       # Pre-fetch the embedding weights on the native runner and cache them by
-      # revision, so the (QEMU-emulated, throttle-prone) Docker build below never
+      # revision, so the (throttle-prone) Docker build below never
       # touches huggingface.co. Cache hit -> the downloader is a no-op; only a
       # cold cache (revision bump / 7-day eviction) actually downloads, natively,
       # once. The weights ride into the build via the context (Dockerfile 6b).
       # Standard image ships int8 only to stay lightweight.
       - name: Cache embedding model weights (int8)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/embedding_models
           key: embedding-model-${{ env.EMBEDDING_MODEL_REVISION }}-int8
@@ -199,9 +237,9 @@ jobs:
       # so prepare them once on the native runner (same cache key scheme as
       # build-desktop*.yml); they ride into both platform builds via the build
       # context and the in-image step (Dockerfile 6c) verifies them offline
-      # instead of downloading under QEMU.
+      # instead of downloading inside the build.
       - name: Cache voice-turn model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/endpointing/models/*.onnx
           key: voice-turn-models-v2-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/endpointing/models/manifest.json') }}
@@ -210,7 +248,7 @@ jobs:
         run: python3 scripts/prepare_voice_turn_assets.py
 
       - name: Cache CAM++ speaker model weight
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/speaker_shadow/models/*.onnx
           key: speaker-shadow-campplus-v1-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/speaker_shadow/models/manifest.json') }}
@@ -229,17 +267,13 @@ jobs:
             echo "⚠️ docker/Dockerfile not found, skipping standard build"
           fi
 
-      - name: Set up QEMU
-        if: steps.check-dockerfile.outputs.skipped != 'true'
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
         if: steps.check-dockerfile.outputs.skipped != 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
         if: steps.check-dockerfile.outputs.skipped != 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -248,8 +282,11 @@ jobs:
       - name: Check Docker Hub credentials
         id: check_dockerhub
         if: steps.check-dockerfile.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [ -n "${{ secrets.DOCKERHUB_USERNAME }}" ] && [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
             echo "has_credentials=true" >> $GITHUB_OUTPUT
             echo "✅ Docker Hub credentials found"
           else
@@ -260,7 +297,7 @@ jobs:
 
       - name: Log in to Docker Hub
         if: steps.check-dockerfile.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -268,7 +305,7 @@ jobs:
       - name: Extract metadata for Docker (GHCR only)
         if: steps.check-dockerfile.outputs.skipped != 'true' && (needs.calculate-version.outputs.skip_dockerhub == 'true' || (needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials != 'true'))
         id: meta_ghcr
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.REGISTRY_GHCR }}/${{ needs.calculate-version.outputs.image_name }}
           flavor: |
@@ -286,7 +323,7 @@ jobs:
       - name: Extract metadata for Docker (both registries)
         if: steps.check-dockerfile.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         id: meta_both
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: |
             ${{ env.REGISTRY_GHCR }}/${{ needs.calculate-version.outputs.image_name }}
@@ -305,7 +342,7 @@ jobs:
 
       - name: Build and push standard image
         if: steps.check-dockerfile.outputs.skipped != 'true'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./docker/Dockerfile
@@ -320,8 +357,11 @@ jobs:
             NEKO_BUILD_REVISION=${{ github.sha }}
           tags: ${{ steps.meta_ghcr.outputs.tags || steps.meta_both.outputs.tags }}
           labels: ${{ steps.meta_ghcr.outputs.labels || steps.meta_both.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per platform and image kind: without it all four
+          # builds share the default scope and overwrite each other's cache.
+          # matrix.arch keeps the scope name free of the slash in matrix.platform.
+          cache-from: type=gha,scope=linux-${{ matrix.arch }}-standard
+          cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}-standard
 
   # ============================================================================
   # Job 3: Build and push FULL version (parallel with standard version)
@@ -330,28 +370,45 @@ jobs:
     needs: calculate-version
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    # Each platform builds on a native runner (arm64 on GitHub's free arm
+    # runner for public repos), so nothing runs under QEMU emulation. The
+    # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    # ubuntu-24.04-arm is only free for public repos: on a private copy the
+    # arm64 job waits in the queue, and queue time does not count toward
+    # timeout-minutes.
+    runs-on: ${{ matrix.runner }}
+    # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
+    # cap leaves room for a cold build cache while stopping a hung build long
+    # before the 6 h default, which would otherwise hold the concurrency group
+    # and queue every later push.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
 
       # Pre-fetch the embedding weights on the native runner and cache them by
-      # revision, so the (QEMU-emulated, throttle-prone) Docker build below never
+      # revision, so the (throttle-prone) Docker build below never
       # touches huggingface.co. Cache hit -> the downloader is a no-op; only a
       # cold cache (revision bump / 7-day eviction) actually downloads, natively,
       # once. The weights ride into the build via the context (Dockerfile.full
       # 6b). Full image bundles both int8 and fp32.
       - name: Cache embedding model weights (both)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/embedding_models
           key: embedding-model-${{ env.EMBEDDING_MODEL_REVISION }}-both
@@ -369,9 +426,9 @@ jobs:
       # so prepare them once on the native runner (same cache key scheme as
       # build-desktop*.yml); they ride into both platform builds via the build
       # context and the in-image step (Dockerfile.full 6c) verifies them offline
-      # instead of downloading under QEMU.
+      # instead of downloading inside the build.
       - name: Cache voice-turn model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/endpointing/models/*.onnx
           key: voice-turn-models-v2-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/endpointing/models/manifest.json') }}
@@ -380,7 +437,7 @@ jobs:
         run: python3 scripts/prepare_voice_turn_assets.py
 
       - name: Cache CAM++ speaker model weight
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/speaker_shadow/models/*.onnx
           key: speaker-shadow-campplus-v1-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/speaker_shadow/models/manifest.json') }}
@@ -388,14 +445,11 @@ jobs:
       - name: Prepare verified CAM++ speaker model
         run: python3 scripts/prepare_speaker_model.py
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -404,8 +458,11 @@ jobs:
       - name: Check Docker Hub credentials
         id: check_dockerhub
         if: needs.calculate-version.outputs.skip_dockerhub != 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [ -n "${{ secrets.DOCKERHUB_USERNAME }}" ] && [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
             echo "has_credentials=true" >> $GITHUB_OUTPUT
             echo "✅ Docker Hub credentials found"
           else
@@ -416,7 +473,7 @@ jobs:
 
       - name: Log in to Docker Hub
         if: needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -424,7 +481,7 @@ jobs:
       - name: Extract metadata for Docker (GHCR only)
         if: needs.calculate-version.outputs.skip_dockerhub == 'true' || (needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials != 'true')
         id: meta_ghcr
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.REGISTRY_GHCR }}/${{ needs.calculate-version.outputs.image_name }}
           flavor: |
@@ -442,7 +499,7 @@ jobs:
       - name: Extract metadata for Docker (both registries)
         if: needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         id: meta_both
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: |
             ${{ env.REGISTRY_GHCR }}/${{ needs.calculate-version.outputs.image_name }}
@@ -460,7 +517,7 @@ jobs:
             type=raw,value=${{ needs.calculate-version.outputs.image_version }}-full,enable=${{ !startsWith(needs.calculate-version.outputs.image_version, 'pr-') && !startsWith(needs.calculate-version.outputs.image_version, 'ci-') }}
 
       - name: Build and push full image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./docker/Dockerfile.full
@@ -475,23 +532,31 @@ jobs:
             NEKO_BUILD_REVISION=${{ github.sha }}
           tags: ${{ steps.meta_ghcr.outputs.tags || steps.meta_both.outputs.tags }}
           labels: ${{ steps.meta_ghcr.outputs.labels || steps.meta_both.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per platform and image kind: without it all four
+          # builds share the default scope and overwrite each other's cache.
+          # matrix.arch keeps the scope name free of the slash in matrix.platform.
+          cache-from: type=gha,scope=linux-${{ matrix.arch }}-full
+          cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}-full
 
   # ============================================================================
-  # Job 4: Create multi-arch manifests (runs after both versions are built)
+  # Job 4: Create multi-arch manifests (runs after either version is built)
   # ============================================================================
   create-manifests:
     needs: [calculate-version, build-standard, build-full]
+    # Runs when at least one image kind built. Standard-only steps check
+    # needs.build-standard.result and full-only steps check
+    # needs.build-full.result, so a failed build skips just its own manifests
+    # and the other kind is still published; the run stays red either way.
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
-    if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && needs.build-full.result == 'success'
+    if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (needs.build-standard.result == 'success' || needs.build-full.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     steps:
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -500,8 +565,11 @@ jobs:
       - name: Check Docker Hub credentials
         id: check_dockerhub
         if: needs.calculate-version.outputs.skip_dockerhub != 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [ -n "${{ secrets.DOCKERHUB_USERNAME }}" ] && [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
             echo "has_credentials=true" >> $GITHUB_OUTPUT
             echo "✅ Docker Hub credentials found"
           else
@@ -511,168 +579,211 @@ jobs:
 
       - name: Log in to Docker Hub
         if: needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Create and push multi-arch manifest for standard version (GHCR)
-        if: needs.build-standard.outputs.skipped != 'true'
+        if: needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:${VERSION}-standard" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-arm64"
 
       - name: Create and push multi-arch manifest for standard version (DockerHub)
-        if: needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-arm64"
 
       - name: Create and push multi-arch manifest for full version (GHCR)
+        if: needs.build-full.result == 'success'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:${VERSION}-full" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-arm64"
 
       - name: Create and push multi-arch manifest for full version (DockerHub)
-        if: needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-arm64"
 
       - name: Create and push CI short tags - standard (GHCR)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.outputs.skipped != 'true'
+        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - ci-standard (without hash)
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:ci-standard \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:ci-standard" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-arm64"
 
       - name: Create and push CI short tags - full (GHCR)
-        if: needs.calculate-version.outputs.is_main_commit == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.is_main_commit == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - ci-full (without hash)
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:ci-full \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:ci-full" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-arm64"
 
       - name: Create and push CI short tags - standard (DockerHub)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # DockerHub - ci-standard (without hash)
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:ci-standard \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:ci-standard" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-arm64"
 
       - name: Create and push CI short tags - full (DockerHub)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.is_main_commit == 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # DockerHub - ci-full (without hash)
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:ci-full \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:ci-full" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-arm64"
 
       - name: Create and push PR short tags - standard (GHCR)
-        if: github.event_name == 'pull_request' && needs.build-standard.outputs.skipped != 'true'
+        if: github.event_name == 'pull_request' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - pr-ci-standard (without PR number)
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:pr-ci-standard \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:pr-ci-standard" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-arm64"
 
       - name: Create and push PR short tags - full (GHCR)
-        if: github.event_name == 'pull_request'
+        if: needs.build-full.result == 'success' && github.event_name == 'pull_request'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - pr-ci-full (without PR number)
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:pr-ci-full \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:pr-ci-full" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-arm64"
 
       - name: Create and push latest manifests - standard (GHCR)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.outputs.skipped != 'true'
+        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - latest (traditional alias pointing to standard)
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:latest \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:latest" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-arm64"
 
           # GHCR - latest-standard
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:latest-standard \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:latest-standard" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-standard-linux-arm64"
 
       - name: Create and push latest manifests - full (GHCR)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true'
+        if: needs.build-full.result == 'success' && github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          IMAGE_NAME: ${{ needs.calculate-version.outputs.image_name }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # GHCR - latest-full
           docker buildx imagetools create \
-            -t ghcr.io/${{ needs.calculate-version.outputs.image_name }}:latest-full \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-amd64 \
-            ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
+            -t "ghcr.io/${IMAGE_NAME}:latest-full" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-amd64" \
+            "ghcr.io/${IMAGE_NAME}:${VERSION}-full-linux-arm64"
 
       - name: Create and push latest manifests - standard (DockerHub)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # DockerHub - latest (traditional alias pointing to standard)
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:latest \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:latest" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-arm64"
 
           # DockerHub - latest-standard
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:latest-standard \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:latest-standard" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-standard-linux-arm64"
 
       - name: Create and push latest manifests - full (DockerHub)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        env:
+          IMAGE_VERSION: ${{ needs.calculate-version.outputs.image_version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          VERSION=${{ needs.calculate-version.outputs.image_version }}
+          VERSION="$IMAGE_VERSION"
 
           # DockerHub - latest-full
           docker buildx imagetools create \
-            -t ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:latest-full \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-amd64 \
-            ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-arm64
+            -t "${DOCKERHUB_USERNAME}/n.e.k.o:latest-full" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-amd64" \
+            "${DOCKERHUB_USERNAME}/n.e.k.o:${VERSION}-full-linux-arm64"

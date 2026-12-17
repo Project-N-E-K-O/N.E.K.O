@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { ChatCaptionSlice, ChatTurnLifecycleSlice } from './chat-store';
 import { i18n } from './i18n';
 import { hasVisibleMessageContent, type ChatMessage } from './message-schema';
 
@@ -25,21 +26,57 @@ const isHiddenMessage = (
   || (message.role === 'assistant' && !!message.turnId && hiddenTurnIds.has(message.turnId)
     && !isRecommendationMessage(message));
 
-export function ChatScreenVisibilityProvider({ messages, children }: {
+/** Host events that may start a new conversation. */
+export const CONVERSATION_RESET_EVENTS = [
+  'react-chat-window:messages-cleared',
+  'react-chat-window:set-messages',
+  'react-chat-window:messages-replaced',
+] as const;
+
+// Neither a history restore nor a sync refresh starts a new conversation, and
+// both keep every message ID, so state tied to the visible history outlives them.
+export function isConversationResetEvent(event: Event) {
+  const detail = (event as CustomEvent).detail;
+  return !(event.type === 'react-chat-window:messages-replaced' && detail?.conversationReset === false
+    && (detail?.historyRestore === true || detail?.keepClearedScreen === true));
+}
+
+export function ChatScreenVisibilityProvider({
+  messages,
+  storeCaption = null,
+  storeTurnLifecycle = null,
+  captionManagedByStore = false,
+  children,
+}: {
   messages: ChatMessage[];
+  storeCaption?: Readonly<ChatCaptionSlice> | null;
+  storeTurnLifecycle?: Readonly<ChatTurnLifecycleSlice> | null;
+  captionManagedByStore?: boolean;
   children: ReactNode;
 }) {
-  const captionTurnRef = useRef('');
+  const initialStoreTurnId = captionManagedByStore
+    ? (storeCaption?.turnId
+      ? String(storeCaption.turnId)
+      : (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed
+        ? String(storeTurnLifecycle.turnId)
+        : ''))
+    : '';
+  const captionTurnRef = useRef(initialStoreTurnId);
   const [hiddenMessageIds, setHiddenMessageIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   const [hiddenTurnIds, setHiddenTurnIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   useEffect(() => {
+    if (!captionManagedByStore) return;
+    if (storeCaption?.turnId) {
+      captionTurnRef.current = String(storeCaption.turnId);
+    } else if (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed) {
+      captionTurnRef.current = String(storeTurnLifecycle.turnId);
+    }
+  }, [captionManagedByStore, storeCaption, storeTurnLifecycle]);
+  useEffect(() => {
     // A real host reset starts a new conversation; a visual clear never emits it.
     const reset = (event: Event) => {
-      // Neither a history restore nor a sync refresh starts a new conversation, and
-      // both keep every message ID, so a visual clear outlives them.
-      const detail = (event as CustomEvent).detail;
-      if (event.type === 'react-chat-window:messages-replaced' && detail?.conversationReset === false
-        && (detail?.historyRestore === true || detail?.keepClearedScreen === true)) return;
+      // A visual clear outlives a history restore or sync refresh.
+      if (!isConversationResetEvent(event)) return;
       captionTurnRef.current = '';
       setHiddenMessageIds(EMPTY_HIDDEN_IDS);
       setHiddenTurnIds(EMPTY_HIDDEN_IDS);
@@ -48,30 +85,37 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
       const turnId = (event as CustomEvent).detail?.turnId;
       if (turnId) captionTurnRef.current = String(turnId);
     };
-    window.addEventListener('react-chat-window:messages-cleared', reset);
-    window.addEventListener('react-chat-window:set-messages', reset);
-    window.addEventListener('react-chat-window:messages-replaced', reset);
-    window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
-    window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
+    CONVERSATION_RESET_EVENTS.forEach(name => window.addEventListener(name, reset));
+    if (!captionManagedByStore) {
+      window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
+      window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
+    }
     return () => {
-      window.removeEventListener('react-chat-window:messages-cleared', reset);
-      window.removeEventListener('react-chat-window:set-messages', reset);
-      window.removeEventListener('react-chat-window:messages-replaced', reset);
-      window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
-      window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
+      CONVERSATION_RESET_EVENTS.forEach(name => window.removeEventListener(name, reset));
+      if (!captionManagedByStore) {
+        window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
+        window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
+      }
     };
-  }, []);
+  }, [captionManagedByStore]);
   const isMessageHidden = useCallback(
     (message: ChatMessage) => isHiddenMessage(message, hiddenMessageIds, hiddenTurnIds),
     [hiddenMessageIds, hiddenTurnIds],
   );
+  const activeStoreCaptionTurnId = captionManagedByStore
+    ? (storeCaption?.turnId
+      ? String(storeCaption.turnId)
+      : (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed
+        ? String(storeTurnLifecycle.turnId)
+        : ''))
+    : '';
   const value = useMemo(() => ({
     hiddenMessageIds,
     isMessageHidden,
     canClearScreen: messages.some(message => !isMessageHidden(message) && hasVisibleMessageContent(message)),
     // Keep host messages intact, including streaming IDs and export metadata.
     clearScreen: () => {
-      const captionTurnId = captionTurnRef.current;
+      const captionTurnId = activeStoreCaptionTurnId || captionTurnRef.current;
       setHiddenMessageIds(previous => new Set([
         ...previous,
         ...messages.map(message => message.id),
@@ -83,7 +127,7 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
         ...(captionTurnId ? [captionTurnId] : []),
       ]));
     },
-  }), [hiddenMessageIds, isMessageHidden, messages]);
+  }), [activeStoreCaptionTurnId, hiddenMessageIds, isMessageHidden, messages]);
   return <ChatScreenVisibilityContext.Provider value={value}>{children}</ChatScreenVisibilityContext.Provider>;
 }
 

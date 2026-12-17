@@ -4,13 +4,16 @@ from pathlib import Path
 import pytest
 
 
+from tests.static_app_parts import read_path_or_parts
+
+
 pytestmark = pytest.mark.unit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read(relative_path: str) -> str:
-    return (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    return read_path_or_parts(PROJECT_ROOT / relative_path)
 
 
 def test_mobile_avatar_layout_keeps_screen_share_control_for_every_renderer():
@@ -43,13 +46,12 @@ def test_mobile_screen_share_state_reconciles_after_capture_attempts():
     )
     controls_source = _read("static/app/app-ui/surface-floating-controls.js")
 
-    assert "const screenButton = document.getElementById('screenButton');" in state_source
-    assert (
-        "this.setButtonActive('screen', screenButton.classList.contains('active'));"
-        in state_source
-    )
+    assert "document.getElementById('screenButton')" not in state_source
+    assert "const sessionControl = window.nekoSessionControl;" in state_source
+    assert "sessionControl.isScreenSharing()" in state_source
+    assert "this.setButtonActive('screen', readSessionScreenSharing());" in state_source
     assert re.search(
-        r"window\.addEventListener\('live2d-screen-toggle', async \(e\) => \{.*?"
+        r"window\.addEventListener\('live2d-screen-toggle', async \(e(?::\s*any)?\) => \{.*?"
         r"\} finally \{\s*"
         r"if \(typeof window\.syncFloatingScreenButtonState === 'function'\) \{\s*"
         r"window\.syncFloatingScreenButtonState\(isScreenSharingActive\(\)\);",
@@ -75,8 +77,9 @@ def test_desktop_avatar_toolbar_exposes_screen_share_quick_control_for_every_ren
     assert "screenShareBtn.setAttribute('aria-pressed'" in state_source
     assert "!event.repeat && (event.key === 'Enter' || event.key === ' ')" in state_source
     assert "window.toggleScreenShare();" in state_source
-    assert "new MutationObserver" in state_source
-    assert "screenStateObserver.disconnect();" in state_source
+    assert "sessionControl.subscribeScreenSharing(" in state_source
+    assert "unsubscribeScreenShareState();" in state_source
+    assert "new MutationObserver" not in state_source
     assert "previousQuickButton.cleanup();" in state_source
     assert "screenShareBtn.remove();" in state_source
     assert "nekoScreenShareQuickHint" not in state_source

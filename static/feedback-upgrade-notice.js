@@ -7,8 +7,8 @@
         if (!required) { if (notice) notice.remove(); notice = null; return; }
         if (!document.body || notice) return;
         notice = document.createElement('aside');
+        notice.id = 'neko-feedback-upgrade-notice';
         notice.setAttribute('role', 'status');
-        notice.style.cssText = 'position:fixed;left:16px;right:16px;bottom:16px;z-index:10020;padding:12px 16px;border-radius:12px;background:#fff4dd;color:#183b55;box-shadow:0 3px 18px #0002;font:14px system-ui;pointer-events:auto';
         const text = document.createElement('span'), link = document.createElement('a');
         text.textContent = window.t ? window.t('feedbackDevices.upgrade') : 'Update the desktop app to resume history uploads. Normal use is unaffected.';
         link.textContent = window.t ? window.t('feedbackDevices.update') : 'Get the update';

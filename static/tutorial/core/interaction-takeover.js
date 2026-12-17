@@ -517,34 +517,6 @@
             return delivered;
         }
 
-        arcExternalizedChatCursor(kind, options) {
-            const normalizedOptions = options || {};
-            const normalizedKind = typeof kind === 'string' ? kind : '';
-            const message = {
-                kind: normalizedKind,
-                direction: Number(normalizedOptions.direction) < 0 ? -1 : 1,
-                fraction: Number.isFinite(Number(normalizedOptions.fraction))
-                    ? Math.max(0, Math.min(1, Number(normalizedOptions.fraction)))
-                    : 0.2,
-                durationMs: Number.isFinite(Number(normalizedOptions.durationMs))
-                    ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
-                    : 260,
-                effect: typeof normalizedOptions.effect === 'string' ? normalizedOptions.effect : '',
-                effectDurationMs: Number.isFinite(Number(normalizedOptions.effectDurationMs))
-                    ? Math.max(0, Math.floor(Number(normalizedOptions.effectDurationMs)))
-                    : 0,
-                targetIndex: Number.isFinite(Number(normalizedOptions.targetIndex))
-                    ? Math.max(0, Math.floor(Number(normalizedOptions.targetIndex)))
-                    : 0
-            };
-            this.notifyExternalizedChatCursorOwnership(normalizedKind, 'arc');
-            const delivered = this.postExternalChatCommand('yui_guide_arc_chat_cursor', message);
-            if (!delivered && normalizedKind) {
-                this.notifyExternalizedChatCursorOwnership('', 'arc-failed');
-            }
-            return delivered;
-        }
-
         setExternalizedChatCompactFixedLayout(fixed, reason) {
             this.postExternalChatCommand('yui_guide_set_compact_chat_fixed_layout', {
                 fixed: fixed === true,

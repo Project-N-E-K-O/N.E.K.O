@@ -13,8 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import uuid
 
+from main_logic.provider_failure_signals import (
+    _is_safety_violation_signal,
+    classify_provider_failure_text,
+    clean_safety_reason_token,
+)
 from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GEMINI_TURN_IMAGE_MIME,
@@ -78,6 +84,23 @@ def _ensure_gemini_sdk() -> bool:
     return bool(GEMINI_AVAILABLE) and genai is not None and types is not None
 
 _config_manager = get_config_manager()
+
+# Free-tier Gemini API keys are refused at connect time ("You exceeded your current
+# quota ...", close code 1011) whenever the google_search tool is in the Live session
+# config; the same session without it connects (measured 2026-12-03 on gemini-4-live
+# and gemini-3.8-live). A key that needed the fallback once skips google_search for the
+# rest of the process, so later connects do not pay for a refused attempt first. Only
+# a fingerprint of the key is kept.
+_GEMINI_QUOTA_ERROR_MARKER = "exceeded your current quota"
+_gemini_keys_without_search: set[str] = set()
+
+
+def _gemini_key_fingerprint(api_key: str | None) -> str:
+    return hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
+
+
+def _is_gemini_quota_error(error: BaseException) -> bool:
+    return _GEMINI_QUOTA_ERROR_MARKER in str(error).lower()
 
 def _emit_gemini_import_diagnostic(import_error) -> None:
     """Emit an SSL diagnostic when the first genai SDK import fails (deduplicated with a 24h throttle)."""
@@ -180,9 +203,12 @@ class _GeminiMixin:
 
             # Configure the session. Gemini Live accepts multiple Tool instances simultaneously,
             # one for google_search and another for custom function_declarations.
-            gemini_tools: List[Any] = [types.Tool(google_search=types.GoogleSearch())]
-            if self.has_tools():
-                gemini_tools.extend(self._tools_for_gemini_live())
+            key_fingerprint = _gemini_key_fingerprint(self.api_key)
+            search_enabled = key_fingerprint not in _gemini_keys_without_search
+            function_tools: List[Any] = self._tools_for_gemini_live() if self.has_tools() else []
+            gemini_tools: List[Any] = (
+                [types.Tool(google_search=types.GoogleSearch())] if search_enabled else []
+            ) + function_tools
 
             gemini_voice, voice_recognized = normalize_gemini_tts_voice(self.voice)
             if self.voice and not voice_recognized:
@@ -196,8 +222,9 @@ class _GeminiMixin:
                 "response_modalities": ["AUDIO"],
                 "system_instruction": instructions,
                 "media_resolution": types.MediaResolution.MEDIA_RESOLUTION_LOW,
-                "tools": gemini_tools,
-                "generation_config": {"temperature": 1.1},
+                # Set on the config itself: LiveConnectConfig.generation_config is
+                # deprecated in google-genai, and both forms send the same setup message.
+                "temperature": 1.1,
                 "input_audio_transcription": {},
                 "output_audio_transcription": {},
                 "speech_config": types.SpeechConfig(
@@ -206,6 +233,8 @@ class _GeminiMixin:
                     )
                 ),
             }
+            if gemini_tools:
+                config["tools"] = gemini_tools
 
             # MANUAL turn detection: disable Gemini's automatic activity
             # detection so end-of-turn is signalled explicitly by the
@@ -220,12 +249,26 @@ class _GeminiMixin:
 
             # Establish Live connection: connect() returns an async context manager.
             logger.info(f"Connecting to Gemini Live API with model: {self.model}")
-            self._gemini_context_manager = self._gemini_client.aio.live.connect(
-                model=self.model,
-                config=config,
-            )
-            # Enter the async context manager manually.
-            self._gemini_session = await self._gemini_context_manager.__aenter__()
+            try:
+                self._gemini_session = await self._open_gemini_live_session(config)
+            except Exception as e:
+                if not (search_enabled and _is_gemini_quota_error(e)):
+                    raise
+                logger.warning(
+                    "Gemini Live refused the session with a quota error while google_search "
+                    "was on; retrying once without it (free-tier keys cannot use it): %s",
+                    e,
+                )
+                if function_tools:
+                    config["tools"] = function_tools
+                else:
+                    config.pop("tools", None)
+                self._gemini_session = await self._open_gemini_live_session(config)
+                _gemini_keys_without_search.add(key_fingerprint)
+                logger.warning(
+                    "Gemini Live connected without google_search; web search stays off "
+                    "for this API key until the app restarts"
+                )
 
             # Set ws to session for compatibility checks.
             self.ws = self._gemini_session
@@ -245,6 +288,14 @@ class _GeminiMixin:
             if self.on_connection_error:
                 await self.on_connection_error(error_msg)
             raise
+
+    async def _open_gemini_live_session(self, config: dict) -> Any:
+        """Open a Live session: ``connect()`` returns an async context manager, entered manually."""
+        self._gemini_context_manager = self._gemini_client.aio.live.connect(
+            model=self.model,
+            config=config,
+        )
+        return await self._gemini_context_manager.__aenter__()
 
     async def _stream_audio_gemini(
         self,
@@ -805,8 +856,9 @@ class _GeminiMixin:
                     break
                 except Exception as e:
                     error_msg = str(e)
-                    # Detect normal closure: contains 'closed' or WebSocket normal close code 1000.
-                    if "closed" in error_msg.lower() or "1000" in error_msg:
+                    classified = classify_provider_failure_text(error_msg)
+                    # Detect normal closure only when the exception carries no provider failure signal.
+                    if classified is None and ("closed" in error_msg.lower() or "1000" in error_msg):
                         logger.info("Gemini session closed")
                         break
                     else:
@@ -1096,6 +1148,7 @@ class _GeminiMixin:
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
+                        self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
                             await self.on_new_message()
                             if not event_owner_is_current():
@@ -1129,6 +1182,7 @@ class _GeminiMixin:
                         text = output_trans.text
                         self._gemini_current_transcript += text
                         if not self._skip_until_next_response and not self._interrupted and self.on_text_delta:
+                            self._gemini_turn_emitted_output = True
                             self._ai_recent_activity_time = time.time()
                             await self._observed_text_callback(self.on_text_delta, text, self._is_first_text_chunk)
                             if not event_owner_is_current():
@@ -1146,6 +1200,7 @@ class _GeminiMixin:
                         if hasattr(part, 'inline_data') and part.inline_data:
                             if isinstance(part.inline_data.data, bytes):
                                 if not self._skip_until_next_response and not self._interrupted and self.on_audio_delta:
+                                    self._gemini_turn_emitted_output = True
                                     self._ai_recent_activity_time = time.time()
                                     await self.on_audio_delta(part.inline_data.data)
                                     if not event_owner_is_current():
@@ -1217,6 +1272,35 @@ class _GeminiMixin:
                         )
                     if not _owed_to_cancelled and event_owner_is_current() and not self._skip_until_next_response:
                         self._close_realtime_conversation_observation("cancelled" if was_interrupted else "completed")
+                        turn_complete_reason = getattr(server_content, 'turn_complete_reason', None)
+                        if (
+                            not was_interrupted
+                            and turn_complete_reason
+                            and _is_safety_violation_signal(turn_complete_reason)
+                            and self.on_status_message
+                        ):
+                            had_output = bool(
+                                getattr(self, '_gemini_turn_emitted_output', False)
+                                or getattr(self, '_audio_delta_count', 0) > 0
+                                or getattr(self, '_output_transcript_buffer', '')
+                                or getattr(self, '_current_response_transcript', '')
+                            )
+                            reason_token = clean_safety_reason_token(turn_complete_reason)
+                            status_code = (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if had_output
+                                else "API_POLICY_VIOLATION"
+                            )
+                            details = {"model": getattr(self, "model", None)}
+                            if reason_token:
+                                details["finish_reason"] = reason_token
+                            await self.on_status_message(json.dumps({
+                                "code": status_code,
+                                "details": details,
+                            }))
+                            if not event_owner_is_current():
+                                return
+                    self._gemini_turn_emitted_output = False
                     if self._skip_until_next_response:
                         self._skip_until_next_response = False
                         logger.info("Gemini: skipped response (prime_context priming)")
@@ -1245,6 +1329,7 @@ class _GeminiMixin:
                         logger.info("Gemini: skipped response interrupted, reset skip flag")
                     self._interrupted = True
                     self._is_responding = False
+                    self._gemini_turn_emitted_output = False
                     # Send accumulated user input on interruption too.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True

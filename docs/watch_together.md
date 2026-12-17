@@ -1,19 +1,69 @@
 # Watch together
 
-The built-in `/watch_together` scene uses the mini-game SDK exclusively. The
-shared React chat surfaces expose a manual entry; the existing proactive
-mini-game invitation policy also offers this scene. Accepting an invitation
-opens the scene. In manual mode, only pressing Play starts audible playback.
-Enabling Automatic watching may start audible playback once a selected or
-discovered video is ready, subject to browser autoplay restrictions.
-The manual button is in the expanded chat title bar. Compact mode retains its
-existing seven-slot tool wheel and tutorial indices; use the direct scene URL
-or an accepted invitation while remaining in that layout.
+## Role-local playback context
+
+With `NEKO_ROLE_RUNTIME=1` the role composition root installs viewing after
+the expression registry. With the switch off the built-in scene still writes
+its usual history and skips the role lookup.
+
+Explicit questions can use the two facts below in ordinary text turns and
+in separate transcripts that supply a reader for the current text request
+(`on_role_advice`). The role prepares facts for a transcript on the next
+event-loop turn. An early read returns no fact. The request proceeds without
+waiting or starting another inference. Native voice observations without a reader
+cannot look up either fact or trigger a playback action.
+
+- The built-in player reports progress every five seconds. “我们看到哪了？” and “Where are we?”
+  can use the last position and event successfully recorded for this role's
+  current watch. The sample expires 7.5 seconds after observation, even if
+  the write took time. Selecting a video alone supplies no position. Changing
+  videos, exiting or reaching the end clears the previous sample. The reader
+  rechecks the sample and its age when used. It provides no plot or captions.
+- A local adapter with *already displayed* subtitles starts a timeline with
+  `owner.component("viewing").captions()`. Send the returned playback handle
+  to the component's `media.progress`, `cue`, `end` and `prepare` methods in
+  player order. Pause and seek replace the handle. Draw a prepared short
+  reaction only when `offer(handle, evidence, line)` returns a callback.
+  Recheck `media.ready` before drawing and call that callback only when
+  presentation actually starts. Discard late or replaced candidates.
+- Only the immediately following turn may recall a confirmed reaction,
+  and only for an explicit question such as “你刚才为什么这么说？”. The
+  15-second limit starts at the offer. A delayed confirmation does not
+  extend it. A pause, seek or change of video invalidates the playback
+  handle. The reader returns only the role's own remark. Captions, plot
+  details and pending remarks stay out of the dialogue.
+
+This local interface does not collect captions, generate reactions or change
+the player UI. Webpage playback still needs a source of already displayed cues,
+a running playback clock and confirmation when a reaction actually appears.
+The tests in `tests/unit/test_role_viewing.py` supply these events locally.
+They verify which facts a request can read. They do not demonstrate live
+webpage playback or an answer from a model.
+
+The built-in reports contain a timestamp and an optional reaction ID. They
+cannot supply the visible text or the moving clock that caption reactions
+need. The full analysis transcript can include unplayed lines and never feeds
+this input. A stalled clock expires after one second. A caption correction,
+a new line, a pause or a seek invalidates an outstanding reaction. A rate
+change rechecks the time available for the actual clip.
+
+## Built-in player
+
+The built-in `/watch_together` scene uses the mini-game SDK exclusively. In
+compact chat mode, users can add the "Watch together" button to the hanging
+toolbar from its arrange panel to open the scene (optionally passing a Bilibili
+link, a discovery topic, or letting the companion pick); the slash command and
+proactive mini-game invitation policy can also open it. In manual mode, only
+pressing Play starts audible playback. Enabling Automatic watching may start
+audible playback once a selected or discovered video is ready, subject to
+browser autoplay restrictions. Manual links handed off from the toolbar use a
+short-lived, single-use, session-bound same-origin launch token and still go
+through the same over-five-minute confirmation guard before analysis starts.
 
 ## Storage and migration
 
 Data lives under `ConfigManager.app_docs_dir / watch_together`, outside the
-source tree. There is no automatic eviction. Import with:
+source tree. Import with:
 
 ```powershell
 uv run python scripts/migrate_watch_together.py ARCHIVE LIVE_CACHE --audio-assets AUDIO_DIRECTORY
@@ -42,13 +92,54 @@ distinct uncached objects), so a page never outgrows the probe cache before its
 rows are validated. Library rows carry the validated cover, duration, BV ID and the
 number of reactions (never their text); viewing rows carry the video title.
 
+### Automatic cleanup
+
+The main server cleans this directory ten minutes after startup and then once
+a day, on its own thread (`main_logic/watch_together/maintenance.py`):
+
+- A preparation's staging folder is deleted as soon as the library holds its
+  files. The daily run deletes leftover staging folders (including
+  `audio-repairs` runs) once the library holds them, importing any the library
+  lacks first; a folder without a timeline (an interrupted preparation) goes
+  after a day. Running and just-finished preparations are left alone.
+- Analysis frames are deleted after preparation and never kept in the library.
+- A video neither played nor prepared for seven days is evicted. While the
+  files eviction could free (video, reaction audio, partial downloads) still take
+  more than 1 GB (kept files and audio assets do not count), the least recently
+  used go next;
+  anything used in the last hour, or opened by the scene in the last six hours
+  (recorded in the library, so a restart keeps it), stays. Eviction deletes the video and reaction audio (unless a kept version
+  shares them) and removes the row from the library list. Its timeline,
+  evidence, planning and cover (wherever in the folder) stay, so viewing history keeps its title;
+  viewing records and the shared-experience card are untouched. Watching it
+  again means preparing it again; importing the same version again (re-running
+  the migration) brings it back as just used.
+- Objects no manifest names, and interrupted temporary copies, are deleted once
+  a day old. `verify()` treats deleted frames and evicted media as expected.
+- Imports and the cleanup exclude each other through `library.lock`, across
+  processes too (the migration script). A run that waits a minute for an import
+  (staging checks included) is skipped until the next day; shutting down ends
+  the wait within a second. A staging folder is deleted only after the
+  library's objects match its files by content; damaged ones are restored first.
+
 Analysis history and actual viewing history are separate tables. Legacy
 watching timestamps, progress and completion remain unknown. New viewing
 sessions record actual media events, progress and playback starts. The local
 completion field means the player reached its end, not proof that every second
-was watched (seeking remains possible). The local
-history does not grant long-term character memory consent; this scene does not
-request the memory capability.
+was watched (seeking remains possible).
+
+A video that was actually played is also kept as a shared experience in the
+character's long-term memory: one card per video (`watch:<job>`), holding the
+title, how far it was played and whether it reached its end, the same things
+this viewing history holds and nothing from inside the video. The card is
+written when playback ends, pauses or the scene is left, and when another
+video is started; a video that was only opened or selected writes nothing.
+The character may recall it later, unasked or through `recall_memory`. This
+does not depend on the game-memory switches, which only govern the built-in
+mini games. The scene still does not request the memory capability and reads
+no memory itself. Viewing records cannot be deleted, and neither can the card
+made from them: there is no delete for either in this release. See
+[Shared experiences](./design/shared-experience-memory).
 
 ## Usage counters
 
@@ -122,8 +213,50 @@ subtitles, and generate reactions and laughter in that language. Progress and
 warning keys are localized across all eight locales; legacy text/audio remains
 unchanged. Discovery has a 180-second backend deadline and a 190-second host
 timeout; metadata preparation uses a 75-second host timeout. Each preparation
-imports only its own job without writing a migration report. Staging artifacts
-remain available for recovery. SQLite connections close after each transaction.
+imports only its own job without writing a migration report. Its staging
+folder is deleted once imported; one whose import failed stays for recovery
+until the daily cleanup imports it. SQLite connections close after each transaction.
+
+### Local preparation and accounting
+
+With the role runtime enabled, while the current 30-second window is being
+analyzed the engine may read and encode the next window's existing frames.
+Only one local read runs ahead. Model calls retain the same order, frame
+boundaries and prompt-cache policy. Cancellation and failure drain the
+reader before staging cleanup. This optimization saves preparation time when
+local work overlaps analysis. It does not change the next-video queue or
+guarantee uninterrupted playback.
+
+The existing token tracker tags timeline analysis as `watch_timeline` and
+live commentary as `watch_live`. The per-job usage breakdown stays separate
+from that ledger. `usage.prepared_audio` reports distinct files, their bytes
+and scheduled cues. A shared laugh file can serve several cues. These counts
+cannot establish whether a cue played, synthesis cost or missing token usage.
+For an already running role, each live attempt takes a shared background
+slot only while generating. The scene controls the pace. There is no hourly
+deliberation debit. The requested gap guides the length of the spoken line.
+The scene can generate ahead and choose a suitable gap after synthesis.
+A busy slot skips generation without queuing. Interjections lapse on new
+input or when every cue expires or is withdrawn. The intermission summary
+can still run in those cases. Skipped requests settle their callbacks as
+undelivered. A late reply still contributes its reported usage to process counters,
+even when the line is discarded. Missing receipts stay unknown. Calls without
+a role keep the original path and are never assigned to a name by guesswork.
+
+Timeline windows keep their ordered job accounting. Dropping a busy window
+would abort preparation of an entire video. Move these calls into shared
+admission only when a bounded, cancellable resume can retain the exact window
+without repeating a model call. Audio artifacts remain separate until an
+actual per-synthesis receipt is available. Disabling the role runtime restores
+serial frame preparation and the original usage fields and tags.
+
+Job history uses the same receipt selection rule with either setting. It takes
+the first complete provider receipt, or the first nonempty partial receipt if
+none is complete. It never combines fields from different receipts. New jobs
+may therefore show different totals or fewer missing receipts than older
+versions. Switching the runtime off leaves this rule in place. Restoring the
+previous rule for future jobs requires reverting the engine change. Neither
+operation recalculates saved jobs.
 
 ## Validation and remaining boundaries
 
@@ -198,7 +331,7 @@ priority/newest cue is shed first, and a cue is dropped after its `expires_in_s`
 or five minutes. While the video plays, the scene polls every 2.5 seconds; when
 no reaction is playing and the next reaction (or the video end) is at least five
 seconds away, the backend turns up to three held cues into one line with the
-vision model and the character's official TTS. The line is played only if it
+chat model (or a deprecated, separately configured vision model while one exists) and the character's official TTS. The line is played only if it
 still fits the gap, through the reaction output (soundtrack ducking and mouth
 movement). A reaction coming due, pause, seek or buffering cuts it off. A
 generated line that never started (the gap closed, playback paused or ended)

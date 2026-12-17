@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { messageKeyReady } from '@/i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -18,7 +19,6 @@ import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
 
 export type InstallPackagePathOptions = {
   pluginsRoot?: string
-  installSource?: 'imported'
   discardOnFailure?: boolean
 }
 
@@ -111,7 +111,10 @@ export function usePluginPackageInstaller() {
         package: packagePath,
         plugins_root: pluginsRoot,
         on_conflict: 'fail',
-        install_source: options.installSource,
+        // Every package installed from the plugin manager is a local import:
+        // its source is recorded as the package hash, so a replacement from
+        // here gets a new source and the previous package's grants lapse.
+        install_source: 'imported',
       }
       if (plan.action === 'upgrade' || plan.action === 'reinstall' || plan.action === 'downgrade') {
         const messagePrefix = plan.reason === 'manual_takeover'
@@ -148,7 +151,7 @@ export function usePluginPackageInstaller() {
       const isPackageFailure = errorCode === 'PLUGIN_UPGRADE_ROLLED_BACK'
         || errorCode.startsWith('PLUGIN_PACKAGE_')
       if (installPlan.value && errorCode && !isPackageFailure) {
-        ElMessage.error(t(resolvePluginInstallErrorKey(errorCode)))
+        ElMessage.error(t(await messageKeyReady(resolvePluginInstallErrorKey(errorCode))))
       } else {
         ElMessage.error(resolvePluginPackageErrorMessage(
           error,

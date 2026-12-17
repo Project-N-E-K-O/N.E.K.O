@@ -48,6 +48,16 @@ def replace_method(owner, name, namespace, before, after):
 
 def run_mutant(name):
     import pytest
+
+    # Before any product module, what tests/conftest.py does first: pytest.main()
+    # below loads that conftest only after the imports here, and the loggers
+    # those imports build would already be writing into the real
+    # Documents/N.E.K.O/logs (measured 2026-11-30: nine runs of this script's
+    # children left N.E.K.O_Memory_<date>.log there).
+    from tests.process_isolation import isolate_test_process
+
+    isolate_test_process()
+
     from main_logic.core.tts_runtime import TtsRuntimeMixin
     from main_logic.core.tts_lifecycle import TtsLifecycleMixin
     from main_logic.core.session_lifecycle import SessionOwnershipMixin

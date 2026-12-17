@@ -26,6 +26,8 @@ call :unpack_live2d yui-origin
 if errorlevel 1 exit /b 1
 call :unpack_live2d yui-lolita
 if errorlevel 1 exit /b 1
+call :unpack_live2d yui-sister
+if errorlevel 1 exit /b 1
 
 rem --- 2. Plugin Manager (Vue) ---
 set "PM_DIR=%ROOT_DIR%\frontend\plugin-manager"
@@ -90,6 +92,39 @@ if not exist "%RC_DIST%\neko-chat-window.iife.js" (
   exit /b 1
 )
 echo [build_frontend] react-neko-chat done: %RC_DIST%
+
+rem --- 4. App Shell ---
+set "AS_DIR=%ROOT_DIR%\frontend\app-shell"
+set "AS_DIST=%ROOT_DIR%\static\dist\app-shell"
+
+if not exist "%AS_DIR%" (
+  echo [build_frontend] app-shell dir not found: %AS_DIR%
+  exit /b 1
+)
+
+echo [build_frontend] building app-shell...
+pushd "%AS_DIR%" >nul
+call npm ci
+if errorlevel 1 (
+  popd >nul
+  echo [build_frontend] npm ci failed for app-shell
+  exit /b 1
+)
+call npm run build
+if errorlevel 1 (
+  popd >nul
+  echo [build_frontend] build failed for app-shell
+  exit /b 1
+)
+popd >nul
+
+for %%F in (neko-pet-shell.iife.js neko-chat-shell.iife.js neko-avatar-buttons-base.iife.js neko-minimized-preview.iife.js init.js) do (
+  if not exist "%AS_DIST%\%%F" (
+    echo [build_frontend] app-shell build output missing: %AS_DIST%\%%F
+    exit /b 1
+  )
+)
+echo [build_frontend] app-shell done: %AS_DIST%
 
 echo.
 echo [build_frontend] all production frontend projects built successfully.

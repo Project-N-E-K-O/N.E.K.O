@@ -35,7 +35,10 @@ from ._shared import (
 
 
 
-from ._shared import canonical_realtime_dialect
+from ._shared import (
+    resolve_effective_realtime_api_type,
+    resolve_realtime_dialect,
+)
 from ._shared import logger as _transport_logger
 from ._wire_trace import RealtimeWireTrace
 from ._tools import _ToolingMixin
@@ -107,7 +110,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
         on_audio_delta: Optional[Callable[[bytes], Awaitable[None]]] = None,
         on_audio_done: Optional[Callable[[], Awaitable[None]]] = None,
-        on_new_message: Optional[Callable[[], Awaitable[None]]] = None,
+        on_new_message: Optional[Callable[[], Awaitable[Any]]] = None,
         on_sid_rotate: Optional[Callable[[], Awaitable[None]]] = None,
         on_input_transcript: Optional[Callable[[str], Awaitable[bool | None]]] = None,
         on_input_transcript_with_route: Optional[Callable[..., Awaitable[bool | None]]] = None,
@@ -136,18 +139,21 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.model = model
         self._model_lower = model.lower() if model else ''
         _base_url_lower = (base_url or '').lower()
-        _known_lanlan_free_route = (
-            'lanlan.tech' in _base_url_lower
-            or 'lanlan.app' in _base_url_lower
-            or bool(livestream_mode)
+        _effective_api_type = resolve_effective_realtime_api_type(
+            api_type,
+            model,
+            base_url=base_url,
+            livestream_mode=bool(livestream_mode),
         )
-        _effective_api_type = api_type or ""
-        if (
-            not _effective_api_type
-            and 'free' in self._model_lower
-            and _known_lanlan_free_route
-        ):
-            _effective_api_type = "free"
+        # Kept for the silence-timeout notice, so it names the cause this client
+        # timed out on (see _enable_silence_timeout below).
+        self._effective_api_type = _effective_api_type
+        self._realtime_dialect = resolve_realtime_dialect(
+            _effective_api_type,
+            self.model,
+            base_url=base_url,
+            livestream_mode=bool(livestream_mode),
+        )
         self.voice = voice
         self.ws = None
         self.instructions = None
@@ -199,6 +205,11 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # reads as already scoped and a stale tool result can cross into it.
         self._raw_speech_started_scope_pending_transcript = False
         self._raw_speech_started_scoped_item_ids: List[str] = []
+        self._identified_voice_scope: int | None = None
+        # Source and tool scope at the input boundary, before response.created.
+        self._pending_voice_origin: tuple[str | None, int] | None = None
+        self._announced_voice_epoch: int | None = None
+        self._scoped_transcript_task = None
         self._tool_tasks: set[asyncio.Task] = set()
         # Tool tasks that can no longer produce a usable result, whatever
         # retired them. Recorded rather than re-derived: see
@@ -365,6 +376,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._latest_image_source = "unknown"
         self._latest_image_request_id = None
         self._proactive_image_consumed = True  # Whether the cached image has been used by a proactive nudge
+        self._visual_context_discard_epoch = 0  # Bumped by discard_cached_visual_context
+        self._visual_context_discard_at = 0.0  # Monotonic time of the last discard
         # Native is the backwards-compatible session default. Independent ASR
         # explicitly switches this to EXTERNAL_DESCRIPTION through the neutral
         # session API; provider capability remains a separate concern.
@@ -386,7 +399,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # also counts as free, matching other free checks in this class.
         # Livestream mode with long streamer sessions bypasses this entire path.
         self._enable_silence_timeout = (
-            _effective_api_type.lower() in ['glm', 'free']
+            _effective_api_type.strip().lower() in ['glm', 'free']
             and not self._livestream_mode
         )
         self._silence_timeout_seconds = 90  # Automatically close after 90 seconds without voice input
@@ -410,7 +423,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Therefore upsample 16k→24k only for GPT at the final moment before sending; other providers retain
         # _uplink_sample_rate=16000 and _uplink_resampler=None, bypassing
         # resampling completely and preserving prior behavior.
-        self._uplink_sample_rate = 24000 if 'gpt' in self._model_lower else 16000
+        self._uplink_sample_rate = 24000 if self._realtime_dialect == "gpt" else 16000
         # Stateful streaming resampler: continuous microphone streams must retain FIR state, or every chunk
         # boundary introduces artifacts, just like AudioProcessor's downsample stream.
         self._uplink_resampler = (
@@ -494,13 +507,13 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._audio_processing_lock = asyncio.Lock()
 
         # Gemini Live API specific attributes
-        self._is_gemini = self._api_type.lower() == 'gemini'
+        self._is_gemini = self._api_type.strip().lower() == 'gemini'
         # ``api_type`` is the provider-ownership signal. The model name is
         # user-configurable, so an arbitrary local model such as
         # ``freeform-realtime`` must not inherit Lanlan's image wire protocol.
         # Keep a narrow compatibility fallback only for old callers that omit
         # api_type while targeting a known Lanlan/livestream route.
-        self._is_free_provider = _effective_api_type.lower() == 'free'
+        self._is_free_provider = _effective_api_type.strip().lower() == 'free'
 
         # Only the international/livestream free routes proxy Gemini. This flag
         # remains about VAD/lifecycle behaviour, not image capability: every
@@ -526,7 +539,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Standard StepFun is the sole realtime provider that still needs the
         # external VISION_MODEL description path.
         self._supports_native_image = (
-            any(m in self._model_lower for m in ['qwen', 'glm', 'gpt'])
+            self._realtime_dialect in ("qwen", "glm", "gpt")
             or self._is_gemini
             or self._is_free_provider
         )
@@ -534,6 +547,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._gemini_session = None  # Live session from SDK
         self._gemini_context_manager = None  # For proper cleanup
         self._gemini_current_transcript = ""  # Current response transcript for Gemini
+        self._gemini_turn_emitted_output = False
         self._gemini_user_transcript = ""  # Accumulated user input transcript
         self._gemini_user_transcript_after_interrupt = False
 
@@ -542,7 +556,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # the wire-format snapshots are rebuilt from it on each connect/
         # update_session so callers can mutate the list at any time.
         self.on_tool_call: Optional[OnToolCallCallback] = on_tool_call
-        self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
+        self.set_tools(tool_definitions)
         # Provider behaviour matrix:
         #   gpt   → flat schema, response.done has output[].type=function_call
         #   glm   → flat schema, response.function_call_arguments.done event
@@ -558,7 +572,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Share apply_tools_to_session's dialect vocabulary: this previously compared api_type directly,
         # but 'gpt' was never valid (the real value is 'openai'), and 'qwen_intl'
         # never matched 'qwen'. The field has no readers currently, but retaining a wrong criterion invites future misuse.
-        self._supports_tools_wire = canonical_realtime_dialect(self._api_type) in (
+        self._supports_tools_wire = self._realtime_dialect in (
             'gpt', 'glm', 'qwen', 'step', 'free', 'gemini', 'grok'
         )
         # Per-call accumulator for OpenAI-Realtime / StepFun delta arguments
@@ -591,6 +605,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # signal_user_activity_end) could content-match a lingering — already
         # succeeded — proactive handler and wrongly re-enqueue its cb.
         self._proactive_inject_awaiting_outcome = False
+        # Host speech id of the latest proactive inject (main_logic/core/tool_calling.py).
+        self._proactive_inject_turn_id: str | None = None
         self._proactive_inject_outcome_token: Optional[str] = None
         self._gemini_proactive_outcome: Optional[tuple] = None
         # The task currently parked inside Gemini's proactive SDK send. A new

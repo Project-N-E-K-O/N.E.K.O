@@ -1,5 +1,7 @@
 # 长期记忆同步 schema 3：各端要遵守的规则
 
+> 文档状态：现行约定（current contract），以电脑端代码和 `tests/fixtures/long_term_merge_cases.json` 为准；2026-12-03 按最近合并的 PR 核对过。
+
 本文写给实现同步客户端的人。线上格式和服务端行为见同步服务仓库的 `docs/long-term-memory-v3.md`；这里写客户端一侧：怎么保存基线、怎么合并、提取进度和整理权怎么用。
 
 电脑端的实现在 `memory/long_term_merge.py`（合并，纯函数）、`memory/long_term_sync.py`（导出、导入、本机状态）、`app/memory_server/long_term_sync.py`（发布、应用、整理权）、`services/chat_sync/long_term.py`（上传和拉取）。冷存在 `memory/cold_store.py`，见第 10 节。
@@ -192,3 +194,5 @@ r > h.rank        → 认领
 - **隐私删除**同时删冷存，删不干净就整体失败。
 
 电脑端的冷存事实分片放在 `memory/<角色>/fact_cold/`，反思和画像仍在原来的 `reflection_archive/`、`persona_archive/`，三者共用 `memory/archive_shards.py` 的分片写法。冷存不进 Steam 云存档。
+
+共同经历卡片（`memory/<角色>/shared_experiences.json`，#4357 新增）不在同步范围内：快照里没有它，协议也没为它改动。它超出上限后挪进的 `experience_cold/` 虽然也用 `memory/archive_shards.py` 的分片写法，但故意没有登记进 `memory/cold_store.py`，所以不会出现在上面的 `cold` 名单里。

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 import re
 import subprocess
@@ -13,6 +14,7 @@ from plugin.neko_plugin_cli import cli as neko_plugin_cli
 from plugin.utils import github_auth
 from plugin.utils.github_release import release_asset_is_downloadable
 from plugin.neko_plugin_cli.commands import publish_cmd
+from plugin.neko_plugin_cli.core.lint import ruff_command
 from plugin.neko_plugin_cli.paths import CliDefaults
 from plugin.neko_plugin_cli.templates.generator import (
     PluginSpec,
@@ -33,10 +35,12 @@ def release_ruff_process(
         "exception": None,
         "returncode": 0,
         "stdout": "",
+        # A test that sets this runs the real pinned ruff.
+        "real": False,
     }
 
     def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
-        if command[:2] == ["uvx", "ruff==0.12.4"]:
+        if command[:2] == ["uvx", "ruff==0.12.4"] and not state["real"]:
             state["calls"].append({"command": command, "kwargs": kwargs})
             if state["exception"] is not None:
                 raise state["exception"]
@@ -52,12 +56,16 @@ def release_ruff_process(
 
 
 _real_gh_auth_token = github_auth.gh_auth_token
+_real_httpx_client = httpx.Client
 
 
 @pytest.fixture(autouse=True)
 def offline_github(monkeypatch: pytest.MonkeyPatch) -> None:
     # Never read the developer's real gh login or reach GitHub in tests; a
-    # test that expects HTTP traffic installs its own client.
+    # test that expects HTTP traffic installs its own client. Token env vars
+    # are cleared too: github_headers() reads them before the gh login.
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setattr(github_auth, "gh_auth_token", lambda: None)
     monkeypatch.setattr(publish_cmd.httpx, "Client", lambda **_: _RecordingClient())
 
@@ -418,6 +426,21 @@ _MARKET_RELEASE_URL = "https://github.com/neko/n.e.k.o_plugin_demo/releases/tag/
             "waiting for a Market reviewer",
         ),
         (
+            httpx.Response(202, json={
+                "status": "platform_attention",
+                "publication_request": {"id": 12, "status": "platform_attention"},
+            }),
+            1,
+            "[MARKET] status=platform_attention request=12\n",
+            "[FAIL] Market needs platform operator attention",
+        ),
+        (
+            httpx.Response(202, json=_market_review("superseded")),
+            1,
+            "[MARKET] status=superseded candidate=7\n",
+            "[FAIL] a newer release",
+        ),
+        (
             httpx.Response(202, json=_market_review("rejected")),
             1,
             "[MARKET] status=rejected candidate=7\n",
@@ -441,7 +464,12 @@ def test_publish_market_reports_the_market_status(
     captured = capsys.readouterr()
     assert captured.out.count("[MARKET]") == 1
     assert market_line in captured.out
-    assert message in captured.out + captured.err
+    assert "[MARKET]" not in captured.err
+    if exit_code:
+        assert message in captured.err
+        assert message not in captured.out
+    else:
+        assert message in captured.out
 
 
 @pytest.mark.parametrize(
@@ -1105,6 +1133,14 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
     # Publishing keeps respecting gitignore; precheck follows the stricter CI scan.
     assert "--no-respect-gitignore" not in command
     assert command[-1] == "."
+    assert release_ruff_process["calls"][0]["kwargs"]["cwd"] == tmp_path
+    # Run from the plugin directory, but with imports sorted as Market CI sorts them.
+    assert command == ruff_command(
+        ".",
+        respect_gitignore=True,
+        extra_excludes=tuple(command[command.index("--exclude") + 1].split(",")[1:]),
+        sort_imports_as_market_ci=True,
+    )
     excludes = command[command.index("--exclude") + 1].split(",")
     hex8 = "[0-9a-f]" * 8
     assert excludes == [
@@ -1113,6 +1149,100 @@ def test_release_ruff_excludes_dependency_sync_work_dirs(
         f"./.vendor.backup-{hex8}",
         f"./.vendor.backup-{hex8}.pending",
     ]
+
+
+# Market CI sorts every non-stdlib import here as third-party: the plugin's own
+# top-level module, its own package and ``plugin.sdk`` alike.
+_CI_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+from demo import helpers_mod as own
+from plugin.sdk import plugin as sdk_plugin
+
+print(json, helpers_mod, requests, own, sdk_plugin)
+"""
+# Sorted as ruff sorts it from the plugin directory without the Market CI
+# overrides: ``helpers_mod`` (in ``src``) and ``demo`` (the file's own package)
+# are first-party.
+_PLUGIN_DIR_SORTED_IMPORTS = """import json
+
+import requests
+from plugin.sdk import plugin as sdk_plugin
+
+import helpers_mod
+from demo import helpers_mod as own
+
+print(json, helpers_mod, requests, own, sdk_plugin)
+"""
+
+
+def _write_publish_demo(plugin_dir: Path, source: str) -> None:
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+    (plugin_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (plugin_dir / "probe.py").write_text(source, encoding="utf-8")
+
+
+@pytest.mark.usefixtures("pinned_ruff")
+@pytest.mark.parametrize(
+    ("source", "ci_passes"),
+    [
+        pytest.param(_CI_SORTED_IMPORTS, True, id="ci-sorted"),
+        pytest.param(_PLUGIN_DIR_SORTED_IMPORTS, False, id="plugin-dir-sorted"),
+    ],
+)
+@pytest.mark.parametrize("layout", ["own repository", "inside a N.E.K.O checkout"])
+def test_release_ruff_sorts_imports_as_market_ci_and_keeps_its_file_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    release_ruff_process: dict[str, Any],
+    source: str,
+    ci_passes: bool,
+    layout: str,
+) -> None:
+    release_ruff_process["real"] = True
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side,
+    # the plugin at the root of its repository (the default plugin-directory).
+    workspace = tmp_path / "workspace"
+    (workspace / "neko" / "plugin").mkdir(parents=True)
+    _write_publish_demo(workspace / "plugin-repo", source)
+    ci = subprocess.run(
+        ruff_command("plugin-repo/"), cwd=workspace, capture_output=True, text=True, check=False
+    )
+    assert ci.returncode == (0 if ci_passes else 1), ci.stdout + ci.stderr
+
+    if layout == "inside a N.E.K.O checkout":
+        # The layout the docs develop plugins in: ruff walks up the __init__.py files to ``plugin``.
+        plugins = tmp_path / "checkout" / "plugin" / "plugins"
+        plugins.mkdir(parents=True)
+        (plugins.parent / "__init__.py").write_text("", encoding="utf-8")
+        (plugins / "__init__.py").write_text("", encoding="utf-8")
+        plugin_dir = plugins / "demo"
+    else:
+        plugin_dir = tmp_path / "demo"
+    _write_publish_demo(plugin_dir, source)
+    _run_git(plugin_dir, "init", "-q")
+
+    # Files publishing leaves out: a dependency-sync work dir at the plugin root and a
+    # gitignored file. Both fail ruff when scanned.
+    undefined_name = "print(undefined_name)\n"
+    (plugin_dir / f".vendor.staging-{'0' * 8}").mkdir()
+    (plugin_dir / f".vendor.staging-{'0' * 8}" / "work.py").write_text(undefined_name, encoding="utf-8")
+    (plugin_dir / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    (plugin_dir / "scratch").mkdir()
+    (plugin_dir / "scratch" / "notes.py").write_text(undefined_name, encoding="utf-8")
+    scanned = subprocess.run(
+        ruff_command("."), cwd=plugin_dir, capture_output=True, text=True, check=False
+    )
+    assert "work.py" in scanned.stdout and "notes.py" in scanned.stdout, scanned.stdout + scanned.stderr
+
+    if ci_passes:
+        publish_cmd._ensure_release_ruff_passes(plugin_dir)
+    else:
+        with pytest.raises(RuntimeError, match="Ruff check failed"):
+            publish_cmd._ensure_release_ruff_passes(plugin_dir)
 
 
 def test_publish_stops_before_tag_when_ruff_fails(
@@ -1229,7 +1359,27 @@ def test_publish_github_stops_before_tag_when_release_workflow_is_not_standard(
     assert _run_git(remote, "tag", "--list") == ""
     error = capsys.readouterr().err
     assert "standard release workflow is not current" in error
-    assert "setup-repo" in error
+    target = publish_cmd.release_cmd._plugin_dir_argument(plugin_dir, "")
+    assert f"neko-plugin setup-repo {target} --upgrade-github-actions" in error
+
+
+def test_release_workflow_hint_names_the_directory_behind_a_placeholder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(publish_cmd.release_cmd, "_WINDOWS_SHELL", True)
+    plugin_dir = tmp_path / "%USERPROFILE%"
+    stale = SimpleNamespace(relative_path=Path(".github/workflows/release.yml"), status=None)
+    monkeypatch.setattr(publish_cmd, "migrate_github_actions", lambda *args, **kwargs: [stale])
+
+    with pytest.raises(RuntimeError) as caught:
+        publish_cmd._ensure_standard_release_workflow(plugin_dir, plugin_id="demo")
+    message = str(caught.value)
+    assert 'setup-repo "<plugin directory>" --upgrade-github-actions' in message
+    assert f"(plugin directory: {plugin_dir})" in message
+    assert f"（插件目录：{plugin_dir}）" in message
 
 
 def test_publish_can_resume_when_remote_tag_already_points_to_head(
@@ -1453,6 +1603,18 @@ def test_release_asset_is_ready_only_after_github_marks_it_uploaded() -> None:
     assert release_asset_is_downloadable(asset) is True
 
 
+@pytest.mark.parametrize("plugin_id,has_link", [(17, True), (True, False), (-1, False), ("https://example.org", False)])
+def test_publish_market_recovers_from_legacy_latest(plugin_id, has_link, capsys):
+    payload = {"code": "release_version_not_newer", "detail": "Legacy latest",
+               "issues": [None, {"code": "release_latest_unordered", "plugin_id": plugin_id}]}
+    assert publish_cmd._report_market_response(409, payload) == 1
+    captured = capsys.readouterr()
+    if has_link:
+        assert "https://market.project-neko.cn/#/plugin/17?tab=versions&action=publish" in captured.err
+    else:
+        assert "/#/plugin/" not in captured.out + captured.err
+
+
 def test_publish_market_surfaces_stable_market_error(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1532,6 +1694,51 @@ def _rate_limited(reset: int) -> httpx.Response:
         headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
         json={"message": "API rate limit exceeded"},
     )
+
+
+def test_wait_for_release_only_hides_expected_polling_404s(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tag = "v1.2.0"
+    release_url = f"https://github.com/{_PUBLISH_REPOSITORY}/releases/tag/{tag}"
+    api_url = f"https://api.github.com/repos/{_PUBLISH_REPOSITORY}/releases/tags/{tag}"
+    releases = iter([httpx.Response(404), httpx.Response(404), _ready_release(release_url)])
+    runs = iter([httpx.Response(404), _successful_runs(), _successful_runs()])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return next(releases) if str(request.url) == api_url else next(runs)
+
+    monkeypatch.setattr(
+        publish_cmd.httpx,
+        "Client",
+        lambda **kwargs: _real_httpx_client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    sleeps: list[float] = []
+    patch_module_clock(monkeypatch, publish_cmd, monotonic=lambda: 0.0, sleep=sleeps.append)
+
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        assert publish_cmd._wait_for_release(
+            _PUBLISH_REPOSITORY,
+            plugin_id="publish_demo",
+            tag=tag,
+            head="a" * 40,
+            headers={},
+            timeout=60,
+        ) == release_url
+
+        assert "waiting for GitHub Release v1.2.0" in capsys.readouterr().out
+        assert sleeps == [15.0, 15.0]
+        assert f"GET {api_url} " in caplog.text
+        assert "release.yml/runs" in caplog.text
+        assert all(api_url not in line for line in caplog.messages if "404" in line)
+        assert any("release.yml/runs" in line and "404" in line for line in caplog.messages)
+
+        caplog.clear()
+        with _real_httpx_client(transport=httpx.MockTransport(lambda _: httpx.Response(404))) as client:
+            client.get(api_url)
+        assert f'GET {api_url} "HTTP/1.1 404 Not Found"' in caplog.text
 
 
 def test_wait_for_release_waits_out_a_rate_limit_inside_the_deadline(
@@ -1759,7 +1966,128 @@ def test_publish_names_the_upstream_command_when_branch_has_no_upstream(
     with pytest.raises(RuntimeError, match="has no upstream") as exc_info:
         publish_cmd._ensure_head_pushed(plugin_dir, head=head)
 
-    assert "git push -u origin main" in str(exc_info.value)
+    assert "git push -u origin refs/heads/main" in str(exc_info.value)
+
+
+@pytest.mark.skipif(publish_cmd.release_cmd._WINDOWS_SHELL, reason="POSIX shell quoting")
+def test_publish_quotes_the_branch_in_its_push_hints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Branch names may hold ; $ ( ): pasting the hint must run only git push.
+    plugin_dir, _ = _make_publish_repo(tmp_path, monkeypatch)
+    _run_git(plugin_dir, "checkout", "-b", "feat;$(x)")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="has no upstream") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert "run git push -u origin 'refs/heads/feat;$(x)' " in str(exc_info.value)
+
+    # Tracking origin/main, the push names both sides as one argument.
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/main")
+    (plugin_dir / "README.md").write_text("local-only commit\n", encoding="utf-8")
+    _run_git(plugin_dir, "add", "README.md")
+    _run_git(plugin_dir, "commit", "-m", "local only")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert "run git push origin 'refs/heads/feat;$(x):refs/heads/main' " in str(exc_info.value)
+
+
+def test_publish_push_hints_never_force_a_branch_starting_with_plus(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # git reads a leading + as "force": "+feat:main" would overwrite origin/main.
+    plugin_dir, _ = _make_publish_repo(tmp_path, monkeypatch)
+    _run_git(plugin_dir, "checkout", "-b", "+feat")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="has no upstream") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert "run git push -u origin refs/heads/+feat " in str(exc_info.value)
+
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/main")
+    (plugin_dir / "README.md").write_text("local-only commit\n", encoding="utf-8")
+    _run_git(plugin_dir, "add", "README.md")
+    _run_git(plugin_dir, "commit", "-m", "local only")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert "run git push origin refs/heads/+feat:refs/heads/main " in str(exc_info.value)
+
+
+def test_publish_names_the_branch_behind_a_windows_placeholder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(publish_cmd.release_cmd, "_WINDOWS_SHELL", True)
+    plugin_dir, _ = _make_publish_repo(tmp_path, monkeypatch)
+    # No Windows quoting keeps %VAR% literal, so the command shows a placeholder.
+    _run_git(plugin_dir, "checkout", "-b", "feat%PATH%")
+    # Track origin/feat%PATH% without pushing: origin has no such branch yet.
+    _run_git(plugin_dir, "update-ref", "refs/remotes/origin/feat%PATH%", "HEAD")
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/feat%PATH%")
+    (plugin_dir / "README.md").write_text("local-only commit\n", encoding="utf-8")
+    _run_git(plugin_dir, "add", "README.md")
+    _run_git(plugin_dir, "commit", "-m", "local only")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    message = str(exc_info.value)
+    assert 'run git push origin "<branch>". In that command, <branch> stands for: refs/heads/feat%PATH% / ' in message
+    assert "。命令中的 <branch> 代表：refs/heads/feat%PATH% / " in message
+
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/main")
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    message = str(exc_info.value)
+    assert 'run git push origin "<branch>:<remote-branch>". In that command, <branch>:<remote-branch> stands for: refs/heads/feat%PATH%:refs/heads/main / ' in message
+
+
+def test_publish_names_a_plus_branch_behind_a_placeholder_as_its_refspec(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Typed back in from the note, a bare "+a%b" would force-push "a%b".
+    monkeypatch.setattr(publish_cmd.release_cmd, "_WINDOWS_SHELL", True)
+    plugin_dir, _ = _make_publish_repo(tmp_path, monkeypatch)
+    _run_git(plugin_dir, "checkout", "-b", "+a%b")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="has no upstream") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert 'run git push -u origin "<branch>". In that command, <branch> stands for: refs/heads/+a%b / ' in str(exc_info.value)
+
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/main")
+    (plugin_dir / "README.md").write_text("local-only commit\n", encoding="utf-8")
+    _run_git(plugin_dir, "add", "README.md")
+    _run_git(plugin_dir, "commit", "-m", "local only")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert (
+        'run git push origin "<branch>:<remote-branch>". In that command, <branch>:<remote-branch> stands for: refs/heads/+a%b:refs/heads/main / '
+        in str(exc_info.value)
+    )
+
+
+def test_publish_names_a_same_name_plus_branch_behind_a_placeholder_as_its_refspec(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(publish_cmd.release_cmd, "_WINDOWS_SHELL", True)
+    plugin_dir, _ = _make_publish_repo(tmp_path, monkeypatch)
+    _run_git(plugin_dir, "checkout", "-b", "+a%b")
+    # Track origin/+a%b without pushing: origin has no such branch yet.
+    _run_git(plugin_dir, "update-ref", "refs/remotes/origin/+a%b", "HEAD")
+    _run_git(plugin_dir, "branch", "--set-upstream-to", "origin/+a%b")
+    head = _run_git(plugin_dir, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="HEAD is not pushed") as exc_info:
+        publish_cmd._ensure_head_pushed(plugin_dir, head=head)
+    assert 'run git push origin "<branch>". In that command, <branch> stands for: refs/heads/+a%b / ' in str(exc_info.value)
 
 
 def test_publish_reports_a_detached_head(
@@ -1792,7 +2120,7 @@ def test_publish_rejects_an_upstream_on_another_remote(
     with pytest.raises(RuntimeError, match="tracks fork/main") as exc_info:
         publish_cmd._ensure_head_pushed(plugin_dir, head=head)
 
-    assert "git push -u origin main" in str(exc_info.value)
+    assert "git push -u origin refs/heads/main" in str(exc_info.value)
 
 
 def test_publish_lists_untracked_files_that_block_publishing(

@@ -26,8 +26,10 @@
             'body.' + DRAGGING_CLASS + ' .live2d-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="live2d-btn-"],',
             'body.' + DRAGGING_CLASS + ' .vrm-floating-btn,',
+            'body.' + DRAGGING_CLASS + ' .vrm-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="vrm-btn-"],',
             'body.' + DRAGGING_CLASS + ' .mmd-floating-btn,',
+            'body.' + DRAGGING_CLASS + ' .mmd-trigger-btn,',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-btn-"],',
             'body.' + DRAGGING_CLASS + ' .pngtuber-floating-btn,',
             'body.' + DRAGGING_CLASS + ' .pngtuber-trigger-btn,',
@@ -56,6 +58,10 @@
             'body.' + DRAGGING_CLASS + ' .mmd-popup *,',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-popup-"],',
             'body.' + DRAGGING_CLASS + ' [id^="mmd-popup-"] *,',
+            'body.' + DRAGGING_CLASS + ' .pngtuber-popup,',
+            'body.' + DRAGGING_CLASS + ' .pngtuber-popup *,',
+            'body.' + DRAGGING_CLASS + ' [id^="pngtuber-popup-"],',
+            'body.' + DRAGGING_CLASS + ' [id^="pngtuber-popup-"] *,',
             'body.' + DRAGGING_CLASS + ' [data-neko-sidepanel],',
             'body.' + DRAGGING_CLASS + ' [data-neko-sidepanel] * {',
             '    pointer-events: none !important;',
@@ -71,11 +77,16 @@
     }
 
     /**
-     * 禁用按钮的 pointer-events
-     * 在拖动开始时调用，通过 body class 让 CSS 规则生效
+     * Disable pointer-events on avatar controls during model dragging via
+     * NekoPointerGate scope ref-counting (fallback to body.classList).
      */
     function disableButtonPointerEvents() {
-        document.body.classList.add(DRAGGING_CLASS);
+        var scopeReason = (arguments.length > 0 && arguments[0]) ? arguments[0] : 'drag';
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.acquireScope === 'function') {
+            window.NekoPointerGate.acquireScope(DRAGGING_CLASS, scopeReason);
+        } else if (document.body && document.body.classList) {
+            document.body.classList.add(DRAGGING_CLASS);
+        }
         // 拖动开始时关闭所有已展开的弹窗
         [window.live2dManager, window.vrmManager, window.mmdManager, window.pngtuberManager].forEach(function(m) {
             if (m && typeof m.closeAllPopups === 'function') m.closeAllPopups();
@@ -83,11 +94,16 @@
     }
 
     /**
-     * 恢复按钮的 pointer-events
-     * 在拖动结束时调用，移除 body class 让 CSS 规则失效
+     * Restore pointer-events after model dragging completes via
+     * NekoPointerGate scope ref-counting (fallback to body.classList).
      */
     function restoreButtonPointerEvents() {
-        document.body.classList.remove(DRAGGING_CLASS);
+        var scopeReason = (arguments.length > 0 && arguments[0]) ? arguments[0] : 'drag';
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.releaseScope === 'function') {
+            window.NekoPointerGate.releaseScope(DRAGGING_CLASS, scopeReason);
+        } else if (document.body && document.body.classList) {
+            document.body.classList.remove(DRAGGING_CLASS);
+        }
     }
 
     // 挂载到全局 window 对象，供其他脚本使用
@@ -371,10 +387,18 @@ window.createChatModeToggle = function(options) {
         if (typeof window.saveNEKOSettings === 'function') {
             window.saveNEKOSettings();
         }
+        if (options.affectsSchedule === false) return;
         if (checkbox.checked) {
             // 开启时，如果主动搭话已开启，重置并启动调度
             if (window.proactiveChatEnabled && typeof window.resetProactiveChatBackoff === 'function') {
                 window.resetProactiveChatBackoff();
+            }
+            // Proactive vision needs both switches; the stream was released when
+            // one went off and later captures never prompt, so acquire it on this click.
+            // (The main Proactive Chat switch lives in avatar-ui-popup.js.)
+            if (globalVarName === 'proactiveVisionChatEnabled'
+                && typeof window.acquireProactiveVisionAfterUserEnable === 'function') {
+                window.acquireProactiveVisionAfterUserEnable();
             }
         } else {
             // 关闭时的逻辑：区分主开关和子模式
@@ -491,12 +515,6 @@ window.CHAT_MODE_CONFIG = [
         globalVarName: 'proactiveMemeEnabled'
     },
     {
-        mode: 'mini_game',
-        labelKey: 'settings.toggles.proactiveMiniGameInviteChat',
-        tooltipKey: 'settings.toggles.proactiveMiniGameInviteChatTooltip',
-        globalVarName: 'proactiveMiniGameInviteEnabled'
-    },
-    {
         mode: 'theater',
         labelKey: 'settings.toggles.proactiveTheaterInviteChat',
         tooltipKey: 'settings.toggles.proactiveTheaterInviteChatTooltip',
@@ -513,6 +531,15 @@ window.createChatModeToggles = function(prefix) {
         gap: '1px',
         width: '100%'
     });
+
+    // A preference for the dialogs, not a proactive source or scheduler input.
+    container.appendChild(window.createChatModeToggle({
+        checkboxId: `${prefix}-activity-context-prompt`,
+        labelKey: 'settings.toggles.activityContextPrompt',
+        tooltipKey: 'settings.toggles.activityContextPromptTooltip',
+        globalVarName: 'activityContextPromptEnabled',
+        affectsSchedule: false
+    }));
 
     // 使用共享配置创建搭话方式选项
     window.CHAT_MODE_CONFIG.forEach(config => {

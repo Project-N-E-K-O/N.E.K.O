@@ -236,7 +236,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `numeric_v2_narrative_proposer.py` | 独立 `NumericV2NarrativeProposer`：完整审核启用的同步路径在正文 Review 前提案；HTTP 后台提案与独立复核当前关闭，保留实现不改稿、不提交。 |
 | `numeric_v2_actor_output.py`、`numeric_v2_json.py` | 解析 Actor JSON（只解包完整单个围栏）、校验正文/推荐/三段、保护玩家行动归属；不调用模型。 |
 | `numeric_v2_context.py` | Actor/Evaluator/Guard 共用的历史、场景、作者边界（`project_contract_boundaries`）、实际开场与目标幕事实泄露检查。 |
-| `numeric_v2_action_projection.py` | 为当轮结算及账本投影玩家动作、结果与未来约定；当前模型请求使用副本撤下本轮拟写事实的确认行，不推断目的地或意图，不修改持久化投影。 |
+| `numeric_v2_action_projection.py` | 零正则结构化投影：仅由独立 Evaluator 或合并回合评估提供离场判定（`player_departure_state`），并与 Runtime 确定性转场/事实共同生成当轮投影，保留历史已提交投影的无损规范化；当前模型请求使用副本撤下本轮拟写事实的确认行，不修改持久化投影。 |
 | `numeric_v2_budget.py` | 固定输入预算；`economy / balanced / quality` 只是同预算别名。 |
 | `numeric_v2_history.py` | 证据不足时让模型选择已提交原文编号，再由代码核验还原；不生成摘要事实。 |
 | `numeric_v2_narrative.py` | 核验叙事事件形状、逐阶段原文与末稿绑定；按序重放派生当前状态和记录缺口，过滤角色不可知信息；不调用模型或选路。 |
@@ -267,7 +267,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `static/app/app-theater-runtime.js` | 本体剧场控制器：启动与恢复、真实输入框接管、历史投影、内容块播放、TTS、结束与刷新恢复、主动搭话抑制。 |
 | `static/app/app-proactive.js` | 主动搭话调度；读取剧场控制器的临时抑制并随 leader 心跳传播（第 8.6 节）。 |
 | `frontend/react-neko-chat/src/*` | 胶囊 `theaterPresentation` 投影、独立剧场草稿、历史面板剧场模式、Galgame 推荐槽复用。 |
-| `app/memory_server/routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router.py` | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
+| `app/memory_server/routes.py`、`app/memory_server/experience_routes.py`、`memory/recent.py`、`memory/timeindex.py`、`main_routers/memory_router/`（记忆浏览器保存在 `recent_files.py`） | 接收剧场单集归档、维护有界周目记忆与时间索引，隔离普通 Prompt；记忆浏览器保存时原样保留剧场胶囊。 |
 | `utils/llm_client/messages.py` | 消息来源元数据与剧场记忆识别（`is_theater_memory_message`）；发送给供应商前剥离元数据。 |
 
 ### 2.3 剧本工坊 SDK（`services/theater_workshop/`）
@@ -457,7 +457,7 @@ D-117复用当前未满足完成目标为主Evaluator只读completion_fact_targe
 - `fact_candidates` 默认引用本轮玩家输入（`player_input`）和已提交 Runtime 场景事实（`runtime_fact`）。当前幕完成合同仍有从未入账的键时，可额外引用本次请求实际保留的当前访问演出（`actor_performance`）：普通回合、初始开场、唯一 `target_opening` 的实际入幕；较早结果不因经过普通回合而失去补记资格。`committed_fact_evidence.content_refs` 指向最终保留的 `scene_context[i].content` 或当前访问的完整 `history_evidence[i].text`，不重复附加正文。裁剪、去重、容量试装均重建引用并计入原预算；Parser使用本次最终来源快照，不在响应后重新扫描完整Session。每条引文须命中一个完整来源，禁止跨记录拼接；旧输入、来源幕回应、桥段、旧访问、作者模板、候选稿、索引和非完成键均不获授权。旧缺少唯一目标段的入幕保留展示兼容，但不成为完成证据；已有true/false等值均不靠历史补记覆盖。检索可用未登记合同描述辅助排名，描述本身不是证据；未装下或未检到的原文仍拒绝，不强留全文或扩大额度。完整Review同样绑定实际保留原文；缺少该候选历史引文时，只撤销对应批准编号，其他独立判断保留。D-111实现此来源收口，但模型仍须提出且正确理解候选，程序不自动补true，也不据此认证90%演绎质量。输入按需裁剪：事实合同只投影当前幕与全局可写键并单独给出已提交值；无数值定义或无可追溯邀请时不发送对应子协议；`history_lookup`关闭时不请求`history_query`。
 - 默认完整Review关闭时，Evaluator新提议的“当前尚未满足完成合同目标值”先走已有completion-only独立审批，再送入prepare_turn。逐批使用原Session、空Actor稿与原evaluator_fact_claims，最多一次8秒；只按本次获准原索引保留操作，缺审计、否决或核验故障的目标不入账、不写false。非完成事实保持原路，全量Review仍按原流程延后审批。Actor若又产生另一新完成结果，继续原有正文窄核对；两者共享20秒复核及60秒整轮预算，无新目标或Evaluator关闭时零新增调用。
 - 前置候选按项严格校验；一项格式或证据不合法，不丢弃其他键的合格事实。同一键重复出现时整组拒绝，不按顺序挑选；超过 16 项仍整批拒绝。字段／出处校验本身不追加调用；新完成目标另按D-114审批，不放宽 Runtime 最终提交的校验。
-- 前置判定的输出上限为 `360 + 128 × min(本幕及全局可写事实键数, 16)` Token：无可写事实仍为 360，两键为 616，上限 2408。只给既有事实协议留出空间，不要求模型额外填写事实；调用次数、12 秒超时和截断尾部拒收规则不变。
+- 前置判定的输出上限为 `360 + 128 × min(本幕及全局可写事实键数, 16) + 64 × len(pending_player_handoffs)` Token：不含待交接项时无可写事实为 360、两键为 616、上限 2408；仅当本幕存在受 `player_handoff_item` 保护的待交接项时每项额外增加 64 Token，普通幕零增量。只给既有事实与交接协议留出空间，不要求模型额外填写事实；12 秒超时和截断尾部拒收规则不变。调用次数方面：普通无受保护待交接项的回合保持不变；但在未完成的非终局场景中，若原本符合合并回合条件且存在受 `player_handoff_item` 保护的待完成演出事实，守卫会阻止合并并改为先串行调用一次独立 Evaluator 再生成 Actor 正文（相对合并路径多一次串行 Evaluator 调用）。
 - Evaluator 故障或关闭：数值不变、意图 `unclear`；玩家逐字点击当前公开邀请的接受按钮时仍走零调用接受路径。只解包完整单个 JSON/无语言围栏，不修补截断输出；唯一例外是供应商明确返回 `finish_reason=length`、核心字段完整且只有末尾 `fact_candidates` 数组被截断时，保留核心判定、候选置空并记录 `truncated_optional_tail`，不接纳任何残缺事实。
 - 纯确认按钮：Evaluator 开启、历史查找关闭时，先核验作者显式声明、当前 revision、当前访问最新程序回执、原展示文本和按钮、已满足的完成合同，以及邀请时与当前的同一路线。再按本轮复核开关用原 Runtime 无变化预演；只有它确实允许进入该普通目标幕，才省去 Evaluator，返回无数值/事实变化的 `accept`。不把 `scene_complete` 或结局就绪设为真，不更改模块开关；Actor、正文复核、固定原文、身份栅栏和原子提交照常执行。自由输入、额外文字、旧或撤回按钮、改路、未满足门槛、静默出口、自然结局及启用历史查找时保持原链路。诊断记录 `evaluator_skip_reason=authored_confirmation_only`。
 
@@ -566,7 +566,7 @@ Runtime 已选路线时，Actor 同一回合完成三段并按固定顺序存储
 - 关系阶段由 `relationship_effect != none` 的 metric bands 与当前幕 `relationship_ceiling` 取更严格者，得到 `effective_stage`，作为亲密行为硬上限；正文与推荐服从同一上限。当回合关系姿态使用结算前 metrics，非关系 `capability_state` 使用结算后候选值；换场分别计算来源与目标上限。
 - 关系语义不用关键词伪装成硬校验；结构和字段硬校验，自由文本由模型生成与复核，需要真实样本验证。
 
-- 自然接戏的产品边界：既定送交任务里，玩家携物到场、NPC 正常接过可顺势完成，不要求另发递交口令、补写放手等微动作或重复确认。实际接收须在连续演出中成立；重要选择、额外义务、实质风险、明确拒绝和条件仍受保护。按结果是否改变这些重要事项判断，不能只按是否写出每一步判代做。此为用户确认的验收尺度，原运行协议未扩展；两种未通过原门槛的完成复核候选已撤回，当前没有 `completion_checks`。
+- 自然接戏的产品边界：既定送交任务里的普通物品，玩家携物到场、NPC 正常接过可顺势完成，不要求另发递交口令、补写放手等微动作或重复确认。例外：声明了 `player_handoff_item` 的受保护物品仍要求本次场景访问内存在有效的玩家递交授权，否则 Runtime 与契约审计阻止交接。实际接收须在连续演出中成立；重要选择、额外义务、实质风险、明确拒绝和条件仍受保护。按结果是否改变这些重要事项判断，不能只按是否写出每一步判代做。此为用户确认的验收尺度，原运行协议未扩展；两种未通过原门槛的完成复核候选已撤回，当前没有 `completion_checks`。
 
 ### 4.6 回合状态、事实账本与结构化投影
 
@@ -586,9 +586,8 @@ Runtime 已选路线时，Actor 同一回合完成三段并按固定顺序存储
 - 关闭复核后的正式换幕：成功进入目标幕时，原邀请由 Runtime 正常消费，不标为无效，也不因来源幕曾有邀请而清空目标推荐；目标推荐仍经过原确定性过滤，目标稿自报的新邀请不获得接受权限。留幕或取消换幕时保留原撤下旧邀请与清理相关推荐的规则。
 - 旧邀请接受：从原邀请 Ledger 数值重建其出口；与当前路线不一致时先留幕并撤下旧邀请，再生成一次普通回应，保留本轮合法计分，不让自然结局另换出口。
 - 邀请状态：Runtime 统一锁存与清除；只有 `offer_present && valid` 才锁存新邀请。经复核的新邀请正文写入 `transition_offer_presented=true`（performance 与 Ledger 同步，恢复与分叉校验）。错误旧邀请可由 `pending_invitation_invalid` 撤下，并记录 `transition_offer_invalidated=true` 作为检索边界；作者写定的 `fallback_offer` 同样不豁免。玩家逐字点击接受按钮只证明接受了刚展示的邀请，不证明邀请有效，也不豁免候选正文：只有目标段正文出错时保留接受并改写，改写后仍错则回滚；只有复核（快检或争议复查同样处理）明确判定邀请本身无效时才撤回接受并撤下邀请。
-- 投影：每条演出记录与 Ledger 带 `fact_projection`（`evidence_only`，玩家输入、可见文本、数值变化与节点迁移）、`timeline_projection`（revision、`scene_entered / scene_left / scene_turn`、访问 ID `<node_id>:r<进入 revision>`，不推断自然日期）和 `player_action_projection`（玩家已确认动作与 `future_references` 分开；疑问、想要、准备、条件句不进入完成动作；动作词与引用取自同一合格分句）。接近出口使用 `approach_scene_exit / performed` 与 `player_departure_pending`，仅抑制本轮作者兜底邀请；不触发已离场的复核/返回约束。`player_left_current_scene` 仅对应完成离场；旧已提交投影读取时保留，不迁移存档。公开历史过滤内部投影字段。输入响应的 `resolved_turn` 只含 `route_changed`，不下发 `route_status`（`conditions_blocked` 等会让玩家反复试探隐藏门槛）；玩家侧 `/stories` 列表不含 `warnings` 与 `metric_count`，二者只在导入等作者接口返回。
-- 动作判定与证据摘录分离：先用完整、空白规范化的玩家原话判断离场、接近、普通动作和未来安排，仅四类输出的 `evidence_quote` 按原 180 字符上限摘录。否则合法 140-token 输入也可能在第 180 字符之后才出现疑问、准备标记或结束括号，先裁剪会误报已执行或漏掉真实动作。短摘录不作为完整因果证明，Actor／Review 仍有完整玩家输入；Normalizer、旧已提交投影和旧档恢复／分叉不重解释。该修复不提供通用中文主体解析，他人动作误归属仍是独立开放问题。
-- 明确他人主语排除：普通动作、离场和接近出口按各自动作词位读取当前标点分句。分句以“你／您／他／她／它”及对应复数开头、不是“你的……”物主结构且同段没有后续“我／我们／咱们”时，该动作不记到玩家名下；同一括号中的玩家签字不能替他人离开提供主体。省略主语、原合法复合离场及混合第一人称保持旧规则；姓名、引述观察、宾语“我”与逗号后的主语继承仍未解析，不将本规则称为完整主体识别。不改旧已提交投影、存档格式、模型调用或邀请门禁。
+- 投影：每条演出记录与 Ledger 带 `fact_projection`（`evidence_only`，玩家输入、可见文本、数值变化与节点迁移）、`timeline_projection`（revision、`scene_entered / scene_left / scene_turn`、访问 ID `<node_id>:r<进入 revision>`，不推断自然日期）和 `player_action_projection`（由 Evaluator 结构化 `player_departure_state` = `none | approaching_exit | left_scene` 配合逐字 `departure_attempt_quote` 与 Runtime 确定性转场/事实生成，不再使用中文正则猜自然语言动作或未来约定；缺少或未逐字命中原话的引文一律 fail-closed 降为 `none`，不再回退用整句玩家输入充当离场证据）。当 Evaluator 超时或降级时，`player_departure_state` 保守降级为 `none`，该降级回合的兜底邀约与静默接受按钮不再被未证实的离场/接近出口线索抑制。接近出口使用 `approach_scene_exit / performed` 与 `player_departure_pending`，同时抑制本轮作者兜底邀请与静默接受按钮，但仍不等同于已确认离场，不触发已离场的复核/返回约束。`player_left_current_scene` 仅对应完成离场；旧已提交投影（含旧 `player_action` 与 `future_references`）读取时无损保留，不迁移存档。受 `player_handoff_item` 保护的事实授权改为 Evaluator 逐字引文校验的 `confirmed_player_handoffs` + 账本 `player_handoff_guard_version: 2` / `handoff_authorized_keys` 持久化 + 既有单遍契约审计阻塞规则（覆盖留幕、跨幕正文及完整 Review 模式），冷恢复/分叉零模型调用；协议层与引文/回放校验不依赖中文词表（mock 回归已预置多语 `confirmed_player_handoffs` 验证八语引文校验、入账与回放），真实多语识别准确率取决于所配置 Evaluator 模型能力。公开历史过滤内部投影字段。输入响应的 `resolved_turn` 只含 `route_changed`，不下发 `route_status`（`conditions_blocked` 等会让玩家反复试探隐藏门槛）；玩家侧 `/stories` 列表不含 `warnings` 与 `metric_count`，二者只在导入等作者接口返回。
+- 旧版（pre-v2）正则投影历史说明：此前版本曾通过中文正则四类分类、180 字符摘录与标点分句主语排除从玩家原话推断普通动作/未来约定，现已全部清退；仅旧存档里已落盘的 `player_action_projection` 在读取与回放时继续无损兼容。
 
 ## 5. 模型调用、复核与确定性检查
 
@@ -747,6 +746,7 @@ Evaluator 在近期上下文与本地检索不足以回答既往事实时返回 
 | 公开冷档案 | `numeric_v2/public_archives/<sha256(session_id)>.json` | 玩家可见的开场、输入、旁白、转场、动作、对白和公开结局 | 否 |
 | 单集工作记忆 | 当前猫娘 `recent.json` | 每个 Session 一条 `system` 摘要胶囊 | 是，只以虚构剧场上下文渲染 |
 | 时间索引 | 当前猫娘 `time_indexed.db` | 每个 Story 一个稳定事件 | 同样受剧场来源隔离 |
+| 共同经历卡片 | 当前猫娘 `shared_experiences.json` | 每个 Session 一张 `kind=theater` 卡片，键 `theater:<story_id>:<session_id>` | 否，只供记忆召回读取（2026-12-02 起，#4357） |
 
 - 冷档案 schema `neko.theater.numeric.v2.public-archive`，`parts.kind` 只允许 `scene_narration / action / dialogue`；隐藏数值、band、阈值、路线条件、Evaluator 输出、推荐、内部节点 ID 和 Ledger 一律排除。
 - 胶囊元数据：`source=theater_numeric_v2`、`memory_tier=episode_summary`、Story/Session、标题、`paused | completed`、公开结局、确定性摘要和 revision 范围。暂停与结束均从最近已提交公开演出取摘要，沿用最多 360 字符及忘记水位；不使用作者 `ending.summary` 代替实际经历，也不宣称摘录是完整剧情总结。memory server 补充 `run_index`、`story_run_count`、`ending_titles_seen`。同 Session 归档 upsert 原胶囊；新 Session 是新周目。每个 Story 在 recent 保留持久 `run_index` 最大的 3 个周目，迟到的已编号旧 Session 不挤掉较新周目；仅全剧本计数/结局集合变化的同内容重试不改变胶囊位置。尚未持久化过编号的首次归档仍按首次登记顺序分配，不猜测丢失的实际演绎顺序。全部 Story 合计最多 30 条；冷档案按 Story × 角色保留最近 5 份未收藏记录，收藏额外保留。
@@ -759,6 +759,7 @@ Evaluator 在近期上下文与本地检索不足以回答既往事实时返回 
 - 独立预算：剧场热记忆有独立的 6,000 token 额度，与普通聊天的 `RECENT_HARD_CAP_TOKENS` 分开计算。入库按最新胶囊优先，在额度内保留正文及元数据，仍遵守每剧本 3 集、总计 30 集上限；超额胶囊从热记忆淘汰，公开冷档案遵循自己的保留规则。两个上下文入口对实际渲染后的剧场文本再次检查 6,000 token 上限，包括虚构说明、标题和结局列表。普通聊天硬裁剪只计算普通消息，不能因为剧场胶囊增加而减少普通尾部。两部分仍共同受模型总上下文容量约束。
 - 记忆隔离：`BaseMessage.metadata` 在 recent 与 SQL 中保留、发送给供应商前剥离；普通压缩保留剧场胶囊，硬裁剪按上述独立预算分别处理；剧场胶囊不参与用户事实、自我披露、反馈、复读、人格提取、证据信号、反思合成或 `review_history`；完整冷档案不进入 recent、时间召回或普通 Prompt。记忆浏览器把剧场胶囊显示为只读条目（不可编辑、删除，清空对话时保留），服务端保存时也按原样合并回剧场消息，浏览器不能把胶囊改写成普通记忆。
 - 长期记忆边界：这里的“记下”是持久化有界单集工作记忆与公开冷档案，并未调用 LLM 对整部剧情做长期总结或升格为现实 Fact、Persona、Reflection。完成时优先用公开结局 summary，其他情况从最近一轮公开演绎取截短正文；不是完整剧情概括。超出热预算或周目上限的旧内容仅留在冷档案，不会自动进入普通聊天上下文。
+- 共同经历卡片（#4357）：memory server `/cache` 在 settle 锁内提交胶囊与时间索引之后，由 `app/memory_server/experience_routes.py` 的 `record_theater_experience` 按同一 Session 写入或更新一张卡片；卡片只取胶囊元数据里的标题、`episode_summary`（缺省用 `ending_summary`）、结局标题、`completed / ongoing` 与演绎时间，不新增模型调用。写卡失败只记日志，不影响胶囊。撤回归档后，若同 Session 仍有恢复的较早胶囊，卡片改回该胶囊的内容与时间，否则删除卡片；“忘记该剧本”删除该剧本前缀下的全部卡片。这两处改不了卡片时接口报失败，可重试。卡片不进系统提示，也不喂给反思、人格和证据流水线；经历库本身的设计见[共同经历记忆](./shared-experience-memory.md)。
 - “忘记该剧本”：先在 `numeric_v2/forget_transactions/` 记录冻结清单与 Session revision，写入 `forgotten_through_revision` 水位后请求记忆服务删除，再清理本地档案与回执；记忆服务删除前先在同一 `theater_retractions.json` 的 `forgotten_stories` 记下剧本级墓碑 `{story_id, forgotten_at, forget_marker}`（settle 锁内；每次遗忘生成新的随机 `forget_marker` 并替换旧墓碑，`forgotten_at` 只用于 7 天保留期，过期墓碑不再生效）并随响应返回该标记；剧场在完成遗忘意图前把标记写入 `numeric_v2/forget_markers/`（按剧本与 `character_id`，随角色删除清除），之后每次 `/cache` 归档请求在持故事级记忆锁时附带 `theater_forget_marker`。遗忘同样持该锁直到标记落盘，因此遗忘前发出、超时后迟到的写入只可能带旧标记或不带标记，返回 `retracted` 被丢弃；遗忘后新开周目的归档带当前标记照常写入，重启后仍有效。判定不比较任何时钟，系统时间回拨不会拒绝合法归档；若记忆服务已删除而剧场未落盘标记即中断，遗忘意图仍在、归档仍被阻止，重试遗忘会生成并采用新标记；同时遗忘流程尽力按请求 ID 撤回冻结回执自身未决的尝试与其 `pending_retractions`，失败只记日志不阻断遗忘；失败保留记录可显式重试，期间禁止重新归档。候选提交在锁内沿用磁盘上最新遗忘水位。删除剧本不撤销待完成遗忘；选剧页保留“已删除 · 记忆管理”条目，只读现有公开摘要，可显式遗忘，不能开演。
 - 重新开始前，已 `written` 的周目必须已有公开冷档案；缺失则先从旧 Session 补写，失败不替换旧 Session。
 

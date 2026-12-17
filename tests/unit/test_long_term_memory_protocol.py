@@ -45,6 +45,35 @@ def test_new_metadata_is_not_accepted_inside_older_documents(metadata):
         document({**FIXTURE['valid'], 'entries': [entry]})
 
 
+@pytest.mark.parametrize('pinned', [True, False])
+@pytest.mark.parametrize('mention_first', [True, False])
+def test_pinned_persona_with_recent_mention(pinned, mention_first):
+    pin = {'userPinned': pinned}
+    mentions = {'recentMentions': [{'messageId': 'm1', 'at': 42}]}
+    metadata = {**mentions, **pin} if mention_first else {**pin, **mentions}
+    entry = {**THREE['valid']['entries'][0], 'kind': 'persona', 'metadata': metadata}
+    value = {**THREE['valid'], 'entries': [entry]}
+    assert document(value) == value
+    with pytest.raises(ValueError):
+        document({**value, 'entries': [{**entry, 'kind': 'fact'}]})
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_frozen_vote_sources_belong_only_to_v3_targets(kind):
+    vote = {'subject': 'master', 'factId': 'f', 'sourceMessageIds': [str(i) for i in range(200)]}
+    entry = {**THREE['valid']['entries'][0], 'kind': kind, 'metadata': {'signalVotes': [vote]}}
+    assert document({**THREE['valid'], 'entries': [entry]})['entries'] == [entry]
+    for values in ([vote, vote], [{**vote, 'sourceMessageIds': vote['sourceMessageIds'] + ['extra']}],
+                   [{**vote, 'sourceMessageIds': ['a', 'a']}], [{**vote, 'subject': 'group'}],
+                   [{**vote, 'factId': str(i)} for i in range(1001)]):
+        with pytest.raises(ValueError):
+            document({**THREE['valid'], 'entries': [{**entry, 'metadata': {'signalVotes': values}}]})
+    with pytest.raises(ValueError):
+        document({**THREE['valid'], 'entries': [{**entry, 'kind': 'fact'}]})
+    with pytest.raises(ValueError):
+        document({**FIXTURE['valid'], 'entries': [entry]})
+
+
 def test_progress_and_counted_fact_limits():
     from utils.long_term_memory_protocol import PROGRESS_MAX
     identities = [f'{index:032x}' for index in range(PROGRESS_MAX + 1)]

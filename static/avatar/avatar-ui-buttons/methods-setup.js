@@ -1,3 +1,28 @@
+// 圆钮栏上的弹窗开合标记：哪个按钮的面板开着（data-nk-open）、朝哪边开（data-nk-open-dir）。
+// 样式靠它们做三件事：收起别的圆钮的悬停标签、画指向面板的小三角、让折叠起来的喵能力圆钮在小面板打开时跟着显示。
+(function installAvatarOrbPopupMarkers() {
+    if (typeof window === 'undefined' || window.__nekoAvatarOrbPopupMarkersInstalled) return;
+    window.__nekoAvatarOrbPopupMarkersInstalled = true;
+    const mark = (event, open) => {
+        const detail = event && event.detail;
+        if (!detail || !detail.prefix || !detail.buttonId) return;
+        const host = document.getElementById(`${detail.prefix}-floating-buttons`);
+        if (!host) return;
+        if (open) {
+            const popup = detail.popupId ? document.getElementById(detail.popupId) : null;
+            host.dataset.nkOpen = detail.buttonId;
+            host.dataset.nkOpenDir = popup && popup.dataset.opensLeft === 'true' ? 'left' : 'right';
+        } else if (host.dataset.nkOpen === detail.buttonId) {
+            delete host.dataset.nkOpen;
+            delete host.dataset.nkOpenDir;
+        }
+    };
+    window.addEventListener('neko-avatar-popup-opening', (event) => mark(event, true));
+    // 定位完成后朝向才确定，再写一次
+    window.addEventListener('neko-avatar-popup-opened', (event) => mark(event, true));
+    window.addEventListener('neko-avatar-popup-closing', (event) => mark(event, false));
+})();
+
 Object.assign(AvatarButtonMixin.methods, {
     setup(ManagerPrototype, prefix, options) {
         ManagerPrototype.setupFloatingButtonsBase = function(model) {
@@ -133,6 +158,8 @@ Object.assign(AvatarButtonMixin.methods, {
             // 创建按钮容器
             const buttonsContainer = document.createElement('div');
             buttonsContainer.id = options.containerElementId;
+            // 「星辉」圆钮栏的样式钩子（static/css/neko-avatar-menu.css）
+            buttonsContainer.classList.add('nk-orbs-host');
             document.body.appendChild(buttonsContainer);
 
             Object.assign(buttonsContainer.style, {

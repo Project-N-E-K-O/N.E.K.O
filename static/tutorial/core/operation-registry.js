@@ -96,9 +96,6 @@
             this.registerOperation('day6-plugin-sidepanel-flow', (context) => (
                 this.runDay6PluginSidePanelFlow(context.scene, context.narrationStartedAt)
             ));
-            this.registerOperation('rotate-galgame-tool-into-center', (context) => (
-                this.runDay3GalgameWheelDragScene(context.scene, context.primaryTarget)
-            ));
             this.registerOperation((context) => (
                 context.operation.indexOf('show-agent-sidepanel:') === 0
                 && context.scene
@@ -446,10 +443,6 @@
             return this.director.runDay6PluginSidePanelFlow(scene, narrationStartedAt);
         }
 
-        async runDay3GalgameWheelDragScene(scene, primaryTarget) {
-            return this.director.runDay3GalgameWheelDragScene(scene, primaryTarget);
-        }
-
         async runShowAgentSidePanelAction(scene, operation) {
             const director = this.director;
             const parts = operation.split(':');
@@ -668,16 +661,28 @@
                     : 0;
                 await director.waitForSceneDelay(Math.max(0, 360 - elapsedMs));
             };
+            // 道具就挂在聊天条外面，点一下是「拿起来」，引导不替用户点：只让聊天窗把三个都摆出来，光标跟着台词挨个指过去
+            const tourProps = async () => {
+                if (typeof director.tourAvatarToolMenuItems !== 'function') return;
+                const narrationMs = director.getAvatarFloatingNarrationDurationMs(
+                    scene && scene.voiceKey || '', scene && scene.text || '');
+                const elapsedMs = Number.isFinite(narrationStartedAt) ? Math.max(0, Date.now() - narrationStartedAt) : 0;
+                // 台词前一半说摸头和棒棒糖，后一半说小锤子：前两个各停约四分之一
+                const dwellMs = Math.min(2600, Math.max(180, (narrationMs - elapsedMs) / 4 - 420));
+                // 等点的那一下演完再挪
+                if (await director.waitForSceneDelay(460) === false) return;
+                await director.tourAvatarToolMenuItems(dwellMs);
+            };
             if (director.isHomeChatExternalized()) {
-                director.clickChatAvatarToolButton('avatar-floating-guide-open-avatar-tool-menu');
                 director.setChatAvatarToolMenuOpen(true, 'avatar-floating-guide-open-avatar-tool-menu');
+                await tourProps();
                 await waitForNarrationPromise();
-                director.clickChatAvatarToolButton('avatar-floating-guide-close-avatar-tool-menu-after-narration');
                 director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
                 return true;
             }
             const button = this.resolveTarget('chat-avatar-tools', primaryTarget);
-            if (button && typeof button.click === 'function') {
+            const hangsOutside = !!(button && button.classList && button.classList.contains('compact-input-tool-item-avatar'));
+            if (!hangsOutside && button && typeof button.click === 'function') {
                 button.click();
             }
             if (!director.getVisibleChatAvatarToolMenuPopover()) {
@@ -689,11 +694,18 @@
                 toolTargets = await director.waitForAvatarToolMenuTargets(3, 1400);
             }
             director.keepAvatarToolButtonHighlightedAfterMenuOpen(button, scene);
+            if (hangsOutside) {
+                await tourProps();
+            }
             await waitForNarrationPromise();
-            if (button && typeof button.click === 'function') {
+            if (!hangsOutside && button && typeof button.click === 'function') {
                 button.click();
             }
             director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
+            // 三个道具各自的高亮收掉，下一幕从「灵感」重新打
+            if (hangsOutside && typeof director.clearSceneExtraSpotlights === 'function') {
+                director.clearSceneExtraSpotlights();
+            }
             return toolTargets.length >= 3;
         }
 

@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Any
 
-from plugin.server.application.install_source.manager import InstallSourceError
 from plugin.server.application.install_source.models import LockEntry
 from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-
-
-class InstallSourceOwnershipReader(Protocol):
-    """Read-only install-source surface needed by the ownership gate."""
-
-    @property
-    def is_degraded(self) -> bool: ...
-
-    def entry_for_directory(
-        self,
-        directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> LockEntry | None: ...
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    normalize_rel_key,
+)
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    get_host_state_store,
+    iter_installs_in_doc,
+)
 
 
 class UninstallOwnershipError(RuntimeError):
@@ -42,9 +37,16 @@ class UninstallOwnershipError(RuntimeError):
         self.details = dict(details or {})
 
 
-def can_neko_uninstall(entry: LockEntry) -> bool:
-    """Return whether an active source entry proves N.E.K.O owns its files."""
-
+def can_neko_uninstall(entry: LockEntry | Mapping[str, Any] | None) -> bool:
+    """Return whether an active source entry or HostStateStore install record proves N.E.K.O owns its files."""
+    if entry is None:
+        return False
+    if isinstance(entry, Mapping):
+        return (
+            not bool(entry.get("removed", False))
+            and entry.get("root_id") == "user"
+            and entry.get("channel") in {"imported", "market"}
+        )
     return (
         not entry.removed
         and entry.root_id == "user"
@@ -52,45 +54,53 @@ def can_neko_uninstall(entry: LockEntry) -> bool:
     )
 
 
-def require_uninstall_ownership(
+def require_uninstall_ownership_for_host_state(
     *,
-    manager: InstallSourceOwnershipReader | None,
     runtime_plugin_id: str,
     config_path: Path,
-) -> LockEntry:
-    """Return the exact managed entry or fail before any destructive action."""
+    store: HostStateStore | None = None,
+    catalog: PluginCodeCatalog | None = None,
+) -> dict[str, Any]:
+    """Verify uninstall ownership directly against :class:`HostStateStore` and :class:`PluginCodeCatalog`.
 
+    Supports both compact ``.g/<8hex>/<plugin_id>`` generations and legacy flat
+    ``<plugin_id>`` user installations while failing closed on ``corrupt_locked``
+    host state, built-in paths, manual drop-ins, or mismatched identities.
+    """
+    resolved_store = store if store is not None else get_host_state_store()
+    resolved_catalog = (
+        catalog if catalog is not None else PluginCodeCatalog(host_state_store=resolved_store)
+    )
     plugin_dir = config_path.parent
-    if manager is None:
-        raise _ownership_unknown(
-            runtime_plugin_id=runtime_plugin_id,
-            reason="install_source_manager_unavailable",
-        )
 
-    if manager.is_degraded:
+    resolved_store.refresh_if_changed()
+    if resolved_store.corrupt_locked:
         raise UninstallOwnershipError(
             code="INSTALL_SOURCE_READ_ONLY",
             message="Plugin ownership cannot be verified while install-source data is read-only",
             status_code=503,
             details={
                 "plugin_id": runtime_plugin_id,
-                "reason": "install_source_degraded",
+                "reason": "host_state_corrupt_locked",
             },
         )
 
-    try:
-        entry = manager.entry_for_directory(plugin_dir, include_removed=False)
-    except InstallSourceError as exc:
+    path_kind = resolved_catalog.classify_path(plugin_dir)
+    if path_kind == "builtin":
+        raise UninstallOwnershipError(
+            code="PLUGIN_UNINSTALL_BUILTIN_FORBIDDEN",
+            message=f"Builtin plugin '{runtime_plugin_id}' cannot be uninstalled",
+            status_code=403,
+            details={
+                "plugin_id": runtime_plugin_id,
+                "root_id": "builtin",
+                "channel": "builtin",
+            },
+        )
+    if path_kind not in {"user_gen", "user_legacy_flat"}:
         raise _ownership_unknown(
             runtime_plugin_id=runtime_plugin_id,
-            reason="install_source_lookup_failed",
-            install_source_error=exc.code,
-        ) from exc
-
-    if entry is None:
-        raise _ownership_unknown(
-            runtime_plugin_id=runtime_plugin_id,
-            reason="active_entry_missing",
+            reason="path_outside_managed_roots",
         )
 
     declared_plugin_id = _read_declared_plugin_id(
@@ -98,26 +108,34 @@ def require_uninstall_ownership(
         runtime_plugin_id=runtime_plugin_id,
     )
 
-    # entry_for_directory performs the install-source subsystem's canonical,
-    # cross-platform (root_id, directory_name) lookup. Do not repeat that path
-    # comparison with raw strings here: it would regress Windows casing and
-    # macOS Unicode normalization handled by the manager.
-    # Legacy/import-window rows may carry the documented empty plugin_id
-    # placeholder.  The exact directory lookup above still proves which slot
-    # the entry describes; only installer-owned channels may use that narrow
-    # compatibility path.
-    entry_identity_matches = entry.plugin_id == declared_plugin_id or (
-        entry.plugin_id == "" and can_neko_uninstall(entry)
+    install = _find_matching_host_install_record(
+        store=resolved_store,
+        catalog=resolved_catalog,
+        plugin_dir=plugin_dir,
     )
-    if entry.removed or not entry_identity_matches:
+    if install is None:
         raise _ownership_unknown(
             runtime_plugin_id=runtime_plugin_id,
-            reason="entry_identity_mismatch",
-            entry=entry,
+            reason="active_entry_missing",
             declared_plugin_id=declared_plugin_id,
         )
 
-    if entry.root_id == "builtin" and entry.channel == "builtin":
+    stored_plugin_id = str(install.get("plugin_id") or "")
+    entry_identity_matches = (
+        stored_plugin_id == declared_plugin_id
+        or (stored_plugin_id == "" and can_neko_uninstall(install))
+    )
+    if bool(install.get("removed", False)) or not entry_identity_matches:
+        raise _ownership_unknown(
+            runtime_plugin_id=runtime_plugin_id,
+            reason="entry_identity_mismatch",
+            install_record=install,
+            declared_plugin_id=declared_plugin_id,
+        )
+
+    root_id = str(install.get("root_id") or "")
+    channel = str(install.get("channel") or "")
+    if root_id == "builtin" and channel == "builtin":
         raise UninstallOwnershipError(
             code="PLUGIN_UNINSTALL_BUILTIN_FORBIDDEN",
             message=f"Builtin plugin '{runtime_plugin_id}' cannot be uninstalled",
@@ -125,12 +143,12 @@ def require_uninstall_ownership(
             details={
                 "plugin_id": runtime_plugin_id,
                 "declared_plugin_id": declared_plugin_id,
-                "root_id": entry.root_id,
-                "channel": entry.channel,
+                "root_id": root_id,
+                "channel": channel,
             },
         )
 
-    if entry.root_id == "user" and entry.channel == "manual":
+    if root_id == "user" and channel == "manual":
         raise UninstallOwnershipError(
             code="PLUGIN_MANUAL_NOT_MANAGED",
             message=(
@@ -141,28 +159,63 @@ def require_uninstall_ownership(
             details={
                 "plugin_id": runtime_plugin_id,
                 "declared_plugin_id": declared_plugin_id,
-                "root_id": entry.root_id,
-                "channel": entry.channel,
+                "root_id": root_id,
+                "channel": channel,
             },
         )
 
-    if not can_neko_uninstall(entry):
+    if not can_neko_uninstall(install):
         raise _ownership_unknown(
             runtime_plugin_id=runtime_plugin_id,
             reason="unsupported_ownership",
-            entry=entry,
+            install_record=install,
             declared_plugin_id=declared_plugin_id,
         )
 
-    return entry
+    return dict(install)
+
+
+def _find_matching_host_install_record(
+    *,
+    store: HostStateStore,
+    catalog: PluginCodeCatalog,
+    plugin_dir: Path,
+) -> dict[str, Any] | None:
+    resolved_dir = plugin_dir.resolve(strict=False)
+    try:
+        target_root_id, target_rel = catalog.rel_code_path_for(resolved_dir)
+    except ValueError:
+        return None
+
+    def _matches(inst: Any) -> bool:
+        if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
+            return False
+        if inst.get("root_id") != target_root_id:
+            return False
+        rel = inst.get("rel_code_path")
+        if not isinstance(rel, str) or not rel:
+            return False
+        try:
+            inst_path = catalog.resolve_rel_code_path(rel, root_id=target_root_id)
+        except ValueError:
+            return False
+        return inst_path == resolved_dir or normalize_rel_key(rel) == normalize_rel_key(target_rel)
+
+    snap = store.snapshot()
+    for _install_key, inst in iter_installs_in_doc(snap, include_removed=False):
+        if _matches(inst):
+            result = dict(inst)
+            if "plugin_id" not in result or result["plugin_id"] is None:
+                result["plugin_id"] = ""
+            return result
+    return None
 
 
 def _ownership_unknown(
     *,
     runtime_plugin_id: str,
     reason: str,
-    install_source_error: str | None = None,
-    entry: LockEntry | None = None,
+    install_record: Mapping[str, Any] | None = None,
     declared_plugin_id: str | None = None,
 ) -> UninstallOwnershipError:
     details: dict[str, object] = {
@@ -171,16 +224,14 @@ def _ownership_unknown(
     }
     if declared_plugin_id is not None:
         details["declared_plugin_id"] = declared_plugin_id
-    if install_source_error:
-        details["install_source_error"] = install_source_error
-    if entry is not None:
+    if install_record is not None:
         details.update(
             {
-                "entry_plugin_id": entry.plugin_id,
-                "entry_root_id": entry.root_id,
-                "entry_directory_name": entry.directory_name,
-                "entry_channel": entry.channel,
-                "entry_removed": entry.removed,
+                "entry_plugin_id": str(install_record.get("plugin_id") or ""),
+                "entry_root_id": str(install_record.get("root_id") or ""),
+                "entry_directory_name": str(install_record.get("rel_code_path") or ""),
+                "entry_channel": str(install_record.get("channel") or ""),
+                "entry_removed": bool(install_record.get("removed", False)),
             }
         )
     return UninstallOwnershipError(

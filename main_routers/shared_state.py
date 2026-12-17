@@ -29,7 +29,7 @@ in main_server (sync_message_queue / sync_shutdown_event / session_id /
 sync_process / websocket_locks / session_manager) into a single
 ``role_state: dict[str, RoleState]`` container. To avoid touching dozens of
 consumer call-sites in this PR, the legacy getters
-(``get_sync_message_queue`` etc.) are kept and now return a thin
+(``get_session_manager`` / ``get_session_id``) are kept and now return a thin
 ``_RoleStateFieldView`` adapter — a ``MutableMapping`` view over one field of
 each ``RoleState`` entry. Consumers see the same dict-like API
 (``[k]`` / ``in`` / ``del`` / ``.keys()`` / ``.items()`` / ``.get()`` / ``.pop()``).
@@ -62,7 +62,6 @@ _UNSET = object()
 # utils.steam_state and is re-exported above.
 _state = {
     'role_state': _UNSET,            # NEW canonical store (dict[str, RoleState])
-    'sync_message_queue': _UNSET,    # _RoleStateFieldView adapter (legacy API)
     'session_manager': _UNSET,       # _RoleStateFieldView adapter (legacy API)
     'session_id': _UNSET,            # _RoleStateFieldView adapter (legacy API)
     'templates': _UNSET,
@@ -79,8 +78,8 @@ _state = {
 class _RoleStateFieldView(MutableMapping):
     """Dict-like view over a single field of every ``RoleState`` entry.
 
-    Backward-compatibility shim for legacy ``get_sync_message_queue()`` /
-    ``get_session_id()`` etc. callers. Holds a reference to the live
+    Backward-compatibility shim for legacy ``get_session_manager()`` /
+    ``get_session_id()`` callers. Holds a reference to the live
     ``role_state`` dict and a field name; reads/writes proxy to
     ``role_state[k].<field>``.
 
@@ -94,9 +93,7 @@ class _RoleStateFieldView(MutableMapping):
         if lanlan in session_manager: ...
 
     For lazily-populated fields (session_id / session_manager) this matches
-    the historical "dict had no key" state; sync_message_queue is created
-    eagerly with each slot, so for it contains is equivalent to
-    ``k in role_state``.
+    the historical "dict had no key" state.
 
     ``__delitem__(k)`` clears the field by setting it to ``None``; it does
     NOT remove the underlying ``role_state`` entry. Removing the whole
@@ -105,12 +102,6 @@ class _RoleStateFieldView(MutableMapping):
     ``pop`` site we have today (``session_id.pop(lanlan_name, None)`` in
     ``websocket_router``), which means "this neko no longer has a live
     session" — not "delete the neko".
-
-    Consumers must never assign ``sync_message_queue`` through this view:
-    ``RoleState`` builds it once per slot and never replaces it (see the
-    ``RoleState`` invariants in app/main_server/character_runtime.py). The
-    view does not actively block such writes — it relies on convention +
-    code review.
     """
 
     __slots__ = ("_role_state", "_field")
@@ -180,7 +171,7 @@ def init_shared_state(
     """Initialize shared state from main_server.
 
     Builds adapter views over ``role_state`` so legacy getters
-    (``get_sync_message_queue`` etc.) keep their old observable behavior.
+    (``get_session_manager`` / ``get_session_id``) keep their old observable behavior.
     The adapters hold a live reference to ``role_state`` — future mutations
     in main_server are reflected without a re-init step.
     """
@@ -199,7 +190,6 @@ def init_shared_state(
     _state['release_storage_startup_barrier'] = release_storage_startup_barrier
 
     # Pre-build adapter views (legacy API).
-    _state['sync_message_queue'] = _RoleStateFieldView(role_state, 'sync_message_queue')
     _state['session_manager'] = _RoleStateFieldView(role_state, 'session_manager')
     _state['session_id'] = _RoleStateFieldView(role_state, 'session_id')
 
@@ -221,15 +211,6 @@ def get_role_state() -> Dict:
     """
     _check_initialized('role_state')
     return _state['role_state']
-
-
-def get_sync_message_queue() -> Dict:
-    """Get a dict-like view of per-role sync_message_queue.
-
-    Backed by ``role_state`` via ``_RoleStateFieldView``.
-    """
-    _check_initialized('sync_message_queue')
-    return _state['sync_message_queue']
 
 
 def get_session_manager() -> Dict:

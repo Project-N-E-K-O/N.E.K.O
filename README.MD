@@ -2,11 +2,11 @@
 
 ![Logo](assets/neko_logo_new.jpg)
 
-**English** · [简体中文](docs/README_zh-CN.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md)
+**English** · [简体中文](docs/README_zh-CN.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [한국어](docs/README_ko.md)
 
 # Project N.E.K.O.
 
-**Open-source companion agents, and a community where humans and nekos live together.**
+**An open-source digital life project and a community where people and their AI companions live together.**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -28,6 +28,12 @@ This README is for developers. If you just want to use N.E.K.O., get it free on 
 
 ---
 
+> *Everything is a session.*\
+> *She is the whole of N.E.K.O.*\
+> *Meeting you changes her. She’s always free to become herself.*
+
+**For contributors** · [Why build N.E.K.O. as a complex system?](docs/guide/design-philosophy.md)
+
 ## What it is
 
 Personal agents such as OpenClaw showed that people want an AI of their own: one that runs on their machine, remembers them, acts for them, and grows closer the longer they spend together. N.E.K.O. brings that idea into companionship in the broadest sense. Your companion talks with you in realtime voice, sees your screen, remembers the days you have shared, plays games with you and takes part in your social life. Under the hood is a local runtime, open-sourced under Apache 2.0, that integrates realtime voice and vision, a biomimetic long-term memory, embodied avatars, proactive behavior, agent tools and a plugin SDK. Around it, a warm community is taking shape: users write plugins, forge and share story cards, and send their companions to visit one another.
@@ -37,7 +43,7 @@ Personal agents such as OpenClaw showed that people want an AI of their own: one
 ### 🎮 Plays games with you
 
 - **Built-in two-player games**: air basketball, badminton, drawing guess, soccer, and watch-together. A mini-game SDK and a game-vision service let developers add more.
-- **Plays alongside you**: in Overcooked! 2, Slay the Spire 2 and Minecraft she is your player 2 and plays the game with you. In War Thunder, Strinova, World of Warships and KARDS she is your copilot: community plugins read the game's telemetry or screen so she can give live callouts and commentary, and she never cheats. Any auto-play is opt-in. The bundled Minecraft plugin connects to a separately started local Minecraft agent server ([setup](plugin/plugins/game_agent_minecraft/README.md)).
+- **Plays alongside you**: in Overcooked! 2, Slay the Spire 2 and Minecraft she is your player 2 and plays the game with you. In War Thunder, Strinova, World of Warships and KARDS she is your copilot: community plugins read the game's telemetry or screen so she can give live callouts and commentary, and she never cheats. Any auto-play is opt-in. The Minecraft plugin is no longer bundled with the app.
 - **Takes the controls**: when you ask, plugins let her play by herself in Plants vs. Zombies, Titanfall 2, Half-Life & Portal and Subnautica; you can take over at any time.
 - **Knows your game**: companions for Genshin Impact, Honkai: Star Rail, Civilization VI and RimWorld read the game state so she can chat about your run and give advice.
 - **Screen awareness**: she can watch whatever you are playing and chime in.
@@ -139,12 +145,12 @@ Supporting machinery:
   - VMC-protocol pose output to external apps;
   - Steam Workshop sharing for models, voices and character cards.
 - **Agent**:
-  - she hands tasks to NekoClaw: a one-step task calls a plugin directly, and a multi-step task goes to a familiar that can use plugins, MCP tools, computer use and browser use;
+  - she hands tasks to NekoPower: a one-step task calls a plugin directly, and a multi-step task goes to a familiar that can use plugins, MCP tools, computer use and browser use;
   - the companion keeps talking to you while a task runs.
 - **Plugins**:
   - a plugin SDK with a `neko-plugin` CLI and a Vue plugin manager;
   - a plugin market and a knowledge-pack market;
-  - built-in plugins for web search, MCP, music, reminders, WeChat, Minecraft and more.
+  - built-in plugins for web search, MCP, reminders and more.
 - **Cloud**: a free hosted route covers realtime voice, text, vision, agent models and TTS, with no key required.
 
 </details>
@@ -214,6 +220,7 @@ Open the URL the launcher prints (normally `http://127.0.0.1:48911`) and configu
 The developer docs at **[project-neko.online](https://project-neko.online)** are the reference for everything beyond this page:
 
 - [Getting started](https://project-neko.online/guide/)
+- [Design philosophy](https://project-neko.online/guide/design-philosophy)
 - [Project structure](https://project-neko.online/guide/project-structure)
 - [Architecture](https://project-neko.online/architecture/)
 - [API reference](https://project-neko.online/api/)

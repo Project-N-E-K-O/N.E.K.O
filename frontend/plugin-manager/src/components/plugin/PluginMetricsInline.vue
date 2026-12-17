@@ -194,45 +194,44 @@ watch([() => props.pluginId, isRunning], ([newId, running]) => {
 .metrics-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   padding: 4px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--el-fill-color-light) 70%, transparent);
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 30%, transparent);
-  font-size: 12px;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
+  font-size: var(--nk-fs-xs);
   line-height: 1;
   transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    transform 0.2s ease;
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
 }
 
 .metrics-cell:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--el-bg-color));
-  border-color: color-mix(in srgb, var(--el-color-primary) 20%, var(--el-border-color));
-  transform: translateY(-1px);
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
 }
 
 .metrics-cell--empty {
   max-width: 100%;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .metrics-cell__icon {
   flex-shrink: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .metrics-cell__value {
-  font-weight: 650;
+  font-family: var(--nk-font-num);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 
 .metrics-cell__label {
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-  max-width: 60px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+  max-width: 64px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -245,7 +244,8 @@ watch([() => props.pluginId, isRunning], ([newId, running]) => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .metrics-bar {
+  .metrics-bar,
+  .metrics-cell {
     transition: none !important;
   }
 }

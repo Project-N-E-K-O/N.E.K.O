@@ -19,7 +19,11 @@ from utils.tts.native_voice_registry import (
     register_tts_worker_resolver,
 )
 
-from ._step_protocol import run_step_protocol_tts_worker
+from ._step_protocol import (
+    _STEP_REALTIME_TTS_MODEL,
+    _STEP_REALTIME_TTS_URL,
+    run_step_protocol_tts_worker,
+)
 
 
 def step_realtime_tts_worker(
@@ -52,7 +56,19 @@ def step_realtime_tts_worker(
     )
 
 
+# Recognizes TTS_PRECONNECT_SENTINEL (see .._preconnect.SpareSocket);
+# the free_mode compatibility branch delegates to the same protocol loop.
+step_realtime_tts_worker.supports_preconnect = True
+
+
 register_tts_worker_resolver(
     "step",
     make_native_tts_resolver(step_realtime_tts_worker, "tts_default_api_key"),
 )
+
+
+__all__ = [
+    "step_realtime_tts_worker",
+    "_STEP_REALTIME_TTS_MODEL",
+    "_STEP_REALTIME_TTS_URL",
+]

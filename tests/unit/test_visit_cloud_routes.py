@@ -204,7 +204,7 @@ def test_history_cleans_peer_display_names(env):
     names = [item["peer_display_name"] for item in body["items"]]
     assert len(body["items"]) == 2 and body["next_cursor"] == "page-2"
     assert "\x07" not in names[0] and len(names[0]) <= 64
-    assert "小明" not in names[1] and names[1].endswith("123456")
+    assert names[1] == "" and body["items"][1]["peer_short_code"] == "123456"
 
 
 def test_history_keeps_a_peer_card_name_that_is_installed_locally(env):

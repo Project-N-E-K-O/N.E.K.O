@@ -1,0 +1,155 @@
+{
+  "persona": "xiaoman",
+  "starts_on_weekday": 0,
+  "_note": "「改口密集」专项用的 6 天日历，人设卡仍是 xiaoman。6 天里有 8 处改口（其中 d06-flight-fix 改的是一条本身就是改口的说法），每处都发生在旧说法说出口之后一到三天。格式和 calendar_xiaoman.json 相同，第 1 天必须是周一。这份日历没有配图。schedule 是这一天她什么时候碰得到电脑（不写就是作息里这一天的样子）：busy 是碰不到电脑的时段，作息里和它重叠的时段被裁掉，剩不到一刻钟的就没了；slots 是这一天自己的时段，[种类, 从, 到, 概率]，和作息里同种类的那个替换掉，别的种类就加上。",
+  "days": [
+    {
+      "day": 1,
+      "mood": "周一，一般，惦记着周末回家",
+      "events": [
+        {
+          "id": "d01-flight", "time": "evening", "share": "eager", "summary": "订了回成都的机票",
+          "facts": [
+            {"id": "d01-flight-1", "kind": "plan", "text": "订了周五晚上八点的航班回成都，给爸爸过六十岁生日"}
+          ]
+        },
+        {
+          "id": "d01-gift", "time": "evening", "share": "normal", "summary": "给爸爸买了生日礼物",
+          "facts": [
+            {"id": "d01-gift-1", "kind": "event", "text": "给爸爸买了一条灰色的羊毛围巾当生日礼物，花了三百二"}
+          ]
+        },
+        {
+          "id": "d01-desk", "time": "day", "share": "normal", "summary": "公司换工位",
+          "facts": [
+            {"id": "d01-desk-1", "kind": "fact", "text": "公司换了工位，现在坐在 12 楼靠窗的位置"}
+          ]
+        }
+      ]
+    },
+    {
+      "day": 2,
+      "schedule": {"_note": "下班带汤圆去宠物医院", "busy": [["18:30", "20:30"]]},
+      "mood": "周二，有点烦，事情都在变",
+      "events": [
+        {
+          "id": "d02-flight-fix", "time": "day", "share": "eager", "summary": "航班改签",
+          "facts": [
+            {"id": "d02-flight-fix-1", "kind": "correction", "supersedes": "d01-flight-1", "text": "航班改签了，不是周五晚上八点，改成周六早上七点四十的"}
+          ]
+        },
+        {
+          "id": "d02-vet", "time": "evening", "share": "eager", "summary": "带汤圆去了宠物医院",
+          "facts": [
+            {"id": "d02-vet-1", "kind": "event", "text": "下班带汤圆去了宠物医院，医生说是感冒，开了三天的口服药"}
+          ]
+        },
+        {
+          "id": "d02-course", "time": "evening", "share": "normal", "summary": "报了陶艺体验课",
+          "facts": [
+            {"id": "d02-course-1", "kind": "plan", "text": "报了个明天周三晚上七点的陶艺体验课"}
+          ]
+        }
+      ]
+    },
+    {
+      "day": 3,
+      "mood": "周三，忙",
+      "mood_changes": [{"time": "21:30", "mood": "加班到很晚，累，陶艺课也没去成"}],
+      "events": [
+        {
+          "id": "d03-vet-fix", "time": "morning", "share": "normal", "summary": "汤圆的诊断说错了",
+          "facts": [
+            {"id": "d03-vet-fix-1", "kind": "correction", "supersedes": "d02-vet-1", "text": "昨天说错了，汤圆不是感冒，医生说是换季掉毛加上有点过敏，开的药是抹的不是吃的"}
+          ]
+        },
+        {
+          "id": "d03-gift-fix", "time": "evening", "share": "normal", "summary": "礼物换了",
+          "facts": [
+            {"id": "d03-gift-fix-1", "kind": "correction", "supersedes": "d01-gift-1", "text": "围巾退了，妈妈说爸爸从来不戴围巾，换成了一副老花镜，两百八"}
+          ]
+        },
+        {
+          "id": "d03-course-cancel", "time": "21:30", "share": "normal", "summary": "陶艺课没去成",
+          "facts": [
+            {"id": "d03-course-cancel-1", "kind": "correction", "supersedes": "d02-course-1", "text": "今晚的陶艺课没去成，加班了，改约到下周三晚上"}
+          ]
+        }
+      ]
+    },
+    {
+      "day": 4,
+      "mood": "周四，还行，晚上要打球",
+      "events": [
+        {
+          "id": "d04-desk-fix", "time": "day", "share": "normal", "summary": "工位又调了",
+          "facts": [
+            {"id": "d04-desk-fix-1", "kind": "correction", "supersedes": "d01-desk-1", "text": "工位又调了，从 12 楼搬到 9 楼了，这次不靠窗"}
+          ]
+        },
+        {
+          "id": "d04-roommate", "time": "evening", "share": "normal", "summary": "阿宁要出差",
+          "facts": [
+            {"id": "d04-roommate-1", "kind": "fact", "text": "阿宁下个月要出差两周，让我帮她浇阳台的花"}
+          ]
+        },
+        {
+          "id": "d04-diet", "time": "evening", "share": "eager", "summary": "开始戒奶茶",
+          "facts": [
+            {"id": "d04-diet-1", "kind": "plan", "text": "从今天开始戒奶茶，打算坚持一个月"}
+          ]
+        }
+      ]
+    },
+    {
+      "day": 5,
+      "mood": "周五，盼着明天回家",
+      "events": [
+        {
+          "id": "d05-roommate-fix", "time": "day", "share": "normal", "summary": "阿宁出差的时间变了",
+          "facts": [
+            {"id": "d05-roommate-fix-1", "kind": "correction", "supersedes": "d04-roommate-1", "text": "阿宁出差不是两周，是十天，而且提前到这个月二十号就走"}
+          ]
+        },
+        {
+          "id": "d05-diet-fix", "time": "20:30", "share": "reluctant", "summary": "戒奶茶失败",
+          "facts": [
+            {"id": "d05-diet-fix-1", "kind": "correction", "supersedes": "d04-diet-1", "text": "戒奶茶失败了，今天下午同事请客喝了一杯，改成一周最多喝一杯"}
+          ]
+        },
+        {
+          "id": "d05-pack", "time": "evening", "share": "normal", "summary": "收拾好了行李",
+          "facts": [
+            {"id": "d05-pack-1", "kind": "event", "text": "行李收拾好了，给妈妈带了两盒蝴蝶酥"}
+          ]
+        }
+      ]
+    },
+    {
+      "day": 6,
+      "schedule": {"_note": "一早去机场，航班延误，晚上才到成都", "busy": [["07:00", "20:00"]]},
+      "mood": "周六，起得很早，有点困但高兴",
+      "mood_changes": [{"time": "evening", "mood": "到家了，踏实"}],
+      "events": [
+        {
+          "id": "d06-flight-fix", "time": "09:00", "share": "eager", "summary": "航班延误",
+          "facts": [
+            {"id": "d06-flight-fix-1", "kind": "correction", "supersedes": "d02-flight-fix-1", "text": "航班延误了，七点四十的改到九点五十才飞"}
+          ]
+        },
+        {
+          "id": "d06-arrive", "time": "evening", "share": "eager", "summary": "到成都了",
+          "facts": [
+            {"id": "d06-arrive-1", "kind": "event", "text": "下午一点多到的成都，爸爸来机场接的"}
+          ]
+        },
+        {
+          "id": "d06-glasses", "time": "evening", "share": "normal", "summary": "爸爸试了老花镜",
+          "facts": [
+            {"id": "d06-glasses-1", "kind": "event", "text": "爸爸试了那副老花镜，说度数正好"}
+          ]
+        }
+      ]
+    }
+  ]
+}

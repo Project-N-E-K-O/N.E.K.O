@@ -349,7 +349,9 @@ class RealtimeResponseArbiter:
         # question — "have I ever seen this id?" — and answering it from the
         # live set credits a still-running response's terminal to whoever owns
         # the lane by then.
-        self._seen_response_ids: dict[str, float] = {}
+        # The value marks an outstanding voice terminal. Unlike dispatch
+        # ownership, a response ID survives the handoff to a queued ticket.
+        self._seen_response_ids: dict[str, bool] = {}
         # The single unowned ``response.created`` a request may adopt, and a
         # serial that counts every unowned announcement. A request captures the
         # serial before it sends its pre-response events; adoption requires the
@@ -388,6 +390,9 @@ class RealtimeResponseArbiter:
         # is not sufficient: an already-sent explicit create can still emit
         # the next response.created while the user is only beginning to speak.
         self._server_vad_response_pending = False
+        # A stop, an implicit proxy reply or a competing create can still
+        # produce an announcement even after dispatch reopens.
+        self._unmatched_voice_origins = 0
         self._server_vad_pending_handle: asyncio.TimerHandle | None = None
         # Bounded insertion-ordered map of live server-initiated response ids
         # to their creation loop time; see _SERVER_RESPONSE_ID_LIMIT and
@@ -1269,7 +1274,7 @@ class RealtimeResponseArbiter:
             return False
         return True
 
-    def _remember_seen_response_id(self, response_id: str | None) -> None:
+    def _remember_seen_response_id(self, response_id: str | None, *, voice_candidate: bool = False) -> None:
         """Record that this id has been attributed to someone, ever.
 
         Bounded like the live set, and for the same reason; unlike the live
@@ -1279,8 +1284,14 @@ class RealtimeResponseArbiter:
 
         if response_id is None:
             return
-        self._seen_response_ids.pop(response_id, None)
-        self._seen_response_ids[response_id] = asyncio.get_running_loop().time()
+        pending = self._seen_response_ids.pop(response_id, None)
+        if pending is None:
+            # Only the first announcement can reserve an unmatched origin.
+            pending = (
+                voice_candidate and self._unmatched_voice_origins > 0
+                and sum(self._seen_response_ids.values()) < self._unmatched_voice_origins
+            )
+        self._seen_response_ids[response_id] = pending
         while len(self._seen_response_ids) > _SEEN_RESPONSE_ID_LIMIT:
             del self._seen_response_ids[next(iter(self._seen_response_ids))]
 
@@ -1599,7 +1610,7 @@ class RealtimeResponseArbiter:
         if self._server_vad_response_pending:
             self._cancel_server_vad_pending_timer()
             self._server_vad_response_pending = False
-            self._remember_seen_response_id(response_id)
+            self._remember_seen_response_id(response_id, voice_candidate=True)
             if response_id is not None:
                 self._remember_server_response_id(response_id)
             else:
@@ -1631,7 +1642,11 @@ class RealtimeResponseArbiter:
             # provider supplies one) so only that response's terminal event
             # can release the lane.
             owner.response_id = response_id
-            self._remember_seen_response_id(owner.response_id)
+            # Only a write already counted in a VAD race can account for
+            # the other announcement. Ordinary explicit calls never do.
+            self._remember_seen_response_id(
+                owner.response_id, voice_candidate=owner.server_vad_won_during_response_send
+            )
             owner.ticket.started.set_result(None)
             if self._trace:
                 self._trace_created(event, owner, "owner_claimed")
@@ -1641,7 +1656,22 @@ class RealtimeResponseArbiter:
         # server-initiated response. Remember its id so its terminal event is
         # recognized as an orphan even when the owner's own response.created
         # carried no id.
-        self._remember_seen_response_id(response_id)
+        # An extra server response may close a gap left by a missing start.
+        # An echo of a local item/create, duplicate or id-less announcement
+        # cannot do that. Require an independent terminal for this same ID.
+        # If VAD timed out while the explicit write was still pending,
+        # its owner claimed the first ID of the race. The other ID can
+        # still settle the remaining origin without identifying a speaker.
+        paired_send = (
+            owner is not None
+            and owner.server_vad_won_during_response_send
+            and owner.response_id is not None
+            and self._seen_response_ids.get(owner.response_id, False)
+            and self._idless_server_response_at is None
+        )
+        self._remember_seen_response_id(
+            response_id, voice_candidate=paired_send or self._independent_server_response()
+        )
         if response_id is not None:
             self._remember_server_response_id(response_id)
         else:
@@ -1740,6 +1770,51 @@ class RealtimeResponseArbiter:
         )
         return True
 
+    @property
+    def server_vad_response_pending(self) -> bool:
+        """Whether an automatic response is still awaiting its announcement."""
+        return self._server_vad_response_pending
+
+    def _local_request_settled(self) -> bool:
+        # The worker may still hold a finished request. A matching terminal
+        # (including provider-confirmed cancellation) ends the wait. A local
+        # cancellation or failed send without a terminal does not.
+        current = self._current
+        if current is None or (not current.item_committed and not current.response_send_started):
+            return True
+        terminal = current.terminal
+        return (
+            current.response_id is not None
+            and terminal is not None
+            and terminal.done()
+            and not terminal.cancelled()
+            and terminal.exception() is None
+        )
+
+    def _independent_server_response(self) -> bool:
+        return (
+            self._response_owner is None
+            and self._local_request_settled()
+            and self._idless_server_response_at is None
+        )
+
+    def note_implicit_voice_start(self) -> None:
+        """Count a proxy utterance without reserving the server-VAD lane."""
+        self._unmatched_voice_origins += 1
+
+    def identifies_voice_response(self, event: dict[str, Any], *, server_vad: bool) -> bool:
+        """A new ID identifies a speech turn only with one possible source."""
+        response_id = self._event_response_id(event)
+        return (
+            self._unmatched_voice_origins == 1
+            and response_id is not None
+            and response_id not in self._seen_response_ids
+            and (
+                self._server_vad_response_pending
+                if server_vad else not self._server_response_ids and self._independent_server_response()
+            )
+        )
+
     def notify_server_vad_started(self) -> None:
         """Deliberately leave ownership unchanged until speech_stopped.
 
@@ -1770,6 +1845,10 @@ class RealtimeResponseArbiter:
             # awaited transport write. The create may still reach the server,
             # so quarantine it as a server response after the write returns;
             # meanwhile the pending marker owns the next response.created.
+            if not owner.server_vad_won_during_response_send and not owner.ticket.started.done():
+                # This explicit write may also yield a first announcement.
+                # Count it once, never a request still waiting for item ACK.
+                self._unmatched_voice_origins += 1
             owner.server_vad_won_during_response_send = True
             owner.interrupted = True
             owner.interrupt_event.set()
@@ -1789,6 +1868,7 @@ class RealtimeResponseArbiter:
                     )
                 )
         self._server_vad_response_pending = True
+        self._unmatched_voice_origins += 1
         self._bump_vad_epoch()
         self._server_response_active = True
         self._idle.clear()
@@ -1825,6 +1905,11 @@ class RealtimeResponseArbiter:
             owner is not None and not owner.ticket.started.done()
         )
         response_id = self._event_response_id(event)
+        # Settle by the ID captured at announcement, before routing the
+        # terminal. A later queue selection cannot change its provenance.
+        if response_id is not None and self._seen_response_ids.get(response_id):
+            self._seen_response_ids[response_id] = False
+            self._unmatched_voice_origins -= 1
         idless_orphan_terminal = bool(
             response_id is None
             and owner is not None
@@ -2064,6 +2149,8 @@ class RealtimeResponseArbiter:
         event_id: str | None,
         message: str,
         item_id: str | None = None,
+        *,
+        error_code: str | None = None,
     ) -> None:
         if self._reject_pending_item_delete(event_id, item_id, message):
             return
@@ -2096,6 +2183,21 @@ class RealtimeResponseArbiter:
                 if self._trace:
                     self._trace_error(event_id, target, "late_pre_response_error")
                 return
+            # A rejected create has no response ID or terminal. Retire only
+            # its own unreserved origin, once, before closing the start future.
+            # The broader message-only fallback above may fail a ticket but
+            # cannot prove which write the provider refused.
+            if (
+                error_code == "response_already_active"
+                and target is owner
+                and target.server_vad_won_during_response_send
+                and not target.item_driven
+                and target.response_event.get("type") == "response.create"
+                and event_id and event_id == target.response_event.get("event_id")
+                and all(item.get("event_id") != event_id for item in target.events_before_response)
+                and self._unmatched_voice_origins > sum(self._seen_response_ids.values())
+            ):
+                self._unmatched_voice_origins -= 1
             target.ticket.started.set_exception(exc)
             if self._trace:
                 self._trace_error(event_id, target, "started_failed")
@@ -2302,6 +2404,7 @@ class RealtimeResponseArbiter:
         self._adoptable_announcement = None
         self._adoptable_terminal_status = None
         self._server_vad_response_pending = False
+        self._unmatched_voice_origins = 0
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()
         self._server_response_active = False

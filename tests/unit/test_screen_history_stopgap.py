@@ -282,7 +282,7 @@ async def test_recent_history_is_summarised_without_labels_but_uncut(monkeypatch
     class _Stop(Exception):
         pass
 
-    def render(messages, _name):
+    def render(messages, _name, **_kwargs):
         rendered.append([m.content for m in messages])
         raise _Stop
 

@@ -1,8 +1,18 @@
 # 主动搭话领域模块化重构技术设计
 
-状态：第一阶段后端重构及 6.1 模块化复审收口已完成。本文最初基于 2026-07-15 的仓库结构制定计划，并于 2026-07-22 按实际落地结果同步模块结构、兼容边界和验收状态；前端内部拆分仍不在本阶段范围内。
+状态：已实施的设计记录（implemented design record）。第一阶段后端重构及 6.1 模块化复审收口已完成。本文最初基于 2026-07-15 的仓库结构制定计划，并于 2026-07-22 按实际落地结果同步模块结构、兼容边界和验收状态；前端内部拆分仍不在本阶段范围内。此后包内陆续新增了若干模块和入口门禁，见下方“2026-12-03 状态”；以当前代码和测试为准。
 
 一句话结论：主动搭话领域逻辑已下沉到 `main_logic/proactive_chat/`；Router 只保留 HTTP、CSRF、请求解析、组装副作用和响应适配；通用采集能力继续留在 `utils/`；Prompt 模板继续留在 `config/prompts/prompts_proactive.py`；第一阶段保持 `static/app/app-proactive.js` 及全部现有前端和插件协议兼容。
+
+## 可选的角色运行时调度
+
+默认沿用主线已有的主动搭话流程。设置 `NEKO_ROLE_RUNTIME=1` 后，已接入角色的普通搭话会记住本轮用户输入和当前活动。用户接话、角色退出或工作状态变化后，旧句失效，切回休闲也不会恢复。工作、游戏或明确安静时会跳过普通闲聊。工作提醒、已提交的普通通知和直接对话继续各走原入口。
+
+PR03 已将普通搭话的选题、生成和重试接入每进程两个后台调用名额。名额不足时，普通闲聊返回 `PASS_BUSY`，由本轮在本地收尾，不模拟用户打断，也不排队补说。客户端准备单独计数，取消等待后仍占用准备名额至构造结束。共享调用名额仅在本进程实际调用期间占用。本地释放名额不能说明其他服务已停止处理，也不能据此推断线上费用。
+
+普通主动入口为剧场邀请生成台词时也使用共享名额。遇忙且候选仍有效时，沿用作者原句或本地化备用句。失效的邀请直接跳过。其他小游戏的固定邀请句不占用模型名额。
+
+资源池为独立判断预留了调度接口和计次规则，本批尚无独立判断的生产调用方。只有独立判断使用 `NEKO_DELIBERATION_LIMIT` 的滚动一小时额度，默认 12 次。原生语音主动开场在触发前和取得开场锁后同步复核角色状态，不等待后台判断。关闭开关并重启即可沿用原流程，调度状态仅保存在内存里。
 
 ## 实施状态（2026-07-22）
 
@@ -12,6 +22,17 @@
 - 对照重构前分支完成了行为兼容修复：保留旧 helper 关键字调用和旧导出、恢复 WebSocket 的 falsey/异常传播与业务日志语义、恢复 Router 注入的 `memory_dir`。
 - `state.py` 仍是可变状态、锁和持久化算法的唯一所有者；旧 Router 路径只保留同对象 re-export 或注入兼容薄包装，不存在双份状态或双写。
 - 路线 7 的前端内部拆分继续独立排期，不作为本阶段完成条件。
+
+## 2026-12-03 状态
+
+重构完成后，主动搭话包在原有边界内继续增加了功能。以下按当前代码核对，正文中的“已落地结构”“设置字段”仍是 2026-07-22 的快照：
+
+- 包内新增模块：`candidate_selection.py`（通用候选渲染与公平选择，#2494）、`music_pool.py`（主动音乐候选复用与短期音频链接续期，#3517）、`music_refusal.py`（推荐卡片跳过和口头拒绝进入音乐冷却，#3571）、`messenger.py`（信使猫开关与到 agent 服务的 HTTP 桥，#4376）。
+- 信使猫分流（#4376）：`messenger.should_use_messenger_proactive()` 在 NekoPower 关闭、受限的仅屏幕轮次或设置了 `NEKO_DISABLE_BUILTIN_TOOLS` 时返回 False，此时 Phase 2 仍走原来的单轮链路；开启时由 `generation.py` 通过 `/nekopower/dialogue/proactive_turn` 请求信使猫；请求未成功或清理后输出为空时退回原 Phase 2，输出被管道符/长度保护拒绝时本轮直接放弃（`PASS_GENERATION_EMPTY`），不再退回。
+- 系统在场门禁（#3925）：新增 `PROACTIVE_REASON_PASS_SYSTEM_INACTIVE`，映射到 entry guard 阶段。判定在 Router 层 `proactive_chat_flow.py` 的 `_local_system_inactive_reason()`，调用 `main_logic/activity/system_presence.py`；只对本机回环请求、非远程部署生效，语音通话进行中只拦锁屏和睡眠。前端 `static/app/app-proactive.js` 另有定时器迟到判定。
+- 语音看屏（#3786）：`decisions._voice_fast_path_allows_vision()` 决定语音快速路径能否带上缓存的屏幕帧：请求带了 `enabled_modes` 时必须包含 `vision`；旧客户端不带该字段时保持原行为。
+- 设置字段：`/api/proactive/*` 的可写字段现在还包括 `proactiveCommunityChatEnabled`（#3016）和 `proactiveTheaterInviteEnabled`（#3511）。#4390 删除了 `proactive_controller` 插件，由宿主的 `main_logic/self_settings/` 接管；其 `USER_OWNED_FIELDS` 同样排除 `proactiveVisionEnabled`，不会被助手写入。
+- 未变化：包仍不导入 FastAPI 或 `main_routers.system_router`；路线 7 前端拆分仍未实施。
 
 ## 重构前基线
 

@@ -23,7 +23,7 @@ the next session start reads.
 - **Computed in the background, read at session start.** The memory server
   recomputes the list while idle, about once a day
   (``app/memory_server/habitual_phrase_loop.py``), and writes
-  ``memory/{name}/habitual_phrases.json``. ``_build_initial_prompt`` only reads
+  ``memory/{name}/habitual_phrases.json``. ``_build_initial_prompt_parts`` only reads
   that file; nothing on the session-start path mines or calls a model.
 - **Rules find candidates.** ``compute_entries`` is pure and deterministic.
   Rows of time_indexed.db carry one id per memory write batch rather than per
@@ -1203,13 +1203,14 @@ async def areview_candidates(
     if not shown:
         return {}, 0
     set_call_type("memory_habitual_phrase_review")
-    api_config = await config_manager.aget_model_api_config('summary')
+    api_config = await config_manager.aget_model_api_config('memory')
     llm = await create_chat_llm_async(
         api_config['model'],
         api_config['base_url'], api_config['api_key'],
         timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
         max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is one short verdict per candidate
         provider_type=api_config.get('provider_type'),
+        api_protocol=api_config.get('api_protocol'),
     )
     try:
         response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # build_review_prompt cuts candidates to HABITUAL_PHRASE_REVIEW_INPUT_MAX_TOKENS and the card to HABITUAL_PHRASE_REVIEW_CARD_MAX_TOKENS.

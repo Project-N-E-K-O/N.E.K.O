@@ -78,7 +78,7 @@ def test_review_response_detects_empty_response_at_fallback_cap():
         response, LLM_OUTPUT_GUARD_MAX_TOKENS,
     ) is True
 
-def _review_llm_extra_body(model: str, base_url: str):
+def _review_llm_extra_body(model: str, base_url: str, dialect: str = ""):
     from memory.recent import CompressedRecentHistoryManager
 
     manager = object.__new__(CompressedRecentHistoryManager)
@@ -88,6 +88,7 @@ def _review_llm_extra_body(model: str, base_url: str):
         "base_url": base_url,
         "api_key": "test",
         "provider_type": "openai",
+        **({"api_protocol": dialect} if dialect else {}),
     }
     sentinel = object()
 
@@ -105,7 +106,15 @@ def test_review_llm_bounds_dashscope_thinking_with_budget():
     from config.providers import EXTRA_BODY_DASHSCOPE_MEMORY_THINKING
 
     assert _review_llm_extra_body(
+        "qwen3.7-plus-2026-05-26", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen",
+    ) == EXTRA_BODY_DASHSCOPE_MEMORY_THINKING
+    # By the slot's provider, not its address: a custom slot (no dialect) on the same
+    # address keeps native thinking; the custom dashscope protocol gets the budget.
+    assert _review_llm_extra_body(
         "qwen3.7-plus-2026-05-26", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    ) is None
+    assert _review_llm_extra_body(
+        "qwen3.7-plus-2026-05-26", "https://relay.example.test/v1", "dashscope",
     ) == EXTRA_BODY_DASHSCOPE_MEMORY_THINKING
 
 
@@ -121,6 +130,7 @@ def test_review_llm_bounds_deepseek_thinking():
         "base_url": "https://api.deepseek.com/v1",
         "api_key": "test",
         "provider_type": "openai",
+        "api_protocol": "deepseek",
     }
 
     with patch("memory.recent.create_chat_llm", return_value=object()) as factory:

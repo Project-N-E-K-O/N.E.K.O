@@ -11,7 +11,7 @@
         <span class="source-cell__label">{{ t('plugins.installSource.labels.installedAt') }}</span>
       </div>
 
-      <template v-if="isImported">
+      <template v-if="isImported && importedDetail">
         <div class="source-cell">
           <el-icon class="source-cell__icon" :size="13"><Document /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ importedDetail.package_filename }}</span>
@@ -24,7 +24,7 @@
         </div>
       </template>
 
-      <template v-if="isMarket">
+      <template v-if="isMarket && marketDetail">
         <div class="source-cell">
           <el-icon class="source-cell__icon" :size="13"><ShoppingCart /></el-icon>
           <span class="source-cell__value source-cell__value--mono">{{ marketDetail.plugin_market_id }}</span>
@@ -105,12 +105,20 @@ const { t, locale } = useI18n()
 const isImported = computed(() => props.installSource?.source === 'imported')
 const isMarket = computed(() => props.installSource?.source === 'market')
 
-const importedDetail = computed<PluginInstallSourceDetailImported>(() => {
-  return props.installSource?.source_detail as PluginInstallSourceDetailImported
+const importedDetail = computed<PluginInstallSourceDetailImported | null>(() => {
+  const detail = props.installSource?.source_detail
+  if (!detail || typeof detail !== 'object' || !('package_filename' in detail)) {
+    return null
+  }
+  return detail
 })
 
-const marketDetail = computed<PluginInstallSourceDetailMarket>(() => {
-  return props.installSource?.source_detail as PluginInstallSourceDetailMarket
+const marketDetail = computed<PluginInstallSourceDetailMarket | null>(() => {
+  const detail = props.installSource?.source_detail
+  if (!detail || typeof detail !== 'object' || !('plugin_market_id' in detail)) {
+    return null
+  }
+  return detail
 })
 
 /** First 8 hex chars of the sha256 — enough to eyeball; the full 64-char
@@ -159,7 +167,7 @@ const installedAtDisplay = computed(() => {
  * two inline strips read as members of the same family. Any change to
  * the metrics bar's styling should be mirrored here. */
 .source-detail-bar {
-  margin-top: 8px;
+  margin-top: var(--nk-s-2);
 }
 
 .source-detail-bar__cells {
@@ -172,45 +180,48 @@ const installedAtDisplay = computed(() => {
 .source-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   padding: 4px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--el-fill-color-light) 70%, transparent);
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 30%, transparent);
-  font-size: 12px;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
+  font-size: var(--nk-fs-xs);
   line-height: 1;
   transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease;
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease);
 }
 
 .source-cell--alert {
-  background: color-mix(in srgb, var(--el-color-warning) 10%, var(--el-bg-color));
-  border-color: color-mix(in srgb, var(--el-color-warning) 35%, var(--el-border-color));
+  background: var(--nk-card);
+  border-color: var(--nk-card-edge);
+  border-left: 3px solid var(--nk-warn);
 }
 
 .source-cell__icon {
   flex-shrink: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .source-cell--alert .source-cell__icon {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 
 .source-cell__value {
-  font-weight: 650;
+  font-family: var(--nk-font-num);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 
 .source-cell--alert .source-cell__value {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 
 .source-cell__value--mono {
-  font-family: var(--el-font-family-mono, 'SF Mono', 'JetBrains Mono', 'Menlo', monospace);
-  font-size: 11px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   /* Truncate mid-length mono strings (filenames, sha prefixes) so they
    * don't push the row wider than its peers on small screens. */
   max-width: 220px;
@@ -220,8 +231,8 @@ const installedAtDisplay = computed(() => {
 }
 
 .source-cell__label {
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   max-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -231,6 +242,12 @@ const installedAtDisplay = computed(() => {
 @media (max-width: 640px) {
   .source-cell__label {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-cell {
+    transition: none;
   }
 }
 </style>

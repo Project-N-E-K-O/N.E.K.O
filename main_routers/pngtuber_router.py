@@ -5,15 +5,22 @@ import asyncio
 import json
 import math
 import re
+import secrets
 import shutil
+import threading
+import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Body, File, UploadFile
+from fastapi import APIRouter, Body, File, Request, UploadFile
 from fastapi.responses import JSONResponse
+
+from services.pngtuber.downloads import DownloadBusy, PNGTuberDownloads
 
 from .pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 from .shared_state import get_config_manager
+from .system_router import _validate_local_mutation_request
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.logger_config import get_module_logger
 
 router = APIRouter(prefix="/api/model/pngtuber", tags=["pngtuber"])
@@ -25,6 +32,81 @@ PNGTUBER_EXTENSIONS = {".png", ".gif", ".jpg", ".jpeg", ".webp"}
 MAX_FILE_SIZE = 50 * 1024 * 1024
 MAX_PACKAGE_SIZE = 250 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+_PNGTUBER_PUBLISH_LOCK = threading.Lock()
+_ACTIVE_UPLOAD_STAGING_DIRS: set[Path] = set()
+_UPLOAD_STAGING_DIR_RE = re.compile(r"^\.[0-9a-f]{16}\.uploading$")
+_STALE_UPLOAD_STAGING_AGE_SECONDS = 3600.0
+
+
+def _cleanup_stale_upload_staging_dirs(
+    base_dir: Path,
+    *,
+    legacy_model_dir_name: str | None = None,
+    max_age_seconds: float = _STALE_UPLOAD_STAGING_AGE_SECONDS,
+) -> None:
+    """Best-effort sweep of abandoned PNGTuber staging directories from crashed uploads."""
+    cutoff = time.time() - max_age_seconds
+    legacy_dir_name = f".{legacy_model_dir_name}.uploading" if legacy_model_dir_name else None
+    try:
+        resolved_root = base_dir.resolve()
+        entries = list(base_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            is_new_staging = bool(_UPLOAD_STAGING_DIR_RE.fullmatch(entry.name))
+            is_legacy_staging = (
+                legacy_dir_name is not None
+                and entry.name == legacy_dir_name
+                and not is_new_staging
+            )
+            if (not is_new_staging and not is_legacy_staging) or entry.is_symlink():
+                continue
+            resolved = entry.resolve()
+            if not entry.is_dir() or resolved.parent != resolved_root:
+                continue
+            with _PNGTUBER_PUBLISH_LOCK:
+                if resolved in _ACTIVE_UPLOAD_STAGING_DIRS:
+                    continue
+            if is_legacy_staging or entry.stat().st_mtime <= cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _discard_upload_staging_dir(staging_dir: Path) -> None:
+    """Remove a request's staging directory if present and release its active reservation."""
+    resolved = staging_dir.resolve()
+    try:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+    finally:
+        with _PNGTUBER_PUBLISH_LOCK:
+            _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
+
+
+def _create_upload_staging_dir(base_dir: Path, *, legacy_model_dir_name: str | None = None) -> Path:
+    """Create an exclusive, short per-request staging directory for a PNGTuber upload."""
+    _cleanup_stale_upload_staging_dirs(base_dir, legacy_model_dir_name=legacy_model_dir_name)
+    for _ in range(32):
+        candidate = base_dir / f".{secrets.token_hex(8)}.uploading"
+        resolved = candidate.resolve()
+        with _PNGTUBER_PUBLISH_LOCK:
+            if resolved in _ACTIVE_UPLOAD_STAGING_DIRS:
+                continue
+            _ACTIVE_UPLOAD_STAGING_DIRS.add(resolved)
+        try:
+            candidate.mkdir(parents=True, exist_ok=False)
+            return candidate
+        except FileExistsError:
+            with _PNGTUBER_PUBLISH_LOCK:
+                _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
+            continue
+        except BaseException:
+            with _PNGTUBER_PUBLISH_LOCK:
+                _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
+            raise
+    raise FileExistsError(f"Could not allocate unique staging directory in {base_dir}")
 
 
 def _slugify_name(name: str) -> str:
@@ -150,6 +232,17 @@ def _normalize_pngtuber_config(
     result["mobile_offset_x"] = raw.get("mobile_offset_x", 0)
     result["mobile_offset_y"] = raw.get("mobile_offset_y", 0)
     result["mirror"] = bool(raw.get("mirror", False))
+    # 锚点必须在白名单里显式带上：这个函数是重建一个新 dict，漏字段就等于静默丢弃。
+    # 运行时的 normalizeConfig 只认这两个值，其它值它自己会退回推导，所以这里不猜。
+    anchor = raw.get("position_anchor")
+    if anchor in ("center", "bottom_right"):
+        result["position_anchor"] = anchor
+
+    # 说话 / 情绪谁压住谁。不加进白名单就会被这里剥掉：界面上选了，
+    # 运行时尚且读不到，属于最难自查的一类"设置看起来生效了"。
+    priority = raw.get("state_priority")
+    if isinstance(priority, str) and priority.strip().lower() in ("talking", "emotion"):
+        result["state_priority"] = priority.strip().lower()
     result["source_type"] = raw.get("source_type") or "transparent_asset"
     result["source_format"] = model_json.get("source_format") or raw.get("source_format") or result["source_type"]
     return result
@@ -224,13 +317,17 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
     if target_dir.exists():
         return JSONResponse(status_code=400, content={"success": False, "error": f"PNGTuber模型 {model_dir_name} 已存在，请先删除或重命名"})
 
-    temp_dir = config_mgr.pngtuber_dir / f".{model_dir_name}.uploading"
-    if temp_dir.exists():
-        await asyncio.to_thread(shutil.rmtree, temp_dir)
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir: Path | None = None
+    temp_dir_holder: list[Path] = []
+
+    def _alloc_staging_dir() -> Path:
+        created = _create_upload_staging_dir(config_mgr.pngtuber_dir, legacy_model_dir_name=model_dir_name)
+        temp_dir_holder.append(created)
+        return created
 
     total_size = 0
     try:
+        temp_dir = await to_thread_through_cancellation(_alloc_staging_dir)
         resolved_temp = temp_dir.resolve()
         for original_rel, file in by_path.items():
             stripped_rel = stripped_paths[original_rel]
@@ -239,8 +336,18 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
                 target_file.relative_to(resolved_temp)
             except ValueError:
                 raise ValueError(f"上传路径越界: {file.filename}")
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_file, "xb") as out:
+            await to_thread_through_cancellation(target_file.parent.mkdir, parents=True, exist_ok=True)
+            file_size = 0
+            out = None
+            opened_holder: list = []
+
+            def _open_exclusive(path=target_file, holder=opened_holder):
+                fh = open(path, "xb")
+                holder.append(fh)
+                return fh
+
+            try:
+                out = await to_thread_through_cancellation(_open_exclusive)
                 while True:
                     chunk = await file.read(CHUNK_SIZE)
                     if not chunk:
@@ -248,13 +355,18 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
                     total_size += len(chunk)
                     if total_size > MAX_PACKAGE_SIZE:
                         raise ValueError(f"模型包过大，最大允许 {MAX_PACKAGE_SIZE // (1024 * 1024)}MB")
-                    if target_file.stat().st_size + len(chunk) > MAX_FILE_SIZE:
+                    file_size += len(chunk)
+                    if file_size > MAX_FILE_SIZE:
                         raise ValueError(f"单个文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB")
-                    out.write(chunk)
+                    await to_thread_through_cancellation(out.write, chunk)
+            finally:
+                fh = out if out is not None else (opened_holder[0] if opened_holder else None)
+                if fh is not None:
+                    await to_thread_through_cancellation(fh.close)
 
-        import_result = import_pngtuber_package(temp_dir, model_dir_name)
+        import_result = await to_thread_through_cancellation(import_pngtuber_package, temp_dir, model_dir_name)
         model_json = import_result.model_json
-        ok, error = _validate_model_package(temp_dir, model_json)
+        ok, error = await to_thread_through_cancellation(_validate_model_package, temp_dir, model_json)
         if not ok:
             return JSONResponse(status_code=400, content={"success": False, "error": error})
 
@@ -267,10 +379,30 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
         model_json["model_type"] = "pngtuber"
         model_json["pngtuber"] = normalized_config
         model_json["source_format"] = import_result.source_format
-        with open(temp_dir / "model.json", "w", encoding="utf-8") as f:
-            json.dump(model_json, f, ensure_ascii=False, indent=2)
 
-        temp_dir.rename(target_dir)
+        def _write_staging_model_json() -> None:
+            with open(temp_dir / "model.json", "w", encoding="utf-8") as f:
+                json.dump(model_json, f, ensure_ascii=False, indent=2)
+
+        def _publish_pngtuber_model() -> None:
+            with _PNGTUBER_PUBLISH_LOCK:
+                if target_dir.exists():
+                    raise FileExistsError(str(target_dir))
+                try:
+                    temp_dir.rename(target_dir)
+                except OSError as exc:
+                    if target_dir.exists():
+                        raise FileExistsError(str(target_dir)) from exc
+                    raise
+
+        await to_thread_through_cancellation(_write_staging_model_json)
+        try:
+            await to_thread_through_cancellation(_publish_pngtuber_model)
+        except FileExistsError:
+            return JSONResponse(
+                status_code=400,
+                content={"success": False, "error": f"PNGTuber模型 {model_dir_name} 已存在，请先删除或重命名"},
+            )
         logger.info("PNGTuber模型上传成功: %s", target_dir)
         return JSONResponse(content={
             "success": True,
@@ -301,21 +433,30 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
         logger.error("上传PNGTuber模型失败: %s", exc, exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
     finally:
-        for file in files:
-            try:
-                await file.close()
-            except Exception:
-                pass
-        if temp_dir.exists():
-            await asyncio.to_thread(shutil.rmtree, temp_dir, ignore_errors=True)
+        staging_dir = temp_dir if temp_dir is not None else (temp_dir_holder[0] if temp_dir_holder else None)
+        try:
+            if staging_dir is not None:
+                await to_thread_through_cancellation(_discard_upload_staging_dir, staging_dir)
+        finally:
+            for file in files:
+                try:
+                    await file.close()
+                except Exception:
+                    pass
 
 
 @router.get("/models")
 async def get_pngtuber_models():
+    return await asyncio.to_thread(_get_pngtuber_models)
+
+
+def _get_pngtuber_models():
     try:
         config_mgr = get_config_manager()
         config_mgr.ensure_pngtuber_directory()
         models = []
+        # Keep installed builtin paths selectable for existing character configs.
+        # Versioned user installs are separate choices, even for the same model.
         roots = (
             (config_mgr.project_root / "static" / "pngtuber", "builtin", PNGTUBER_STATIC_PATH),
             (config_mgr.pngtuber_dir, "user", PNGTUBER_USER_PATH),
@@ -324,10 +465,10 @@ async def get_pngtuber_models():
             if not root.is_dir():
                 continue
             for package_dir in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-                if not package_dir.is_dir() or not (package_dir / "model.json").exists():
+                if package_dir.name.startswith(".") or not package_dir.is_dir() or not (package_dir / "model.json").exists():
                     continue
                 try:
-                    model_json = await asyncio.to_thread(_read_model_json, package_dir)
+                    model_json = _read_model_json(package_dir)
                     if model_json.get("model_type") != "pngtuber":
                         continue
                     pngtuber = _normalize_pngtuber_config(package_dir.name, model_json, url_root)
@@ -372,3 +513,78 @@ async def delete_pngtuber_model(payload: dict = Body(...)):
         return JSONResponse(status_code=404, content={"success": False, "error": "PNGTuber模型不存在"})
     await asyncio.to_thread(shutil.rmtree, target_dir)
     return JSONResponse(content={"success": True, "message": f"PNGTuber模型 {folder} 已删除"})
+
+
+_optional_downloads = {}
+_optional_downloads_lock = threading.Lock()
+
+
+def _optional_manager():
+    config = get_config_manager()
+    config.ensure_pngtuber_directory()
+    key = (str(config.project_root), str(config.pngtuber_dir))
+    with _optional_downloads_lock:
+        if key not in _optional_downloads:
+            _optional_downloads[key] = PNGTuberDownloads(
+                config.project_root / "static/pngtuber-catalog.json", config.pngtuber_dir,
+                builtin_root=config.project_root / "static/pngtuber"
+            )
+        return _optional_downloads[key]
+
+
+@router.get("/optional")
+async def optional_pngtuber_models():
+    try:
+        manager = await asyncio.to_thread(_optional_manager)
+        return {"success": True, "models": await asyncio.to_thread(lambda: [manager.status(row["id"]) for row in manager.entries()])}
+    except (ValueError, KeyError, TypeError) as error:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
+
+
+@router.get("/optional/{model_id}")
+async def optional_pngtuber_status(model_id: str):
+    try:
+        return {"success": True, "model": await asyncio.to_thread(lambda: _optional_manager().status(model_id))}
+    except (ValueError, KeyError, TypeError) as error:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
+
+
+@router.post("/optional/{model_id}/download")
+async def download_optional_pngtuber(model_id: str, request: Request):
+    rejected = _validate_local_mutation_request(request, error_defaults={"success": False})
+    if rejected is not None:
+        return rejected
+    try:
+        manager = await asyncio.to_thread(_optional_manager)
+        await asyncio.to_thread(manager.start, model_id)
+        return {"success": True, "model": await asyncio.to_thread(manager.status, model_id)}
+    except (ValueError, KeyError, TypeError) as error:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except DownloadBusy as error:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": "download_busy", "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
+
+
+@router.post("/optional/{model_id}/cancel")
+async def cancel_optional_pngtuber(model_id: str, request: Request):
+    rejected = _validate_local_mutation_request(request, error_defaults={"success": False})
+    if rejected is not None:
+        return rejected
+    try:
+        if not await asyncio.to_thread(lambda: _optional_manager().cancel(model_id)):
+            return JSONResponse(status_code=409, content={"success": False, "error": "Download is not cancellable during installation"})
+        return {"success": True}
+    except (ValueError, KeyError, TypeError) as error:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
+
+
+def _optional_storage_error(error):
+    logger.warning("Optional PNGTuber storage unavailable: %s", error, exc_info=True)
+    return JSONResponse(status_code=503, content={"success": False, "error_code": "optional_storage_unavailable", "error": "Optional model storage is unavailable; check permissions and retry"})

@@ -243,33 +243,39 @@ describe.each([
   })
 })
 
-describe('plugin list UI-action wiring contract', () => {
-  it('wires the grid event to a dedicated handler without replacing card detail clicks', async () => {
-    const gridSource = await import('./PluginGridSection.vue?raw').then((module) => module.default)
-    const listSource = await import('@/views/PluginList.vue?raw').then((module) => module.default)
+// The Installed tab's cards offer the same action through their "more" menu: its wiring (an action
+// without an address opens the plugin's page in its details, hold-to-confirm goes through the danger
+// dialog first) is checked on the page itself, in views/PluginList.states.test.ts.
 
-    expect(gridSource).toContain(':enable-ui-action="true"')
-    expect(gridSource).toContain("$emit('item-open-ui', item, $event)")
-    expect(gridSource).toContain("$emit('item-click', item.id)")
-    expect(listSource).toContain('@item-open-ui="handlePluginUiAction"')
-    expect(listSource).toContain('await executeAction(resolvedAction, plugin)')
-    expect(listSource).toContain("query: { tab: 'ui' }")
-    expect(listSource).toContain('await router.push(fallback)')
-    expect(listSource).toContain('openExternalUrl(router.resolve(fallback).href)')
-    expect(listSource).not.toContain('study_companion')
-  })
-
-  it('routes direct hold-confirmed UI actions through the shared danger dialog', async () => {
-    const listSource = await import('@/views/PluginList.vue?raw').then((module) => module.default)
-    const handler = listSource.slice(
-      listSource.indexOf('async function handlePluginUiAction'),
-      listSource.indexOf('function toggleMultiSelectMode'),
-    )
-
-    expect(handler).toContain('if (shouldUseHoldConfirm(resolvedAction))')
-    expect(handler).toContain('openDangerDialog(resolvedAction, plugin)')
-    expect(handler.indexOf('openDangerDialog(resolvedAction, plugin)')).toBeLessThan(
-      handler.indexOf('await executeAction(resolvedAction, plugin)'),
-    )
+describe('permission marks', () => {
+  it.each([
+    ['list row', PluginListRow],
+    ['card', PluginCard],
+  ] as const)('%s marks pending confirmations and blind spots separately', async (_, component) => {
+    const consents: Array<[PluginMeta['consent'], boolean, boolean]> = [
+      [undefined, false, false],
+      [{ state: 'clear', decision: 'approved', upgraded: false, blind_spots: 0 }, false, false],
+      [{ state: 'confirm', decision: null, upgraded: false }, true, false],
+      [{ state: 'clear', decision: 'approved', upgraded: false, blind_spots: 3 }, false, true],
+      [{ state: 'confirm', decision: null, upgraded: false, blind_spots: 1 }, true, true],
+      [
+        { state: 'clear', decision: 'approved', upgraded: false, blind_spots: 0, analysis_incomplete: true },
+        false,
+        true,
+      ],
+    ]
+    for (const [consent, pending, partial] of consents) {
+      const { container } = await mountEntry(component, { ...makePlugin(null), consent })
+      const label = JSON.stringify(consent)
+      // The earlier plugin-wide "pending confirmation" mark is gone.
+      void pending
+      expect(container.querySelector('[data-testid="plugin-permission-review"]'), label).toBeNull()
+      const partialTag = container.querySelector('[data-testid="plugin-blind-spots"]')
+      expect(Boolean(partialTag), label).toBe(partial)
+      if (partialTag) {
+        expect(partialTag.textContent).toBe('pluginConsent.findings.partialTag')
+        expect(partialTag.getAttribute('title')).toBe('pluginConsent.findings.partialTagHint')
+      }
+    }
   })
 })

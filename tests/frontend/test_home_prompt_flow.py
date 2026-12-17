@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import add_js_parts
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES
 
 
@@ -48,10 +49,7 @@ _PAGE_BOOTSTRAP_TEMPLATE = """
         return typeof fallback === 'string' ? fallback : key;
     };
     window.showStatusToast = function() {};
-    window.pageConfigReady = Promise.resolve({
-        success: true,
-        autostart_csrf_token: 'test-token',
-    });
+    window.pageConfigReady = Promise.resolve(true);
     window.universalTutorialManager = {
         currentPage: 'home',
         isTutorialRunning: false,
@@ -87,6 +85,9 @@ __SETUP_JS__
 
 __FETCH_JS__
 
+        if (new URL(requestUrl, window.location.href).pathname === '/api/config/page_config') {
+            return jsonResponse({ success: true, autostart_csrf_token: 'test-token' });
+        }
         throw new Error('Unexpected request: ' + method + ' ' + requestUrl);
     };
 }
@@ -250,6 +251,24 @@ def _bootstrap_page(
         .replace("__FETCH_JS__", fetch_js.strip())
     )
     for script_name in _expand_script_dependencies(script_names):
+        if script_name == "app/app-interpage":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || {};
+                    window.nekoCrossWindowBus = window.nekoCrossWindowBus || {};
+                    window.YuiGuideCommon = window.YuiGuideCommon || {};
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-interpage")
+            continue
+        if script_name == "app/app-ui":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || { dom: {} };
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-ui")
+            continue
         mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
     if init_js:
         mock_page.evaluate(init_js)
@@ -497,6 +516,58 @@ def test_context_prompt_requeues_only_unresolved_decisions_during_tutorial(
     if not already_declined:
         mock_page.evaluate("document.querySelector('.modal-overlay').click()")
         mock_page.wait_for_selector(".modal-overlay", state="detached")
+
+
+@pytest.mark.frontend
+def test_context_prompt_dont_remind_turns_the_switch_off(mock_page: Page):
+    _bootstrap_page(
+        mock_page,
+        setup_js="""
+            window.appState = {
+                gameRouteActive: false,
+                proactiveChatEnabled: true,
+                proactiveVisionChatEnabled: true,
+            };
+            window.nekoTelemetryBranch = 'main';
+            window.__saves = 0;
+            window.saveNEKOSettings = function () { window.__saves += 1; };
+        """,
+        script_names=("common_dialogs.js", "app/app-context-prompt.js"),
+    )
+
+    mock_page.evaluate(
+        """
+        () => {
+            window.__contextPromptSettled = false;
+            window.appContextPrompt.handle('work').then(function () {
+                window.__contextPromptSettled = true;
+            });
+        }
+        """
+    )
+    mock_page.wait_for_selector(".modal-overlay .modal-btn")
+    buttons = mock_page.locator(".modal-overlay .modal-btn")
+    assert buttons.count() == 3
+    buttons.nth(0).click()
+
+    mock_page.wait_for_function(
+        "() => window.__contextPromptSettled && !document.querySelector('.modal-overlay')",
+        timeout=5000,
+    )
+    state = mock_page.evaluate(
+        """
+        async () => {
+            await window.appContextPrompt.handle('play');
+            return {
+                enabled: window.activityContextPromptEnabled,
+                saves: window.__saves,
+                visionChat: window.appState.proactiveVisionChatEnabled,
+                overlay: !!document.querySelector('.modal-overlay'),
+            };
+        }
+        """
+    )
+    assert state == {"enabled": False, "saves": 1, "visionChat": True, "overlay": False}
 
 
 @pytest.mark.frontend
@@ -1466,7 +1537,7 @@ def test_home_tutorial_feature_controller_enforce_stops_runtime_without_rewritin
                 proactivePersonalChatEnabled: true,
                 proactiveMusicEnabled: true,
                 proactiveMemeEnabled: true,
-                proactiveMiniGameInviteEnabled: true,
+                proactiveTheaterInviteEnabled: true,
             };
             window.stopProactiveChatScheduleCalls = 0;
             window.stopProactiveVisionDuringSpeechCalls = 0;
@@ -1749,7 +1820,7 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
 
 
 @pytest.mark.frontend
-def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Page):
+def test_day2_round_does_not_reset_a_compact_tool_wheel_slot(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -1774,7 +1845,7 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
             const director = window.createYuiGuideDirector({ page: 'home' });
             const calls = window.__guideSurfaceCalls;
             director.getAvatarFloatingRoundConfig = () => ({
-                scenes: [{ id: 'day3_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
+                scenes: [{ id: 'day2_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
             });
             director.ensureAvatarFloatingGuideSurfaceReady = async () => {
                 calls.push({ type: 'surface' });
@@ -1789,20 +1860,15 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
                 return true;
             };
 
-            await director.playAvatarFloatingRound(3, { source: 'test' });
+            await director.playAvatarFloatingRound(2, { source: 'test' });
             return calls;
         }
         """
     )
 
-    reset = {
-        "type": "wheelIndex",
-        "index": 0,
-        "reason": "avatar-floating-guide-day3-entry-reset",
-    }
-    assert reset in result
-    assert result.index({"type": "surface"}) < result.index(reset)
-    assert result.index(reset) < result.index({"type": "scene"})
+    # The tool drawer has no slots: a wheel-index request would now just open the drawer at round start.
+    assert not any(call.get("type") == "wheelIndex" for call in result)
+    assert result.index({"type": "surface"}) < result.index({"type": "scene"})
 
 
 @pytest.mark.frontend
@@ -8934,6 +9000,99 @@ def test_plugin_dashboard_light_resistance_temporarily_reveals_system_cursor(
 
 
 @pytest.mark.frontend
+def test_plugin_dashboard_light_resistance_maps_screen_and_viewport_coordinates(
+    mock_page: Page,
+):
+    _bootstrap_page(
+        mock_page,
+        setup_js="window.history.pushState({}, '', '/');",
+        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+    )
+
+    result = mock_page.evaluate(
+        """
+        async () => {
+            const director = window.createYuiGuideDirector({ page: 'home' });
+            const calls = [];
+            director.dispatchDesktopPluginDashboardInterruptAck = () => {};
+            director.notifyPluginDashboardSystemCursorTemporaryReveal = () => {};
+            director.screenPointToLocalPoint = (point) => ({
+                x: point.x - 1000,
+                y: point.y - 600,
+            });
+            director.playLightResistance = async (x, y, options) => {
+                calls.push({ x, y, options });
+            };
+
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-screen-1',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 40,
+                    y: 50,
+                    screenX: 1240,
+                    screenY: 850,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+
+            director.screenPointToLocalPoint = null;
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-viewport-2',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 400,
+                    y: 300,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+
+            director.screenPointToLocalPoint = () => null;
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-screen-fallback-3',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 200,
+                    y: 150,
+                    screenX: 1240,
+                    screenY: 850,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+            return {
+                calls,
+                innerWidth: window.innerWidth,
+                innerHeight: window.innerHeight,
+            };
+        }
+        """
+    )
+
+    assert len(result["calls"]) == 3
+    assert result["calls"][0]["x"] == 240
+    assert result["calls"][0]["y"] == 250
+    assert result["calls"][1]["x"] == pytest.approx(0.5 * result["innerWidth"])
+    assert result["calls"][1]["y"] == pytest.approx(0.5 * result["innerHeight"])
+    assert result["calls"][2]["x"] == pytest.approx(0.25 * result["innerWidth"])
+    assert result["calls"][2]["y"] == pytest.approx(0.25 * result["innerHeight"])
+
+
+@pytest.mark.frontend
 def test_avatar_floating_cursor_reaction_waits_for_meaningful_real_mouse_move(
     mock_page: Page,
 ):
@@ -10693,7 +10852,7 @@ def test_day3_avatar_tools_props_sentence_opens_menu_with_cursor_click(mock_page
         "propsOperation": "show-avatar-tools-then-hide-after-narration",
         "propsCursorAction": "click",
         "propsTarget": "chat-avatar-tools",
-        "galgameOperation": "rotate-galgame-tool-into-center",
+        "galgameOperation": "",
         "wrapTarget": "chat-input",
         "wrapCursorAction": "move",
         "wrapOperation": "cleanup",
@@ -12051,432 +12210,6 @@ def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
 
 
 @pytest.mark.frontend
-def test_day3_galgame_entry_drags_wheel_down_and_moves_to_centered_galgame(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.cursor.hasPosition = () => true;
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'drag',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    assert {"type": "move", "id": "galgame", "durationMs": 760} in result
-    assert {"type": "click", "durationMs": 900} in result
-    assert {"type": "drag", "x": 405, "y": 297, "durationMs": 260} in result
-    assert {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    } in result
-    assert result.index({"type": "click", "durationMs": 900}) < result.index({
-        "type": "drag",
-        "x": 405,
-        "y": 297,
-        "durationMs": 260,
-    })
-    assert result.index({
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }) < result.index({"type": "move", "id": "galgame", "durationMs": 520})
-    assert result[-1] == {"type": "move", "id": "galgame", "durationMs": 520}
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_rotates_wheel_before_local_drag_settles(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            let releaseDrag;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'dragStart',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return new Promise((resolve) => {
-                    releaseDrag = () => {
-                        events.push({ type: 'dragEnd' });
-                        resolve(true);
-                    };
-                });
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            const runPromise = director.runDay3GalgameWheelDragScene(scene, document.getElementById('galgame'));
-            await Promise.resolve();
-            await Promise.resolve();
-            const beforeDragSettles = events.slice();
-            releaseDrag();
-            const completed = await runPromise;
-            return {
-                completed,
-                beforeDragSettles,
-                afterDragSettles: events.slice(),
-            };
-        }
-        """
-    )
-
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    assert result["completed"] is True
-    assert {"type": "dragStart", "x": 405, "y": 297, "durationMs": 260} in result["beforeDragSettles"]
-    assert {"type": "delay", "durationMs": 57} in result["beforeDragSettles"]
-    assert rotate in result["beforeDragSettles"]
-    assert {"type": "dragEnd"} not in result["beforeDragSettles"]
-    assert result["afterDragSettles"].index(rotate) < result["afterDragSettles"].index({"type": "dragEnd"})
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_waits_for_rotated_slot_before_final_local_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            data-compact-tool-wheel-slot="2"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            const galgame = document.getElementById('galgame');
-            director.waitForSceneDelay = async () => true;
-            director.cursor.click = () => {};
-            director.cursor.moveToPoint = async () => true;
-            director.cursor.moveToRect = async (rect, options) => {
-                events.push({
-                    type: 'finalMove',
-                    x: Math.round(rect.left + rect.width / 2),
-                    y: Math.round(rect.top + rect.height / 2),
-                    durationMs: options && options.durationMs || 0,
-                    slot: galgame && galgame.getAttribute('data-compact-tool-wheel-slot'),
-                });
-                return true;
-            };
-            director.setCompactToolFanOpen = () => true;
-            director.rotateCompactToolWheelForGuide = () => {
-                events.push({ type: 'rotate' });
-                window.setTimeout(() => {
-                    galgame.setAttribute('data-compact-tool-wheel-slot', '1');
-                    galgame.style.left = '124px';
-                    galgame.style.top = '96px';
-                }, 0);
-                return true;
-            };
-
-            const completed = await director.runDay3GalgameWheelDragScene(scene, galgame);
-            return {
-                completed,
-                events,
-            };
-        }
-        """
-    )
-
-    assert result["completed"] is True
-    assert {"type": "rotate"} in result["events"]
-    assert result["events"][-1] == {
-        "type": "finalMove",
-        "x": 365,
-        "y": 237,
-        "durationMs": 520,
-        "slot": "1",
-    }
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_externalized_drags_wheel_before_final_galgame_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.waitForExternalizedChatCursorMove = async (sceneId, maxWaitMs) => {
-                events.push({ type: 'anchorWait', sceneId, maxWaitMs });
-                return true;
-            };
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push({
-                    type: 'spotlight',
-                    kind,
-                }),
-                setExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'cursor',
-                    kind,
-                    effect: options && options.effect || '',
-                    durationMs: options && options.durationMs || 0,
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push({
-                    type: 'toolFan',
-                    open,
-                    reason,
-                }),
-                dragExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'drag',
-                    kind,
-                    deltaY: options && options.deltaY || 0,
-                    hasDurationMs: !!(options && Object.prototype.hasOwnProperty.call(options, 'durationMs')),
-                    durationMs: options && options.durationMs || 0,
-                    effect: options && options.effect || '',
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                rotateExternalizedChatCompactToolWheel: (direction, stepCount, reason) => events.push({
-                    type: 'rotate',
-                    direction,
-                    stepCount,
-                    reason,
-                }),
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    initial_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 0,
-        "effectDurationMs": 0,
-    }
-    drag = {
-        "type": "drag",
-        "kind": "galgame",
-        "deltaY": 100,
-        "hasDurationMs": True,
-        "durationMs": 260,
-        "effect": "click",
-        "effectDurationMs": 900,
-    }
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    final_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 520,
-        "effectDurationMs": 0,
-    }
-    initial_move = dict(initial_move)
-    cursor_move_indices = [
-        index
-        for index, event in enumerate(result)
-        if event == initial_move or event == final_move
-    ]
-    assert len(cursor_move_indices) >= 2
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1800} in result
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1020} in result
-    assert drag in result
-    assert rotate in result
-    assert {"type": "delay", "durationMs": 57} in result
-    assert cursor_move_indices[0] < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    })
-    assert result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    }) < result.index(drag)
-    assert result.index(drag) < result.index({"type": "delay", "durationMs": 57})
-    assert result.index({"type": "delay", "durationMs": 57}) < result.index(rotate)
-    assert final_move in result
-    assert result.index(rotate) < cursor_move_indices[-1]
-    assert result.index(final_move) < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1020,
-    })
-    assert result.index(rotate) < len(result) - 1
-
-
-@pytest.mark.frontend
 def test_externalized_chat_drag_without_duration_uses_default_click_drag_motion(
     mock_page: Page,
 ):
@@ -12620,7 +12353,8 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
             });
             controller.setExternalizedChatCursor('tool-toggle', { durationMs: 1480 });
             controller.dragExternalizedChatCursor('galgame', { durationMs: 420 });
-            controller.arcExternalizedChatCursor('galgame', { durationMs: 420 });
+            const hasArc = typeof controller.arcExternalizedChatCursor === 'function';
+            events.push({ type: 'arc-api', present: hasArc });
             controller.setExternalizedChatCursor('', { preservePcOverlayCursor: true });
             return events;
         }
@@ -12632,8 +12366,7 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
         {"type": "ownership", "owned": True, "kind": "galgame", "action": "drag"},
         {"type": "message", "action": "yui_guide_drag_chat_cursor"},
-        {"type": "ownership", "owned": True, "kind": "galgame", "action": "arc"},
-        {"type": "message", "action": "yui_guide_arc_chat_cursor"},
+        {"type": "arc-api", "present": False},
         {"type": "ownership", "owned": False, "kind": "", "action": "set"},
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
     ]
@@ -13202,9 +12935,9 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             window.reactChatWindowHost = {
                 setCompactToolFanOpen: (open, reason) => {
                     window.__hostRequests.push({ open, reason });
-                    const fan = document.querySelector('.compact-input-tool-fan');
-                    if (fan) {
-                        fan.dataset.compactInputToolFanOpen = open ? 'true' : 'false';
+                    const drawer = document.querySelector('.compact-input-tool-drawer');
+                    if (drawer) {
+                        drawer.dataset.compactInputToolDrawerOpen = open ? 'true' : 'false';
                     }
                 },
             };
@@ -13217,8 +12950,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
                         style="position:absolute; left:100px; top:100px; width:40px; height:40px;"
                     ></button>
                     <div
-                        class="compact-input-tool-fan"
-                        data-compact-input-tool-fan-open="false"
+                        class="compact-input-tool-drawer"
+                        data-compact-input-tool-drawer-open="false"
                     ></div>
                 </div>
             `;
@@ -13241,8 +12974,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             await new Promise((resolve) => setTimeout(resolve, 0));
             return {
                 hostRequests: window.__hostRequests,
-                fanOpen: document.querySelector('.compact-input-tool-fan')
-                    .dataset.compactInputToolFanOpen,
+                fanOpen: document.querySelector('.compact-input-tool-drawer')
+                    .dataset.compactInputToolDrawerOpen,
             };
         }
         """
@@ -14712,7 +14445,7 @@ def test_avatar_floating_open_avatar_tool_menu_retries_until_three_tools_visible
 
 
 @pytest.mark.frontend
-def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narration(
+def test_day3_avatar_tools_props_points_at_each_hanging_prop_without_picking_one_up(
     mock_page: Page,
 ):
     _bootstrap_page(
@@ -14723,7 +14456,8 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
                 <div id="react-chat-window-root">
                     <button
                         id="avatar-tool"
-                        class="compact-input-tool-item-avatar composer-emoji-btn"
+                        class="compact-input-tool-item-avatar composer-tool-btn"
+                        data-avatar-tool-id="fist"
                         style="position:absolute; left:318px; top:198px; width:40px; height:40px;"
                     ></button>
                 </div>
@@ -14751,23 +14485,26 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
             };
             director.setChatAvatarToolMenuOpen = (open, reason) => {
                 events.push({ type: 'avatarMenu', open, reason });
-                const existing = document.getElementById('composer-tool-popover');
-                if (existing) {
-                    existing.remove();
-                }
+                // The chat window hangs up whatever the line talks about, mixed in with the player's own tools.
+                root.querySelectorAll('[data-hung-for-guide]').forEach((node) => node.remove());
                 if (open) {
-                    const popover = document.createElement('div');
-                    popover.id = 'composer-tool-popover';
-                    ['lollipop', 'fist', 'hammer'].forEach((toolId) => {
+                    ['hammer', 'rps', 'lollipop'].forEach((toolId, index) => {
                         const button = document.createElement('button');
-                        button.className = 'composer-icon-button';
+                        button.className = 'compact-input-tool-item-avatar composer-tool-btn';
                         button.dataset.avatarToolId = toolId;
-                        popover.appendChild(button);
+                        button.dataset.hungForGuide = 'true';
+                        button.style.cssText = `position:absolute; left:${370 + index * 50}px; top:198px; width:40px; height:40px;`;
+                        button.addEventListener('click', () => events.push({ type: 'button:click' }));
+                        root.appendChild(button);
                     });
-                    root.appendChild(popover);
                 }
                 return true;
             };
+            director.moveCursorToElement = async (element) => {
+                events.push({ type: 'cursor', tool: element.dataset.avatarToolId });
+                return true;
+            };
+            director.cursor.wobble = () => {};
             director.keepAvatarToolButtonHighlightedAfterMenuOpen = (target) => {
                 events.push({ type: 'keepHighlight', id: target && target.id });
                 return true;
@@ -14782,7 +14519,7 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
             return {
                 opened,
                 events,
-                toolCount: document.querySelectorAll('#composer-tool-popover .composer-icon-button[data-avatar-tool-id]').length,
+                leftover: root.querySelectorAll('[data-hung-for-guide]').length,
             };
         }
         """
@@ -14790,7 +14527,14 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
 
     assert result["opened"] is True
     assert {"type": "toolFan", "open": True, "reason": "avatar-floating-guide-open-avatar-tool-fan"} not in result["events"]
-    assert {"type": "button:click"} in result["events"]
+    # A hanging prop is picked up by a click: the guide only points, it never clicks for the player.
+    assert {"type": "button:click"} not in result["events"]
+    # Pointed at by name, in the order the line mentions them, whatever the player's own order is.
+    assert [event["tool"] for event in result["events"] if event.get("type") == "cursor"] == [
+        "fist",
+        "lollipop",
+        "hammer",
+    ]
     assert {
         "type": "avatarMenu",
         "open": True,
@@ -14802,19 +14546,19 @@ def test_day3_avatar_tools_props_opens_tools_on_click_then_closes_after_narratio
         for event in result["events"]
         if event.get("type") == "delay"
     ]
-    assert any(700 <= duration_ms <= 750 for duration_ms in narration_delays)
+    # No narration promise here: the tour has already used up the fallback wait.
+    assert narration_delays and narration_delays[-1] <= 360
     assert {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     } in result["events"]
-    assert result["events"].count({"type": "button:click"}) == 2
     assert result["events"][-1] == {
         "type": "avatarMenu",
         "open": False,
         "reason": "avatar-floating-guide-close-avatar-tool-menu-after-narration",
     }
-    assert result["toolCount"] == 0
+    assert result["leftover"] == 0
 
 
 @pytest.mark.frontend
@@ -15647,10 +15391,6 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
         mock_page,
         include_autostart_provider=True,
         setup_js="""
-            window.pageConfigReady = Promise.resolve({
-                success: true,
-                autostart_csrf_token: 'stale-token',
-            });
             window.__pageConfigFetchCount = 0;
             window.__mutationTokens = [];
             window.__autostartHeartbeatBodies = [];
@@ -15682,7 +15422,7 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
                     master_profile_name: '',
                     master_nickname: '',
                     master_display_name: '',
-                    autostart_csrf_token: 'fresh-token',
+                    autostart_csrf_token: window.__pageConfigFetchCount === 1 ? 'stale-token' : 'fresh-token',
                     model_path: '',
                     model_type: 'live2d',
                 });
@@ -15722,7 +15462,7 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
 
     mock_page.wait_for_function(
         """
-        () => window.__mutationTokens.length > 0
+        () => window.__autostartHeartbeatBodies.length > 0
         """,
         timeout=5000,
     )
@@ -15737,8 +15477,8 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
         """
     )
 
-    assert result["pageConfigFetchCount"] >= 1
-    assert "fresh-token" in result["mutationTokens"]
+    assert result["pageConfigFetchCount"] == 2
+    assert result["mutationTokens"] == ["stale-token", "fresh-token"]
     assert result["autostartHeartbeatBodies"]
 
 
@@ -15769,7 +15509,9 @@ def test_fire_and_forget_json_uses_cached_csrf_token_without_awaiting_during_unl
                 headers: headers,
                 body: body,
             });
-            return jsonResponse({ ok: true });
+            return requestUrl === '/api/config/page_config'
+                ? jsonResponse({ success: true, autostart_csrf_token: 'test-token' })
+                : jsonResponse({ ok: true });
         """,
         script_names=("app/app-prompt-shared.js",),
     )
@@ -15803,7 +15545,9 @@ def test_fire_and_forget_json_uses_cached_csrf_token_without_awaiting_during_unl
         """
     )
 
-    assert result["fetchCalls"] == []
+    assert result["fetchCalls"] == [
+        {"url": "/api/config/page_config", "method": "GET", "headers": {}, "body": None}
+    ]
     assert result["beacon"]["url"] == "/api/autostart-prompt/heartbeat"
     assert '"_csrf_token":"test-token"' in result["beacon"]["body"]
 

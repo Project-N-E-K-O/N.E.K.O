@@ -379,3 +379,61 @@ def test_both_utterance_entry_points_await_the_injection(module_path, method_nam
         "_inject_pending_user_directives()，否则该入口的用户说完"
         "「别再提 X」后要等下一次 session 重建才生效"
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pickups_are_serialized(monkeypatch):
+    """The turn-entry pickup and the hot-swap pickup never interleave.
+
+    Without serialization, call A takes the pending state and is still
+    rendering when call B (the swap) finds nothing pending and lets the swap
+    read the next-session cache before A's write lands.
+    """
+    import asyncio
+
+    stub = _install(monkeypatch, pending=True)
+    taken = {"count": 0}
+
+    def _take(_key):
+        taken["count"] += 1
+        return taken["count"] == 1
+
+    stub.take_pending_injection.side_effect = _take
+    order = []
+    release = asyncio.Event()
+    mgr = _Manager()
+
+    async def _slow_append(**kwargs):
+        order.append("a-write-start")
+        await release.wait()
+        order.append("a-write-done")
+        return SimpleNamespace(appended=True, targets=("new_session_cache",))
+
+    mgr.append_context = AsyncMock(side_effect=_slow_append)
+
+    first = asyncio.create_task(mgr._inject_pending_user_directives())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    async def _swap():
+        await mgr._inject_pending_user_directives()
+        order.append("swap-reads-cache")
+
+    second = asyncio.create_task(_swap())
+    await asyncio.sleep(0.01)
+    assert "swap-reads-cache" not in order
+    release.set()
+    await asyncio.gather(first, second)
+    assert order == ["a-write-start", "a-write-done", "swap-reads-cache"]
+
+
+def test_swap_sequence_picks_up_directives_before_reading_the_cache():
+    """The hot swap checks for pending directives before it snapshots the cache."""
+    import inspect
+
+    from main_logic.core.lifecycle import LifecycleMixin
+
+    source = inspect.getsource(LifecycleMixin._perform_final_swap_sequence)
+    pickup = source.index("await self._inject_pending_user_directives()")
+    read = source.index('next_session_context_messages = getattr(self, "next_session_context_messages"')
+    assert pickup < read

@@ -141,9 +141,12 @@ def test_avatar_drop_intake_hides_bubble_when_drag_leaves_model_hit_area():
     hide_overlay = _js_function_block(source, "hideOverlay")
     hide_overlay_now = _js_function_block(source, "hideOverlayNow")
 
+    assert "document.getElementById('react-chat-window-root')" in chat_surface_target
     assert "document.getElementById('react-chat-window-shell')" in chat_surface_target
-    assert "document.getElementById('text-input-area')" in chat_surface_target
-    assert "document.getElementById('textInputBox')" in chat_surface_target
+    assert "text-input-area" not in chat_surface_target
+    assert "textInputBox" not in chat_surface_target
+    assert "screenshots-list" not in chat_surface_target
+    assert "screenshot-thumbnail-container" not in chat_surface_target
     assert "'.composer-panel'" in chat_surface_target
     assert "'.composer-input-shell'" in chat_surface_target
     assert "'[data-compact-geometry-owner=\"surface\"]'" in chat_surface_target
@@ -278,7 +281,6 @@ def test_avatar_drop_image_and_memory_override_are_routed_as_text_session_inputs
     assert "input_type in _IMAGE_INPUT_TYPES" in core_source
     assert '_USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})' in cross_server_source
     assert "input_type in _USER_IMAGE_INPUT_TYPES" in cross_server_source
-    assert "message[\"data\"].get(\"has_image\")" in cross_server_source
     assert "input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None" in offline_source
     assert "history_replacement_text: str | None = None" in offline_source
     # The index is only a hint; the write goes wherever identity finds the turn.

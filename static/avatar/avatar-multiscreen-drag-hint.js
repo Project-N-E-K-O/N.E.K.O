@@ -16,11 +16,15 @@
     };
 
     let isPromptVisible = false;
+    let activeToastRequest = null;
+    let toastRequestId = 0;
     let missRecordQueue = Promise.resolve();
     let approachRecordQueue = Promise.resolve();
     let approachRecordPending = false;
     let latestApproachRecord = null;
     let lastDisplaySwitchMissCall = null;
+    let displaySwitchRevision = 0;
+    let lastDisplaySwitchAt = -Infinity;
 
     function now() {
         return Date.now();
@@ -133,6 +137,33 @@
                 opacity: 1;
                 transform: translate(-50%, 0);
             }
+            /* The desktop shell translates body by the crop offset. Use the
+               part of the native viewport that is still on the display. */
+            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint {
+                --crop-left: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);
+                --crop-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+                --visible-left: max(0px, var(--crop-left));
+                --visible-top: max(0px, var(--crop-top));
+                --visible-right: min(var(--neko-niri-pet-virtual-width, 100vw), calc(var(--crop-left) + 100vw));
+                --visible-bottom: min(var(--neko-niri-pet-virtual-height, 100vh), calc(var(--crop-top) + 100vh));
+                left: calc((var(--visible-left) + var(--visible-right)) / 2);
+                top: calc(var(--visible-top) + env(safe-area-inset-top, 0px) + 16px);
+                width: min(430px, calc(var(--visible-right) - var(--visible-left) - 28px));
+                max-height: calc(var(--visible-bottom) - var(--visible-top) - env(safe-area-inset-top, 0px) - 32px);
+                overflow-y: auto;
+                overscroll-behavior: contain;
+                overflow-wrap: anywhere;
+            }
+            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint {
+                top: 0;
+                left: 0;
+                width: 100%;
+                max-height: var(--avatar-drag-hint-max-height);
+                overflow-y: auto;
+                overflow-wrap: anywhere;
+                animation: none;
+                transform: none;
+            }
             #avatar-multiscreen-drag-hint::before {
                 content: "";
                 position: absolute;
@@ -147,6 +178,10 @@
                 background-repeat: no-repeat;
                 background-size: 72px 54px, 50px 38px, 58px 44px;
                 background-position: 94% 12%, 12% 96%, 72% 88%;
+            }
+            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint::before,
+            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint::before {
+                inset: 0;
             }
             #avatar-multiscreen-drag-hint > * {
                 position: relative;
@@ -184,6 +219,13 @@
                 font-weight: 800;
                 transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
             }
+            html.neko-niri-pet-physical-crop #avatar-multiscreen-drag-hint button,
+            html.neko-avatar-drag-hint-toast #avatar-multiscreen-drag-hint button {
+                max-width: 100%;
+                min-width: 0;
+                line-height: 1.2;
+                white-space: normal;
+            }
             #avatar-multiscreen-drag-hint button:hover {
                 transform: translateY(-1px);
                 border-color: rgba(59, 140, 221, 0.42);
@@ -215,34 +257,33 @@
     function removePrompt() {
         const prompt = document.getElementById('avatar-multiscreen-drag-hint');
         if (prompt) prompt.remove();
+        if (activeToastRequest) {
+            const { bridge, requestId } = activeToastRequest;
+            activeToastRequest = null;
+            try { bridge.closeAvatarDragHint(requestId); } catch (_) {}
+        }
         isPromptVisible = false;
     }
 
-    function ackPrompt() {
-        const state = readState();
-        state.snoozeUntil = now() + SNOOZE_MS;
+    function finishPrompt(state, { snooze = false } = {}) {
+        if (snooze) state.snoozeUntil = now() + SNOOZE_MS;
         state.recentMissCount = 0;
         state.lastMissAt = 0;
         writeState(state);
         removePrompt();
+    }
+
+    function ackPrompt() {
+        finishPrompt(readState(), { snooze: true });
     }
 
     function dismissForever() {
         const state = readState();
         state.never = true;
-        state.recentMissCount = 0;
-        state.lastMissAt = 0;
-        writeState(state);
-        removePrompt();
+        finishPrompt(state);
     }
 
-    function showPrompt() {
-        if (isPromptVisible || document.getElementById('avatar-multiscreen-drag-hint')) {
-            isPromptVisible = true;
-            return;
-        }
-        if (!document.body) return;
-
+    function mountPrompt(text, onAck, onNever) {
         ensureStyles();
 
         const prompt = document.createElement('div');
@@ -252,11 +293,11 @@
 
         const title = document.createElement('p');
         title.className = 'avatar-multiscreen-drag-hint-title';
-        title.textContent = translate('app.multiScreenDragHint.title', FALLBACK_TEXT.title);
+        title.textContent = text.title;
 
         const body = document.createElement('p');
         body.className = 'avatar-multiscreen-drag-hint-body';
-        body.textContent = translate('app.multiScreenDragHint.body', FALLBACK_TEXT.body);
+        body.textContent = text.body;
 
         const actions = document.createElement('div');
         actions.className = 'avatar-multiscreen-drag-hint-actions';
@@ -264,14 +305,14 @@
         const neverButton = document.createElement('button');
         neverButton.type = 'button';
         neverButton.className = 'avatar-multiscreen-drag-hint-never';
-        neverButton.textContent = translate('app.multiScreenDragHint.never', FALLBACK_TEXT.never);
-        neverButton.addEventListener('click', dismissForever);
+        neverButton.textContent = text.never;
+        neverButton.addEventListener('click', onNever);
 
         const ackButton = document.createElement('button');
         ackButton.type = 'button';
         ackButton.className = 'avatar-multiscreen-drag-hint-ack';
-        ackButton.textContent = translate('app.multiScreenDragHint.ack', FALLBACK_TEXT.ack);
-        ackButton.addEventListener('click', ackPrompt);
+        ackButton.textContent = text.ack;
+        ackButton.addEventListener('click', onAck);
 
         actions.appendChild(neverButton);
         actions.appendChild(ackButton);
@@ -282,17 +323,58 @@
         requestAnimationFrame(function () {
             prompt.classList.add('avatar-multiscreen-drag-hint-visible');
         });
+        return prompt;
+    }
+
+    async function showHostedPrompt(request, text) {
+        let action;
+        try {
+            action = await request.bridge.openAvatarDragHint(request.requestId, text);
+        } catch (_) {
+            action = 'fallback';
+        }
+        if (activeToastRequest !== request) return;
+        activeToastRequest = null;
+        if (action === 'ack') ackPrompt();
+        else if (action === 'never') dismissForever();
+        else if (action === 'closed') removePrompt();
+        else mountPrompt(text, ackPrompt, dismissForever);
+    }
+
+    function showPrompt() {
+        if (isPromptVisible || !document.body) return;
         isPromptVisible = true;
+        const text = Object.fromEntries(Object.entries(FALLBACK_TEXT).map(([key, fallback]) => [
+            key, translate(`app.multiScreenDragHint.${key}`, fallback)
+        ]));
+        const bridge = window.electronScreen;
+        if (bridge && typeof bridge.openAvatarDragHint === 'function' && typeof bridge.closeAvatarDragHint === 'function') {
+            activeToastRequest = { bridge, requestId: ++toastRequestId };
+            void showHostedPrompt(activeToastRequest, text);
+            return;
+        }
+        mountPrompt(text, ackPrompt, dismissForever);
+    }
+
+    function installToastPrompt(api) {
+        api.onShow(({ text, maxHeight }) => {
+            document.documentElement.classList.add('neko-avatar-drag-hint-toast');
+            const prompt = mountPrompt(text, () => api.choose('ack'), () => api.choose('never'));
+            prompt.style.setProperty('--avatar-drag-hint-max-height', `${maxHeight}px`);
+            const observer = new ResizeObserver(() => api.setHeight(prompt.getBoundingClientRect().height));
+            observer.observe(prompt, { box: 'border-box' });
+        });
     }
 
     function recordDisplaySwitchMiss(source) {
         const normalizedSource = normalizeSource(source);
+        const revision = displaySwitchRevision;
         lastDisplaySwitchMissCall = {
             source: normalizedSource,
             at: now()
         };
         const nextRecord = missRecordQueue.then(function () {
-            return recordDisplaySwitchMissNow(normalizedSource);
+            return recordDisplaySwitchMissNow(normalizedSource, revision);
         });
         missRecordQueue = nextRecord.catch(function () {});
         return nextRecord;
@@ -400,6 +482,8 @@
 
     async function hasPointerAdjacentEdgeIntent(pointer) {
         if (!hasDisplaySwitchBridge()) return false;
+        const startedAt = Number(pointer?.startedAt);
+        if (startedAt > 0 && startedAt <= lastDisplaySwitchAt) return false;
         const displays = await window.electronScreen.getAllDisplays();
         if (!Array.isArray(displays) || displays.length <= 1) return false;
         const currentDisplay = normalizeDisplay(await window.electronScreen.getCurrentDisplay());
@@ -423,8 +507,10 @@
     }
 
     async function recordPointerEdgeRelease(source, pointer) {
+        const revision = displaySwitchRevision;
         try {
             if (!(await hasPointerAdjacentEdgeIntent(pointer))) return false;
+            if (revision !== displaySwitchRevision) return false;
             const startedAt = Number(pointer && pointer.startedAt);
             if (wasDisplaySwitchMissRecordedSince(source, startedAt)) return false;
             return recordDisplaySwitchMiss(source);
@@ -433,11 +519,12 @@
         }
     }
 
-    async function recordPointerEdgeApproachNow(source, pointer) {
+    async function recordPointerEdgeApproachNow({ source, pointer, revision }) {
         try {
-            const state = readState();
-            if (isSuppressed(state) || isPromptVisible) return false;
+            if (revision !== displaySwitchRevision || isSuppressed(readState()) || isPromptVisible) return false;
             if (!(await hasPointerAdjacentEdgeIntent(pointer))) return false;
+            const state = readState();
+            if (revision !== displaySwitchRevision || isSuppressed(state) || isPromptVisible) return false;
             state.lastSource = normalizeSource(source);
             state.lastMissAt = now();
             writeState(state);
@@ -452,10 +539,7 @@
         let currentRecord = initialRecord;
         try {
             while (currentRecord) {
-                const shown = await recordPointerEdgeApproachNow(
-                    currentRecord.source,
-                    currentRecord.pointer
-                );
+                const shown = await recordPointerEdgeApproachNow(currentRecord);
                 if (shown) {
                     latestApproachRecord = null;
                     return true;
@@ -470,22 +554,24 @@
     }
 
     async function recordPointerEdgeApproach(source, pointer) {
+        const record = { source, pointer, revision: displaySwitchRevision };
         if (approachRecordPending) {
-            latestApproachRecord = { source, pointer };
+            latestApproachRecord = record;
             return false;
         }
         approachRecordPending = true;
         const nextRecord = approachRecordQueue.then(function () {
-            return drainPointerEdgeApproaches({ source, pointer });
+            return drainPointerEdgeApproaches(record);
         });
         approachRecordQueue = nextRecord.catch(function () {});
         return nextRecord;
     }
 
-    async function recordDisplaySwitchMissNow(source) {
-        const state = readState();
-        if (isSuppressed(state) || isPromptVisible) return false;
+    async function recordDisplaySwitchMissNow(source, revision) {
+        if (revision !== displaySwitchRevision || isSuppressed(readState()) || isPromptVisible) return false;
         if (!(await hasMultipleDisplays())) return false;
+        const state = readState();
+        if (revision !== displaySwitchRevision || isSuppressed(state) || isPromptVisible) return false;
 
         const currentTime = now();
         const lastMissAt = Number(state.lastMissAt) || 0;
@@ -574,14 +660,19 @@
     }
 
     function markDisplaySwitchSuccess(source) {
+        displaySwitchRevision += 1;
+        latestApproachRecord = null;
         const state = readState();
         state.successAt = now();
+        lastDisplaySwitchAt = state.successAt;
         state.successSource = source || 'avatar';
-        state.recentMissCount = 0;
-        state.lastMissAt = 0;
-        writeState(state);
-        removePrompt();
+        finishPrompt(state, { snooze: isPromptVisible });
         return true;
+    }
+
+    if (window.nekoAvatarDragHintToast) {
+        installToastPrompt(window.nekoAvatarDragHintToast);
+        return;
     }
 
     window.NekoAvatarMultiScreenDragHint = {
@@ -594,5 +685,6 @@
         _readState: readState
     };
 
+    window.addEventListener('neko:pet-display-switched', () => markDisplaySwitchSuccess('desktop-drag'));
     scheduleLive2DDisplaySwitchMissHook();
 })();

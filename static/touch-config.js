@@ -207,8 +207,23 @@ function syncCurrentTouchSetConfigToManager() {
     return syncTouchSetDataToManager(collectAllTouchSetData())
 }
 
-function touchPage_open(){
+function hasLoadedTouchSetForModel(manager, modelName) {
+    if (!manager || !manager._touchSetLoadedAt || !manager.touchSet || typeof manager.touchSet !== 'object') {
+        return false
+    }
+    if (!modelName) {
+        return true
+    }
+    return Object.prototype.hasOwnProperty.call(manager.touchSet, modelName)
+}
 
+let touchPageOpenInFlight = false
+
+async function touchPage_open(){
+    if (touchPageOpenInFlight) {
+        return
+    }
+    touchPageOpenInFlight = true
     try {
         const live2dManager = window.live2dManager
         if (!live2dManager) {
@@ -227,6 +242,26 @@ function touchPage_open(){
             createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
             return
         }
+
+        const modelName = live2dManager.modelName || ''
+        if (!hasLoadedTouchSetForModel(live2dManager, modelName)) {
+            const loaded = await InitializationTouchSet(undefined, {
+                allowLive2DReload: true,
+                expectedManager: live2dManager,
+                expectedModelName: modelName,
+                expectedModel: model,
+            })
+            if (window.live2dManager !== live2dManager
+                || (live2dManager.modelName || '') !== modelName
+                || live2dManager.getCurrentModel() !== model
+                || model.internalModel !== internalModel) {
+                return
+            }
+            if ((loaded !== true && loaded !== 'superseded') || !hasLoadedTouchSetForModel(live2dManager, modelName)) {
+                createTouchConfigFloatingWindow({ content: window.t('live2d.touchAnim.modelDataNotReady', '模型内部数据未准备好') })
+                return
+            }
+        }
         
         const hitAreas = internalModel.settings.hitAreas || []
         
@@ -238,6 +273,8 @@ function touchPage_open(){
     } catch (error) {
         createTouchConfigFloatingWindow({ content: `错误: ${error.message}` })
         console.error("获取 HitAreas 失败:", error)
+    } finally {
+        touchPageOpenInFlight = false
     }
 }
 
@@ -301,8 +338,12 @@ async function InitializationTouchSet(characterJson, options = {}) {
 
 
         const response = await fetch('/api/characters');
+        if (!response.ok) {
+            console.warn('[TouchSet] 获取角色配置失败:', response.status);
+            return false;
+        }
         const charactersJson = await response.json();
-        characterJson = charactersJson.猫娘[lanlanName]
+        characterJson = charactersJson?.猫娘?.[lanlanName]
         if (!characterJson) {
             // 角色不存在/数据缺失：同样视为未提交，避免 undefined 解引用。
             console.warn('[TouchSet] 未找到角色的触摸配置数据:', lanlanName)
@@ -331,6 +372,18 @@ async function InitializationTouchSet(characterJson, options = {}) {
     // 递增会丢弃新调用的在途结果）。
     if (initializationGeneration !== touchSetInitializationGeneration) {
         console.log('[TouchSet] 有更新的触摸配置刷新在途，丢弃本次过期结果')
+        return 'superseded';
+    }
+    if (options.expectedManager && window.live2dManager !== options.expectedManager) {
+        console.log('[TouchSet] Live2DManager 实例已变更，丢弃本次过期结果')
+        return 'superseded';
+    }
+    if (options.expectedModelName !== undefined && modelName !== options.expectedModelName) {
+        console.log('[TouchSet] 当前模型已切换，丢弃本次过期触摸配置结果')
+        return 'superseded';
+    }
+    if (options.expectedModel && model !== options.expectedModel) {
+        console.log('[TouchSet] 当前模型实例已切换，丢弃本次过期触摸配置结果')
         return 'superseded';
     }
 
@@ -388,6 +441,7 @@ async function saveTouchSetToServer() {
         const result = await response.json();
 
         if (result.success) {
+            touchConfigDirty = false;
             syncTouchSetDataToManager(touchSetData);
             broadcastTouchSetUpdated(modelName)
             console.log(`[TouchSet] 已保存模型 ${modelName} 的触摸配置到服务器`);
@@ -438,36 +492,46 @@ function collectAllTouchSetData() {
 
 function showTouchSetConfigWindow(hitAreas, motions, expressions){
     
+    const customAreaButton = document.createElement("button")
+    customAreaButton.type = "button"
+    customAreaButton.className = "hitarea-btn hitarea-btn-secondary touch-custom-area-btn nk-btn nk-btn--secondary nk-btn--sm"
+    customAreaButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
+    const customAreaLabel = document.createElement("span")
+    customAreaLabel.textContent = touchAnimText('customAreaButton', '自定义区域')
+    customAreaButton.appendChild(customAreaLabel)
+
     const floatingWindow = createTouchConfigFloatingWindow({
         title: touchAnimText('title', '触摸动画配置'),
-        showCloseButton: true
+        showCloseButton: true,
+        headerActions: [customAreaButton]
     })
     
     const container = floatingWindow.getContentContainer()
     
     const nowmodle = window.live2dManager?.modelName || '';
+    const hasLoadedSnapshot = Boolean(nowmodle) && hasLoadedTouchSetForModel(window.live2dManager, nowmodle);
+    touchConfigDirty = false;
     const TouchSet = getCurrentModelTouchSet();
     
     const cleanupMultiselect = () => {
         document.removeEventListener('click', closeAllMultiselects);
+        document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect);
     };
     floatingWindow.onClose = function(){
+        const hadPendingAutoSave = Boolean(autoSaveTimeout);
         if (autoSaveTimeout) {
             clearTimeout(autoSaveTimeout)
             autoSaveTimeout = null
         }
-        saveTouchSetToServer()
+        if (hasLoadedSnapshot && (hadPendingAutoSave || touchConfigDirty)) {
+            saveTouchSetToServer()
+        }
         cleanupMultiselect()
         console.log("[TouchSet] 配置窗口已关闭")
     }
 
-    const toolbar = document.createElement("div")
-    toolbar.className = "touch-config-toolbar"
-
-    const customAreaButton = document.createElement("button")
-    customAreaButton.type = "button"
-    customAreaButton.className = "hitarea-btn hitarea-btn-secondary touch-custom-area-btn"
-    customAreaButton.textContent = touchAnimText('customAreaButton', '自定义区域')
+    const configDiv = document.createElement("div")
+    configDiv.className = "hitarea-config nk-groupcard"
     customAreaButton.onclick = function(e) {
         e.stopPropagation()
         const latestTouchSet = collectAllTouchSetData()
@@ -485,11 +549,6 @@ function showTouchSetConfigWindow(hitAreas, motions, expressions){
             }
         })
     }
-    toolbar.appendChild(customAreaButton)
-    container.appendChild(toolbar)
-    
-    const configDiv = document.createElement("div")
-    configDiv.className = "hitarea-config"
     renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, TouchSet)
     
     container.appendChild(configDiv)
@@ -521,7 +580,23 @@ function getCustomTouchAreasFromSet(touchSet, nativeIds) {
 }
 
 function renderTouchAreaConfigList(configDiv, hitAreas, motions, expressions, touchSet) {
+    configDiv.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect)
     configDiv.innerHTML = ''
+
+    const tableHead = document.createElement('div')
+    tableHead.className = 'hitarea-table-head'
+    const areaColHead = document.createElement('span')
+    areaColHead.className = 'hitarea-col-head'
+    const motionColHead = document.createElement('span')
+    motionColHead.className = 'hitarea-col-head'
+    motionColHead.textContent = touchAnimText('selectMotion', '绑定动作')
+    const exprColHead = document.createElement('span')
+    exprColHead.className = 'hitarea-col-head'
+    exprColHead.textContent = touchAnimText('selectExpression', '绑定表情')
+    tableHead.appendChild(areaColHead)
+    tableHead.appendChild(motionColHead)
+    tableHead.appendChild(exprColHead)
+    configDiv.appendChild(tableHead)
 
     const nativeHitAreas = Array.isArray(hitAreas) ? hitAreas : []
     const hitAreasCopy = [{ id: "default", Name: "default" }, ...nativeHitAreas]
@@ -572,13 +647,16 @@ function showTouchConfirmFallback({ title, message, okText, cancelText, danger =
 
         const cancelButton = document.createElement('button')
         cancelButton.type = 'button'
-        cancelButton.className = 'hitarea-btn hitarea-btn-secondary'
+        cancelButton.className = 'hitarea-btn hitarea-btn-secondary nk-btn nk-btn--ghost'
+        cancelButton.setAttribute('data-nk-ghost-exit', 'true')
         cancelButton.textContent = cancelText
         buttons.appendChild(cancelButton)
 
         const okButton = document.createElement('button')
         okButton.type = 'button'
-        okButton.className = danger ? 'hitarea-btn hitarea-btn-danger' : 'hitarea-btn hitarea-btn-primary'
+        okButton.className = danger
+            ? 'hitarea-btn hitarea-btn-danger nk-btn nk-btn--danger'
+            : 'hitarea-btn hitarea-btn-primary nk-btn nk-btn--primary'
         okButton.textContent = okText
         buttons.appendChild(okButton)
 
@@ -647,14 +725,15 @@ function createTouchAreaConfigItem(hitArea, options) {
     titleRow.className = "hitarea-title-row"
 
     const titleDiv = document.createElement("div")
-    titleDiv.className = "hitarea-title"
+    titleDiv.className = "hitarea-title nk-capbox"
     titleDiv.dataset.hitAreaId = hitAreaId
     if (hitAreaId === "default") {
         titleDiv.textContent = touchAnimText('defaultClickAnim', '默认点击动画')
     } else if (customArea) {
-        titleDiv.textContent = touchAnimText('customAreaTitle', '自定义区域：{{name}}', { name: customArea.name })
+        titleDiv.textContent = customArea.name
+        titleDiv.title = touchAnimText('customAreaTitle', '自定义区域：{{name}}', { name: customArea.name })
     } else {
-        titleDiv.textContent = `HitAreaID: ${hitAreaName}`
+        titleDiv.textContent = hitAreaName
     }
     titleRow.appendChild(titleDiv)
 
@@ -662,10 +741,13 @@ function createTouchAreaConfigItem(hitArea, options) {
         const actionWrap = document.createElement("div")
         actionWrap.className = "hitarea-custom-actions"
 
+        const editLabel = touchAnimText('editCustomArea', '编辑')
         const editButton = document.createElement("button")
         editButton.type = "button"
-        editButton.className = "hitarea-icon-btn"
-        editButton.textContent = touchAnimText('editCustomArea', '编辑')
+        editButton.className = "hitarea-icon-btn nk-btn nk-btn--secondary nk-btn--sm"
+        editButton.setAttribute("aria-label", editLabel)
+        editButton.setAttribute("title", editLabel)
+        editButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>'
         editButton.onclick = function(e) {
             e.stopPropagation()
             const currentData = collectAllTouchSetData()
@@ -684,10 +766,13 @@ function createTouchAreaConfigItem(hitArea, options) {
             })
         }
 
+        const deleteLabel = touchAnimText('deleteCustomArea', '删除')
         const deleteButton = document.createElement("button")
         deleteButton.type = "button"
-        deleteButton.className = "hitarea-icon-btn hitarea-icon-btn-danger"
-        deleteButton.textContent = touchAnimText('deleteCustomArea', '删除')
+        deleteButton.className = "hitarea-icon-btn hitarea-icon-btn-danger nk-btn nk-btn--danger nk-btn--sm"
+        deleteButton.setAttribute("aria-label", deleteLabel)
+        deleteButton.setAttribute("title", deleteLabel)
+        deleteButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>'
         deleteButton.onclick = async function(e) {
             e.stopPropagation()
             const ok = await confirmDeleteCustomTouchArea(customArea)
@@ -706,31 +791,36 @@ function createTouchAreaConfigItem(hitArea, options) {
 
     itemDiv.appendChild(titleRow)
 
+    const sectionsGrid = document.createElement("div")
+    sectionsGrid.className = "hitarea-sections-grid"
+
     const motionSection = document.createElement("div")
     motionSection.className = "hitarea-section touch_set_motion"
 
     const motionLabel = document.createElement("label")
     motionLabel.className = "hitarea-label"
-    motionLabel.textContent = touchAnimText('selectMotion', '绑定动作') + ":"
+    motionLabel.textContent = touchAnimText('selectMotion', '绑定动作')
     motionSection.appendChild(motionLabel)
 
     const selectedMotions = options.touchSet[hitAreaId]?.motions || []
     const motionMultiselect = createMultiSelect("motion", options.motionOptions, selectedMotions, hitAreaId)
     motionSection.appendChild(motionMultiselect)
-    itemDiv.appendChild(motionSection)
+    sectionsGrid.appendChild(motionSection)
 
     const expressionSection = document.createElement("div")
     expressionSection.className = "hitarea-section touch_set_expression"
 
     const expressionLabel = document.createElement("label")
     expressionLabel.className = "hitarea-label"
-    expressionLabel.textContent = touchAnimText('selectExpression', '绑定表情') + ":"
+    expressionLabel.textContent = touchAnimText('selectExpression', '绑定表情')
     expressionSection.appendChild(expressionLabel)
 
     const selectedExpressions = options.touchSet[hitAreaId]?.expressions || []
     const expressionMultiselect = createMultiSelect("expression", options.expressionOptions, selectedExpressions, hitAreaId)
     expressionSection.appendChild(expressionMultiselect)
-    itemDiv.appendChild(expressionSection)
+    sectionsGrid.appendChild(expressionSection)
+
+    itemDiv.appendChild(sectionsGrid)
 
     return itemDiv
 }
@@ -824,14 +914,15 @@ function openCustomTouchAreaWindow(options = {}) {
 
     const cancelButton = document.createElement('button')
     cancelButton.type = 'button'
-    cancelButton.className = 'hitarea-btn hitarea-btn-secondary'
+    cancelButton.className = 'hitarea-btn hitarea-btn-secondary nk-btn nk-btn--ghost'
+    cancelButton.setAttribute('data-nk-ghost-exit', 'true')
     cancelButton.textContent = touchAnimText('cancel', '取消')
     cancelButton.onclick = () => floatingWindow.close()
     buttons.appendChild(cancelButton)
 
     const saveButton = document.createElement('button')
     saveButton.type = 'button'
-    saveButton.className = 'hitarea-btn hitarea-btn-primary'
+    saveButton.className = 'hitarea-btn hitarea-btn-primary nk-btn nk-btn--primary'
     saveButton.textContent = touchAnimText('saveCustomArea', '保存区域')
     buttons.appendChild(saveButton)
 
@@ -1382,27 +1473,54 @@ function openCustomTouchAreaWindow(options = {}) {
         ctx.restore()
     }
 
+    let _cachedTouchCanvasThemeKey = null
+    let _cachedTouchCanvasThemeColors = null
+
+    function readTouchCanvasThemeColors() {
+        const docEl = document.documentElement
+        const themeKey = `${docEl.getAttribute('data-theme') || ''}|${docEl.getAttribute('data-nk-palette') || ''}|${docEl.className || ''}`
+        if (_cachedTouchCanvasThemeColors && _cachedTouchCanvasThemeKey === themeKey) {
+            return _cachedTouchCanvasThemeColors
+        }
+        const rootStyle = getComputedStyle(docEl)
+        const primary = rootStyle.getPropertyValue('--nk-primary').trim()
+            || rootStyle.getPropertyValue('--neko-popup-accent').trim()
+            || '#4b7bb5'
+        const secondary = rootStyle.getPropertyValue('--nk-pink').trim()
+            || rootStyle.getPropertyValue('--neko-popup-error').trim()
+            || '#b56b96'
+        const tertiary = rootStyle.getPropertyValue('--nk-ok').trim()
+            || rootStyle.getPropertyValue('--neko-popup-success').trim()
+            || '#4b9e78'
+        _cachedTouchCanvasThemeKey = themeKey
+        _cachedTouchCanvasThemeColors = { primary, palette: [primary, secondary, tertiary] }
+        return _cachedTouchCanvasThemeColors
+    }
+
     function drawCustomAreaOverlays(ctx, modelRect) {
         if (!modelRect) return
         const draftRect = selectionToNormalizedRect()
         const records = getLayeredPreviewAreaRecords(draftRect)
         const previousAreas = []
+        const themeColors = readTouchCanvasThemeColors()
 
         records.forEach((record, layerIndex) => {
             const effectivePieces = getEffectivePiecesForArea(record.area, previousAreas)
             const isDraft = record.isDraft
-            const hue = isDraft ? 198 : (192 + (layerIndex * 42) % 120)
-            const fill = isDraft ? 'rgba(64, 197, 241, 0.32)' : `hsla(${hue}, 76%, 48%, 0.22)`
-            const stroke = isDraft ? 'rgba(34, 179, 255, 0.96)' : `hsla(${hue}, 76%, 36%, 0.72)`
+            const baseColor = isDraft
+                ? themeColors.primary
+                : themeColors.palette[layerIndex % themeColors.palette.length]
 
             ctx.save()
+            ctx.fillStyle = baseColor
+            ctx.globalAlpha = isDraft ? 0.26 : 0.16
             effectivePieces.forEach(piece => {
                 const previewPiece = normalizedRectToPreviewRect(piece, modelRect)
-                ctx.fillStyle = fill
                 ctx.fillRect(previewPiece.x, previewPiece.y, previewPiece.width, previewPiece.height)
             })
 
-            drawAreaBoundary(ctx, effectivePieces, modelRect, stroke, isDraft ? 2 : 1.5)
+            ctx.globalAlpha = isDraft ? 0.92 : 0.68
+            drawAreaBoundary(ctx, effectivePieces, modelRect, baseColor, isDraft ? 2 : 1.5)
             ctx.restore()
 
             previousAreas.push(record.area)
@@ -1749,13 +1867,17 @@ function openCustomTouchAreaWindow(options = {}) {
     animationFrameId = requestAnimationFrame(drawPreviewFrame)
 }
 
+function closeMultiSelect(ms) {
+    ms.classList.remove('active')
+    ms._stopFloat?.()
+    ms._stopFloat = null
+    const h = ms.querySelector('.multiselect-header')
+    if (h) h.setAttribute('aria-expanded', 'false')
+}
+
 function closeAllMultiselects(e){
     if (!e.target.closest('.custom-multiselect')) {
-        document.querySelectorAll('.custom-multiselect.active').forEach(ms => {
-            ms.classList.remove('active')
-            const h = ms.querySelector('.multiselect-header')
-            if (h) h.setAttribute('aria-expanded', 'false')
-        })
+        document.querySelectorAll('.custom-multiselect.active').forEach(closeMultiSelect)
     }
 }
 
@@ -1768,6 +1890,7 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
     
     const header = document.createElement("div")
     header.className = "multiselect-header"
+    header.tabIndex = 0
     header.setAttribute("role", "button")
     header.setAttribute("aria-haspopup", "listbox")
     header.setAttribute("aria-expanded", "false")
@@ -1793,35 +1916,61 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
         if (selectedValues.includes(option)) {
             checkbox.checked = true
         }
+
+        const pawmark = document.createElement("i")
+        pawmark.className = "nk-pawmark"
+        pawmark.setAttribute("aria-hidden", "true")
         
         const label = document.createElement("span")
         label.textContent = option
         
         item.appendChild(checkbox)
+        item.appendChild(pawmark)
         item.appendChild(label)
         optionsDiv.appendChild(item)
+
+        const flashPaw = () => {
+            const ui = window.NekoUI
+            if (!ui) return
+            if (checkbox.checked && typeof ui.flash === 'function') ui.flash(pawmark)
+            else if (!checkbox.checked && typeof ui.flashOff === 'function') ui.flashOff(pawmark)
+        }
         
         item.onclick = function(e){
             if (e.target !== checkbox) {
                 checkbox.checked = !checkbox.checked
+                flashPaw()
+                updateMultiSelectHeader(multiselect)
+                triggerAutoSave()
             }
-            updateMultiSelectHeader(multiselect)
-            triggerAutoSave()
         }
         
         checkbox.onchange = function(){
+            flashPaw()
             updateMultiSelectHeader(multiselect)
             triggerAutoSave()
         }
     })
     
     multiselect.appendChild(optionsDiv)
-    
-    header.onclick = function(e){
-        e.stopPropagation()
+
+    const toggleDropdown = (e) => {
+        if (e) e.stopPropagation()
         const isActive = multiselect.classList.contains("active")
-        
-        if (!isActive) {
+
+        document.querySelectorAll('.custom-multiselect.active').forEach(other => {
+            if (other !== multiselect) closeMultiSelect(other)
+        })
+
+        if (isActive) {
+            closeMultiSelect(multiselect)
+            return
+        }
+
+        const floats = typeof window.NekoUI?.floatMenu === 'function' && typeof optionsDiv.showPopover === 'function'
+        if (floats) {
+            multiselect.classList.remove("open-up")
+        } else {
             const headerRect = header.getBoundingClientRect()
             const spaceBelow = window.innerHeight - headerRect.bottom
             const optionsHeight = 250
@@ -1833,17 +1982,32 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
             }
         }
         
-        multiselect.classList.toggle("active")
-        header.setAttribute("aria-expanded", !isActive)
-        
-        if (!isActive) {
-            requestAnimationFrame(() => {
-                if (optionsDiv.scrollHeight > optionsDiv.clientHeight) {
-                    optionsDiv.classList.add('has-scrollbar')
-                } else {
-                    optionsDiv.classList.remove('has-scrollbar')
-                }
+        multiselect.classList.add("active")
+        header.setAttribute("aria-expanded", "true")
+        // 表格那一块会裁切、会滚：选项画到最上层，按这一格上下剩的高度封顶
+        if (floats) {
+            multiselect._stopFloat = window.NekoUI.floatMenu(optionsDiv, header, {
+                maxHeight: 210,
+                onLost: () => closeMultiSelect(multiselect)
             })
+        }
+
+        requestAnimationFrame(() => {
+            if (optionsDiv.scrollHeight > optionsDiv.clientHeight) {
+                optionsDiv.classList.add('has-scrollbar')
+            } else {
+                optionsDiv.classList.remove('has-scrollbar')
+            }
+        })
+    }
+    
+    header.onclick = toggleDropdown
+    header.onkeydown = function(e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            toggleDropdown(e)
+        } else if (e.key === 'Escape' && multiselect.classList.contains('active')) {
+            closeMultiSelect(multiselect)
         }
     }
     
@@ -1854,8 +2018,10 @@ function createMultiSelect(type, options, selectedValues = [], hitAreaId){
 
 let autoSaveTimeout = null
 let isSaving = false
+let touchConfigDirty = false
 
 function triggerAutoSave() {
+    touchConfigDirty = true
     syncCurrentTouchSetConfigToManager()
 
     if (autoSaveTimeout) {
@@ -1921,37 +2087,63 @@ function createTouchConfigFloatingWindow(options = {}){
     const {
         title = "HitArea 信息",
         content = null,
-        showCloseButton = true
+        showCloseButton = true,
+        headerActions: extraHeaderActions = null
     } = options
 
     const overlay = document.createElement("div")
     overlay.className = "touch-config-overlay"
     
     const modal = document.createElement("div")
-    modal.className = "touch-config-window"
+    modal.className = "touch-config-window nk nk-glass--ice nk-shell-enter nk-surface-enter"
+    modal.setAttribute("role", "dialog")
+    modal.setAttribute("aria-modal", "true")
+    modal.setAttribute("aria-label", title)
     
     const header = document.createElement("div")
-    header.className = "touch-config-header"
+    header.className = "touch-config-header nk-titlebar nk-glass--sky nk-streak-enter"
+
+    const headerTitle = document.createElement("div")
+    headerTitle.className = "touch-config-header-title"
+    const headerStar = document.createElement("span")
+    headerStar.className = "nk-star nk-star--mark nk-star--idle"
+    headerStar.setAttribute("aria-hidden", "true")
     
     const titleElement = document.createElement("h3")
     titleElement.textContent = title
     titleElement.dataset.text = title
-    header.appendChild(titleElement)
+    headerTitle.appendChild(headerStar)
+    headerTitle.appendChild(titleElement)
+    header.appendChild(headerTitle)
     
+    const headerActions = document.createElement("div")
+    headerActions.className = "touch-config-header-actions"
+
+    if (Array.isArray(extraHeaderActions)) {
+        extraHeaderActions.forEach(actionEl => {
+            if (actionEl) headerActions.appendChild(actionEl)
+        })
+    }
+
     if (showCloseButton) {
         const closeButton = document.createElement("button")
-        closeButton.className = "touch-config-close"
-        closeButton.innerHTML = '<img src="/static/icons/close_button.png" alt="关闭" draggable="false">'
+        closeButton.type = "button"
+        closeButton.className = "touch-config-close nk-winbtn nk-winbtn--close"
+        const closeLabel = typeof window.t === 'function' ? window.t('common.close', '关闭') : '关闭'
+        closeButton.setAttribute("aria-label", closeLabel)
+        closeButton.setAttribute("title", closeLabel)
+        closeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
         closeButton.onclick = function(){
             windowObj.close()
         }
-        header.appendChild(closeButton)
+        headerActions.appendChild(closeButton)
     }
-    
+
+    header.appendChild(headerActions)
     modal.appendChild(header)
     
     const contentContainer = document.createElement("div")
-    contentContainer.className = "touch-config-content"
+    contentContainer.className = "touch-config-content nk-scroll-settle"
     modal.appendChild(contentContainer)
     
     if (content) {
@@ -1962,20 +2154,38 @@ function createTouchConfigFloatingWindow(options = {}){
     
     overlay.appendChild(modal)
     document.body.appendChild(overlay)
+
+    let closed = false
+    const removeOverlayNow = () => {
+        if (overlay.parentNode) {
+            overlay.parentNode.removeChild(overlay)
+        }
+    }
     
     const windowObj = {
         onClose: null,
+        getHeaderActionsContainer: function(){
+            return headerActions
+        },
         getContentContainer: function(){
             return contentContainer
         },
         close: function(cleanup){
-            if (typeof cleanup === 'function') cleanup();
-            if (typeof windowObj.onClose === 'function') windowObj.onClose();
-            document.body.removeChild(overlay)
+            if (closed) return
+            closed = true
+            if (typeof cleanup === 'function') cleanup()
+            if (typeof windowObj.onClose === 'function') windowObj.onClose()
+            overlay.classList.add('is-leaving')
+            if (window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+                window.NekoUI.playLeave(modal, removeOverlayNow)
+            } else {
+                removeOverlayNow()
+            }
         },
         setTitle: function(text){
             titleElement.textContent = text
             titleElement.dataset.text = text
+            modal.setAttribute("aria-label", text)
         }
     }
 

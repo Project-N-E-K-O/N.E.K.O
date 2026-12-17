@@ -138,7 +138,10 @@ async def _stop(task):
     await asyncio.gather(task, return_exceptions=True)
 
 
-async def _wait_for(predicate, timeout=2.0):
+async def _wait_for(predicate, timeout=10.0):
+    # The timeout only keeps a broken handler from hanging the suite; it is not what is measured.
+    # It returns as soon as the predicate holds. A Windows CI runner can stall a whole process for
+    # seconds, and a 2 s bound was passed there with the handler parked mid-way, not misbehaving.
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
@@ -362,7 +365,7 @@ async def test_disconnected_websocket_does_not_kill_the_handler(monkeypatch):
 
     task = await _start_handler(mgr, ("__audio_done__", "sid-1"))
     try:
-        await asyncio.wait_for(skipped.wait(), timeout=2.0)
+        await asyncio.wait_for(skipped.wait(), timeout=10)
         still_running = not task.done()
     finally:
         await _stop(task)
@@ -463,9 +466,8 @@ async def test_ownerless_signal_is_never_sent(speech_id):
     assert ws.calls == []
 
 
-async def test_audio_done_is_not_mirrored_to_the_monitor_queue():
-    """No monitor/viewer surface consumes audio, so the signal stays on the
-    app socket (send_speech mirrors bytes; this must not copy that)."""
+async def test_audio_done_is_not_mirrored_to_sync_queue():
+    """Audio signals stay on the app socket and are never queued to sync_message_queue."""
     ws = _RecordingWebsocket()
     mgr = _make_mgr(ws)
 

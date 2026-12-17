@@ -1,9 +1,11 @@
 # ランタイムツール API
 
-ランタイムツール API は、ローカルプラグインやコンパニオンプロセスの HTTP コールバックを、モデルが呼び出せるツールとして登録します。メインサーバーの `/api/tools` で提供され、登録内容は現在のキャラクター別セッションマネージャーへ適用され、変更リクエストが返る前にアクティブなモデルセッションへ同期されます。
+ランタイムツール API は、プラグインサーバーがプラグインの HTTP コールバックを、モデルが呼び出せるツールとして登録するためのものです。メインサーバーの `/api/tools` で提供され、登録内容は現在のキャラクター別セッションマネージャーへ適用され、変更リクエストが返る前にアクティブなモデルセッションへ同期されます。
 
 > [!IMPORTANT]
-> これはローカル統合契約であり、リモート管理 API ではありません。全エンドポイントはループバッククライアントだけを受け入れます。コールバック URL も HTTP/HTTPS で、`localhost`、`127.0.0.0/8`、`::1`、または IPv4-mapped ループバックを指す必要があります。それ以外の呼び出し元には HTTP `403`、非ループバックの URL には検証エラー HTTP `422` が返ります。
+> これはローカル統合契約であり、リモート管理 API ではありません。全エンドポイントはループバッククライアントだけを受け入れます。コールバック URL も HTTP/HTTPS で、`localhost`、`127.0.0.0/8`、`::1`、または IPv4-mapped ループバックを指す必要があります。それ以外の呼び出し元には HTTP `403`、非ループバックの URL には検証エラー HTTP `422` が返ります。`NEKO_BEHIND_PROXY` または `NEKO_ACTIVITY_TRACKER_REMOTE` が有効な場合は、ループバックからの呼び出しでも有効なインスタンス認証情報（`Authorization: Bearer <instance_key>` やペアリング済みのセッション Cookie など）が必要となり、未認証の場合は HTTP `401` が返ります。
+
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` では、さらに `X-Neko-Tool-Registration-Token` ヘッダーでプラグインサーバーの起動ごとの認証情報が必要です。それ以外の呼び出し元には HTTP `403` が返ります。プラグインは `@llm_tool` でツールを登録します（[LLM ツール呼び出しの登録](/ja/plugins/tool-calling)を参照）。`GET /api/tools` にはツール登録の認証情報は不要です。
 
 登録はランタイム状態であり、サーバー再起動後は残りません。グローバル登録は、リクエスト処理時に存在するキャラクターのセッションマネージャーだけに適用されます。
 
@@ -22,6 +24,7 @@
 ```http
 POST /api/tools/register
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {
   "name": "get_weather",
@@ -49,6 +52,8 @@ Content-Type: application/json
 | `role` | 存在するキャラクター名。`null` は現在の全ロール | `null` |
 | `source` | `clear` 用のライフサイクルタグ。プラグインは `plugin:<id>` を推奨 | `"external"` |
 | `timeout_seconds` | 0 より大きく 300 以下 | `30` |
+| `permissions` | 任意。プラグインホストが `plugin.toml` から解決した権限 ID の一覧 | `null` |
+| `risk_tier` | 任意。最高リスクティア（`"high"` / `"medium"` / `"low"` / `"safe"`） | `null` |
 
 登録は対象 registry の同名ツールを置換します。存在しない非 null の `role` は HTTP `404`、フィールド検証失敗は HTTP `422` です。
 
@@ -103,6 +108,7 @@ HTTP を失敗させずツールレベルのエラーを返す場合：
 ```http
 POST /api/tools/unregister
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"name": "get_weather", "role": null}
 ```
@@ -112,6 +118,7 @@ Content-Type: application/json
 ```http
 POST /api/tools/clear
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"source": "plugin:weather", "role": null}
 ```
@@ -135,6 +142,7 @@ Content-Type: application/json
 ```http
 POST /api/tools/release-host
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"host_instance_id": "<インスタンス ID>"}
 ```
@@ -143,7 +151,7 @@ Content-Type: application/json
 
 ## 一覧
 
-`GET /api/tools` は現在の全ロールを一覧し、`GET /api/tools?role=Lanlan` は 1 ロールだけを選びます。存在しない場合は HTTP `404` です。
+`GET /api/tools` は現在の全ロールを一覧し、`GET /api/tools?role=Lanlan` は 1 ロールだけを選びます。存在しない場合は HTTP `404` です。プラグインホストが `plugin.toml` から権限サマリーを解決したプラグインツールでは、読み取り専用の `permissions` と `risk_tier` が含まれます（`[permissions]` 未宣言、解析不能、組み込みツールなどの場合は `null`）。
 
 ```json
 {
@@ -155,7 +163,9 @@ Content-Type: application/json
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

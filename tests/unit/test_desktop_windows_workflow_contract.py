@@ -37,11 +37,60 @@ def test_windows_workflow_calls_cross_platform_workflow_in_windows_only_mode() -
     assert "previous_portable_release: ${{ inputs.previous_portable_release }}" in workflow
     assert "allow_fork_build: ${{ inputs.allow_fork_build }}" in workflow
     assert "windows_only: true" in workflow
-    assert "secrets: inherit" in workflow
+    assert "secrets: inherit" not in workflow
+    parsed = yaml.safe_load(workflow)
+    call_secrets = parsed["jobs"]["build-windows"]["secrets"]
+    assert call_secrets == {
+        "ELECTRON_REPO_TOKEN": "${{ secrets.ELECTRON_REPO_TOKEN }}",
+        "WIN_CSC_LINK": "${{ secrets.WIN_CSC_LINK }}",
+        "WIN_CSC_KEY_PASSWORD": "${{ secrets.WIN_CSC_KEY_PASSWORD }}",
+        "PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY": "${{ secrets.PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY }}",
+    }
+    for forbidden in ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"):
+        assert forbidden not in call_secrets
+
+    cross_platform = _load_workflow(CROSS_PLATFORM_WORKFLOW)
+    triggers = cross_platform.get("on", cross_platform.get(True))
+    callee_secrets = triggers["workflow_call"]["secrets"]
+    assert set(callee_secrets) == set(call_secrets)
+    assert all(spec.get("required") is False for spec in callee_secrets.values())
+    for forbidden in ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"):
+        assert forbidden not in callee_secrets
+
     assert "permissions:" in workflow
     assert "contents: write" in workflow
     assert "macos-" not in workflow
     assert "ubuntu-" not in workflow
+
+
+def test_desktop_workflows_guard_non_official_electron_repo_tokens_and_signing() -> None:
+    cross_platform = _load_workflow(CROSS_PLATFORM_WORKFLOW)
+    linux_workflow = _load_workflow(ROOT / ".github" / "workflows" / "build-desktop-linux.yml")
+
+    for wf_name, wf in (("build-desktop.yml", cross_platform), ("build-desktop-linux.yml", linux_workflow)):
+        version_steps = _steps_by_name(wf, "version")
+        assert "Validate build inputs" in version_steps, wf_name
+        assert "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" in version_steps["Validate build inputs"]["run"]
+
+        electron_job = wf["jobs"]["build-electron"]
+        electron_steps = electron_job["steps"]
+        step_names = [s.get("name") for s in electron_steps]
+        assert step_names.index("Validate Electron source inputs") < step_names.index("Checkout Electron frontend")
+        checkout_electron = _steps_by_name(wf, "build-electron")["Checkout Electron frontend"]
+        token_expr = checkout_electron["with"]["token"]
+        assert "Project-N-E-K-O/N.E.K.O.-PC" in token_expr
+        assert "secrets.ELECTRON_REPO_TOKEN" in token_expr
+
+    # Cross-platform build-electron and nightly guard signing secrets for non-official repos.
+    assert "Project-N-E-K-O/N.E.K.O.-PC" in cross_platform["jobs"]["build-electron"]["if"]
+    assert "inputs.skip_signing == 'true'" in cross_platform["jobs"]["build-electron"]["if"]
+    assert "Project-N-E-K-O/N.E.K.O.-PC" in cross_platform["jobs"]["nightly"]["if"]
+    assert "Validate build inputs" in _steps_by_name(cross_platform, "nightly")
+
+    mac_linux_env = _steps_by_name(cross_platform, "build-electron")["Build Electron app (macOS/Linux)"]["env"]
+    assert "Project-N-E-K-O/N.E.K.O.-PC" in mac_linux_env["WIN_CSC_LINK"]
+    assert "Project-N-E-K-O/N.E.K.O.-PC" in mac_linux_env["CSC_LINK"]
+    assert "Project-N-E-K-O/N.E.K.O.-PC" in mac_linux_env["APPLE_ID"]
 
 
 def test_cross_platform_workflow_limits_both_matrices_for_windows_only_calls() -> None:
@@ -349,6 +398,23 @@ def test_local_release_build_clears_stale_electron_dist_output() -> None:
     )
 
 
+def test_portable_archive_runs_the_desktop_runtime_check_before_release() -> None:
+    workflow = _load_workflow(CROSS_PLATFORM_WORKFLOW)
+    steps = _steps_by_name(workflow, "build-electron")
+    acceptance_name = "Verify plugin workbench in the Portable archive"
+    acceptance = steps[acceptance_name]
+    assert acceptance["if"] == "matrix.skip_portable_channel != true"
+    assert "--check-desktop-runtime" in acceptance["run"]
+    names = list(steps)
+    assert names.index("Create macOS/Linux Portable directory update assets") < names.index(acceptance_name)
+    assert names.index(acceptance_name) < names.index("Upload desktop artifact")
+
+    script = LOCAL_RELEASE_SCRIPT.read_text(encoding="utf-8")
+    assert script.index("'--check-desktop-runtime'") < script.index(
+        "Sign-PortableManifests -Directory $portableUpdateDirectory"
+    )
+
+
 def test_local_release_build_falls_back_when_previous_manifest_is_absent() -> None:
     local_script = LOCAL_RELEASE_SCRIPT.read_text(encoding="utf-8")
 
@@ -377,9 +443,7 @@ def test_local_release_build_pins_output_directory_before_changing_location() ->
 def test_local_release_build_metadata_does_not_expose_absolute_backend_path() -> None:
     local_script = LOCAL_RELEASE_SCRIPT.read_text(encoding="utf-8")
 
-    assert 'backend = "bin/$([System.IO.Path]::GetFileName($backendPath))"' in (
-        local_script
-    )
+    assert "backend = [System.IO.Path]::GetRelativePath($ElectronPath, $backendPath)" in local_script
     assert "backend = $backendPath" not in local_script
 
 

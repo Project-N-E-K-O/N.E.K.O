@@ -1,8 +1,8 @@
 """Contract tests for the visit constants (docs/design/visit-infrastructure.md PR-03).
 
-The ``_USER_OWNED_FIELDS`` sets live in a router and in a plugin mirror; both
-are read with ``ast`` instead of being imported so this test stays free of the
-router / plugin import side effects.
+The ``_USER_OWNED_FIELDS`` set lives in ``main_routers/proactive_router.py`` and
+is read with ``ast`` instead of being imported so this test stays free of router
+import side effects.
 """
 from __future__ import annotations
 
@@ -59,17 +59,15 @@ def test_visit_release_gate_is_default_on_but_remains_env_overridable():
     assert [ast.literal_eval(arg) for arg in call.args] == ["VISIT_ENABLED", True]
 
 
-def test_user_owned_fields_mirror_is_identical_and_covers_visit_keys():
+def test_user_owned_fields_cover_visit_keys_and_are_disjoint_from_self_settings():
     server = _frozenset_literal(
         REPO_ROOT / "main_routers" / "proactive_router.py", "_USER_OWNED_FIELDS",
     )
-    plugin = _frozenset_literal(
-        REPO_ROOT / "plugin" / "plugins" / "proactive_controller" / "__init__.py",
-        "_USER_OWNED_FIELDS",
-    )
-    assert server == plugin
     assert {"visitEnabled", "visitMemoryEnabled"} <= server
     assert "visitVoiceEnabled" not in server
+    from main_logic.self_settings import registry as self_settings_registry
+
+    assert self_settings_registry.WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(server)
 
 
 def test_lifecycle_clock_ordering():

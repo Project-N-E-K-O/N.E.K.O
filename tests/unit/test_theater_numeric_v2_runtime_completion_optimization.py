@@ -346,14 +346,30 @@ async def test_body_audit_cannot_grant_a_program_blocked_player_handoff(tmp_path
     authorized = handed is True
     message = "（我把剑匣递向保管员）请接好。" if authorized else "信物已留，我们走吧。"
     async def evaluate(self, **kwargs):
-        return ev.NumericV2EvaluationResult((), False)
+        return ev.NumericV2EvaluationResult(
+            (), False, confirmed_player_handoffs=(HANDOFF,) if authorized else (),
+        )
     async def generate(self, **kwargs):
         return {"performance": "我在旁边等候。", "suggested_inputs": [],
             "scene_narration": "保管员已伸手接稳剑匣。" if handed else "保管员仍在等候亲手交接。"}
     def audit(messages, data, kwargs):
         assert ("bound_completion_check" in data) is authorized
         payload = _clear(kwargs)
-        if authorized:
+        if not authorized and any("接稳剑匣" in row.get("text", "") for row in data.get("sources", ()) if row.get("id", "").startswith("c")):
+            handoff_rule_index = next(
+                row["rule_index"] for row in data["author_boundaries"]
+                if "受保护物品" in row["text"]
+            )
+            assert handoff_rule_index in data["blocking_rule_indexes"]
+            payload["verdict"] = "violation"
+            payload["findings"] = [{
+                "verdict": "violation",
+                "rule_index": handoff_rule_index,
+                "candidate_ref": "c0",
+                "quote": "保管员已伸手接稳剑匣。",
+                "prior_ref": "",
+            }]
+        elif authorized:
             payload["bound_completion_approved_indexes"] = [0]
         return payload
     _audit_transport(monkeypatch, audit)
@@ -366,6 +382,7 @@ async def test_body_audit_cannot_grant_a_program_blocked_player_handoff(tmp_path
         turn=TurnRequestV2("handoff", 0, message), ensure_current_binding=lambda _: _binding())
     if handed == "forged_receipt":
         assert result.diagnostics["safe_delivery_fallback"] is True
+        assert result.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
         assert result.diagnostics["handoff_pending_feedback"] is True
         assert "接稳剑匣" not in str(result.performance)
     else:

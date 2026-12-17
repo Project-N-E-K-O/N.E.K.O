@@ -1,9 +1,11 @@
 # Runtime Tools API
 
-The runtime-tools API lets a local plugin or companion process register HTTP callbacks as model-callable tools. The main server exposes it at `/api/tools`; registrations are applied to the current per-character session managers and synchronized to active model sessions before mutation calls return.
+The runtime-tools API lets the plugin server register plugin HTTP callbacks as model-callable tools. The main server exposes it at `/api/tools`; registrations are applied to the current per-character session managers and synchronized to active model sessions before mutation calls return.
 
 > [!IMPORTANT]
-> This is a local integration contract, not a remote administration API. Every endpoint accepts loopback clients only. Callback URLs are also restricted to `localhost`, `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback address over HTTP or HTTPS. Other callers receive HTTP `403`; non-loopback callback URLs fail validation with HTTP `422`.
+> This is a local integration contract, not a remote administration API. Every endpoint accepts loopback clients only. Callback URLs are also restricted to `localhost`, `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback address over HTTP or HTTPS. Other callers receive HTTP `403`; non-loopback callback URLs fail validation with HTTP `422`. When `NEKO_BEHIND_PROXY` or `NEKO_ACTIVITY_TRACKER_REMOTE` is enabled, loopback callers must also present valid instance credentials (such as `Authorization: Bearer <instance_key>` or a paired browser session cookie); otherwise requests fail with HTTP `401`.
+
+`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host` additionally require the plugin server's per-launch credential in the `X-Neko-Tool-Registration-Token` header; other callers receive HTTP `403`. Plugins register tools through `@llm_tool` (see [Registering LLM Tool Calls](/plugins/tool-calling)). `GET /api/tools` needs no tool registration credential.
 
 Registrations are runtime state. They are not persisted across a server restart and a global registration applies only to the character session managers that exist when the request is handled.
 
@@ -22,6 +24,7 @@ Registrations are runtime state. They are not persisted across a server restart 
 ```http
 POST /api/tools/register
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {
   "name": "get_weather",
@@ -49,6 +52,8 @@ Content-Type: application/json
 | `role` | Existing character name; `null` targets every current role | `null` |
 | `source` | Lifecycle tag used by `clear`; plugins should use `plugin:<id>` | `"external"` |
 | `timeout_seconds` | Greater than 0 and at most 300 | `30` |
+| `permissions` | Optional list of permission IDs resolved by the plugin host from `plugin.toml` | `null` |
+| `risk_tier` | Optional highest permission tier (`"high"`, `"medium"`, `"low"`, `"safe"`) | `null` |
 
 Registration replaces a same-named tool in each target registry. An unknown non-null `role` returns HTTP `404`. Schema errors return HTTP `422`.
 
@@ -103,6 +108,7 @@ Remove one name from all roles:
 ```http
 POST /api/tools/unregister
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"name": "get_weather", "role": null}
 ```
@@ -112,6 +118,7 @@ Remove every tool registered by one source:
 ```http
 POST /api/tools/clear
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"source": "plugin:weather", "role": null}
 ```
@@ -135,6 +142,7 @@ On normal shutdown, the plugin host requests cleanup immediately:
 ```http
 POST /api/tools/release-host
 Content-Type: application/json
+X-Neko-Tool-Registration-Token: <token>
 
 {"host_instance_id": "<instance ID>"}
 ```
@@ -143,7 +151,7 @@ The response is `{"ok": true, "removed": <count>}`, with a count of removals acr
 
 ## List
 
-`GET /api/tools` lists every current role. `GET /api/tools?role=Lanlan` selects one role and returns HTTP `404` if it does not exist.
+`GET /api/tools` lists every current role. `GET /api/tools?role=Lanlan` selects one role and returns HTTP `404` if it does not exist. For plugin tools registered by a host that resolved `plugin.toml`, `permissions` and `risk_tier` report the read-only permission summary (`null` when undeclared or unparsed, e.g. built-in tools or legacy plugins without `[permissions]`).
 
 ```json
 {
@@ -155,7 +163,9 @@ The response is `{"ok": true, "removed": <count>}`, with a count of removals acr
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

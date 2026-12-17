@@ -1,5 +1,17 @@
 Object.assign(AvatarButtonMixin.methods, {
     stateAndCleanup(ManagerPrototype, prefix, options) {
+        const readSessionScreenSharing = () => {
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return Boolean(sessionControl.isScreenSharing());
+            }
+            if (sessionControl && typeof sessionControl.getState === 'function') {
+                const state = sessionControl.getState();
+                return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
+            }
+            return false;
+        };
+
         const getVoiceSessionQuickControlsRail = (btnWrapper) => {
             if (btnWrapper._nekoVoiceSessionQuickControlsRail) {
                 return btnWrapper._nekoVoiceSessionQuickControlsRail;
@@ -111,6 +123,7 @@ Object.assign(AvatarButtonMixin.methods, {
             const muteBtn = document.createElement('div');
             muteBtn.id = `${prefix}-btn-mic-mute`;
             muteBtn.className = `${opts.buttonClassPrefix} ${prefix}-mic-mute-btn`;
+            muteBtn.classList.add('nk-orb-mini');   // 「星辉」小圆钮的样式钩子
             muteBtn.title = window.t ? window.t('buttons.micMute') : '静音麦克风';
             muteBtn.setAttribute('data-i18n-title', 'buttons.micMute');
 
@@ -126,13 +139,20 @@ Object.assign(AvatarButtonMixin.methods, {
             });
 
             const micPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            micPath.setAttribute('d', 'M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z');
-            micPath.setAttribute('fill', '#4a90d9');
+            // 线性图标：话筒本体和支架都是描边，颜色跟随按钮的文字色（样式表按静音状态换色）
+            micPath.setAttribute('d', 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0Z');
+            micPath.setAttribute('fill', 'none');
+            micPath.setAttribute('stroke', 'currentColor');
+            micPath.setAttribute('stroke-width', '1.8');
+            micPath.setAttribute('stroke-linejoin', 'round');
             micPath.setAttribute('class', 'mic-mute-body');
 
             const micStand = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            micStand.setAttribute('d', 'M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z');
-            micStand.setAttribute('fill', '#4a90d9');
+            micStand.setAttribute('d', 'M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7');
+            micStand.setAttribute('fill', 'none');
+            micStand.setAttribute('stroke', 'currentColor');
+            micStand.setAttribute('stroke-width', '1.8');
+            micStand.setAttribute('stroke-linecap', 'round');
             micStand.setAttribute('class', 'mic-mute-stand');
 
             const slashLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -140,8 +160,8 @@ Object.assign(AvatarButtonMixin.methods, {
             slashLine.setAttribute('y1', '4');
             slashLine.setAttribute('x2', '20');
             slashLine.setAttribute('y2', '20');
-            slashLine.setAttribute('stroke', '#ff4757');
-            slashLine.setAttribute('stroke-width', '2.5');
+            slashLine.setAttribute('stroke', 'currentColor');
+            slashLine.setAttribute('stroke-width', '2');
             slashLine.setAttribute('stroke-linecap', 'round');
             slashLine.setAttribute('opacity', '0');
             slashLine.setAttribute('class', 'mic-mute-slash');
@@ -169,15 +189,14 @@ Object.assign(AvatarButtonMixin.methods, {
             ['pointerdown', 'mousedown', 'touchstart'].forEach(evt => muteBtn.addEventListener(evt, stopMuteEvent));
 
             const updateMuteButtonState = (isMuted) => {
+                // 颜色由样式表按 data-muted 给（静音 = 警示色），这里只管图标上的斜线和提示文字
+                muteBtn.dataset.muted = isMuted ? 'true' : 'false';
+                muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
                 if (isMuted) {
-                    micPath.setAttribute('fill', '#999');
-                    micStand.setAttribute('fill', '#999');
                     slashLine.setAttribute('opacity', '1');
                     muteBtn.style.background = 'rgba(255, 71, 87, 0.25)';
                     muteBtn.title = window.t ? window.t('buttons.micUnmute') : '取消静音';
                 } else {
-                    micPath.setAttribute('fill', '#4a90d9');
-                    micStand.setAttribute('fill', '#4a90d9');
                     slashLine.setAttribute('opacity', '0');
                     muteBtn.style.background = 'var(--neko-btn-bg, rgba(255,255,255,0.65))';
                     muteBtn.title = window.t ? window.t('buttons.micMute') : '静音麦克风';
@@ -266,6 +285,7 @@ Object.assign(AvatarButtonMixin.methods, {
             const screenShareBtn = document.createElement('div');
             screenShareBtn.id = `${prefix}-btn-screen-share-quick`;
             screenShareBtn.className = `${opts.buttonClassPrefix} ${prefix}-screen-share-quick-btn neko-screen-share-quick-btn`;
+            screenShareBtn.classList.add('nk-orb-mini');   // 「星辉」小圆钮的样式钩子
             screenShareBtn.setAttribute('role', 'button');
             screenShareBtn.setAttribute('tabindex', '0');
 
@@ -289,13 +309,13 @@ Object.assign(AvatarButtonMixin.methods, {
             monitorFrame.setAttribute('rx', '2');
             monitorFrame.setAttribute('fill', 'none');
             monitorFrame.setAttribute('stroke', 'currentColor');
-            monitorFrame.setAttribute('stroke-width', '2');
+            monitorFrame.setAttribute('stroke-width', '1.8');
 
             const monitorStand = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             monitorStand.setAttribute('d', 'M8 21h8M12 17v4');
             monitorStand.setAttribute('fill', 'none');
             monitorStand.setAttribute('stroke', 'currentColor');
-            monitorStand.setAttribute('stroke-width', '2');
+            monitorStand.setAttribute('stroke-width', '1.8');
             monitorStand.setAttribute('stroke-linecap', 'round');
 
             monitorSvg.appendChild(monitorFrame);
@@ -322,10 +342,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 setVoiceSessionQuickButtonVisible(screenShareBtn, visible, 45);
             };
 
-            const currentScreenShareState = () => {
-                const hiddenScreenButton = document.getElementById('screenButton');
-                return !!(hiddenScreenButton && hiddenScreenButton.classList.contains('active'));
-            };
+            const currentScreenShareState = () => readSessionScreenSharing();
 
             const updateScreenShareState = (active) => {
                 screenShareActive = Boolean(active);
@@ -384,13 +401,16 @@ Object.assign(AvatarButtonMixin.methods, {
                 updateScreenShareState(screenShareActive);
             });
 
-            const hiddenScreenButton = document.getElementById('screenButton');
-            let screenStateObserver = null;
-            if (hiddenScreenButton && typeof MutationObserver !== 'undefined') {
-                screenStateObserver = new MutationObserver(() => {
+            const sessionControl = window.nekoSessionControl;
+            let unsubscribeScreenShareState = null;
+            if (sessionControl && typeof sessionControl.subscribeScreenSharing === 'function') {
+                unsubscribeScreenShareState = sessionControl.subscribeScreenSharing((sharing) => {
+                    updateScreenShareState(Boolean(sharing));
+                });
+            } else if (sessionControl && typeof sessionControl.subscribe === 'function') {
+                unsubscribeScreenShareState = sessionControl.subscribe(() => {
                     updateScreenShareState(currentScreenShareState());
                 });
-                screenStateObserver.observe(hiddenScreenButton, { attributes: true, attributeFilter: ['class'] });
             }
 
             const micToggleHandler = (event) => {
@@ -413,7 +433,10 @@ Object.assign(AvatarButtonMixin.methods, {
                 updateState: updateScreenShareState,
                 updateVoiceSessionState: updateVoiceSessionState,
                 cleanup: () => {
-                    if (screenStateObserver) screenStateObserver.disconnect();
+                    if (typeof unsubscribeScreenShareState === 'function') {
+                        unsubscribeScreenShareState();
+                        unsubscribeScreenShareState = null;
+                    }
                     window.removeEventListener('live2d-mic-toggle', micToggleHandler);
                     const slot = screenShareBtn._nekoVoiceSessionQuickControlSlot;
                     if (slot) slot.remove();
@@ -528,11 +551,10 @@ Object.assign(AvatarButtonMixin.methods, {
             }
 
             // 桌面槽位由 social 取代，但移动布局仍有独立的 screen 按钮。
-            // 桌面快捷按钮与移动端完整按钮都以隐藏的 #screenButton 为真实状态，
+            // 桌面快捷按钮与移动端完整按钮都以 SessionControlStore 为真实状态，
             // 避免重建按钮后保留乐观状态。
-            const screenButton = document.getElementById('screenButton');
-            if ((this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) && screenButton) {
-                this.setButtonActive('screen', screenButton.classList.contains('active'));
+            if (this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) {
+                this.setButtonActive('screen', readSessionScreenSharing());
             }
         };
 

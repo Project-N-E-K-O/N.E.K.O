@@ -296,12 +296,21 @@ def _memory_base_url() -> str:
     return f"http://127.0.0.1:{MEMORY_SERVER_PORT}"
 
 
-def cache_request(visit_id: str, diary: str) -> dict:
-    """The ``/cache`` body of a diary entry: one assistant message, keyed by the visit."""
-    return {
+def cache_request(visit_id: str, diary: str, forget_keys: Iterable[str] = ()) -> dict:
+    """The ``/cache`` body of a diary entry: one assistant message, keyed by the visit.
+
+    ``forget_keys`` are the subject keys of the visit pair. memory_server
+    tags the shared-experience card it writes beside the diary with them,
+    so forgetting that person removes the card too.
+    """
+    body = {
         "input_history": json.dumps([{"role": "assistant", "content": diary}], ensure_ascii=False),
         "idempotency_key": f"visit-debrief:{visit_id}",
     }
+    keys = [key for key in forget_keys if isinstance(key, str) and key]
+    if keys:
+        body["experience_forget_keys"] = keys
+    return body
 
 
 def facts_request(visit_id: str, facts: Iterable[str]) -> dict:
@@ -326,6 +335,7 @@ async def commit_diary(
     *,
     http: Optional[httpx.AsyncClient] = None,
     base_url: Optional[str] = None,
+    forget_keys: Iterable[str] = (),
 ) -> CommitResult:
     """Write ``pending`` (``{diary, facts}``, verbatim) in two steps; skip the steps ``writes`` marks done.
 
@@ -348,7 +358,8 @@ async def commit_diary(
             # With no facts, skip sending this step and mark it complete; write the diary normally.
             await on_transition(STEP_FACTS, "confirmed", {"facts_written": 0})
     if not writes.get("cache"):
-        steps.append((STEP_CACHE, f"{base}/cache/{name}", cache_request(visit_id, str(pending.get("diary") or ""))))
+        steps.append((STEP_CACHE, f"{base}/cache/{name}",
+                      cache_request(visit_id, str(pending.get("diary") or ""), forget_keys)))
     for step, url, body in steps:
         # Record before sending: a crash after sending but before recording results still leaves evidence of a possible write.
         await on_transition(step, "inflight", {})

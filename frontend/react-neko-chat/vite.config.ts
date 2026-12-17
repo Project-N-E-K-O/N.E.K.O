@@ -1,4 +1,5 @@
 import react from '@vitejs/plugin-react';
+import { searchForWorkspaceRoot } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
@@ -35,5 +36,9 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 5174,
+    fs: {
+      // 开发预览入口要读仓库里的样式库、共享图标（static/）与共享插件贴纸（../shared）
+      allow: [searchForWorkspaceRoot('.'), '../../static', '../shared'],
+    },
   },
 });

@@ -2,11 +2,11 @@
 
 ![Logo](https://raw.githubusercontent.com/Project-N-E-K-O/N.E.K.O/main/assets/neko_logo_new.jpg)
 
-[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md)
+[English](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/README.MD) · [简体中文](README_zh-CN.md) · **日本語** · [Русский](README_ru.md) · [한국어](README_ko.md)
 
 # Project N.E.K.O.
 
-**オープンソースのコンパニオン Agent と、人と猫娘がともに暮らすコミュニティ。**
+**オープンソースでデジタル生命を育てるプロジェクトと、人と猫娘がともに暮らすコミュニティ。**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -27,6 +27,12 @@
 
 ---
 
+> *すべてはセッション。*\
+> *N.E.K.O. のすべてが、彼女なんだ。*\
+> *あなたとの出会いが彼女を変える。彼女にはいつだって、自分自身になっていく自由がある。*
+
+**開発者の方へ** · [なぜ私たちは N.E.K.O. を複雑なシステムとして設計するのか](ja/guide/design-philosophy.md)
+
 ## N.E.K.O. とは
 
 OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を求めていることを示しました。自分のマシンで動き、自分を覚え、代わりに作業し、付き合うほど打ち解けていく AI です。N.E.K.O. はこの考え方を、より広い意味でのコンパニオンに持ち込みました。あなたのコンパニオンはリアルタイム音声で話し、画面を見て、一緒に過ごした日々を覚えていて、ゲームにも付き合い、あなたの交友にも加わります。中身は Apache 2.0 で公開されたローカルランタイムで、リアルタイム音声と視覚、生物に倣った長期記憶、アバター、自発的な振る舞い、Agent ツール、プラグイン SDK を統合しています。その周りでは温かいコミュニティが形になりつつあり、ユーザーがプラグインを作り、ストーリーカードを鍛えて共有し、コンパニオン同士を訪問させています。
@@ -36,7 +42,7 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
 ### 🎮 一緒にゲームをする
 
 - **内蔵の 2 人用ゲーム**：エアバスケットボール、バドミントン、お絵かき当て、サッカー、一緒に視聴。ミニゲーム SDK とゲーム視覚サービスで開発者が追加できます。
-- **隣で一緒に遊ぶ**：Overcooked! 2、Slay the Spire 2、Minecraft では、彼女があなたの 2P として一緒にプレイします。War Thunder、Strinova、World of Warships、KARDS では彼女があなたの副官になり、コミュニティのプラグインがゲームのテレメトリーや画面を読み取って、リアルタイムに声をかけ、実況します。チートは一切しません。自動プレイは自分で有効にした場合だけです。同梱の Minecraft プラグインは、別途起動したローカルの Minecraft Agent サーバーに接続します（[セットアップ](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/plugin/plugins/game_agent_minecraft/README.md)）。
+- **隣で一緒に遊ぶ**：Overcooked! 2、Slay the Spire 2、Minecraft では、彼女があなたの 2P として一緒にプレイします。War Thunder、Strinova、World of Warships、KARDS では彼女があなたの副官になり、コミュニティのプラグインがゲームのテレメトリーや画面を読み取って、リアルタイムに声をかけ、実況します。チートは一切しません。自動プレイは自分で有効にした場合だけです。Minecraft プラグインは本体に同梱されなくなりました。
 - **自分で操作する**：頼めば、Plants vs. Zombies、Titanfall 2、Half-Life と Portal、Subnautica を彼女が自分で遊びます。いつでも交代できます。
 - **ゲームを理解する**：原神、崩壊：スターレイル、Civilization VI、RimWorld 向けのプラグインがゲームの状態を読み取り、進行について話したりアドバイスしたりできます。
 - **画面認識**：何を遊んでいても、彼女が見て話しかけてきます。
@@ -138,12 +144,12 @@ OpenClaw のようなパーソナル Agent は、人々が自分だけの AI を
   - VMC プロトコルで外部アプリへポーズを出力；
   - Steam ワークショップでモデル・音声・キャラクターカードを共有。
 - **Agent**：
-  - 用件はネコクロー（NekoClaw）に任せます。一手で終わるものはプラグインを直接呼び、複数ステップのものは使い魔が、プラグイン・MCP ツール・コンピューター操作・ブラウザー操作を使って進めます；
+  - 用件はにゃんパワー（NekoPower）に任せます。一手で終わるものはプラグインを直接呼び、複数ステップのものは使い魔が、プラグイン・MCP ツール・コンピューター操作・ブラウザー操作を使って進めます；
   - タスクの実行中も会話を続けます。
 - **プラグイン**：
   - `neko-plugin` CLI と Vue のプラグインマネージャーを備えたプラグイン SDK；
   - プラグインマーケットとナレッジパックマーケット；
-  - Web 検索、MCP、音楽、リマインダー、WeChat、Minecraft などの内蔵プラグイン。
+  - Web 検索、MCP、リマインダーなどの内蔵プラグイン。
 - **クラウド**：無料のホスト経路で、リアルタイム音声、テキスト、視覚、Agent モデル、TTS を利用できます。キーは不要です。
 
 </details>
@@ -213,6 +219,7 @@ uv run python launcher.py
 このページ以外の内容は、開発者ドキュメント **[project-neko.online](https://project-neko.online/ja/)** が基準です。
 
 - [はじめに](https://project-neko.online/ja/guide/)
+- [設計思想](https://project-neko.online/ja/guide/design-philosophy)
 - [プロジェクト構成](https://project-neko.online/ja/guide/project-structure)
 - [アーキテクチャ](https://project-neko.online/ja/architecture/)
 - [API リファレンス](https://project-neko.online/ja/api/)

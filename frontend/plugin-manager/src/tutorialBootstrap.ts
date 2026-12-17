@@ -73,8 +73,8 @@ export function initTutorialBootstrap(): Promise<unknown> | undefined {
   if (window.opener && !window.opener.closed && hasPendingTutorialHandoff()) return loadRuntime()
 }
 
-export async function startPluginDashboardTutorial(...args: Parameters<typeof StartTutorial>) {
+export async function startPluginDashboardTutorial(...args: Parameters<typeof StartTutorial>): Promise<void> {
   const epoch = generation
   const runtime = await loadRuntime()
-  if (epoch === generation) runtime.startPluginDashboardTutorial(...args)
+  if (epoch === generation) await runtime.startPluginDashboardTutorial(...args)
 }

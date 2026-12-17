@@ -99,7 +99,9 @@ async def test_ttl_revokes_and_restores_without_client_cancel() -> None:
     )
 
     lease = await controller.acquire("voice_identity_enrollment")
-    await asyncio.sleep(0.03)
+    async with asyncio.timeout(2.0):
+        while controller.snapshot().active or restore.await_count == 0:
+            await asyncio.sleep(0.01)
 
     assert controller.snapshot().active is False
     restore.assert_awaited_once_with("voice_identity_enrollment")

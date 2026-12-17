@@ -61,7 +61,17 @@ class PluginFileLogger:
         if isinstance(logger_instance, PluginLoggerAdapter):
             self._logger = logger_instance
         else:
-            self._logger = get_logger(f"plugin.{self.plugin_id}").bind(plugin_id=self.plugin_id)
+            from plugin.logging_layout import plugin_log_service_name
+
+            service_name = (
+                plugin_log_service_name(self.plugin_id)
+                if isinstance(self.plugin_id, str) and self.plugin_id.strip()
+                else None
+            )
+            self._logger = get_logger(
+                f"plugin.{self.plugin_id}",
+                service_name=service_name,
+            ).bind(plugin_id=self.plugin_id)
         return self._logger
 
     def get_logger(self) -> Optional[PluginLoggerAdapter]:

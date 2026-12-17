@@ -85,6 +85,21 @@ def test_publish_strips_whitespace_and_skips_empty():
     assert len(events) == 1
     assert events[0]["content"] == "hi"
     assert events[0]["is_voice"] is False
+    # Raw utterance preserves leading indentation for downstream Markdown/code-block grounding.
+    assert fake._latest_user_utterance == "  hi  "
+
+
+@pytest.mark.unit
+def test_publish_preserves_leading_indentation_on_latest_user_utterance():
+    fake = _make_fake_core()
+    raw = "    also check the weather\n\nyes"
+    LLMSessionManager._publish_user_utterance_to_plugin_bus(
+        fake, raw, is_voice_source=False,
+    )
+    events = _drain_bucket("default")
+    assert len(events) == 1
+    assert events[0]["content"] == "also check the weather\n\nyes"
+    assert fake._latest_user_utterance == raw
 
 
 @pytest.mark.unit

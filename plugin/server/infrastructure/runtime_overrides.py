@@ -1,37 +1,68 @@
 """User-level persistence for per-plugin runtime toggles.
 
-Plugin manifests declare a default ``plugin_runtime.enabled`` value. The plugin
-manager UI lets users override that default at runtime via plugin start/stop and
-plugin enable/disable actions. Without persistence those toggles live only in
-:data:`plugin.core.state.state.plugins` and are lost on restart.
+Backed by :class:`HostStateStore` (``plugin_host_state.json``) under
+``plugins.<plugin_id>.runtime.{enabled, auto_start}``.
 
-This module persists the user-toggled subset to ``plugin_runtime_overrides.json``
-under the user's app config directory (``ConfigManager.config_dir``). On the
-next registry scan the override is layered on top of the manifest's default so
-the user's choice survives restarts.
+Conflicting copies use a source-specific key in place of the runtime ID.
+Only entries the user actually toggled are stored as non-null fields; untouched
+plugins inherit their manifest defaults. Legacy boolean representations remain
+accepted by the public API and represent an ``enabled`` override only.
 
-Only entries the user actually toggled are stored; the file is intentionally
-small and sparse so that re-installing or upgrading a plugin still inherits
-its manifest defaults unless the user already had an explicit preference.
-Legacy boolean entries remain valid and represent an ``enabled`` override only.
+When ``HostStateStore`` enters ``corrupt_locked`` mode, read getters fall back
+to ``None`` (manifest defaults) while writes fail closed with
+:class:`RuntimeOverrideWriteError` without modifying the damaged file on disk.
 """
 
 from __future__ import annotations
 
+import re
 import threading
-from typing import Iterable, Mapping
+from pathlib import Path
+from typing import Any, Iterable, Mapping
 
 from plugin.logging_config import get_logger
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+    get_host_state_store,
+    make_default_permissions_entry,
+    make_default_plugin_entry,
+    make_default_runtime_entry,
+)
+from utils.plugin_host_state import compute_exec_root_scope
 
 logger = get_logger("server.infrastructure.runtime_overrides")
-
-OVERRIDES_FILENAME = "plugin_runtime_overrides.json"
 
 _cache_lock = threading.Lock()
 RuntimeOverride = bool | dict[str, bool]
 
-_cache: dict[str, RuntimeOverride] | None = None
-_cache_write_blocked_by_invalid_content = False
+
+def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool) -> str:
+    """Bind a conflicting copy's toggles to its source, never its transient suffix.
+
+    The catalog distinguishes actual conflicts from a user installation
+    shadowing a builtin. A colon cannot occur in a plugin ID.
+    Only the preferences use this key, never permissions or approval gates.
+    """
+    directory = manifest.parent
+    # A managed upgrade replaces .g/<generation>/<id> within one
+    # execution root. Flat and versioned installs there share an identity.
+    if (directory.name == declared_id and directory.parent.parent.name == ".g"
+            and re.fullmatch(r"[0-9a-f]{8}", directory.parent.name)):
+        # The flat path may no longer exist and its ancestors may have no
+        # letters to swap. Probe the installed directory for case folding.
+        scope = compute_exec_root_scope(directory.parents[2] / declared_id, case_probe=directory)
+    else:
+        scope = compute_exec_root_scope(directory)
+    scoped = f"{declared_id}:source:{scope}"
+    # A unique install can have any directory name (e.g. my-plugin for
+    # my_plugin). Keep its legacy / install-time settings. If a previous
+    # conflict went away, keep the surviving copy's explicit preferences.
+    # A read error cannot establish that a scoped preference is absent.
+    # Unlike display getters, callers selecting a write target must know.
+    if conflicting or scoped in load_runtime_overrides():
+        return scoped
+    return declared_id
 
 
 class RuntimeOverridePersistenceError(OSError):
@@ -46,139 +77,156 @@ class RuntimeOverrideWriteError(RuntimeOverridePersistenceError):
     """Runtime preferences could not be committed to durable storage."""
 
 
-def _coerce_overrides_with_status(
-    raw: object,
-) -> tuple[dict[str, RuntimeOverride], bool]:
-    if not isinstance(raw, Mapping):
-        raise RuntimeOverrideReadError(
-            f"{OVERRIDES_FILENAME} must contain a JSON object"
-        )
-    result: dict[str, RuntimeOverride] = {}
-    invalid_content_found = False
-    for key, value in raw.items():
-        if not isinstance(key, str):
-            invalid_content_found = True
-            logger.warning(
-                "Ignoring runtime override with invalid plugin id in {}",
-                OVERRIDES_FILENAME,
-            )
-            continue
-        if isinstance(value, bool):
-            result[key] = value
-            continue
-        if isinstance(value, Mapping):
-            unknown_fields = set(value) - {"enabled", "auto_start"}
-            invalid_fields = {
-                field
-                for field in ("enabled", "auto_start")
-                if field in value and not isinstance(value[field], bool)
-            }
-            if unknown_fields:
-                invalid_content_found = True
-                logger.warning(
-                    "Ignoring unknown runtime override fields for plugin {} in {}: {}",
-                    key,
-                    OVERRIDES_FILENAME,
-                    sorted(str(field) for field in unknown_fields),
-                )
-            if invalid_fields:
-                invalid_content_found = True
-                logger.warning(
-                    "Ignoring runtime override entry with invalid fields for plugin {} in {}: {}",
-                    key,
-                    OVERRIDES_FILENAME,
-                    sorted(invalid_fields),
-                )
-                continue
-            normalized = {
-                field: field_value
-                for field in ("enabled", "auto_start")
-                if isinstance((field_value := value.get(field)), bool)
-            }
-            if normalized:
-                result[key] = normalized
-            else:
-                invalid_content_found = True
-                logger.warning(
-                    "Ignoring invalid runtime override entry for plugin {} in {}",
-                    key,
-                    OVERRIDES_FILENAME,
-                )
-            continue
-        invalid_content_found = True
-        logger.warning(
-            "Ignoring invalid runtime override entry for plugin {} in {}",
-            key,
-            OVERRIDES_FILENAME,
-        )
-    return result, invalid_content_found
+def _store() -> HostStateStore:
+    return get_host_state_store()
 
 
-def _coerce_overrides(raw: object) -> dict[str, RuntimeOverride]:
-    result, _invalid_content_found = _coerce_overrides_with_status(raw)
-    return result
+def _extract_single_override(
+    snap: Mapping[str, Any], plugin_id: str
+) -> RuntimeOverride | None:
+    plugins = snap.get("plugins")
+    if not isinstance(plugins, Mapping):
+        return None
+    entry = plugins.get(plugin_id)
+    if not isinstance(entry, Mapping):
+        return None
+    runtime = entry.get("runtime")
+    if not isinstance(runtime, Mapping):
+        return None
+    enabled = runtime.get("enabled")
+    auto_start = runtime.get("auto_start")
+    has_enabled = isinstance(enabled, bool)
+    has_auto_start = isinstance(auto_start, bool)
+    if has_enabled and not has_auto_start:
+        return enabled
+    if has_enabled or has_auto_start:
+        item: dict[str, bool] = {}
+        if has_enabled:
+            item["enabled"] = enabled
+        if has_auto_start:
+            item["auto_start"] = auto_start
+        return item
+    return None
 
 
-def _load_from_disk() -> dict[str, RuntimeOverride]:
-    global _cache_write_blocked_by_invalid_content
+def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
+    return (
+        entry.get("runtime") == make_default_runtime_entry()
+        and entry.get("permissions") == make_default_permissions_entry()
+    )
+
+
+def clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> None:
+    """Clear only explicit toggles in an existing host-state transaction."""
+    plugins = draft["plugins"]
+    entry = plugins.get(plugin_id)
+    if not isinstance(entry, dict):
+        return
+    runtime = entry.get("runtime")
+    if isinstance(runtime, dict):
+        runtime["enabled"] = None
+        runtime["auto_start"] = None
+        runtime.pop("preference_source", None)
+    if _entry_is_empty(entry):
+        del plugins[plugin_id]
+
+
+def registered_preference_source(plugin_id: str, store: HostStateStore) -> str | None:
+    """Snapshot the owner of legacy toggles before entering the write transaction."""
+    runtime = store.get_runtime_record(plugin_id)
+    if runtime.get("preference_source") is not None or (
+        runtime.get("enabled") is None and runtime.get("auto_start") is None
+    ):
+        return None
+
+    from plugin.core.state import state
+
     try:
-        from utils.config_manager import get_config_manager
-
-        # This sidecar needs storage paths, not main-application config/avatar/
-        # memory migration. Normal config consumers still request migration.
-        cm = get_config_manager(migrate=False)
-        raw = cm.load_json_config(OVERRIDES_FILENAME)
-    except FileNotFoundError:
-        _cache_write_blocked_by_invalid_content = False
-        return {}
-    except Exception as exc:
-        logger.error(
-            "Failed to load plugin runtime overrides from {}: {}",
-            OVERRIDES_FILENAME,
-            exc,
-        )
-        raise RuntimeOverrideReadError(
-            f"Failed to load plugin runtime overrides from {OVERRIDES_FILENAME}"
-        ) from exc
-    overrides, invalid_content_found = _coerce_overrides_with_status(raw)
-    _cache_write_blocked_by_invalid_content = invalid_content_found
-    return overrides
+        with state.acquire_plugins_read_lock():
+            meta = state.plugins.get(plugin_id)
+            if not isinstance(meta, dict) or meta.get("runtime_override_key") != plugin_id:
+                return None
+            path = meta.get("config_path")
+    except TimeoutError as exc:
+        raise RuntimeOverrideReadError("Cannot establish runtime preference ownership") from exc
+    if not isinstance(path, (str, Path)) or not path:
+        return None
+    return runtime_override_key(plugin_id, Path(path), conflicting=True)
 
 
-def _ensure_cache_can_be_written() -> None:
-    if _cache_write_blocked_by_invalid_content:
-        raise RuntimeOverrideWriteError(
-            f"Refusing to overwrite {OVERRIDES_FILENAME} because it contains invalid content"
-        )
+def disable_installed_autostart_in_draft(
+    draft: dict[str, Any], plugin_id: str, source: str | None, *, registered_source: str | None = None,
+) -> None:
+    """Turn off this installation's switch without touching the ID-based approval gate."""
+    plugins = draft["plugins"]
+    runtime = plugins.setdefault(plugin_id, make_default_plugin_entry())["runtime"]
+    if source is not None:
+        # Inspect the transaction's draft, not a second (possibly global)
+        # store snapshot. Discovery prefers an existing scoped override.
+        owner = runtime.get("preference_source")
+        if owner is None and registered_source and _extract_single_override(draft, plugin_id) is not None:
+            # Preserve the old registration's legacy toggles even if the
+            # process restarts before discovery separates the copies.
+            owner = runtime["preference_source"] = registered_source
+        if owner not in (None, source) or _extract_single_override(draft, source) is not None:
+            runtime = plugins.setdefault(source, make_default_plugin_entry())["runtime"]
+        else:
+            runtime["preference_source"] = source
+    runtime["auto_start"] = False
 
 
-def _save_to_disk(overrides: dict[str, RuntimeOverride]) -> None:
+def persist_first_install_autostart_off(plugin_id: str, manifest: Path | None) -> None:
+    """Persist the initial switch for a CLI install outside the managed root."""
+    source = runtime_override_key(plugin_id, manifest, conflicting=True) if manifest else None
+    registered_source = registered_preference_source(plugin_id, _store())
+    with _cache_lock:
+        _mutate_host_state(lambda draft: disable_installed_autostart_in_draft(
+            draft, plugin_id, source, registered_source=registered_source,
+        ))
+
+
+def _mutate_host_state(fn: Any) -> Any:
     try:
-        from utils.config_manager import get_config_manager
-
-        cm = get_config_manager(migrate=False)
-        cm.save_json_config(OVERRIDES_FILENAME, dict(overrides))
+        return _store().mutate(fn, skip_if_unchanged=True)
     except Exception as exc:
         logger.error(
             "Failed to persist plugin runtime overrides to {}: {}",
-            OVERRIDES_FILENAME,
+            HOST_STATE_FILENAME,
             exc,
         )
         raise RuntimeOverrideWriteError(
-            f"Failed to persist plugin runtime overrides to {OVERRIDES_FILENAME}"
+            f"Failed to persist plugin runtime overrides to {HOST_STATE_FILENAME}"
+        ) from exc
+
+
+def _load_host_snapshot() -> dict[str, Any]:
+    """Read the strict host snapshot under the caller's preference lock."""
+    store = _store()
+    try:
+        store.refresh_if_changed()
+        return store.snapshot()
+    except Exception as exc:
+        logger.error(
+            "Failed to load plugin runtime overrides from {}: {}",
+            HOST_STATE_FILENAME,
+            exc,
+        )
+        raise RuntimeOverrideReadError(
+            f"Failed to load plugin runtime overrides from {HOST_STATE_FILENAME}"
         ) from exc
 
 
 def load_runtime_overrides() -> dict[str, RuntimeOverride]:
-    """Return a snapshot of the persisted overrides; loads on first access."""
-    global _cache
+    """Return a fresh snapshot of the persisted overrides."""
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-        return {
-            plugin_id: dict(override) if isinstance(override, Mapping) else override
-            for plugin_id, override in _cache.items()
-        }
+        snap = _load_host_snapshot()
+        result: dict[str, RuntimeOverride] = {}
+        for plugin_id in snap.get("plugins") or {}:
+            if isinstance(plugin_id, str):
+                override = _extract_single_override(snap, plugin_id)
+                if override is not None:
+                    result[plugin_id] = override
+        return result
 
 
 def _get_runtime_override_entry(plugin_id: str) -> RuntimeOverride | None:
@@ -187,10 +235,6 @@ def _get_runtime_override_entry(plugin_id: str) -> RuntimeOverride | None:
     try:
         return load_runtime_overrides().get(plugin_id)
     except RuntimeOverrideReadError as exc:
-        # Runtime preferences are an optional layer over the manifest. A damaged
-        # preferences file must not make every plugin undiscoverable or prevent a
-        # direct/autostart attempt from falling back to manifest defaults. Writes
-        # remain strict, so a later toggle cannot silently overwrite that file.
         logger.warning(
             "Ignoring unreadable plugin runtime overrides for plugin {}: {}",
             plugin_id,
@@ -225,76 +269,123 @@ def get_runtime_auto_start_override(plugin_id: str) -> bool | None:
     return auto_start if isinstance(auto_start, bool) else None
 
 
+def _effective_runtime_switches(
+    entry: RuntimeOverride | None, *, enabled: bool, auto_start: bool,
+) -> tuple[bool, bool]:
+    if isinstance(entry, bool):
+        enabled = entry
+    elif entry is not None:
+        enabled = entry.get("enabled", enabled)
+        auto_start = entry.get("auto_start", auto_start)
+    return enabled, auto_start
+
+
+def read_start_preferences(key: str, *, enabled: bool, auto_start: bool) -> tuple[bool, bool]:
+    """Read both switches for a known key, propagating storage failures."""
+    return _effective_runtime_switches(
+        load_runtime_overrides().get(key), enabled=enabled, auto_start=auto_start,
+    )
+
+
+def resolve_runtime_preferences(
+    declared_id: str, manifest: Path, *, conflicting: bool, enabled: bool, auto_start: bool,
+) -> tuple[str, bool, bool]:
+    """Choose the source and apply both toggles from one strict snapshot."""
+    scoped = runtime_override_key(declared_id, manifest, conflicting=True)
+    overrides = load_runtime_overrides()
+    key = scoped if conflicting or scoped in overrides else declared_id
+    enabled, auto_start = _effective_runtime_switches(
+        overrides.get(key), enabled=enabled, auto_start=auto_start,
+    )
+    return key, enabled, auto_start
+
+
+def recheck_start_preferences(
+    declared_id: object, manifest: Path, *, enabled: bool, auto_start: bool, conflicting: bool = False,
+) -> tuple[bool, bool]:
+    """Retry an unreadable registration from one snapshot without granting write access."""
+    if not isinstance(declared_id, str) or not declared_id:
+        raise RuntimeOverrideReadError("Missing declared plugin ID")
+    _, enabled, auto_start = resolve_runtime_preferences(
+        declared_id, manifest, conflicting=conflicting, enabled=enabled, auto_start=auto_start,
+    )
+    return enabled, auto_start
+
+
+def separate_conflicting_preferences(
+    plugin_id: str, sources: set[str], *, registered_source: str | None,
+) -> bool:
+    """Move explicit settings once, only for the installation known to own them.
+
+    Older records lack a source. Use the previously registered manifest if
+    available, never the order of newly discovered duplicates. Approval and
+    permissions belong to their original IDs and are deliberately left alone.
+    Return whether an unassigned legacy preference remains for discovery
+    to check against the effective copies.
+    """
+    with _cache_lock:
+        snap = _load_host_snapshot()
+        if _extract_single_override(snap, plugin_id) is None:
+            return False
+        owner = snap["plugins"][plugin_id]["runtime"].get("preference_source", registered_source)
+        if not isinstance(owner, str) or owner not in sources:
+            # Only discovery knows if a canonical copy still uses the bare
+            # ID. An owner outside this group may also have been removed.
+            return True
+
+        def _apply(draft: dict[str, Any]) -> bool:
+            if _extract_single_override(draft, plugin_id) is None:
+                return False
+            plugins = draft["plugins"]
+            runtime = plugins[plugin_id]["runtime"]
+            if runtime.get("preference_source", registered_source) != owner:
+                return True
+            target = plugins.setdefault(owner, make_default_plugin_entry())["runtime"]
+            for field in ("enabled", "auto_start"):
+                if target.get(field) is None:
+                    target[field] = runtime.get(field)
+            clear_plugin_override_in_draft(draft, plugin_id)
+            return False
+
+        return _mutate_host_state(_apply)
+
+
 def set_runtime_override(
     plugin_id: str,
     enabled: bool,
     *,
     auto_start: bool | None = None,
+    preference_source: str | None = None,
 ) -> None:
-    """Persist user runtime preferences for ``plugin_id``.
-
-    ``enabled`` is always updated. When ``auto_start`` is omitted, an existing
-    auto-start preference is preserved; when provided, both fields are stored
-    together.
-
-    The disk write happens while ``_cache_lock`` is still held so that two
-    concurrent toggles cannot race and overwrite each other with stale
-    snapshots (each writer would see only its own mutation).
-    """
+    """Persist user runtime preferences for ``plugin_id``."""
     if not plugin_id:
         return
-    global _cache
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-        new_value: RuntimeOverride
-        if auto_start is None:
-            existing = _cache.get(plugin_id)
-            if isinstance(existing, Mapping):
-                new_value = dict(existing)
-                new_value["enabled"] = enabled
-            else:
-                new_value = enabled
-        else:
-            new_value = {"enabled": enabled, "auto_start": auto_start}
-        if _cache.get(plugin_id) == new_value:
-            return
-        candidate = dict(_cache)
-        candidate[plugin_id] = new_value
-        _ensure_cache_can_be_written()
-        _save_to_disk(candidate)
-        _cache = candidate
+        def _apply(draft: dict[str, Any]) -> None:
+            entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+            entry["runtime"]["enabled"] = enabled
+            if preference_source is not None:
+                entry["runtime"]["preference_source"] = preference_source
+            if auto_start is not None:
+                entry["runtime"]["auto_start"] = auto_start
+
+        _mutate_host_state(_apply)
 
 
-def set_runtime_auto_start_override(plugin_id: str, auto_start: bool) -> None:
-    """Persist only the auto-start preference for ``plugin_id``.
-
-    An existing ``enabled`` preference (including a legacy boolean entry) is
-    preserved; when the user never toggled ``enabled`` the entry stores
-    ``auto_start`` alone so the manifest default for ``enabled`` still applies.
-    """
+def set_runtime_auto_start_override(
+    plugin_id: str, auto_start: bool, *, preference_source: str | None = None,
+) -> None:
+    """Persist only the auto-start preference for ``plugin_id``."""
     if not plugin_id:
         return
-    global _cache
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-        existing = _cache.get(plugin_id)
-        new_value: dict[str, bool]
-        if isinstance(existing, Mapping):
-            new_value = dict(existing)
-        elif isinstance(existing, bool):
-            new_value = {"enabled": existing}
-        else:
-            new_value = {}
-        new_value["auto_start"] = auto_start
-        if existing == new_value:
-            return
-        candidate = dict(_cache)
-        candidate[plugin_id] = new_value
-        _ensure_cache_can_be_written()
-        _save_to_disk(candidate)
-        _cache = candidate
+        def _apply(draft: dict[str, Any]) -> None:
+            entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+            entry["runtime"]["auto_start"] = auto_start
+            if preference_source is not None:
+                entry["runtime"]["preference_source"] = preference_source
+
+        _mutate_host_state(_apply)
 
 
 def migrate_runtime_override(
@@ -304,12 +395,7 @@ def migrate_runtime_override(
     *,
     auto_start: bool | None = None,
 ) -> None:
-    """Migrate and update a preference after runtime plugin-ID resolution.
-
-    All stale-ID removals and the target update are committed in one disk write
-    while holding ``_cache_lock``. This covers multi-stage ID resolution, such as
-    a registry refresh followed by a load-time conflict rename.
-    """
+    """Migrate and update a preference after runtime plugin-ID resolution."""
     if not target_plugin_id:
         return
     stale_ids = tuple(
@@ -323,58 +409,43 @@ def migrate_runtime_override(
         set_runtime_override(target_plugin_id, enabled, auto_start=auto_start)
         return
 
-    global _cache
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-
-        existing = next(
-            (
-                _cache[plugin_id]
-                for plugin_id in reversed(stale_ids)
-                if plugin_id in _cache
-            ),
-            _cache.get(target_plugin_id),
-        )
-        if auto_start is None:
-            if isinstance(existing, Mapping):
-                new_value: RuntimeOverride = dict(existing)
-                new_value["enabled"] = enabled
+        def _apply(draft: dict[str, Any]) -> None:
+            existing = next(
+                (
+                    override
+                    for plugin_id in reversed(stale_ids)
+                    if (override := _extract_single_override(draft, plugin_id)) is not None
+                ),
+                _extract_single_override(draft, target_plugin_id),
+            )
+            for plugin_id in stale_ids:
+                clear_plugin_override_in_draft(draft, plugin_id)
+            target_entry = draft["plugins"].setdefault(
+                target_plugin_id, make_default_plugin_entry()
+            )
+            target_entry["runtime"]["enabled"] = enabled
+            if auto_start is not None:
+                target_entry["runtime"]["auto_start"] = auto_start
+            elif isinstance(existing, Mapping) and isinstance(
+                existing.get("auto_start"), bool
+            ):
+                target_entry["runtime"]["auto_start"] = existing["auto_start"]
             else:
-                new_value = enabled
-        else:
-            new_value = {"enabled": enabled, "auto_start": auto_start}
+                target_entry["runtime"]["auto_start"] = None
 
-        candidate = dict(_cache)
-        for plugin_id in stale_ids:
-            candidate.pop(plugin_id, None)
-        candidate[target_plugin_id] = new_value
-        if candidate == _cache:
-            return
-        _ensure_cache_can_be_written()
-        _save_to_disk(candidate)
-        _cache = candidate
+        _mutate_host_state(_apply)
 
 
 def clear_runtime_override(plugin_id: str) -> None:
-    """Remove the override for ``plugin_id`` (e.g. when the plugin is deleted).
-
-    Holds ``_cache_lock`` across the disk write for the same race-avoidance
-    reason as :func:`set_runtime_override`.
-    """
+    """Remove the override for ``plugin_id`` (e.g. when the plugin is deleted)."""
     if not plugin_id:
         return
-    global _cache
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-        if plugin_id not in _cache:
-            return
-        candidate = dict(_cache)
-        candidate.pop(plugin_id, None)
-        _ensure_cache_can_be_written()
-        _save_to_disk(candidate)
-        _cache = candidate
+        def _apply(draft: dict[str, Any]) -> None:
+            clear_plugin_override_in_draft(draft, plugin_id)
+
+        _mutate_host_state(_apply)
 
 
 def restore_runtime_override(
@@ -400,28 +471,35 @@ def restore_runtime_override(
     else:  # pragma: no cover - guarded by the public type contract
         raise ValueError("invalid runtime override snapshot")
 
-    global _cache
     with _cache_lock:
-        if _cache is None:
-            _cache = _load_from_disk()
-        if _cache.get(plugin_id) != expected_current:
-            return False
-        if _cache.get(plugin_id) == restored:
+        def _apply(draft: dict[str, Any]) -> bool:
+            current = _extract_single_override(draft, plugin_id)
+            if current != expected_current:
+                return False
+            if current == restored:
+                return True
+            if restored is None:
+                clear_plugin_override_in_draft(draft, plugin_id)
+                return True
+            entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+            if isinstance(restored, bool):
+                entry["runtime"]["enabled"] = restored
+                entry["runtime"]["auto_start"] = None
+            else:
+                enabled_val = restored.get("enabled")
+                auto_start_val = restored.get("auto_start")
+                entry["runtime"]["enabled"] = (
+                    enabled_val if isinstance(enabled_val, bool) else None
+                )
+                entry["runtime"]["auto_start"] = (
+                    auto_start_val if isinstance(auto_start_val, bool) else None
+                )
             return True
-        candidate = dict(_cache)
-        if restored is None:
-            candidate.pop(plugin_id, None)
-        else:
-            candidate[plugin_id] = restored
-        _ensure_cache_can_be_written()
-        _save_to_disk(candidate)
-        _cache = candidate
-        return True
+
+        return bool(_mutate_host_state(_apply))
 
 
 def reset_cache_for_testing() -> None:
     """Reset in-memory cache; intended for tests that swap the underlying store."""
-    global _cache, _cache_write_blocked_by_invalid_content
     with _cache_lock:
-        _cache = None
-        _cache_write_blocked_by_invalid_content = False
+        _store().reset_cache()

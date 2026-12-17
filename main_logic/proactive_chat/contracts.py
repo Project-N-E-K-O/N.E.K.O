@@ -41,7 +41,9 @@ class ProactiveChatCommand:
     is_music_occupied: bool = False
     current_track: Any = None
     music_cooldown: bool = False
-    mini_game_invite_enabled: bool = True
+    # Deprecated legacy-client field retained for payload compatibility; ordinary
+    # proactive chat no longer auto-invites mini-games based on this flag.
+    mini_game_invite_enabled: bool = False
     theater_invite_enabled: bool = False
     base_interval_seconds: Any = None
     enabled_modes: Any = None
@@ -69,7 +71,7 @@ class ProactiveChatCommand:
             current_track=payload.get("current_track"),
             music_cooldown=bool(payload.get("music_cooldown", False)),
             mini_game_invite_enabled=bool(
-                payload.get("mini_game_invite_enabled", True)
+                payload.get("mini_game_invite_enabled", False)
             ),
             theater_invite_enabled=bool(payload.get("theater_invite_enabled", False)),
             base_interval_seconds=payload.get("base_interval_seconds"),
@@ -113,11 +115,15 @@ PROACTIVE_REASON_PASS_DELIVERY_BUSY = "PASS_DELIVERY_BUSY"
 PROACTIVE_REASON_PASS_DISABLED = "PASS_DISABLED"
 PROACTIVE_REASON_PASS_ROUTE_ACTIVE = "PASS_ROUTE_ACTIVE"
 PROACTIVE_REASON_PASS_PRIVACY = "PASS_PRIVACY"
+# The local desktop session is asleep, locked, has its display off, or has just
+# come back from one of those (see main_logic/activity/system_presence.py).
+PROACTIVE_REASON_PASS_SYSTEM_INACTIVE = "PASS_SYSTEM_INACTIVE"
 PROACTIVE_REASON_PASS_RESTRICTED_SCREEN_ONLY = "PASS_RESTRICTED_SCREEN_ONLY"
 PROACTIVE_REASON_PASS_THROTTLED = "PASS_THROTTLED"
 PROACTIVE_REASON_PASS_SOURCE_EMPTY = "PASS_SOURCE_EMPTY"
 PROACTIVE_REASON_PASS_MODEL_PASS = "PASS_MODEL_PASS"
 PROACTIVE_REASON_PASS_GENERATION_EMPTY = "PASS_GENERATION_EMPTY"
+PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE = "PASS_MESSENGER_UNAVAILABLE"
 PROACTIVE_REASON_PASS_DUPLICATE = "PASS_DUPLICATE"
 PROACTIVE_REASON_PASS_USER_DIRECTIVE = "PASS_USER_DIRECTIVE"
 PROACTIVE_REASON_DELIVERY_PREEMPTED = "DELIVERY_PREEMPTED"
@@ -146,11 +152,13 @@ _PROACTIVE_REASON_STAGE: dict[str, str] = {
     PROACTIVE_REASON_PASS_DISABLED: PROACTIVE_STAGE_ENTRY_GUARD,
     PROACTIVE_REASON_PASS_ROUTE_ACTIVE: PROACTIVE_STAGE_ENTRY_GUARD,
     PROACTIVE_REASON_PASS_PRIVACY: PROACTIVE_STAGE_ACTIVITY_GATE,
+    PROACTIVE_REASON_PASS_SYSTEM_INACTIVE: PROACTIVE_STAGE_ENTRY_GUARD,
     PROACTIVE_REASON_PASS_RESTRICTED_SCREEN_ONLY: PROACTIVE_STAGE_ACTIVITY_GATE,
     PROACTIVE_REASON_PASS_THROTTLED: PROACTIVE_STAGE_ACTIVITY_GATE,
     PROACTIVE_REASON_PASS_SOURCE_EMPTY: PROACTIVE_STAGE_SOURCE_SELECTION,
     PROACTIVE_REASON_PASS_MODEL_PASS: PROACTIVE_STAGE_MODEL_DECISION,
     PROACTIVE_REASON_PASS_GENERATION_EMPTY: PROACTIVE_STAGE_GENERATION,
+    PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE: PROACTIVE_STAGE_GENERATION,
     PROACTIVE_REASON_PASS_DUPLICATE: PROACTIVE_STAGE_DEDUP,
     # Classify this as dedup rather than a new stage: this gate occupies the same position as literal/BM25 deduplication
     # (output filtering after Phase 2 drafting). Stage describes where processing stopped,

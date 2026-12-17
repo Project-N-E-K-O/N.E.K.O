@@ -32,6 +32,7 @@ import os
 
 
 
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import assert_cloudsave_writable
 
 
@@ -57,9 +58,27 @@ class PersistenceMixin:
         from memory import ensure_character_dir
         return os.path.join(ensure_character_dir(self._config_manager.memory_dir, name), 'persona.json')
 
+    def _persona_path_readonly(self, name: str) -> str | None:
+        from memory import character_dir_is_within_memory_root
+        if not name or not character_dir_is_within_memory_root(self._config_manager.memory_dir, name):
+            return None
+        return os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
+
     def _corrections_path(self, name: str) -> str:
         from memory import ensure_character_dir
         return os.path.join(ensure_character_dir(self._config_manager.memory_dir, name), 'persona_corrections.json')
+
+    def _corrections_path_readonly(self, name: str) -> str | None:
+        from memory import character_dir_is_within_memory_root
+        if not name or not character_dir_is_within_memory_root(self._config_manager.memory_dir, name):
+            return None
+        return os.path.join(str(self._config_manager.memory_dir), name, 'persona_corrections.json')
+
+    def _clarification_state_path_readonly(self, name: str) -> str | None:
+        from memory import character_dir_is_within_memory_root
+        if not name or not character_dir_is_within_memory_root(self._config_manager.memory_dir, name):
+            return None
+        return os.path.join(str(self._config_manager.memory_dir), name, 'clarification_state.json')
 
     def _persona_archive_dir(self, name: str) -> str:
         """Sharded archive directory for persona entries (RFC §3.5.4).
@@ -212,9 +231,54 @@ class PersistenceMixin:
         must use `_aensure_persona_locked` instead, to avoid the deadlock from
         the non-reentrant asyncio.Lock."""
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import await_render_io, render_write
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
-            return await self._aensure_persona_locked(name)
+            with render_write(name) as admitted:
+                if not admitted:
+                    return await self._apeek_persona_locked(name)
+                return await await_render_io(self._aensure_persona_locked(name))
+
+    async def apeek_persona(self, name: str) -> dict:
+        """Read-only persona lookup; never creates memory/{name}/ or persona.json."""
+        from memory.long_term_sync import require_consistent_views
+        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
+        async with self._get_alock(name):
+            return await self._apeek_persona_locked(name)
+
+    async def _apeek_persona_strict_locked(self, name: str) -> dict | None:
+        """Read-only persona lookup that distinguishes missing file from read failure.
+
+        Returns ``_empty_persona()`` when ``persona.json`` does not exist, or
+        ``None`` when reading/parsing an existing file fails (e.g. transient
+        ``OSError``, truncated JSON, or non-dict root). Snapshot recovery
+        fences still propagate ``LongTermMemoryRecoveryRequired``.
+        """
+        from memory.long_term_sync import require_consistent_views, consistent_view_read
+        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
+        if name in self._personas:
+            return self._personas[name]
+        path = os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
+        try:
+            with consistent_view_read(path):
+                data = await read_json_async(path)
+        except FileNotFoundError:
+            return self._empty_persona()
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+            logger.warning(f"[Persona] 只读加载失败: {e}")
+            return None
+        if isinstance(data, dict):
+            self._migrate_v1_entity_keys(data)
+            await asyncio.to_thread(self._drop_cold_copies, name, data)
+            return data
+        logger.warning("[Persona] 只读加载失败: persona.json root is not an object")
+        return None
+
+    async def _apeek_persona_locked(self, name: str) -> dict:
+        """Read-only persona lookup for callers already holding self._get_alock(name)."""
+        data = await self._apeek_persona_strict_locked(name)
+        return data if data is not None else self._empty_persona()
 
     @staticmethod
     def _validate_private_persona_sections(persona: dict) -> None:
@@ -352,14 +416,21 @@ class PersistenceMixin:
         def _existing_texts_for(facts_list):
             return {e.get('text', '') for e in facts_list if isinstance(e, dict)}
 
+        explicit_master_keys = {
+            k for k in (master_name, (name_mapping or {}).get('human'))
+            if isinstance(k, str) and k.strip()
+        }
+        legacy_master_keys = {"主人", "master"}
         migrated_count = 0
         for section_key, facts_dict in old_settings.items():
             if not isinstance(facts_dict, dict):
                 continue
-            if section_key == master_name or section_key == name_mapping.get('human', ''):
+            if section_key in explicit_master_keys:
                 target = persona['master']['facts']
             elif section_key == name:
                 target = persona['neko']['facts']
+            elif section_key in legacy_master_keys:
+                target = persona['master']['facts']
             else:
                 target = persona['relationship']['facts']
 
@@ -388,7 +459,7 @@ class PersistenceMixin:
         _, _, _, _, name_mapping, _, _, _, _ = (
             self._config_manager.get_character_data()
         )
-        master_name = name_mapping.get('human', '主人')
+        master_name = str((name_mapping or {}).get('human') or '').strip()
 
         for section_key in ('neko', 'master', 'relationship'):
             persona.setdefault(section_key, {}).setdefault('facts', [])
@@ -413,7 +484,7 @@ class PersistenceMixin:
         _, _, _, _, name_mapping, _, _, _, _ = (
             await self._config_manager.aget_character_data()
         )
-        master_name = name_mapping.get('human', '主人')
+        master_name = str((name_mapping or {}).get('human') or '').strip()
 
         for section_key in ('neko', 'master', 'relationship'):
             persona.setdefault(section_key, {}).setdefault('facts', [])
@@ -705,10 +776,10 @@ class PersistenceMixin:
                 operation="save",
                 target=f"memory/{name}/persona.json",
             )
-            await atomic_write_json_async(
+            await await_retirement(atomic_write_json_async(
                 self._persona_path(name), persona, indent=2, ensure_ascii=False,
-            )
-        except Exception:
+            ))
+        except (Exception, asyncio.CancelledError):
             self._personas.pop(name, None)
             raise
 

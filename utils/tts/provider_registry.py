@@ -280,6 +280,9 @@ class TTSProvider:
     # order after configuration, startup, or synthesis failures.
     # When a user-configured endpoint fails, exclude only that provider and retain the established dispatch order.
     fallback_on_failure: bool = False
+    # Whether a missing (None) api_key_override may fall back to tts_config['api_key'].
+    # Keyless/user-pointed endpoints set this False so another provider's key is never sent.
+    allows_default_key_fallback: bool = True
 
     # Alternate provider ids that share this provider's implementation and
     # capabilities while retaining provider-specific runtime configuration.
@@ -456,6 +459,56 @@ def uses_configured_preset_voice(provider_key: str | None) -> bool:
     # Core and storage both consult metadata instead of hardcoding custom/vllm provider names.
     provider = get(provider_key)
     return bool(provider and provider.configured_preset_voice)
+
+
+def allows_default_key_fallback(provider_key: str | None) -> bool:
+    """Whether ``provider_key`` permits falling back to ``tts_config['api_key']`` when override is None."""
+    provider = get(provider_key)
+    if provider is None:
+        return True
+    return bool(provider.allows_default_key_fallback)
+
+
+def endpoint_runtime_identity(
+    provider_key: str | None,
+    core_config: Mapping[str, Any] | None,
+    *,
+    cm: "ConfigManager | None" = None,
+) -> tuple[str, str, str] | tuple[()]:
+    """Return the effective editable-endpoint ``(url, model, voice)`` identity tuple for worker reuse."""
+    provider = get(provider_key)
+    if (provider is None or not provider.editable_endpoint) and cm is not None:
+        selected = selected_provider(
+            DispatchContext(core_config=core_config or {}, cm=cm)
+        )
+        if selected is not None and selected.editable_endpoint:
+            provider = selected
+    if provider is None or not provider.editable_endpoint:
+        return ()
+    cfg = core_config or {}
+    return (
+        str(cfg.get(provider.url_field) or "").strip() or provider.default_url,
+        str(cfg.get(provider.model_field) or "").strip() or provider.default_model,
+        str(cfg.get(provider.voice_field) or "").strip() or provider.default_voice,
+    )
+
+
+def default_voice_identity(
+    provider_key: str | None,
+    core_config: Mapping[str, Any] | None,
+    *,
+    voice_id: str = "",
+) -> tuple[Any, Any] | str:
+    """Return the fallback-voice runtime identity component for providers bound to settings-page voices."""
+    provider = get(provider_key)
+    if (
+        provider is not None
+        and provider.uses_configured_default_voice
+        and not (provider.preset_catalog and provider.preset_catalog.is_voice(voice_id))
+    ):
+        cfg = core_config or {}
+        return (cfg.get("TTS_VOICE_ID", ""), cfg.get(provider.voice_field, ""))
+    return ""
 
 
 # ── Preset-catalog queries (single source of truth for built-in voices) ──────

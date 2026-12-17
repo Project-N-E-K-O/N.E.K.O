@@ -29,7 +29,7 @@ def test_live2d_peek_restore_anchor_is_consumed_on_return():
     return_block = app_ui_source.split("const handleReturnClick", 1)[1]
 
     restore_call = "window.nekoLive2DPeek.restoreAnchor(live2DPeekRestoreAnchor)"
-    settle_call = "settleReturnedModelBounds(returnModelWasMoved)"
+    settle_call = "settleReturnedModelBounds(returnModelWasMoved,"
     complete_dispatch = "new CustomEvent('neko:cat-return-complete'"
 
     assert "let live2DPeekRestoreAnchor = null;" in return_block
@@ -61,7 +61,7 @@ def test_live2d_peek_return_ball_supports_exactly_four_corners_and_two_side_edge
 
 def test_blocked_model_restore_keeps_the_live2d_peek_return_ball_anchor():
     source = read_js_parts(APP_UI_PATH)
-    restore_block = source.split("function restoreReturnBallAfterBlockedModelViewport(event)", 1)[1].split(
+    restore_block = source.split("function restoreReturnBallAfterBlockedModelViewport(event", 1)[1].split(
         "const handleReturnClick", 1
     )[0]
 

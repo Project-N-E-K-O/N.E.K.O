@@ -85,6 +85,77 @@ def row(role, text, **metadata):
     return {"type": role, "data": {"content": text, "metadata": metadata}}
 
 
+def test_sync_replaces_boundary_in_both_metadata_locations(devices, monkeypatch):
+    from utils import recent_file
+    from utils.llm_client import messages_from_dict
+
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    arrival = recent_file.RECENT_SYNC_ARRIVAL_META_KEY
+    old = row("human", "old", **{key: "old", arrival: True})
+    old["metadata"] = {key: "old", arrival: True}
+    target = row("ai", "settled")
+    target["metadata"] = {}
+    sync, path, _, _ = devices("mixed-metadata", [old, target])
+    pending = recent_file.RecentPending()
+    pending.disk_boundary_id = "new"
+    pending.disk_boundary_anchor = recent_file.legacy_boundary_anchor(1, "ai", "settled", {})
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, pending)
+
+    sync.adapter.read("Role")
+    saved = json.loads(path.read_text())
+    assert [item["metadata"].get(key) for item in saved] == [None, "new"]
+    assert [message.metadata.get(key) for message in messages_from_dict(saved)] == [None, "new"]
+    assert saved[0]["metadata"][arrival] and saved[0]["data"]["metadata"][arrival]
+    assert not recent_file.get_recent_pending(path).replaces_boundary
+
+
+@pytest.mark.parametrize("keyed", [False, True], ids=["legacy", "identified"])
+@pytest.mark.parametrize("fail_receipt", [False, True], ids=["direct", "receipt-error"])
+def test_download_does_not_move_unconfirmed_boundary_to_an_identical_turn(devices, monkeypatch, keyed, fail_receipt):
+    from memory.recent import _dialogue_anchor, _history_with_pending
+    from utils import recent_file
+    from utils.llm_client import HumanMessage, messages_from_dict
+
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    # The original row was replaced after settlement failed. An unrelated
+    # local turn with identical text will take its place on remote deletion.
+    sync, path, _, _ = devices("shifted", [row("human", "edited"), row("human", "same")])
+    pending = recent_file.RecentPending()
+    pending.disk_boundary_id = "lost"
+    original = HumanMessage("same", metadata={"recent_memory_id": "a" * 32} if keyed else {})
+    pending.disk_boundary_anchor = _dialogue_anchor(original, 0)
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.set_recent_pending_unlocked(locked, pending)
+
+    local = sync.adapter.read("Role")
+    assert sync.adapter.apply("Role", local["entries"], local["fingerprint"])
+    assert recent_file.get_recent_pending(path).disk_boundary_anchor == pending.disk_boundary_anchor
+    if fail_receipt:
+        receipt = ("domain", "1" * 32)
+        write_sidecar = recent_file.write_recent_sidecar_unlocked
+
+        def fail_confirmation(target, filename, payload, **kwargs):
+            if filename.endswith(".write-receipts.json") and payload["domain"]["applied"] is True:
+                raise OSError("receipt confirmation failed")
+            return write_sidecar(target, filename, payload, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(recent_file, "write_recent_sidecar_unlocked", fail_confirmation)
+            with pytest.raises(OSError, match="receipt confirmation failed"):
+                sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"], receipt=receipt)
+        assert sync.adapter.applied("Role", receipt)
+    else:
+        assert sync.adapter.apply("Role", local["entries"][1:], local["fingerprint"])
+    remaining = recent_file.get_recent_pending(path)
+    history = _history_with_pending(messages_from_dict(json.loads(path.read_text())), remaining)
+    assert [message.content for message in history] == ["same"]
+    assert recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY not in history[0].metadata
+    assert remaining.disk_boundary_id == "lost"
+    assert remaining.disk_boundary_anchor == (pending.disk_boundary_anchor if keyed else None)
+
+
 def test_recent_projection_reuses_the_sent_media_identity_without_reading_archives(devices):
     identity = "e" * 32
     sync, path, archive, digest = devices("media", [row("human", "sent image",
@@ -114,8 +185,10 @@ def test_recent_projection_keeps_iso_original_time_usable_for_fact_extraction(de
 
 @pytest.mark.parametrize('reply', ['REPLY_02', 'corrected reply'])
 def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkeypatch, reply):
+    from dataclasses import replace
     from tests.unit.test_recent_file_lock import _make_manager, _write_disk
     from utils.llm_client import HumanMessage, AIMessage
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
     monkeypatch.setattr('memory.recent.assert_cloudsave_writable', lambda *args, **kwargs: None)
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
@@ -124,12 +197,18 @@ def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkey
     adapter = RecentMemoryAdapter(SimpleNamespace(memory_dir=tmp_path, project_memory_dir=tmp_path))
     original = [HumanMessage('ORDER_02', metadata={'recent_memory_id': 'a' * 32, 'recent_memory_time': '2000'}),
                 AIMessage('REPLY_02', metadata={'recent_memory_id': 'b' * 32, 'recent_memory_time': '2001'})]
-    _write_disk(str(path), original)
+    # Settlement stamped the current row after the review took its snapshot.
+    stamped = replace(original[1], metadata={
+        **original[1].metadata, RECENT_SUMMARY_BOUNDARY_META_KEY: 'renew-1',
+    })
+    _write_disk(str(path), [original[0], stamped])
     manager._commit_review_locked(str(path), name, original, [HumanMessage('ORDER_02'), AIMessage(reply)])
     assert adapter.read(name)['entries'] == [
         {'id': 'a' * 32, 'role': 'user', 'text': 'ORDER_02', 'originalTime': '2000'},
         {'id': 'b' * 32, 'role': 'assistant', 'text': reply, 'originalTime': '2001'},
     ]
+    persisted = json.loads(path.read_text())
+    assert persisted[-1]['data']['metadata'][RECENT_SUMMARY_BOUNDARY_META_KEY] == 'renew-1'
 
 
 def test_review_still_removes_empty_image_message(tmp_path, monkeypatch):
@@ -603,6 +682,116 @@ def test_review_prompt_requires_source_indices_in_each_locale(locale):
     prompt = get_history_review_prompt(locale) % ('Master', 'Neko', 'history', 'Master', 'Neko')
     assert '[source_index=N]' in prompt
     assert '"source_index": 0' in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("original", ["1792700000000", "2026-10-01T12:00:00+08:00"])
+async def test_summary_repair_survives_sync_projection_only(devices, tmp_path, monkeypatch, original):
+    from unittest.mock import AsyncMock
+    from app.memory_server import review, routes, runtime
+    from memory.recent import RecentSummaryPendingError
+    from tests.unit.test_recent_file_lock import _make_manager
+    from utils.llm_client import HumanMessage
+    from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
+
+    monkeypatch.setattr("memory.recent.assert_cloudsave_writable", lambda *a, **kw: None)
+    desktop, path, _, _ = devices("desktop", [
+        row("human", "same", chat_original_source={"recordId": "e" * 32, "originalTime": original}),
+        row("ai", "reply"),
+        row("human", "same", recent_memory_id="a" * 32),
+        row("ai", "retained"), row("human", "tail"), row("ai", "last"),
+    ])
+    manager, name, _ = _make_manager(tmp_path, lanlan_name="Role", path=str(path))
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime, "_settle_locks", {})
+    register = AsyncMock()
+    monkeypatch.setattr(review, "_on_compress_done", register)
+    with pytest.raises(RecentSummaryPendingError) as error:
+        await manager.update_history([], name, defer_summary=True, on_compress_done=AsyncMock(side_effect=OSError()))
+    retry = error.value.retry
+    assert retry.length == 6 and retry.cutoff == 3
+    await manager.update_history([HumanMessage("live")], name, compress=False)
+    entries = desktop.adapter.read(name)["entries"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved[0]["data"]["metadata"]["recent_memory_time"] == entries[0]["originalTime"] is not None
+    payload = {"retry": retry, "language": "en", "detailed": False}
+    await routes._repair_summary(name, payload)
+    register.assert_awaited_once()
+    assert [m.content for m in register.await_args.args[1]] == ["same", "reply", "same"]
+
+    # Neither an equal-text replacement nor an edit inside the retained tail
+    # may be mistaken for metadata assignment. A later turn cannot fill a gap.
+    for change in ("id", "source", "arrival", "time", "edit", "role", "order", "delete"):
+        rows = deepcopy(saved)
+        if change == "id":
+            rows[2]["data"]["metadata"]["recent_memory_id"] = "c" * 32
+        elif change == "source":
+            rows[0]["data"]["metadata"]["chat_original_source"]["recordId"] = "b" * 32
+        elif change == "arrival":
+            rows[1]["data"]["metadata"][RECENT_SYNC_ARRIVAL_META_KEY] = True
+        elif change == "time":
+            rows[0]["data"]["metadata"]["recent_memory_time"] = "1234567890000"
+        elif change == "edit":
+            rows[4]["data"]["content"] = "changed"
+        elif change == "role":
+            rows[1]["type"] = "human"
+        elif change == "order":
+            rows[0], rows[2] = rows[2], rows[0]
+        else:
+            rows.pop(0)
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        await routes._repair_summary(name, payload)
+        assert register.await_count == 1, change
+
+
+@pytest.mark.asyncio
+async def test_hot_swap_keeps_synced_dialogue_but_not_equal_live_cache_rows(devices, tmp_path, monkeypatch):
+    from app.memory_server.routes import _recent_history_until
+    from tests.unit.test_recent_file_lock import _make_manager
+    from utils.llm_client import AIMessage, HumanMessage
+    from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
+
+    monkeypatch.setattr('memory.recent.assert_cloudsave_writable', lambda *args, **kwargs: None)
+    desktop, path, _, _ = devices('desktop', [])
+    phone, _, _, _ = devices('phone', [
+        row('human', 'same question', recent_memory_id='b' * 32),
+        row('ai', 'same reply', recent_memory_id='c' * 32),
+    ])
+    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    await manager.update_history([AIMessage('settled')], name, compress=False, boundary_id='renew-1')
+    # The desktop's user line will acquire an ID when sync first reads it.
+    await manager.update_history([
+        HumanMessage('same question'),
+        AIMessage('same reply', metadata={'memory_message_id': 'd' * 32, RECENT_SYNC_ARRIVAL_META_KEY: True}),
+    ], name, compress=False)
+    server = Server()
+    await desktop.sync(DOMAIN, name, server.request, commit)
+    await phone.sync(DOMAIN, name, server.request, commit)
+    assert (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+
+    async def check_prompt():
+        history = await manager.aget_recent_history(name)
+        assert [m.metadata['recent_memory_id'] for m in history] == [r['id'] for r in server.rows]
+        visible = _recent_history_until(history, 'renew-1', name)
+        assert [m.metadata['recent_memory_id'] for m in visible] == [server.rows[0]['id'], 'b' * 32, 'c' * 32]
+        return history
+
+    await check_prompt()
+    # A later edit to the same ID and an unchanged pull must keep its origin.
+    server.rows[-1]['text'] = 'edited reply'
+    assert (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+    assert not (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+    history = await check_prompt()
+    assert history[-1].content == 'edited reply'
+    # Review retains the proven origin only. Neither a cache write nor a
+    # review replacement can claim another device supplied the local pair.
+    replacements = [type(m)(m.content) for m in history]
+    replacements[1].metadata = {RECENT_SYNC_ARRIVAL_META_KEY: True}
+    status, _, _ = manager._commit_review_locked(
+        str(path), name, history, replacements, source_indexes=list(range(len(history))),
+    )
+    assert status == 'patched'
+    await check_prompt()
 
 
 @pytest.mark.asyncio

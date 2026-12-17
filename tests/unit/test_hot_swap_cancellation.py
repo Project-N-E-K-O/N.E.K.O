@@ -255,6 +255,115 @@ async def test_final_swap_promote_aborts_when_session_taken_over():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", [
+    "old", "old_cancelled", "old_taken_over", "replacement", "audio", "audio_takeover", "audio_asr_timeout",
+    "audio_asr_cancelled",
+])
+async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monkeypatch, stalled):
+    """A slow physical close must stay owned, without pinning the swap or its lock."""
+    budget = 10.0 if stalled == "old_cancelled" else 0.05
+    monkeypatch.setattr("main_logic.core.lifecycle.FRONTEND_START_SESSION_TIMEOUT_SECONDS", budget)
+    mgr = _make_swap_manager()
+    old = _FakeSession("old")
+    replacement = _FakeSession("replacement")
+    winner = _FakeSession("winner")
+    mgr.session = old
+    mgr.pending_session = replacement
+    mgr.input_mode = "text" if stalled in ("old", "replacement") else "audio"
+    mgr.is_hot_swap_imminent = True
+    mgr.is_active = True
+    mgr.session_ready = True
+    mgr.send_status = AsyncMock()
+    mgr.send_session_ended_by_server = AsyncMock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    slow = replacement if stalled == "replacement" else old
+    asr_started = asyncio.Event()
+    winner_listener = asyncio.create_task(winner.handle_messages())
+
+    async def close_asr(**kwargs):
+        assert not mgr._core_voice_session_swap_lock.locked()
+        if stalled == "audio_takeover":
+            mgr.session = winner
+            mgr.is_active = True
+            mgr.session_ready = True
+            mgr.message_handler_task = winner_listener
+        if stalled in ("audio_asr_timeout", "audio_asr_cancelled"):
+            asr_started.set()
+            await release.wait()
+
+    mgr._close_independent_asr = AsyncMock(side_effect=close_asr)
+
+    async def slow_close():
+        if stalled == "old_taken_over":
+            mgr.session = winner
+            mgr.message_handler_task = winner_listener
+        started.set()
+        await release.wait()
+        slow.closed = True
+
+    if stalled == "replacement":
+        async def take_over():
+            old.closed = True
+            mgr.session = winner
+            mgr.message_handler_task = winner_listener
+        old.close = take_over
+    slow.close = slow_close
+    mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
+    swap = mgr.final_swap_task
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        if stalled == "old_cancelled":
+            swap.cancel()
+        if stalled == "audio_asr_cancelled":
+            await asyncio.wait_for(asr_started.wait(), timeout=2)
+            swap.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await swap
+            assert replacement.closed
+            mgr.send_session_ended_by_server.assert_not_awaited()
+            mgr.send_status.assert_not_awaited()
+            return
+        done, _ = await asyncio.wait({swap}, timeout=1)
+        assert swap in done, "provider close blocked the swap"
+        await swap
+        assert not mgr._core_voice_session_swap_lock.locked()
+        record = mgr._connection_record(slow)
+        assert record.retired and not record.closed and not record.close_task.done()
+        if stalled in ("audio", "audio_takeover", "audio_asr_timeout"):
+            mgr._close_independent_asr.assert_awaited_once_with(next_route_mode="blocked")
+        else:
+            mgr._close_independent_asr.assert_not_awaited()
+        if stalled in ("audio", "audio_asr_timeout"):
+            mgr.send_session_ended_by_server.assert_awaited_once_with()
+        else:
+            mgr.send_session_ended_by_server.assert_not_awaited()
+        if stalled in ("old", "old_cancelled", "audio", "audio_asr_timeout"):
+            assert mgr.session is None and not mgr.is_active
+            assert replacement.closed
+            # The first text starts a session. A second text can arrive before
+            # runtime configuration finishes and resets the input state.
+            mgr._starting_session_count = 1
+            mgr.input_cache_lock = asyncio.Lock()
+            mgr.pending_input_data = []
+            mgr.last_user_engagement_time = None
+            await mgr.stream_data({"input_type": "text", "data": "second input"})
+            assert [item["data"] for item in mgr.pending_input_data] == ["second input"]
+        else:
+            assert mgr.session is winner and mgr.message_handler_task is winner_listener
+            assert mgr.session_ready
+            mgr.send_status.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(asyncio.shield(record.close_task), timeout=2)
+        assert slow.closed and record.closed
+    finally:
+        release.set()
+        await asyncio.gather(swap, return_exceptions=True)
+        await _drain_task(mgr.message_handler_task)
+        await _drain_task(winner_listener)
+
+
+@pytest.mark.asyncio
 async def test_final_swap_happy_path_still_promotes():
     """An uninterfered hot swap still completes end to end: the old listener's
     cancellation echo is swallowed (not re-raised), the old session closes, the
@@ -756,14 +865,14 @@ async def test_final_swap_passive_prime_failure_aborts_pending_session():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("is_gemini", [False, True])
+@pytest.mark.parametrize("separate_passive_prime", [True, False])
 async def test_final_swap_native_media_retraction_before_text_aborts_pending(
-    is_gemini,
+    separate_passive_prime,
 ):
     mgr = _make_swap_manager()
     old_session = _FakeSession("old")
     new_session = _make_fake_realtime_session("pending")
-    new_session._is_gemini = is_gemini
+    new_session.supports_separate_passive_swap_prime = lambda: separate_passive_prime
     mgr.session = old_session
     mgr.pending_session = new_session
     mgr.is_hot_swap_imminent = True
@@ -776,7 +885,7 @@ async def test_final_swap_native_media_retraction_before_text_aborts_pending(
     mgr._stage_passive_callback_media = AsyncMock(return_value={
         "safe_to_continue": True,
         "native_prefix_committed": True,
-        "native_rejection_pending": not is_gemini,
+        "native_rejection_pending": separate_passive_prime,
         "rejected": False,
     })
     mgr._render_claimed_passive_callbacks_for_swap_prime = MagicMock(
@@ -1626,7 +1735,9 @@ async def test_passive_native_rejection_retires_replacement_before_callback_ack(
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.get_multimodal_turn_delivery = MagicMock(
         return_value=MultimodalTurnDelivery.DIRECT_ATOMIC
@@ -1719,7 +1830,9 @@ async def test_passive_native_rejection_preserves_concurrent_session_takeover(
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.get_multimodal_turn_delivery = MagicMock(
         return_value=MultimodalTurnDelivery.DIRECT_ATOMIC
@@ -1820,7 +1933,9 @@ async def test_passive_native_session_update_ack_commits_callback():
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.instructions = "initial instructions"
     new_session.closed = False
@@ -1900,7 +2015,9 @@ async def test_settled_media_barrier_releases_image_rejection_handlers():
     mgr = _make_swap_manager()
     old_session = _FakeSession("old")
     new_session = _make_fake_realtime_session("pending")
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._inject_rejection_handlers = {}
     new_session.instructions = "prompt"
     _ack_waiters = []

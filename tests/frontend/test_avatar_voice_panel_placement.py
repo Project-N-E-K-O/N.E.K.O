@@ -20,14 +20,16 @@ BUTTON_PARTS = (
 
 
 def _install_toolbar(
-    page: Page, *, width=1420, height=786, x=1029, scale=1, pet=False,
+    page: Page, *, width=1420, height=786, x=1029, scale=1, pet=False, open_voice=True,
+    side="right",
 ) -> None:
+    """Mount the real toolbar with its left edge at ``x``, on ``side`` of the model."""
     install_voice_popover_harness(page, deferred_permission=False)
     page.set_viewport_size({"width": width, "height": height})
     page.evaluate("""({zh, pet}) => {
         document.getElementById('live2d-popup-mic').remove();
         document.body.insertAdjacentHTML('beforeend',
-            '<canvas id="live2d-canvas"></canvas><div id="chat-container"></div>');
+            '<canvas id="live2d-canvas"></canvas><div id="react-chat-window-root"></div>');
         window.isMobileWidth = () => !pet && innerWidth <= 768;
         window.Live2DManager = class {};
         window.t = key => {
@@ -46,11 +48,12 @@ def _install_toolbar(
     for part in BUTTON_PARTS:
         page.add_script_tag(path=str(ROOT / "static/avatar/avatar-ui-buttons" / part))
     for filename in (
+        "static/neko-ui.js",
         "static/avatar/avatar-popup-common.js", "static/avatar/avatar-ui-popup.js",
         "static/avatar/avatar-ui-popup-config.js", "static/live2d/live2d-ui-buttons.js",
     ):
         page.add_script_tag(path=str(ROOT / filename))
-    page.evaluate("""({x, scale}) => {
+    page.evaluate("""({x, scale, side}) => {
         const manager = window.live2dManager = new Live2DManager();
         manager.isLocked = false;
         const configs = manager.getDefaultButtonConfigs();
@@ -61,13 +64,25 @@ def _install_toolbar(
         const ticks = [];
         manager.pixi_app = { ticker: { add(fn) { ticks.push(fn); }, remove() {} },
             view: document.getElementById('live2d-canvas') };
-        window.__setModelBounds = (x, scale) => {
+        // Production puts the toolbar on her outer side, 18% of her width in
+        // from the edge, and mirrors it once her centre passes the middle of
+        // the screen. Pick a silhouette that lands the toolbar's left edge on
+        // x: on her right side a toolbar near the right screen edge means a
+        // model wide enough for her centre to stay in the left half.
+        window.__setModelBounds = (x, scale, side = 'right') => {
             const height = 576 * scale;
             const centerY = 350 + 144 * scale;
-            window.__bounds = { left: x - 320, right: x + 80,
+            let left = x - 2;
+            let width = 400;
+            if (side === 'right') {
+                const center = Math.min(x - 128, innerWidth * 0.49);
+                width = (x - center) / 0.32;
+                left = center - width / 2;
+            }
+            window.__bounds = { left, right: left + width,
                 top: centerY - height / 2, bottom: centerY + height / 2 };
         };
-        window.__setModelBounds(x, scale);
+        window.__setModelBounds(x, scale, side);
         manager.setupFloatingButtons({ parent: {}, getBounds: () => window.__bounds });
         window.__toolbarTick = () => ticks.forEach(fn => fn());
         window.__toolbarTick();
@@ -77,12 +92,22 @@ def _install_toolbar(
             btnWrapper.appendChild(btn);toolbar.appendChild(btnWrapper);
         }
         toolbar.style.display = 'flex';
+        window.__toolbarTick();
+        // Every scenario below is described by where the toolbar stands. If the
+        // production rule changes, fail here instead of testing another layout.
+        const placed = { side: toolbar.dataset.nkSide, left: toolbar.getBoundingClientRect().left };
+        if (placed.side !== side || Math.abs(placed.left - x) > 1) {
+            throw new Error('toolbar is at ' + JSON.stringify(placed) + ', expected '
+                + JSON.stringify({ side, left: x }));
+        }
         window.__placements = 0;
         const position = AvatarPopupUI.positionSidePanel;
         AvatarPopupUI.positionSidePanel = (...args) => {
             window.__placements++;return position(...args);
         };
-    }""", {"x": x, "scale": scale})
+    }""", {"x": x, "scale": scale, "side": side})
+    if not open_voice:
+        return
     page.locator(".live2d-trigger-btn").click()
     page.locator('[data-neko-mic-main-action="screen"]').wait_for(state="visible")
     page.wait_for_function("""() => {
@@ -102,6 +127,12 @@ def _open_action(page: Page, key="screen") -> None:
 
 
 def _snapshot(page: Page) -> dict:
+    # The panel rises into place when it opens. Measure where it ends up, not
+    # a frame of the entry animation.
+    page.wait_for_function("""() => {
+        const panel = document.querySelector('.neko-mic-subwindow');
+        return panel && panel.getAnimations().every(animation => animation.playState === 'finished');
+    }""")
     return page.evaluate("""() => {
         const popup = document.getElementById('live2d-popup-mic');
         const panel = document.querySelector('.neko-mic-subwindow');
@@ -136,7 +167,7 @@ def _assert_usable(result: dict, width: int, height: int) -> None:
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("key", ["screen", "device", "voice-recognition", "speaker-device"])
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
 @pytest.mark.parametrize("scale", [0.5, 0.75, 1])
 @pytest.mark.parametrize("pet", [False, True])
 def test_voice_panel_uses_other_side_without_moving_usable_owner(page: Page, key, scale, pet):
@@ -151,8 +182,24 @@ def test_voice_panel_uses_other_side_without_moving_usable_owner(page: Page, key
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
+def test_voice_panel_opens_outward_from_a_mirrored_toolbar(page: Page, key):
+    # She stands in the right half, so the toolbar is on her left and both the
+    # menu and its panel open further left, away from her.
+    _install_toolbar(page, x=900, side="left")
+    _open_action(page, key)
+    result = _snapshot(page)
+    toolbar = page.locator("#live2d-floating-buttons").bounding_box()
+    assert result["opensLeft"] == "true"
+    assert result["placement"] == "side"
+    assert result["panel"]["right"] < result["popup"]["left"]
+    assert result["popup"]["right"] < toolbar["x"]
+    _assert_usable(result, 1420, 786)
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("height", [400, 420, 480, 540])
-@pytest.mark.parametrize("key", ["screen", "device", "voice-recognition"])
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
 def test_voice_panel_remains_operable_in_short_windows(page: Page, height, key):
     _install_toolbar(page, height=height)
     _open_action(page, key)
@@ -194,14 +241,13 @@ def test_open_voice_panels_follow_toolbar_moves_and_window_resize(page: Page):
 
 
 @pytest.mark.frontend
-def test_device_hover_bridge_allows_transfer_and_survives_parking_in_gap(page: Page):
+def test_device_hover_bridge_allows_transfer_but_not_parking_in_gap(page: Page):
     _install_toolbar(page)
     _open_action(page, "device")
     result = _snapshot(page)
     a, b = result["popup"], result["panel"]
-    # The transfer corridor joins the row and the panel. Parking inside it is
-    # a mid-transfer pause, not a dismissal: the panel must stay open no
-    # matter how long the pointer rests there.
+    # The transfer corridor joins the row and the panel. A pause inside it is
+    # still a transfer, so the panel outlives the plain leave delay (260 ms).
     gap_x = a["left"] - 6
     gap_y = b["top"] + 20
     page.mouse.move(gap_x, gap_y)
@@ -210,12 +256,17 @@ def test_device_hover_bridge_allows_transfer_and_survives_parking_in_gap(page: P
     page.mouse.move(b["right"] - 6, gap_y)
     page.wait_for_timeout(360)
     assert page.locator(".neko-mic-subwindow").count() == 1
+    # The grace is bounded (900 ms): parking in the gap is not hovering.
     page.mouse.move(gap_x, gap_y)
-    page.wait_for_timeout(1400)
+    page.wait_for_timeout(600)
     assert page.locator(".neko-mic-subwindow").count() == 1
-    # Leaving the corridor for a blank area still collapses the panel.
-    page.mouse.move(b["right"] - 6, b["bottom"] + 60)
     page.wait_for_function("!document.querySelector('.neko-mic-subwindow')", timeout=1800)
+    # Leaving the corridor for a blank area collapses the panel without it.
+    _open_action(page, "device")
+    page.mouse.move(gap_x, gap_y)
+    page.wait_for_timeout(100)
+    page.mouse.move(b["right"] - 6, b["bottom"] + 60)
+    page.wait_for_function("!document.querySelector('.neko-mic-subwindow')", timeout=600)
 
 
 @pytest.mark.frontend
@@ -412,18 +463,19 @@ def test_compact_screen_header_with_long_translation_keeps_close_reachable(page:
 
 
 @pytest.mark.frontend
-def test_adaptive_option_keeps_niri_virtual_coordinate_ownership(page: Page):
+@pytest.mark.parametrize("source,expected_left", [("niri:test", 1252), ("power-save:test", 728)])
+def test_adaptive_option_uses_crop_source_for_placement(page: Page, source, expected_left):
     page.set_viewport_size({"width": 400, "height": 400})
     page.set_content('''
         <div id="live2d-popup-mic" data-opens-left="true"
           style="position:fixed;left:20px;top:20px;width:220px;height:300px"></div>
         <div id="panel" style="position:fixed;width:280px;height:120px"></div>
     ''')
-    page.evaluate("""()=>{
+    page.evaluate("""source=>{
         window.__nekoNiriPetPhysicalCrop={isActive:()=>true,
-            getState:()=>({virtualBounds:{width:1920,height:1080}}),
+            getState:()=>({source,virtualBounds:{width:1920,height:1080}}),
             toVirtualRect:r=>({...r,x:r.x+1000,y:r.y+100})};
-    }""")
+    }""", source)
     page.add_script_tag(path=str(ROOT / "static/avatar/avatar-popup-common.js"))
     result = page.evaluate("""()=>{
         const popup=document.getElementById('live2d-popup-mic'),panel=document.getElementById('panel');
@@ -432,7 +484,7 @@ def test_adaptive_option_keeps_niri_virtual_coordinate_ownership(page: Page):
         return {left:parseFloat(panel.style.left),top:parseFloat(panel.style.top),
             crop:panel.dataset.niriPhysicalCropPositioned,down:panel.dataset.goDown};
     }""")
-    assert result == {"left": 1252, "top": 120, "crop": "true", "down": "false"}
+    assert result == {"left": expected_left, "top": 120, "crop": "true", "down": "false"}
 
 
 @pytest.mark.frontend
@@ -462,7 +514,8 @@ def test_popup_uses_virtual_bounds_only_for_active_niri_crop(page: Page, active)
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("width,height", [(240, 160), (260, 160), (240, 180), (280, 180)])
+# 164px is the shortest window that holds the wrapped header and one 36px row.
+@pytest.mark.parametrize("width,height", [(240, 164), (260, 164), (240, 180), (280, 180)])
 def test_compact_panel_remeasures_wrapped_header_and_relaxes_footer(page: Page, width, height):
     install_voice_popover_harness(page, deferred_permission=False)
     page.set_viewport_size({"width": width, "height": height})
@@ -489,9 +542,17 @@ def test_compact_panel_remeasures_wrapped_header_and_relaxes_footer(page: Page, 
     assert page.locator('.neko-mic-subwindow').count() == 0
 
 
+def _use_native_scrollbars(page: Page) -> None:
+    # The floating scrollbar (neko-ui.js) measures whatever scrolls under the
+    # pointer, this menu included, on its own schedule. The scan tests below are
+    # about the voice panel's layout tracking, so keep that other reader out.
+    page.evaluate("document.documentElement.dataset.nkScrollbar = 'native'")
+
+
 @pytest.mark.frontend
 def test_meter_and_hover_paint_updates_do_not_scan_layout(page: Page):
     _install_toolbar(page)
+    _use_native_scrollbars(page)
     _open_action(page)
     page.wait_for_timeout(300)
     result = page.evaluate("""async()=>{
@@ -534,6 +595,7 @@ def test_popup_layout_subscription_cancels_queued_work_and_is_idempotent(page: P
 @pytest.mark.frontend
 def test_other_toolbar_content_does_not_rescan_buttons(page: Page):
     _install_toolbar(page)
+    _use_native_scrollbars(page)
     _open_action(page)
     page.wait_for_timeout(300)
     result = page.evaluate("""async()=>{
@@ -608,3 +670,118 @@ def test_adaptive_exit_motion_tracks_placement(page: Page):
         return getAvatarSidePanelExitMotion(panel);
     })""")
     assert result == ['translateY(6px)', 'translateY(-6px)', 'none', 'translateX(6px)']
+
+@pytest.mark.frontend
+@pytest.mark.parametrize('key', ['Enter', 'Space', 'ArrowRight', 'mouse'])
+def test_character_side_panel_supports_keyboard_navigation_and_emote_entry(page: Page, key):
+    _install_toolbar(page, open_voice=False)
+    page.evaluate("""() => {
+        const manager = live2dManager;
+        const parent = manager._createSettingsMenuButton({id:'character', label:'Character'});
+        parent.id = 'keyboard-character-anchor';
+        parent.style.cssText += ';position:fixed;left:40px;top:300px;pointer-events:auto';
+        const before = document.createElement('button');
+        before.id = 'before-character'; before.textContent = 'Before';
+        document.body.append(before, parent);
+        const panel = manager._createCharacterSettingsSidePanel();
+        panel._anchorElement = parent;
+        manager._attachSidePanelHover(parent, panel);
+        window.__keyboardPanel = panel;
+        window.__keyboardOpened = [];
+        window.openOrFocusWindow = (url, name) => { window.__keyboardOpened.push({url,name}); };
+    }""")
+    parent = page.locator('#keyboard-character-anchor')
+    if key == 'mouse':
+        parent.hover()
+        page.locator('#live2d-sidepanel-emote-maker').click()
+        assert page.evaluate('window.__keyboardOpened') == [{'url':'/emote_maker', 'name':'neko_emote_maker'}]
+        return
+    page.locator('#before-character').focus()
+    page.keyboard.press('Tab')
+    assert parent.evaluate('node => node === document.activeElement')
+    parent.press(key)
+    page.wait_for_function("document.activeElement?.id === 'live2d-sidepanel-general'")
+    # Focus must keep the panel open after the hover-collapse interval.
+    parent.hover()
+    page.mouse.move(1350, 740)
+    page.wait_for_timeout(500)
+    assert page.evaluate("getComputedStyle(window.__keyboardPanel).display") == 'flex'
+    page.keyboard.press('Tab')
+    assert page.evaluate('document.activeElement.id') == 'live2d-sidepanel-emote-maker'
+    page.keyboard.press('Enter')
+    assert page.evaluate('window.__keyboardOpened') == [{'url':'/emote_maker', 'name':'neko_emote_maker'}]
+    page.keyboard.press('Escape')
+    assert page.evaluate('document.activeElement.id') == 'keyboard-character-anchor'
+    page.wait_for_function("getComputedStyle(window.__keyboardPanel).display === 'none'")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize('toggle_id', ['proactive-chat', 'proactive-vision', 'visit-enabled'])
+@pytest.mark.parametrize('key', ['Enter', 'Space', 'ArrowRight'])
+def test_side_panel_switch_keeps_its_activation_keys(page: Page, toggle_id, key):
+    _install_toolbar(page, open_voice=False)
+    before = page.evaluate("""id => {
+        Object.assign(window, {proactiveChatEnabled:false, proactiveVisionEnabled:false, visitEnabled:false});
+        window.__settingSaves = 0;
+        window.saveNEKOSettings = () => { window.__settingSaves += 1; };
+        window.acquireProactiveVisionAfterUserEnable = () => {};
+        const manager = live2dManager;
+        const toggle = manager._createSettingsToggleItem({id, label:id, inverted:id==='proactive-vision'});
+        toggle.id = 'review-side-switch';
+        toggle.style.cssText += ';position:fixed;left:40px;top:300px;pointer-events:auto';
+        document.body.append(toggle);
+        const panel = manager._createSidePanelContainer();
+        panel._anchorElement = toggle;
+        const button = document.createElement('button');
+        button.id = 'review-switch-detail'; button.textContent = 'Detail';
+        panel.append(button); document.body.append(panel);
+        manager._attachSidePanelHover(toggle, panel);
+        window.__reviewSwitchPanel = panel;
+        return toggle.querySelector('input').checked;
+    }""", toggle_id)
+    switch = page.locator('#review-side-switch')
+    switch.focus()
+    switch.press(key)
+    after = page.evaluate("""() => ({
+        checked:document.querySelector('#review-side-switch input').checked,
+        saves:window.__settingSaves, focused:document.activeElement.id,
+        panel:getComputedStyle(window.__reviewSwitchPanel).display,
+    })""")
+    if key == 'ArrowRight':
+        assert after['checked'] == before and after['saves'] == 0, after
+        assert after['focused'] == 'review-switch-detail' and after['panel'] == 'flex', after
+        page.keyboard.press('Escape')
+        assert page.evaluate('document.activeElement.id') == 'review-side-switch'
+    else:
+        assert after['checked'] != before and after['saves'] == 1, after
+        assert after['focused'] == 'review-side-switch' and after['panel'] == 'none', after
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize('clicked', ['anchor', 'panel'])
+def test_mouse_focus_does_not_keep_a_side_panel_open_after_pointer_leaves(page: Page, clicked):
+    _install_toolbar(page, open_voice=False)
+    page.evaluate("""target => {
+        const manager = live2dManager;
+        window.saveNEKOSettings = () => {};
+        const anchor = target === 'anchor'
+            ? manager._createSettingsToggleItem({id:'visit-enabled',label:'Visit'})
+            : manager._createMenuItem({id:'review-hover',label:'Settings'});
+        anchor.id = 'review-hover-anchor';
+        anchor.style.cssText += ';position:fixed;left:40px;top:300px;pointer-events:auto';
+        document.body.append(anchor);
+        const panel = manager._createSidePanelContainer();
+        panel._anchorElement = anchor;
+        const control = manager._createSettingsToggleItem({id:'merge-messages',label:'Merge'});
+        control.id = 'review-hover-control'; panel.append(control);
+        document.body.append(panel);
+        manager._attachSidePanelHover(anchor, panel);
+        window.__reviewHoverPanel = panel;
+    }""", clicked)
+    page.locator('#review-hover-anchor').hover()
+    page.wait_for_function("getComputedStyle(window.__reviewHoverPanel).opacity === '1'")
+    control = page.locator('#review-hover-anchor' if clicked == 'anchor' else '#review-hover-control')
+    control.click()
+    assert control.evaluate('node => node === document.activeElement')
+    page.mouse.move(1350, 740)
+    page.wait_for_function("getComputedStyle(window.__reviewHoverPanel).display === 'none'", timeout=5000)

@@ -787,8 +787,19 @@ async def build_forge_facts_payload(
     )
     # Local archives only belong to the local fallback, never to a remote pool.
     if archive_path is not None and not remote_facts_used:
-        raw_archive = await asyncio.to_thread(
-            lambda: _without_cold_copies(_load_facts_json(archive_path), archive_path))
+        def _load_local_archive() -> list[dict]:
+            from memory.archive_shards import read_fact_archive_sync
+            from memory.facts._shared import _fact_scoped_identity
+
+            rows = read_fact_archive_sync(
+                str(archive_path.parent),
+                strict=False,
+                identity_fn=_fact_scoped_identity,
+                legacy_path=str(archive_path),
+            )
+            return _without_cold_copies(rows, archive_path)
+
+        raw_archive = await asyncio.to_thread(_load_local_archive)
 
     excluded_ids = _parse_csv_set(exclude_fact_ids)
     excluded_hashes = _parse_csv_set(exclude_hashes)

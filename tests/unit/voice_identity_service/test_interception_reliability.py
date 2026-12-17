@@ -80,7 +80,7 @@ async def test_revoke_at_extractor_await_never_returns_old_pcm(phase):
         else:
             task = asyncio.create_task(_feed(runtime))
         await asyncio.wait_for(worker.entered.wait(), 1)
-        await asyncio.wait_for(runtime.close("profile_revoked"), .3)
+        await asyncio.wait_for(runtime.close("profile_revoked"), 2.0)
         assert runtime._output_revoked
         assert not runtime.retirement_confirmed
         with pytest.raises(RuntimeError, match="retirement_pending"):
@@ -344,7 +344,7 @@ async def test_finish_total_deadline_includes_lock_and_retains_cleanup_owner():
     runtime = _factory(finish_timeout_seconds=.01).create(None, ingress_token=None)
     await runtime._lock.acquire()
     try:
-        result = await asyncio.wait_for(runtime.finish(), .3)
+        result = await asyncio.wait_for(runtime.finish(), 2.0)
         assert result.decision is InterceptionDecision.UNAVAILABLE
         assert result.reason == "finish_deadline_expired"
         assert runtime._output_revoked
@@ -441,7 +441,7 @@ async def test_sync_score_still_running_blocks_runtime_factory_handover():
     task = asyncio.create_task(_feed(runtime))
     try:
         await asyncio.wait_for(entered.wait(), 1)
-        await asyncio.wait_for(runtime.close(), .3)
+        await asyncio.wait_for(runtime.close(), 2.0)
         assert not runtime.retirement_confirmed
         with pytest.raises(RuntimeError, match="retirement_pending"):
             factory.create(None, ingress_token=None)

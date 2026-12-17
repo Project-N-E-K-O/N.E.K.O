@@ -45,10 +45,10 @@ TABLES = {
 }
 
 EXPECTED_PLACEHOLDERS = {
-    "basic": {"{LANLAN_NAME}", "{MASTER_NAME}", "{CONVERSATION}"},
-    "batch": {"{LANLAN_NAME}", "{SEGMENT_NONCE}", "{SEGMENTS}"},
+    "basic": {"{LANLAN_NAME}", "{MASTER_NAME}", "{CONVERSATION}", "{NOW}"},
+    "batch": {"{LANLAN_NAME}", "{SEGMENT_NONCE}", "{SEGMENTS}", "{NOW}"},
     "ai_aware": {
-        "{LANLAN_NAME}", "{MASTER_NAME}", "{CONVERSATION}", "{KNOWN_POOL}",
+        "{LANLAN_NAME}", "{MASTER_NAME}", "{CONVERSATION}", "{KNOWN_POOL}", "{NOW}",
     },
 }
 

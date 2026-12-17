@@ -401,21 +401,21 @@ describe('AvatarToolItemManager local creation', () => {
     expect(chatStyles).toMatch(/\.avatar-tool-image-card,\s*\.avatar-tool-image-add-card\s*\{[\s\S]*?min-height:\s*142px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-card-preview\s*\{[\s\S]*?position:\s*relative/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-card-preview img\s*\{[\s\S]*?position:\s*absolute[\s\S]*?inset:\s*0[\s\S]*?width:\s*100%[\s\S]*?height:\s*100%[\s\S]*?object-fit:\s*contain/);
-    expect(chatStyles).toMatch(/\.avatar-tool-image-card-initial-badge\s*\{[\s\S]*?top:\s*5px[\s\S]*?left:\s*5px[\s\S]*?width:\s*18px[\s\S]*?height:\s*18px[\s\S]*?border:\s*2px solid/);
-    expect(chatStyles).toMatch(/\.avatar-tool-image-card-initial-badge::before\s*\{[\s\S]*?width:\s*8px[\s\S]*?height:\s*8px[\s\S]*?border-radius:\s*50%/);
+    expect(chatStyles).toMatch(/\.avatar-tool-image-card-initial-badge\s*\{[\s\S]*?top:\s*5px[\s\S]*?left:\s*5px[\s\S]*?background:\s*var\(--nk-lit\)/);
+    expect(chatStyles).toMatch(/\.avatar-tool-image-card-initial-badge::before\s*\{[\s\S]*?mask:\s*var\(--nk-star-mask\)/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-card-copy strong\s*\{[\s\S]*?font-size:\s*13px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-card-copy > span\s*\{[\s\S]*?font-size:\s*12px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-detail-replace\.avatar-tool-create-file-control\s*\{[\s\S]*?min-height:\s*36px[\s\S]*?font-size:\s*13px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-detail-remove\s*\{[\s\S]*?min-height:\s*24px[\s\S]*?font-size:\s*12px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-detail-initial-control\s*\{[\s\S]*?font-size:\s*12px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-image-detail-heading-actions\s*\{[\s\S]*?display:\s*inline-flex[\s\S]*?gap:\s*3px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-image-detail-identity strong\s*\{[\s\S]*?font-size:\s*14px/);
+    expect(chatStyles).toMatch(/\.avatar-tool-image-detail-heading-actions\s*\{[\s\S]*?display:\s*inline-flex[\s\S]*?gap:\s*var\(--nk-s-2\)/);
+    expect(chatStyles).toMatch(/\.avatar-tool-image-detail-identity strong\s*\{[\s\S]*?font-size:\s*15px/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-meaning-field\.avatar-tool-create-field\s*\{[\s\S]*?font-size:\s*13px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-image-meaning-heading small\s*\{[\s\S]*?font-size:\s*11px/);
+    expect(chatStyles).toMatch(/\.avatar-tool-image-meaning-heading small\s*\{[\s\S]*?font:\s*var\(--nk-type-note\)/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-actions\s*\{[\s\S]*?flex:\s*0 0 auto[\s\S]*?margin-top:\s*auto/);
     expect(chatStyles).toMatch(/\.avatar-tool-manager-header p\s*\{[\s\S]*?font-size:\s*13px/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-field\s*\{[\s\S]*?font-size:\s*13px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-field small\s*\{[\s\S]*?font-size:\s*11px/);
+    expect(chatStyles).toMatch(/\.avatar-tool-create-field small\s*\{[\s\S]*?font-size:\s*12px/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-file-control\s*\{[\s\S]*?grid-template-columns:\s*auto minmax\(0, 1fr\)/);
     expect(chatStyles).toMatch(/\.avatar-tool-editor-workspace\s*\{[\s\S]*?inset:\s*12px[\s\S]*?display:\s*flex/);
     expect(chatStyles.match(/\.avatar-tool-editor-workspace\s*\{[^}]*\}/)?.[0]).not.toMatch(/app-region/);
@@ -430,12 +430,8 @@ describe('AvatarToolItemManager local creation', () => {
     expect(chatStyles).toMatch(/\.avatar-tool-create-special\s*\{[\s\S]*?min-height:\s*20px/);
     expect(chatStyles).toMatch(/\.avatar-tool-create-special\.is-enabled\s*\{[\s\S]*?flex:\s*0 0 auto[\s\S]*?overflow:\s*hidden/);
     expect(chatStyles).toMatch(/\.avatar-tool-image-meaning-field textarea\s*\{[\s\S]*?min-height:\s*56px[\s\S]*?max-height:\s*96px[\s\S]*?overflow-y:\s*hidden/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-special-probability\s*\{[\s\S]*?grid-template-columns:\s*auto minmax\(0, 1fr\) 34px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-special-switch\s*\{[\s\S]*?width:\s*42px[\s\S]*?height:\s*22px/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-special-switch\s*\{[\s\S]*?margin-left:\s*11px/);
+    expect(chatStyles).toMatch(/\.avatar-tool-create-special-probability\s*\{[\s\S]*?grid-template-columns:\s*auto minmax\(0, 1fr\) 40px/);
     expect(chatStyles).not.toMatch(/\.avatar-tool-create-special-toggle > span:first-child\s*\{[\s\S]*?margin-right:\s*auto/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-special-switch::after\s*\{[\s\S]*?emotion_model_icon\.png/);
-    expect(chatStyles).toMatch(/\.avatar-tool-create-special-probability input\[type='range'\]::\-webkit-slider-thumb\s*\{[\s\S]*?emotion_model_icon\.png/);
   });
 
   it('shows a refresh failure without removing the previous library', () => {

@@ -30,8 +30,6 @@ import pytest
 
 from config.prompts.prompts_proactive import (
     MINI_GAME_INVITE_LINES_BY_GAME,
-    MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES,
-    MINI_GAME_INVITE_OPTION_LABELS,
     normalize_mini_game_invite_locale,
 )
 from config.prompts.prompts_sys import _loc
@@ -59,8 +57,33 @@ def test_every_game_invite_line_has_a_traditional_row(game_type):
     )
 
 
+def _load_frontend_invite_options(locale: str) -> dict[str, dict[str, str]]:
+    import json
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    chat = json.loads((root / "static" / "locales" / f"{locale}.json").read_text(encoding="utf-8"))["chat"]
+    return {
+        "default": {
+            "accept": chat["miniGameInviteOptionAccept"],
+            "decline": chat["miniGameInviteOptionDecline"],
+            "later": chat["miniGameInviteOptionLater"],
+        },
+        "theater": {
+            "accept": chat["theaterInviteOptionAccept"],
+            "decline": chat["theaterInviteOptionDecline"],
+            "later": chat["theaterInviteOptionLater"],
+        },
+        "watch-together": {
+            "accept": chat["watchTogetherInviteOptionAccept"],
+            "decline": chat["watchTogetherInviteOptionDecline"],
+            "later": chat["watchTogetherInviteOptionLater"],
+        },
+    }
+
+
 def test_option_labels_have_a_traditional_row():
-    assert "zh-TW" in MINI_GAME_INVITE_OPTION_LABELS
+    tw_sets = _load_frontend_invite_options("zh-TW")
+    assert all(set(row) == set(OPTION_KEYS) for row in tw_sets.values())
 
 
 @pytest.mark.parametrize("game_type", GAME_TYPES)
@@ -73,12 +96,15 @@ def test_traditional_invite_line_is_not_a_copy_of_the_simplified_one(game_type):
 
 
 def test_traditional_option_labels_are_not_a_copy():
-    tw = MINI_GAME_INVITE_OPTION_LABELS["zh-TW"]
-    cn = MINI_GAME_INVITE_OPTION_LABELS["zh"]
-    assert set(tw) == set(cn) == set(OPTION_KEYS)
-    assert tw != cn
-    offenders = [ch for label in tw.values() for ch in label if ch in SIMPLIFIED_ONLY]
-    assert not offenders, f"zh-TW label 里混进简体字：{offenders}"
+    tw_sets = _load_frontend_invite_options("zh-TW")
+    cn_sets = _load_frontend_invite_options("zh-CN")
+    for key in ("default", "theater", "watch-together"):
+        tw = tw_sets[key]
+        cn = cn_sets[key]
+        assert set(tw) == set(cn) == set(OPTION_KEYS)
+        assert tw != cn
+        offenders = [ch for label in tw.values() for ch in label if ch in SIMPLIFIED_ONLY]
+        assert not offenders, f"zh-TW {key} label 里混进简体字：{offenders}"
 
 
 @pytest.mark.parametrize("game_type", GAME_TYPES)
@@ -141,35 +167,26 @@ def test_invite_line_falls_back_to_simplified_via_loc(game_type):
     )
 
 
-@pytest.mark.parametrize("spelling", TRADITIONAL_SPELLINGS)
-def test_option_payload_renders_traditional_labels(spelling):
-    """The payload builder does an exact ``.get``; an unnormalized tag would
-    have fallen through to the Simplified labels without any error."""
+@pytest.mark.parametrize("spelling", TRADITIONAL_SPELLINGS + SIMPLIFIED_SPELLINGS)
+def test_option_payload_emits_stable_choices_and_english_fallbacks(spelling):
+    """Frontend translates option labels from static/locales/*.json; backend emits wire choices + English fallback."""
     payload = _build_mini_game_invite_options_payload(
         invite_lang=spelling, game_type="soccer", session_id="s",
     )
     labels = {opt["choice"]: opt["label"] for opt in payload["options"]}
-    assert labels == MINI_GAME_INVITE_OPTION_LABELS["zh-TW"]
-    # choice is a wire-format identifier and does not vary with locale.
     assert set(labels) == set(OPTION_KEYS)
+    assert labels == {"accept": "Let's play!", "decline": "Not feeling it", "later": "Maybe later"}
 
 
-@pytest.mark.parametrize("spelling", SIMPLIFIED_SPELLINGS)
-def test_option_payload_still_renders_simplified_labels(spelling):
-    payload = _build_mini_game_invite_options_payload(
-        invite_lang=spelling, game_type="soccer", session_id="s",
-    )
-    labels = {opt["choice"]: opt["label"] for opt in payload["options"]}
-    assert labels == MINI_GAME_INVITE_OPTION_LABELS["zh"]
-
-
-@pytest.mark.parametrize("game_type", tuple(MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES))
+@pytest.mark.parametrize("game_type", ("theater", "watch-together"))
 def test_option_overrides_cover_every_locale_with_matching_script(game_type):
-    """A per-game override must exist for every shared locale, and zh-TW stays Traditional."""
-    rows = MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES[game_type]
-    assert set(rows) == set(MINI_GAME_INVITE_OPTION_LABELS)
-    assert all(set(row) <= set(OPTION_KEYS) and row for row in rows.values())
-    assert not set(SIMPLIFIED_ONLY) & set("".join(rows["zh-TW"].values()))
+    """Every frontend locale must define per-game invite button labels, and zh-TW stays Traditional."""
+    for locale in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        row = _load_frontend_invite_options(locale)[game_type]
+        assert set(row) == set(OPTION_KEYS)
+        assert all(v.strip() for v in row.values())
+    tw_row = _load_frontend_invite_options("zh-TW")[game_type]
+    assert not set(SIMPLIFIED_ONLY) & set("".join(tw_row.values()))
 
 
 @pytest.mark.parametrize("spelling", TRADITIONAL_SPELLINGS + SIMPLIFIED_SPELLINGS)
@@ -178,10 +195,7 @@ def test_watch_together_options_override_accept_and_decline_only(spelling):
         invite_lang=spelling, game_type="watch-together", session_id="s",
     )
     labels = {opt["choice"]: opt["label"] for opt in payload["options"]}
-    locale = "zh-TW" if spelling in TRADITIONAL_SPELLINGS else "zh"
-    override = MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES["watch-together"][locale]
-    assert labels == {**MINI_GAME_INVITE_OPTION_LABELS[locale], **override}
-    assert labels["later"] == MINI_GAME_INVITE_OPTION_LABELS[locale]["later"]
+    assert labels == {"accept": "Let's watch!", "decline": "Not in the mood", "later": "Maybe later"}
 
 
 # -- 3. Parser: short-code handling collapses zh-TW --

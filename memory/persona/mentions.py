@@ -25,14 +25,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-
-
-
-
-
-
-
-
+from memory.introspection import is_permanently_suppressed
 
 from ._shared import (
     SUPPRESS_MENTION_LIMIT,
@@ -48,13 +41,13 @@ class MentionsMixin:
         response_text: str,
         stop_names: list[str] | None = None,
     ) -> bool:
-        now_str = datetime.now().isoformat()
         now = datetime.now()
+        now_str = now.isoformat()
         cutoff = now - timedelta(hours=SUPPRESS_WINDOW_HOURS)
         changed = False
 
         for entry in self._collect_all_entries(persona):
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or is_permanently_suppressed(entry):
                 continue
             if entry.get('protected'):
                 continue
@@ -115,13 +108,17 @@ class MentionsMixin:
         for entry in self._collect_all_entries(persona):
             if not isinstance(entry, dict):
                 continue
+            retired = is_permanently_suppressed(entry)
+            if not retired:
+                mentions = entry.get('recent_mentions', [])
+                cleaned = [t for t in mentions if self._in_window(t, cutoff)]
+                if len(cleaned) != len(mentions):
+                    entry['recent_mentions'] = cleaned
+                    changed = True
 
-            mentions = entry.get('recent_mentions', [])
-            cleaned = [t for t in mentions if self._in_window(t, cutoff)]
-            if len(cleaned) != len(mentions):
-                entry['recent_mentions'] = cleaned
-                changed = True
-
+            # Lift expired temporary 5h cooldown even on permanently retired
+            # entries so a stale/contradicted retirement never stays stuck with
+            # `suppress=True`.
             if entry.get('suppress'):
                 suppressed_str = entry.get('suppressed_at')
                 if suppressed_str:
@@ -146,10 +143,15 @@ class MentionsMixin:
     async def aupdate_suppressions(self, name: str) -> None:
         """P2.a.2: persona.json write-back must happen under the character lock,
         avoiding races with aadd_fact / arecord_mentions / aresolve_corrections."""
+        from memory.render_writes import await_render_io, render_write
+
         async with self._get_alock(name):
-            persona = await self._aensure_persona_locked(name)
-            if self._apply_update_suppressions(persona):
-                await self.asave_persona(name, persona)
+            with render_write(name) as admitted:
+                if not admitted:
+                    return
+                persona = await await_render_io(self._aensure_persona_locked(name))
+                if self._apply_update_suppressions(persona):
+                    await self.asave_persona(name, persona)
 
     @staticmethod
     def _in_window(ts_str: str, cutoff: datetime) -> bool:

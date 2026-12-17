@@ -24,6 +24,7 @@ import math
 import time
 from datetime import datetime
 from functools import wraps
+from uuid import uuid4
 
 from config import (
     IGNORED_REINFORCEMENT_DELTA,
@@ -41,9 +42,10 @@ from memory.reflection.surfacing import REFLECTION_FEEDBACK_KINDS
 from memory.outbox import OP_POST_TURN_SIGNALS
 from memory.message_sources import is_theater_memory_message
 
-from . import gates, locale_state, outbox_infra, runtime, signal_extraction
+from . import gates, locale_state, outbox_infra, review, runtime, signal_extraction
 from ._shared import logger
 from .rows import _extract_ai_response, _extract_user_messages
+from .task_registry import CharacterTaskKind
 
 
 _character_post_turn_tasks: dict[str, set[asyncio.Task]] = {}
@@ -53,38 +55,16 @@ def _track_character_post_turn_task(
     lanlan_name: str,
     task: asyncio.Task,
 ) -> asyncio.Task:
-    tasks = _character_post_turn_tasks.setdefault(lanlan_name, set())
-    tasks.add(task)
-
-    def _discard(done_task: asyncio.Task) -> None:
-        tasks.discard(done_task)
-        if not tasks and _character_post_turn_tasks.get(lanlan_name) is tasks:
-            _character_post_turn_tasks.pop(lanlan_name, None)
-
-    task.add_done_callback(_discard)
-    return task
+    return review.task_registry.track_multi(
+        CharacterTaskKind.POST_TURN, lanlan_name, task,
+    )
 
 
 async def cancel_character_post_turn_tasks(lanlan_name: str) -> int:
-    tasks = [
-        task
-        for task in _character_post_turn_tasks.get(lanlan_name, ())
-        if not task.done()
-    ]
-    for task in tasks:
-        task.cancel()
-    for task in tasks:
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.warning(
-                "取消角色 %s 的 post-turn 任务时出现异常: %s",
-                lanlan_name,
-                exc,
-            )
-    return len(tasks)
+    return await review.task_registry.cancel_and_drain(
+        lanlan_name,
+        kinds=(CharacterTaskKind.POST_TURN,),
+    )
 
 
 def _with_language_context(func):
@@ -129,73 +109,35 @@ def _with_language_context(func):
     return wrapped
 
 
-async def _spawn_outbox_post_turn_signals(
-    lanlan_name: str,
-    messages: list,
-    *,
-    language: str | None = None,
-    render_language: str | None = None,
-    locale_admission_order: int | None = None,
-) -> asyncio.Task:
-    """Register the per-turn signals background task in the outbox and spawn it.
+class _SignalRegistrationError(RuntimeError):
+    """Carry the original snapshot through failures after it has advanced the context."""
 
-    "per-turn signals" = counter bump (for the batch loop's counting) + repetition
-    sniffing + check_feedback + OFF-mode Stage-1 fallback; see
-    ``_run_post_turn_signals``. The registered payload contains the whole turn's
-    conversation serialized via messages_to_dict, replayable at restart.
-    """
-    from .locale_state import (
-        PromptLocalePersistenceError,
-        allocate_character_prompt_locale_order,
-        reserve_character_prompt_locale_order,
-    )
-    from utils.cloudsave_runtime import MaintenanceModeError
-    from utils.language_utils import (
-        is_supported_language_code,
-        normalize_language_code,
-    )
+    def __init__(self, payload: dict, *, append_attempted: bool):
+        super().__init__("post-turn signal registration failed")
+        self.payload = payload
+        self.append_attempted = append_attempted
+
+
+def _post_turn_payload(
+    lanlan_name: str, messages: list, *, language: str | None,
+    render_language: str | None, locale_admission_order: int | None,
+) -> dict:
+    """Prepare a replayable turn before the first await, initially deferring locale reservation."""
+    from utils.language_utils import is_supported_language_code, normalize_language_code
     from utils.llm_client import messages_to_dict
 
-    has_explicit_language = is_supported_language_code(language)
-    locale_order = None
-    if has_explicit_language:
-        if not isinstance(locale_admission_order, int) or isinstance(
-            locale_admission_order,
-            bool,
-        ):
-            locale_admission_order = allocate_character_prompt_locale_order(
-                lanlan_name,
-            )
-        try:
-            locale_order = await asyncio.to_thread(
-                reserve_character_prompt_locale_order,
-                lanlan_name,
-                order=locale_admission_order,
-            )
-        except (MaintenanceModeError, PromptLocalePersistenceError) as exc:
-            # The conversation rows may already be durable when a cloud operation
-            # closes the write fence or its sidecar commit is invalidated. Locale
-            # ordering is auxiliary metadata, so a late failure must not report the
-            # whole turn as failed and make the main server resend it. The durable
-            # outbox marker retries the reservation before any locale-bearing
-            # maintenance signal is allowed to complete.
-            logger.info(
-                "[PromptLocale] %s: reservation deferred while cloudsave is fenced: %s",
-                lanlan_name,
-                exc,
-            )
     payload = {
+        'uid': str(uuid4()),
         'messages': messages_to_dict(messages),
         # When the turn happened: a replay after a restart can run much
         # later, and the pinned-fact section dates its entries by the turn.
         'turn_at': time.time(),
     }
-    if has_explicit_language:
-        if locale_order is not None:
-            payload['locale_order'] = locale_order
-        else:
-            payload['locale_order_deferred'] = True
-            payload['locale_admission_order'] = locale_admission_order
+    if is_supported_language_code(language):
+        if not isinstance(locale_admission_order, int) or isinstance(locale_admission_order, bool):
+            locale_admission_order = locale_state.allocate_character_prompt_locale_order(lanlan_name)
+        payload['locale_order_deferred'] = True
+        payload['locale_admission_order'] = locale_admission_order
         # Persist the locale with the work item: after a memory_server restart,
         # replay must not re-resolve from a neutral process locale and switch
         # the same conversation window back to English.
@@ -215,42 +157,62 @@ async def _spawn_outbox_post_turn_signals(
             render_language,
             format='full',
         )
+    # This also appends the current turn to the next turn's context. Never
+    # repeat it after an await, when later turns may already be present.
     try:
-        op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
-    except Exception as e:
-        # Outbox write failure must not block main flow; degrade to one-shot task, matching prerefactor behavior.
-        logger.warning(
-            f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
-            f"{type(e).__name__}: {e}"
-        )
-        if has_explicit_language and locale_order is None:
-            operation = _run_post_turn_signals_after_locale_reservation(
-                messages,
-                lanlan_name,
-                language=language,
-                admission_order=locale_admission_order,
-                locale_only=not messages,
+        from memory.directive_extraction import snapshot_directive_context
+
+        payload['directive_context'] = snapshot_directive_context(lanlan_name, messages)
+    except Exception as exc:  # pragma: no cover - defensive: never block the turn's signals
+        logger.debug("[MemoryServer] 话题禁令上下文快照失败: %s", type(exc).__name__)
+        payload['directive_context'] = []
+    return payload
+
+
+async def _spawn_outbox_post_turn_signals(
+    lanlan_name: str,
+    messages: list,
+    *,
+    language: str | None = None,
+    render_language: str | None = None,
+    locale_admission_order: int | None = None,
+) -> asyncio.Task | None:
+    """Register the per-turn signals background task in the outbox and spawn it."""
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    payload = _post_turn_payload(
+        lanlan_name, messages, language=language,
+        render_language=render_language, locale_admission_order=locale_admission_order,
+    )
+    if payload.get('locale_order_deferred'):
+        try:
+            order = await asyncio.to_thread(
+                locale_state.reserve_character_prompt_locale_order,
+                lanlan_name, order=payload['locale_admission_order'],
             )
+        except (MaintenanceModeError, locale_state.PromptLocalePersistenceError) as exc:
+            # The durable marker retries this reservation before signal-side locale writes.
+            logger.info("[PromptLocale] %s: reservation deferred while cloudsave is fenced: %s", lanlan_name, exc)
+        except Exception as exc:
+            raise _SignalRegistrationError(payload, append_attempted=False) from exc
         else:
-            operation = _run_post_turn_signals(
-                messages,
-                lanlan_name,
-                language=language,
-                render_language=payload.get('render_language'),
-                locale_order=locale_order,
-                locale_only=not messages,
-            )
+            if order is not None:
+                payload['locale_order'] = order
+                del payload['locale_order_deferred'], payload['locale_admission_order']
+    try:
+        return await outbox_infra._enqueue_outbox_op(lanlan_name, OP_POST_TURN_SIGNALS, payload)
+    except Exception as exc:
+        # Preserve the one-shot fallback with the same context and locale as replay.
+        logger.warning("[Outbox] %s: append_pending 失败，降级为内存任务: %s", lanlan_name, type(exc).__name__)
+    operation = _outbox_post_turn_signals_handler(lanlan_name, payload)
+    try:
         return _track_character_post_turn_task(
             lanlan_name,
             runtime._spawn_background_task(operation),
         )
-    op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
-    return _track_character_post_turn_task(
-        lanlan_name,
-        runtime._spawn_background_task(
-            outbox_infra._run_outbox_op(lanlan_name, op),
-        ),
-    )
+    except Exception as exc:
+        operation.close()
+        raise _SignalRegistrationError(payload, append_attempted=True) from exc
 
 
 async def _wait_for_character_prompt_locale_order(
@@ -290,6 +252,8 @@ async def _run_post_turn_signals_after_locale_reservation(
     admission_order: int | None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -302,6 +266,8 @@ async def _run_post_turn_signals_after_locale_reservation(
         locale_order=locale_order,
         locale_only=locale_only,
         conversation_at=conversation_at,
+        activity_op_id=activity_op_id,
+        directive_context=directive_context,
     )
 
 
@@ -336,12 +302,45 @@ async def _resolve_corrections_with_subject_locale(lanlan_name: str) -> int:
     )
 
 
-async def _record_pinned_mentions(lanlan_name: str, ai_response: str) -> None:
+async def _record_pinned_mentions(
+    lanlan_name: str,
+    ai_response: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
     """Start the mention cooldown of the pinned entries a reply of hers brought up."""
     store = runtime.pinned_fact_store
     if store is None or not ai_response:
         return
-    await store.arecord_mentions(lanlan_name, ai_response)
+    now = None
+    if conversation_at is not None:
+        try:
+            now = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            now = None
+    await store.arecord_mentions(lanlan_name, ai_response, now=now)
+
+
+async def _record_user_profile_activity(
+    lanlan_name: str,
+    *,
+    conversation_at: datetime | None = None,
+    op_id: str | None = None,
+) -> None:
+    """Record one private-chat user utterance timestamp into the 0-LLM rhythm buckets."""
+    store = getattr(runtime, "user_profile_store", None)
+    if store is None:
+        return
+    at_ts = None
+    if conversation_at is not None:
+        try:
+            at_ts = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            at_ts = None
+    try:
+        await store.arecord_user_activity(lanlan_name, at=at_ts, op_id=op_id)
+    except Exception as exc:
+        logger.debug(f"[MemoryServer] user_profile 活跃节律更新失败: {type(exc).__name__}")
 
 
 @_with_language_context
@@ -353,6 +352,8 @@ async def _run_post_turn_signals(
     locale_order: int | None = None,
     locale_only: bool = False,
     conversation_at: datetime | None = None,
+    activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -367,6 +368,8 @@ async def _run_post_turn_signals(
       3. check_feedback — detects user feedback on surfaced reflections (LLM runs
          only when surfaced has pending entries) + NEGATIVE_KEYWORDS hits trigger
          the LLM target check
+      3.4 ban-topic directives — explicit-cue prefilter, one small model call
+         on a hit (runs with powerful_memory off too)
 
     Naming history — this function was introduced in PR-1 (RFC #928) as
     ``_extract_facts_and_check_feedback``, when step 1 still unconditionally ran
@@ -401,6 +404,11 @@ async def _run_post_turn_signals(
             # Best-effort counter bump; a failure here only delays the next
             # signal-extraction cycle — not worth interrupting conversation flow.
             logger.debug(f"[MemoryServer] signal-check turn counter 更新失败: {e}")
+        await _record_user_profile_activity(
+            lanlan_name,
+            conversation_at=conversation_at,
+            op_id=activity_op_id,
+        )
 
     # Strong-memory switch gates this turn's evidence-related paths (promote/negative-keyword/
     # corrections). check_feedback still runs; proactive-chat responses are a core channel.
@@ -434,6 +442,7 @@ async def _run_post_turn_signals(
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 
+    ai_response = ""
     try:
         # 2. Global repetition sniffing: scan AI responses for repeated persona entries +
         #    confirmed reflections (§2.6 five-hour suppression window, orthogonal mechanisms).
@@ -450,7 +459,11 @@ async def _run_post_turn_signals(
         # 2b. The same sniffing for the pinned section (private chat only, like
         #     this whole flow): what she just brought up enters its mention
         #     cooldown, so a resident fact or promise is not raised every turn.
-        await _record_pinned_mentions(lanlan_name, _extract_ai_response(ordinary_messages))
+        await _record_pinned_mentions(
+            lanlan_name,
+            ai_response or _extract_ai_response(ordinary_messages),
+            conversation_at=conversation_at,
+        )
     except Exception as e:
         logger.warning(f"[MemoryServer] 常驻区复读嗅探失败: {type(e).__name__}")
 
@@ -538,6 +551,34 @@ async def _run_post_turn_signals(
     except Exception as e:
         logger.warning(f"[MemoryServer] 反馈检查失败: {e}")
 
+    try:
+        # 3.4 Ban-topic directives: model-free prefilter over this turn's
+        # ordinary user lines, and one small background call only on a hit
+        # (memory.directive_extraction). Deliberately outside the
+        # powerful-memory switch, unlike 3.5 below and the habitual-phrase
+        # review: "stop bringing X up" is a basic conversation boundary the
+        # user stated outright, not a memory-quality feature. Theater lines
+        # are already out of ordinary_messages, so acted lines never count.
+        # Context comes from the snapshot taken when the turn was accepted
+        # (``directive_context``), not from whatever earlier turns have
+        # finished by now.
+        if user_msgs:
+            from memory.directive_extraction import aextract_and_record_directives
+            from utils.language_utils import get_global_language_full
+            _track_character_post_turn_task(
+                lanlan_name,
+                runtime._spawn_background_task(
+                    aextract_and_record_directives(
+                        lanlan_name, ordinary_messages, get_global_language_full(),
+                        context=directive_context,
+                        conversation_at=conversation_at,
+                        turn_id=activity_op_id,
+                    ),
+                ),
+            )
+    except Exception as e:
+        logger.debug(f"[MemoryServer] 话题禁令抽取派发失败: {type(e).__name__}")
+
     if powerful_enabled:
         try:
             # 3.5 Negative-keyword hook (§3.4.5): matches dispatch asynchronous small-LLM tasks.
@@ -614,6 +655,12 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     # carry no such information and are extracted as "now", as before.
     turn_time = _payload_turn_time(payload)
     dated = {'conversation_at': turn_time} if turn_time is not None else {}
+    # A one-shot in-memory fallback has no durable row but still owns a turn id.
+    op_id = outbox_infra.get_current_outbox_op_id() or payload.get('uid')
+    if op_id:
+        dated['activity_op_id'] = op_id
+    if isinstance(payload.get('directive_context'), list):
+        dated['directive_context'] = payload['directive_context']
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,

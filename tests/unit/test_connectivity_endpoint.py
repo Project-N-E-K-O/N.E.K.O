@@ -184,6 +184,7 @@ class TestSchemaValidation:
             "https://api.kimi.com/coding",
             "sk-test",
             model="kimi-for-coding",
+            dialect="kimi_code",
         )
 
         assert result["success"] is True
@@ -207,7 +208,7 @@ class TestSchemaValidation:
         """With multiple built-in assist-provider URL candidates, any successful candidate returns an available URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append(url)
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -243,7 +244,7 @@ class TestSchemaValidation:
         assert "https://dashscope-us.aliyuncs.com/compatible-mode/v1" in calls
 
     async def test_builtin_assist_infers_anthropic_probe_from_url(self):
-        """Built-in Anthropic URLs without provider_type still use the Anthropic probe."""
+        """The built-in Claude provider uses the Anthropic probe even without provider_type (by its key)."""
         fake_config = {
             "assist_api_providers": {
                 "claude": {
@@ -274,49 +275,44 @@ class TestSchemaValidation:
             "sk-anthropic",
             model="claude-sonnet-test",
             is_free=False,
+            dialect="claude",
         )
         mock_openai.assert_not_awaited()
 
-    async def test_builtin_assist_keeps_kimi_coding_v1_on_openai_probe(self):
-        """Kimi's documented /coding/v1 OpenAI-compatible URL must not be treated as Messages API."""
-        fake_config = {
-            "assist_api_providers": {
-                "kimi_code": {
-                    "name": "Kimi Code",
-                    "openrouter_url": "https://api.kimi.com/coding/v1",
-                    "conversation_model": "kimi-for-coding",
-                }
-            }
-        }
+    async def test_custom_kimi_coding_v1_without_protocol_uses_openai_probe(self):
+        """A custom URL is probed the way its protocol says, never by the address: Kimi's
+        documented /coding/v1 OpenAI-compatible URL (and even /coding) with the default
+        protocol gets the OpenAI probe; the anthropic protocol gets the Messages probe."""
+        for url, protocol, anthropic, dialect in (
+            ("https://api.kimi.com/coding/v1", "", False, ""),
+            ("https://api.kimi.com/coding", "", False, ""),
+            ("https://api.anthropic.com/v1", "", False, ""),
+            ("https://gateway.example.test/v1", "anthropic", True, "anthropic"),
+            # The anthropic protocol on Kimi Code's coding endpoint probes as Kimi Code
+            # (its User-Agent), like the slot's real requests.
+            ("https://api.kimi.ai/coding", "anthropic", True, "kimi_code"),
+        ):
+            with patch(
+                "main_routers.config_router.connectivity._test_anthropic",
+                new=AsyncMock(return_value={"success": True}),
+            ) as mock_anthropic, patch(
+                "main_routers.config_router.connectivity._test_openai_compatible",
+                new=AsyncMock(return_value={"success": True}),
+            ) as mock_openai:
+                req = ConnectivityTestRequest(url=url, api_key="sk-kimi", model="kimi-for-coding",
+                                              api_protocol=protocol)
+                result = await _endpoint_test_connectivity(req)
 
-        with patch("utils.api_config_loader.get_config", return_value=fake_config), patch(
-            "main_routers.config_router.connectivity._test_anthropic",
-            new=AsyncMock(return_value={"success": True}),
-        ) as mock_anthropic, patch(
-            "main_routers.config_router.connectivity._test_openai_compatible",
-            new=AsyncMock(return_value={"success": True}),
-        ) as mock_openai:
-            req = ConnectivityTestRequest(
-                provider_key="kimi_code",
-                provider_scope="assist",
-                api_key="sk-kimi",
-            )
-            result = await _endpoint_test_connectivity(req)
-
-        assert result["success"] is True
-        mock_openai.assert_awaited_once_with(
-            "https://api.kimi.com/coding/v1",
-            "sk-kimi",
-            model="kimi-for-coding",
-            is_free=False,
-        )
-        mock_anthropic.assert_not_awaited()
+            assert result["success"] is True
+            probe, other = (mock_anthropic, mock_openai) if anthropic else (mock_openai, mock_anthropic)
+            probe.assert_awaited_once_with(url, "sk-kimi", model="kimi-for-coding", is_free=False, dialect=dialect)
+            other.assert_not_awaited()
 
     async def test_builtin_mimo_assist_accepts_token_plan_url_override(self):
         """MiMo Token Plan may override the built-in MiMo assist endpoint."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             return {"success": True}
 
@@ -325,7 +321,7 @@ class TestSchemaValidation:
                 "mimo": {
                     "name": "MiMo",
                     "openrouter_url": "https://api.xiaomimimo.com/v1",
-                    "conversation_model": "mimo-v2.5",
+                    "conversation_model": "mimo-v2.6-flash",
                 }
             }
         }
@@ -344,7 +340,7 @@ class TestSchemaValidation:
 
         assert result["success"] is True
         assert result["resolved_url"] == "https://token-plan-sgp.xiaomimimo.com/v1"
-        assert calls == [("https://token-plan-sgp.xiaomimimo.com/v1", "tp-token-plan", "mimo-v2.5")]
+        assert calls == [("https://token-plan-sgp.xiaomimimo.com/v1", "tp-token-plan", "mimo-v2.6-flash")]
 
     async def test_builtin_non_mimo_assist_rejects_token_plan_url_override(self):
         """MiMo Token Plan override must not affect other built-in assist APIs."""
@@ -381,7 +377,7 @@ class TestSchemaValidation:
                 "mimo": {
                     "name": "MiMo",
                     "openrouter_url": "https://api.xiaomimimo.com/v1",
-                    "conversation_model": "mimo-v2.5",
+                    "conversation_model": "mimo-v2.6-flash",
                 }
             }
         }
@@ -489,7 +485,7 @@ class TestSchemaValidation:
         """Saving configuration automatically probes URL candidates and persists the successful URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -730,6 +726,54 @@ class TestSchemaValidation:
             "assist:qwen_intl": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
         }
 
+    @pytest.mark.parametrize("raw_flag", ["false", "0", "no", "off", False])
+    def test_save_auto_resolve_treats_string_false_enable_custom_api_as_disabled(self, raw_flag):
+        """Save-time target collection must match runtime _as_bool normalization for enableCustomApi."""
+        from main_routers.config_router.connectivity import _build_save_connectivity_targets
+
+        fake_config = {
+            "core_api_providers": {
+                "qwen": {
+                    "name": "阿里",
+                    "core_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+                },
+            },
+            "assist_api_providers": {
+                "qwen": {
+                    "name": "阿里",
+                    "openrouter_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                },
+                "qwen_intl": {
+                    "name": "阿里国际版",
+                    "openrouter_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                    "openrouter_urls": [
+                        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                        "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+                    ],
+                    "conversation_model": "qwen3.6-plus",
+                },
+            },
+            "api_key_registry": {
+                "qwen": {"config_field": "assistApiKeyQwen"},
+                "qwen_intl": {"config_field": "assistApiKeyQwenIntl"},
+            },
+        }
+        base_cfg = {
+            "coreApi": "qwen",
+            "coreApiKey": "sk-core",
+            "assistApi": "qwen",
+            "assistApiKeyQwen": "sk-qwen",
+            "assistApiKeyQwenIntl": "sk-qwen-intl",
+            "memoryModelProvider": "qwen_intl",
+            "enableCustomApi": raw_flag,
+        }
+
+        targets_off = _build_save_connectivity_targets(base_cfg, fake_config)
+        assert "assist:qwen_intl" not in targets_off
+
+        targets_on = _build_save_connectivity_targets({**base_cfg, "enableCustomApi": True}, fake_config)
+        assert "assist:qwen_intl" in targets_on
+
 
 # ===========================================================================
 # 2. WebSocket connectivity mock scenarios (Req 1.3)
@@ -919,17 +963,18 @@ class TestOpenAICompatibleErrors:
     """
 
     @pytest.mark.parametrize(
-        ("url", "official_openai"),
+        ("url", "dialect", "official_openai"),
         [
-            ("https://api.openai.com/v1", True),
-            ("https://API.OPENAI.COM/v1/", True),
-            ("https://api.example.com/v1", False),
-            ("https://api.openai.com.example.com/v1", False),
-            ("https://api.openai.com@api.example.com/v1", False),
-            ("http://api.openai.com/v1", False),
+            # The OpenAI provider's budget follows the provider, not the address.
+            ("https://api.openai.com/v1", "openai", True),
+            ("https://API.OPENAI.COM/v1/", "openai", True),
+            ("https://api.example.com/v1", "", False),
+            ("https://api.openai.com/v1", "", False),
+            ("https://api.example.com/v1", "qwen", False),
+            ("http://api.openai.com/v1", "", False),
         ],
     )
-    async def test_probe_output_budget_on_wire(self, url, official_openai):
+    async def test_probe_output_budget_on_wire(self, url, dialect, official_openai):
         """Exercise the real project client and SDK against a local transport.
 
         The simulated OpenAI response reproduces #3640 when a one-token
@@ -958,7 +1003,7 @@ class TestOpenAICompatibleErrors:
 
         transport = httpx.MockTransport(handle)
         with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
-            result = await _test_openai_compatible(url, "sk-test-only", "gpt-5.6-luna")
+            result = await _test_openai_compatible(url, "sk-test-only", "gpt-5.6-luna", dialect=dialect)
 
         assert result["success"] is True
         assert len(requests) == 1
@@ -969,6 +1014,29 @@ class TestOpenAICompatibleErrors:
             assert 64 <= requests[0]["max_completion_tokens"] <= 128
         else:
             assert requests[0]["max_completion_tokens"] == CONNECTIVITY_TEST_MAX_TOKENS
+
+    @pytest.mark.parametrize(
+        "code",
+        ["free_quota_exhausted", "budget_exhausted", "payment_required"],
+    )
+    async def test_payment_required_fails_without_echoing_provider_text(self, code):
+        """A 402 for a gated or exhausted account must not pass the check.
+
+        The body follows the OpenAI-style error shape Standard Compute
+        documents for these codes. No network request or real credential is used.
+        """
+        def handle(request):
+            return httpx.Response(402, headers={"x-sc-gated": code}, json={"error": {
+                "message": "Synthetic upsell text https://billing.example.test",
+                "type": "insufficient_quota",
+                "code": code,
+            }})
+
+        transport = httpx.MockTransport(handle)
+        with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
+            result = await _test_openai_compatible("https://api.stdcmpt.com/v1", "sk-test-only", "StandardCompute")
+
+        assert result == {"success": False, "error": "HTTP 402", "error_code": "unknown"}
 
     async def test_success(self):
         """Successful chat completion → success."""
@@ -1207,7 +1275,7 @@ class TestConcurrency:
         """Multiple openai_compatible requests run concurrently via asyncio.gather."""
         call_count = 0
 
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             nonlocal call_count
             call_count += 1
             await asyncio.sleep(0.05)  # simulate network latency
@@ -1263,7 +1331,7 @@ class TestConcurrency:
 
     async def test_concurrent_mixed_requests(self):
         """Mixed openai_compatible and websocket requests run concurrently."""
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             await asyncio.sleep(0.05)
             return {"success": True}
 
@@ -1305,7 +1373,7 @@ class TestConcurrency:
         """Concurrent requests where some fail — failures don't block others."""
         call_order = []
 
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             call_order.append(url)
             await asyncio.sleep(0.05)
             if "fail" in url:
@@ -1393,7 +1461,7 @@ class TestEndpointExceptionHandling:
             await _endpoint_test_connectivity(req)
             # Verify is_free=True was passed
             mock_http.assert_awaited_once_with(
-                "https://api.example.com/v1", "sk-free", model="gpt-3.5-turbo", is_free=True
+                "https://api.example.com/v1", "sk-free", model="gpt-6-luna", is_free=True, dialect=""
             )
 
 

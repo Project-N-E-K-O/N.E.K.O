@@ -1,13 +1,53 @@
 import pytest
 from playwright.sync_api import Page, expect
 
+
+def _open_screen(page: Page, view: str):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
+def _resolve_tokens(page: Page, selector: str, **declarations):
+    """Resolve design-token declarations next to ``selector`` and return their computed values.
+
+    The stylesheet takes every colour, radius and stroke from the ``--nk-*`` tokens, which
+    differ per theme. Each keyword is ``name=(css_property, css_value)``; the value is put
+    on a throwaway sibling of the element and read back through the same property, so a
+    test can say "this border is the primary token" without pinning today's rgb().
+    """
+    return page.evaluate(
+        """([selector, declarations]) => {
+            const anchor = document.querySelector(selector);
+            const probe = document.createElement('span');
+            probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;border-style:solid;';
+            anchor.parentElement.appendChild(probe);
+            const resolved = {};
+            for (const [name, [property, value]] of Object.entries(declarations)) {
+                probe.style.setProperty(property, value);
+                resolved[name] = getComputedStyle(probe).getPropertyValue(property);
+                probe.style.removeProperty(property);
+            }
+            probe.remove();
+            return resolved;
+        }""",
+        [selector, {name: list(pair) for name, pair in declarations.items()}],
+    )
+
+
 @pytest.mark.frontend
 def test_api_key_settings(mock_page: Page, running_server: str):
     """Test that the API key settings page loads and can save configurations."""
     # Capture console logs
     mock_page.on("console", lambda msg: print(f"Browser Console: {msg.text}"))
     # This tests API-settings saving, not first-run tutorials; mark the tutorial read so it cannot lock the save button.
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     
     # Go to the settings page (route is /api_key)
     url = f"{running_server}/api_key"
@@ -17,7 +57,10 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     # The overlay has id "loading-overlay" and initially display: flex
     # We wait for it to be hidden
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
-    
+
+    # The provider dropdown, the key box and the save bar are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
+
     # Select qwen as core provider (universally available, openai may be filtered by region)
     # Wait for options to populate (use state='attached' since <option> inside <select> 
     # are not considered 'visible' by Playwright until the dropdown is expanded)
@@ -49,8 +92,12 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     save_btn = mock_page.locator("#save-settings-btn")
     
     # Expect a response from /api/config/core_api
-    # predicate: url ends with /api/config/core_api and method is POST and status is 200
-    with mock_page.expect_response(lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200) as response_info:
+    # predicate: url ends with /api/config/core_api and method is POST and status is 200.
+    # The page first asks the same address whose voice the save would clear; skip that one.
+    with mock_page.expect_response(
+        lambda r: r.url.endswith("/api/config/core_api") and r.request.method == "POST" and r.status == 200
+        and "previewVoiceChanges" not in (r.request.post_data or "")
+    ):
         save_btn.click()
         
     # Check for success message in status div
@@ -74,20 +121,135 @@ def test_api_key_settings(mock_page: Page, running_server: str):
     expect(mock_page.locator("#coreApiSelect")).to_have_value("qwen", timeout=5000)
 
 
+def _open_page_with_scripted_save(page: Page, running_server: str, preview: dict) -> list[dict]:
+    """Open the page with every settings write answered here; returns the bodies it posts."""
+    posts: list[dict] = []
+
+    def answer(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        body = route.request.post_data_json
+        posts.append(body)
+        route.fulfill(json=preview if body.get("previewVoiceChanges") else {"success": True, "sessions_ended": 0})
+
+    page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    page.route("**/api/config/core_api", answer)
+    page.route("**/api/characters/clear_voice_ids", lambda route: (posts.append({"cleared_all": True}), route.abort()))
+    page.goto(f"{running_server}/api_key")
+    expect(page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    _open_screen(page, "key")
+    page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
+    page.evaluate("""() => {
+        document.getElementById('coreApiSelect').value = 'free';
+        document.getElementById('assistApiSelect').value = 'free';
+        document.getElementById('current-api-key').dataset.hasKey = 'true';
+        window.ConnectivityManager = undefined;
+    }""")
+    return posts
+
+
+def _saves(posts: list[dict]) -> list[dict]:
+    return [body for body in posts if not body.get("previewVoiceChanges")]
+
+
+@pytest.mark.frontend
+def test_save_lists_the_characters_about_to_lose_their_voice(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(
+        mock_page, running_server, {"success": True, "voices_affected": ["Mimi", "<b>Nana</b>"]},
+    )
+    modal = mock_page.locator("#warning-modal")
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    assert mock_page.locator("#warning-modal-names li").all_text_contents() == ["Mimi", "<b>Nana</b>"]
+    expect(mock_page.locator("#warning-modal-general")).to_be_hidden()
+    assert _saves(posts) == []
+
+    modal.get_by_role("button").first.click()
+    expect(modal).to_be_hidden()
+    assert _saves(posts) == []
+
+    mock_page.locator("#save-settings-btn").click()
+    expect(modal).to_be_visible()
+    modal.get_by_role("button").last.click()
+    expect(modal).to_be_hidden()
+    mock_page.wait_for_function("() => !document.getElementById('main-content').inert")
+    assert len(_saves(posts)) == 1
+
+
+@pytest.mark.frontend
+def test_save_that_affects_no_voice_asks_nothing(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": True, "voices_affected": []})
+
+    mock_page.evaluate("() => save_button_down({ preventDefault() {} })")
+
+    expect(mock_page.locator("#warning-modal")).to_be_hidden()
+    assert len(_saves(posts)) == 1
+    assert "cleared_all" not in _saves(posts)[0]
+
+
+@pytest.mark.frontend
+def test_save_falls_back_to_the_general_warning_when_the_check_fails(mock_page: Page, running_server: str):
+    posts = _open_page_with_scripted_save(mock_page, running_server, {"success": False, "error": "voice_preview_failed"})
+
+    mock_page.locator("#save-settings-btn").click()
+
+    expect(mock_page.locator("#warning-modal-general")).to_be_visible()
+    expect(mock_page.locator("#warning-modal-affected")).to_be_hidden()
+    assert _saves(posts) == []
+
+
+@pytest.mark.frontend
+def test_api_quick_start_restores_focus_to_its_button(mock_page: Page, running_server: str):
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    _open_screen(mock_page, "key")
+
+    # Was: focus parked on #plugin-api-settings-link. That link now sits on the advanced
+    # screen, so park the focus on another control of the screen the button is on.
+    other_control = mock_page.locator("#coreApiSelect-dropdown-trigger")
+    trigger = mock_page.locator("#api-quick-start-button")
+    dialog = mock_page.locator("#api-quick-start-dialog")
+    other_control.focus()
+    expect(other_control).to_be_focused()
+
+    # Simulate activation in a browser that does not focus buttons on click.
+    trigger.evaluate("button => button.click()")
+    expect(dialog).to_be_visible()
+    mock_page.keyboard.press("Escape")
+
+    expect(dialog).to_be_hidden()
+    expect(trigger).to_be_focused()
+
+
 @pytest.mark.frontend
 def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     mock_page: Page, running_server: str
 ):
     """API explanations use the N.E.K.O card language in both themes."""
     mock_page.set_viewport_size({"width": 1280, "height": 720})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # Both help icons are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     icon = mock_page.locator(".tooltip-icon").first
     tooltip = mock_page.locator(".tooltip-content").first
     icon.hover()
     expect(tooltip).to_be_visible()
+
+    def tooltip_tokens():
+        return _resolve_tokens(
+            mock_page, ".tooltip-content",
+            surface=("background-color", "var(--nk-surface-solid)"),
+            edge=("border-left-color", "var(--nk-line-strong)"),
+            ink=("color", "var(--nk-ink-2)"),
+            title=("color", "var(--nk-ink)"),
+            radius=("border-top-left-radius", "var(--nk-r-ctl)"),
+        )
 
     light = tooltip.evaluate("""
         element => {
@@ -95,22 +257,34 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
             const decoration = getComputedStyle(element, '::before');
             const rect = element.getBoundingClientRect();
             return {
-                background: style.backgroundImage,
+                backgroundImage: style.backgroundImage,
+                backgroundColor: style.backgroundColor,
                 borderLeftColor: style.borderLeftColor,
+                borderLeftWidth: style.borderLeftWidth,
                 color: style.color,
-                radius: style.borderRadius,
-                paw: decoration.backgroundImage,
+                radius: style.borderTopLeftRadius,
+                decoration: decoration.content,
                 left: rect.left,
                 right: rect.right,
                 width: rect.width,
             };
         }
     """)
-    assert "linear-gradient" in light["background"]
-    assert light["borderLeftColor"] == "rgb(64, 197, 241)"
-    assert light["color"] == "rgb(54, 92, 112)"
-    assert light["radius"] == "16px"
-    assert "paw_ui.png" in light["paw"]
+    light_tokens = tooltip_tokens()
+    # Was: a blue-white gradient card (linear-gradient background, 4px rgb(64, 197, 241) left
+    # accent, rgb(54, 92, 112) text, 16px radius, a paw_ui.png ::before). The stellar sheet draws
+    # it as a plain solid surface from the design tokens: no gradient, a hairline token edge,
+    # token ink, the control radius, and no decorative pseudo-element.
+    assert light["backgroundImage"] == "none"
+    assert light["backgroundColor"] == light_tokens["surface"]
+    assert light["borderLeftColor"] == light_tokens["edge"]
+    assert light["borderLeftWidth"] == "1px"
+    assert light["color"] == light_tokens["ink"]
+    assert light["radius"] == light_tokens["radius"]
+    assert light["radius"] not in ("", "0px")
+    assert light["decoration"] == "none"
+    # The tooltip no longer uses the paw picture, but the asset is still shipped (the memory
+    # browser sheet references it), so the serving checks stay.
     paw_response = mock_page.request.get(f"{running_server}/static/icons/paw_ui.png")
     assert paw_response.ok
     assert paw_response.headers["content-type"].startswith("image/png")
@@ -125,15 +299,22 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
             const style = getComputedStyle(element);
             const title = getComputedStyle(element.querySelector('strong'));
             return {
-                background: style.backgroundImage,
+                backgroundImage: style.backgroundImage,
+                backgroundColor: style.backgroundColor,
                 color: style.color,
                 titleColor: title.color,
             };
         }
     """)
-    assert "linear-gradient" in dark["background"]
-    assert dark["color"] == "rgb(217, 239, 248)"
-    assert dark["titleColor"] == "rgb(117, 220, 255)"
+    dark_tokens = tooltip_tokens()
+    # Was: a dark gradient with rgb(217, 239, 248) text and an rgb(117, 220, 255) title. The dark
+    # theme now comes from the same tokens resolving to other colours, not from per-theme rules.
+    assert dark["backgroundImage"] == "none"
+    assert dark["backgroundColor"] == dark_tokens["surface"]
+    assert dark["color"] == dark_tokens["ink"]
+    assert dark["titleColor"] == dark_tokens["title"]
+    assert dark["backgroundColor"] != light["backgroundColor"]
+    assert dark["color"] != light["color"]
 
     mock_page.set_viewport_size({"width": 390, "height": 720})
     icon.hover()
@@ -148,6 +329,14 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     assert narrow["width"] <= 350
 
     mock_page.evaluate("window.changeLanguage('es')")
+    # Was: checked at 390x720. The stellar sheet sets this text smaller and in a wider column,
+    # so at that height the Spanish explanation may fit on one side and never need to scroll.
+    # A shorter window keeps the "neither side fits, scroll inside" path exercised.
+    mock_page.set_viewport_size({"width": 390, "height": 420})
+    # The resize can put the first bubble right under the pointer, where it stays open and covers
+    # the second icon. Move away and let it close, as a person would, before going to the second one.
+    mock_page.mouse.move(0, 0)
+    expect(tooltip).to_be_hidden()
     assist_icon = mock_page.locator(".tooltip-icon").nth(1)
     assist_tooltip = mock_page.locator(".tooltip-content").nth(1)
     assist_icon.scroll_into_view_if_needed()
@@ -167,13 +356,15 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
         }
     """)
     assert vertical["top"] >= 20
-    assert vertical["bottom"] <= 700
+    assert vertical["bottom"] <= 400
     assert vertical["overflowY"] == "auto"
     assert vertical["scrollHeight"] > vertical["clientHeight"]
 
     assist_tooltip.hover()
     mock_page.wait_for_timeout(250)
     expect(assist_tooltip).to_be_visible()
+    # The fade now lasts --nk-t-base (it was 300ms): let it finish before reading the opacity once.
+    expect(assist_tooltip).to_have_css("opacity", "1")
     scroll_state = assist_tooltip.evaluate("""
         element => {
             const scrollRegion = element.querySelector('.tooltip-scroll-content');
@@ -194,10 +385,12 @@ def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
 def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_server: str):
     """Collapsed custom-model headers must not borrow rounded corners from a wrapper."""
     mock_page.set_viewport_size({"width": 1280, "height": 1200})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen.
+    _open_screen(mock_page, "advanced")
 
     styles = mock_page.evaluate("""
         () => {
@@ -218,11 +411,20 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
         }
     """)
 
+    header_tokens = _resolve_tokens(
+        mock_page, ".model-config-container > .model-header",
+        radius=("border-top-left-radius", "var(--nk-r-ctl)"),
+    )
+    # Was: a 999px capsule that clipped its own gradient (overflow: hidden). The stellar header
+    # is a rounded row with the control radius and a flat token fill, so it has nothing to clip.
+    # What the test protects is unchanged: the radius belongs to the header itself, and the
+    # wrapper adds no border and clips nothing.
+    assert header_tokens["radius"] not in ("", "0px")
     assert styles == {
         "containerBorderWidth": "0px",
         "containerOverflow": "visible",
-        "headerBorderRadius": "999px",
-        "headerOverflow": "hidden",
+        "headerBorderRadius": header_tokens["radius"],
+        "headerOverflow": "visible",
         "headerBoxSizing": "border-box",
         "containerWidth": styles["headerWidth"],
         "headerWidth": styles["headerWidth"],
@@ -246,6 +448,7 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
 
             return {
                 borderWidth: style.borderTopWidth,
+                borderBottomWidth: style.borderBottomWidth,
                 borderRadius: style.borderTopLeftRadius,
                 marginTop: style.marginTop,
                 overflow: style.overflow,
@@ -253,9 +456,17 @@ def test_custom_model_headers_own_their_capsule_shape(mock_page: Page, running_s
         }
     """)
 
+    content_tokens = _resolve_tokens(
+        mock_page, "#conversation-model-content",
+        stroke=("border-top-width", "var(--nk-stroke)"),
+        radius=("border-top-left-radius", "var(--nk-r-card)"),
+    )
+    # Was: a 3px accent on the top edge and a 24px radius. The stellar panel has one token
+    # stroke on every side and the card radius.
     assert expanded_styles == {
-        "borderWidth": "3px",
-        "borderRadius": "24px",
+        "borderWidth": content_tokens["stroke"],
+        "borderBottomWidth": content_tokens["stroke"],
+        "borderRadius": content_tokens["radius"],
         "marginTop": "8px",
         "overflow": "hidden",
     }
@@ -324,10 +535,12 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
 ):
     """Cards follow the requested order and retain their paired two-column behavior."""
     mock_page.set_viewport_size({"width": 1280, "height": 1000})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen; everything below measures them.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -358,15 +571,18 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
             )).map(light => light.dataset.modelType),
             rowPairs: { ...MODEL_CONFIG_ROW_PAIRS },
             conversation: rect(cards[0]),
-            vision: rect(cards[1]),
-            summary: rect(cards[2]),
-            correction: rect(cards[3]),
-            emotion: rect(cards[4]),
-            omni: rect(cards[5]),
-            agent: rect(cards[6]),
-            tts: rect(cards[7]),
-            game: rect(cards[8]),
-            image: rect(cards[9]),
+            memory: rect(cards[1]),
+            recognition: rect(cards[2]),
+            decision: rect(cards[3]),
+            omni: rect(cards[4]),
+            tts: rect(cards[5]),
+            asr: rect(cards[6]),
+            agentAdvanced: rect(cards[7]),
+            agent: rect(cards[8]),
+            agentSmall: rect(cards[9]),
+            game: rect(cards[10]),
+            image: rect(cards[11]),
+            cardCount: cards.length,
         };
     }""")
 
@@ -374,63 +590,80 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     assert desktop["columns"] == 2
     assert desktop["contentIds"] == [
         "conversation-model-content",
-        "vision-model-content",
-        "summary-model-content",
-        "correction-model-content",
-        "emotion-model-content",
+        "memory-model-content",
+        "recognition-model-content",
+        "decision-model-content",
         "omni-model-content",
-        "agent-model-content",
         "tts-model-content",
+        "asr-model-content",
+        "agent-advanced-model-content",
+        "agent-model-content",
+        "agent-small-model-content",
         "game-model-content",
         "image-model-content",
     ]
     assert desktop["titleKeys"] == [
         "api.conversationModelConfig",
-        "api.visionModelConfig",
         "api.summaryModelConfig",
-        "api.correctionModelConfig",
         "api.emotionModelConfig",
+        "api.decisionModelConfig",
         "api.realtimeModelConfig",
-        "api.agentApiConfigTitle",
         "api.ttsModelConfig",
+        "api.asrModelConfig",
+        "api.agentAdvancedApiConfigTitle",
+        "api.agentApiConfigTitle",
+        "api.agentSmallApiConfigTitle",
         "api.gameModelsConfig",
         "api.imageModelConfig",
     ]
     assert desktop["summaryTypes"] == [
         "conversation",
-        "vision",
-        "summary",
-        "correction",
-        "emotion",
+        "memory",
+        "recognition",
         "omni",
         "agent",
+        "agentAdvanced",
+        "agentSmall",
         "tts",
         "gameMain",
         "gameSummary",
+        "gameRecognition",
+        "decision",
     ]
     assert desktop["rowPairs"] == {
-        "conversation": "vision",
-        "vision": "conversation",
-        "summary": "correction",
-        "correction": "summary",
-        "emotion": "omni",
-        "omni": "emotion",
-        "agent": "tts",
-        "tts": "agent",
+        "conversation": "memory",
+        "memory": "conversation",
+        "recognition": "decision",
+        "decision": "recognition",
+        "omni": "tts",
+        "tts": "omni",
+        "asr": "agent-advanced",
+        "agent-advanced": "asr",
+        "agent": "agent-small",
+        "agent-small": "agent",
         "game": "image",
         "image": "game",
     }
-    assert desktop["conversation"]["top"] == desktop["vision"]["top"]
-    assert desktop["conversation"]["left"] < desktop["vision"]["left"]
-    assert abs(desktop["conversation"]["width"] - desktop["vision"]["width"]) <= 1
-    assert desktop["summary"]["top"] == desktop["correction"]["top"]
-    assert desktop["summary"]["left"] < desktop["correction"]["left"]
-    assert abs(desktop["summary"]["width"] - desktop["correction"]["width"]) <= 1
-    assert desktop["emotion"]["top"] == desktop["omni"]["top"]
-    assert desktop["agent"]["top"] == desktop["tts"]["top"]
+    assert desktop["conversation"]["top"] == desktop["memory"]["top"]
+    assert desktop["conversation"]["left"] < desktop["memory"]["left"]
+    assert abs(desktop["conversation"]["width"] - desktop["memory"]["width"]) <= 1
+    assert desktop["recognition"]["top"] == desktop["decision"]["top"]
+    assert desktop["recognition"]["left"] < desktop["decision"]["left"]
+    assert abs(desktop["recognition"]["width"] - desktop["decision"]["width"]) <= 1
+    assert desktop["omni"]["top"] == desktop["tts"]["top"]
+    # Speech recognition follows realtime voice and TTS, on the row below them.
+    assert desktop["asr"]["top"] > desktop["omni"]["top"]
+    assert desktop["asr"]["top"] == desktop["agentAdvanced"]["top"]
+    assert desktop["asr"]["left"] < desktop["agentAdvanced"]["left"]
+    assert desktop["agent"]["top"] > desktop["asr"]["top"]
+    assert desktop["agent"]["top"] == desktop["agentSmall"]["top"]
+    assert desktop["agent"]["left"] < desktop["agentSmall"]["left"]
     assert desktop["game"]["top"] > desktop["agent"]["top"]
     assert desktop["game"]["top"] == desktop["image"]["top"]
     assert desktop["game"]["left"] < desktop["image"]["left"]
+    # The retired vision slot has no card any more (stored settings are kept); the
+    # minigame recognition slot lives inside the minigame card.
+    assert desktop["cardCount"] == 12
 
     mock_page.evaluate("toggleModelConfig('conversation')")
     mock_page.wait_for_timeout(350)
@@ -439,12 +672,12 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
         const grid = document.getElementById('custom-api-container').getBoundingClientRect();
         const content = document.getElementById('conversation-model-content');
         const card = content.closest('.model-config-container').getBoundingClientRect();
-        const partner = document.getElementById('vision-model-content')
+        const partner = document.getElementById('memory-model-content')
             .closest('.model-config-container').getBoundingClientRect();
         const contentRect = content.getBoundingClientRect();
         const header = content.previousElementSibling;
-        const partnerHeader = document.getElementById('vision-model-content').previousElementSibling;
-        const summaryHeader = document.getElementById('summary-model-content').previousElementSibling;
+        const partnerHeader = document.getElementById('memory-model-content').previousElementSibling;
+        const unpairedHeader = document.getElementById('recognition-model-content').previousElementSibling;
         const headerStyle = getComputedStyle(header);
         return {
             cardWidth: Math.round(card.width),
@@ -461,12 +694,19 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
             headerTransform: headerStyle.transform,
             headerBackground: headerStyle.backgroundImage,
             partnerOpacity: getComputedStyle(partnerHeader).opacity,
-            summaryOpacity: getComputedStyle(summaryHeader).opacity,
+            unpairedOpacity: getComputedStyle(unpairedHeader).opacity,
             contentBorderTopWidth: getComputedStyle(content).borderTopWidth,
             contentBorderTopColor: getComputedStyle(content).borderTopColor,
         };
     }""")
 
+    selected_tokens = _resolve_tokens(
+        mock_page, "#conversation-model-content",
+        primary=("border-top-color", "var(--nk-primary)"),
+        primary_soft=("background-color", "var(--nk-primary-soft)"),
+        stroke=("border-top-width", "var(--nk-stroke)"),
+        line=("border-top-color", "var(--nk-line)"),
+    )
     assert abs(expanded["cardWidth"] - desktop["conversation"]["width"]) <= 1
     assert abs(expanded["contentWidth"] - expanded["gridWidth"]) <= 1
     assert abs(expanded["contentLeft"] - expanded["gridLeft"]) <= 1
@@ -475,22 +715,33 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     assert expanded["headerExpanded"] == "true"
     assert expanded["headerShadow"] != "none"
     assert expanded["headerOpacity"] == "1"
-    assert expanded["headerTransform"] != "none"
-    assert "linear-gradient" in expanded["headerBackground"]
+    # Was: the open header lifted (a transform) and kept a brighter gradient. The stellar
+    # treatment does not move anything: the open header takes the primary edge, the soft
+    # primary fill and a soft ring (the box-shadow checked above). Both colours fade in over
+    # --nk-t-base, so poll for them instead of reading once.
+    assert expanded["headerTransform"] == "none"
+    assert expanded["headerBackground"] == "none"
+    conversation_header = mock_page.locator(
+        ".model-config-container:has(> #conversation-model-content) > .model-header"
+    )
+    expect(conversation_header).to_have_css("border-top-color", selected_tokens["primary"])
+    expect(conversation_header).to_have_css("background-color", selected_tokens["primary_soft"])
     assert float(expanded["partnerOpacity"]) < 1
-    assert expanded["summaryOpacity"] == "1"
-    assert expanded["contentBorderTopWidth"] == "3px"
-    assert expanded["contentBorderTopColor"] == "rgb(64, 197, 241)"
+    assert expanded["unpairedOpacity"] == "1"
+    # Was: a 3px rgb(64, 197, 241) accent on the top edge of the open panel. The stellar panel
+    # has one token stroke in the line colour on every side.
+    assert expanded["contentBorderTopWidth"] == selected_tokens["stroke"]
+    assert expanded["contentBorderTopColor"] == selected_tokens["line"]
 
     mock_page.evaluate("""() => {
         toggleModelConfig('conversation');
-        toggleModelConfig('vision');
+        toggleModelConfig('memory');
     }""")
     mock_page.wait_for_timeout(650)
 
     right_expanded = mock_page.evaluate("""() => {
         const grid = document.getElementById('custom-api-container').getBoundingClientRect();
-        const content = document.getElementById('vision-model-content').getBoundingClientRect();
+        const content = document.getElementById('memory-model-content').getBoundingClientRect();
         return {
             gridLeft: Math.round(grid.left),
             gridWidth: Math.round(grid.width),
@@ -506,7 +757,7 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     mock_page.wait_for_timeout(350)
     paired_expansion = mock_page.evaluate("""() => {
         const left = document.getElementById('conversation-model-content').getBoundingClientRect();
-        const right = document.getElementById('vision-model-content').getBoundingClientRect();
+        const right = document.getElementById('memory-model-content').getBoundingClientRect();
         return {
             leftWidth: Math.round(left.width),
             leftRight: Math.round(left.right),
@@ -516,14 +767,14 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     }""")
 
     assert abs(paired_expansion["leftWidth"] - desktop["conversation"]["width"]) <= 1
-    assert abs(paired_expansion["rightWidth"] - desktop["vision"]["width"]) <= 1
+    assert abs(paired_expansion["rightWidth"] - desktop["memory"]["width"]) <= 1
     assert paired_expansion["leftRight"] < paired_expansion["rightLeft"]
 
     mock_page.evaluate("toggleModelConfig('conversation')")
     mock_page.wait_for_timeout(80)
     collapsing_pair = mock_page.evaluate("""() => {
         const left = document.getElementById('conversation-model-content');
-        const right = document.getElementById('vision-model-content');
+        const right = document.getElementById('memory-model-content');
         const leftRect = left.getBoundingClientRect();
         const rightRect = right.getBoundingClientRect();
         return {
@@ -538,13 +789,13 @@ def test_custom_model_grid_uses_two_columns_and_full_width_expansion(
     assert collapsing_pair["leftHeight"] > 0
     assert collapsing_pair["isCollapsing"] is True
     assert collapsing_pair["leftRight"] < collapsing_pair["rightLeft"]
-    assert abs(collapsing_pair["rightWidth"] - desktop["vision"]["width"]) <= 1
+    assert abs(collapsing_pair["rightWidth"] - desktop["memory"]["width"]) <= 1
 
     mock_page.wait_for_timeout(600)
     settled_pair = mock_page.evaluate("""() => {
         const grid = document.getElementById('custom-api-container').getBoundingClientRect();
         const left = document.getElementById('conversation-model-content');
-        const right = document.getElementById('vision-model-content');
+        const right = document.getElementById('memory-model-content');
         const rightRect = right.getBoundingClientRect();
         return {
             gridLeft: Math.round(grid.left),
@@ -590,6 +841,8 @@ def test_nested_game_headers_skip_top_level_active_highlight(
     """Nested mini-game panels should not inherit the top-level selected treatment."""
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The per-feature model cards are on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -622,10 +875,12 @@ def test_key_book_shortcut_centers_and_selects_provider_input(
     mock_page: Page, running_server: str
 ):
     """The shortcut should center, focus, and select the matching provider key field."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The model card holding the shortcut and the key book it jumps to are both on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.wait_for_selector(
         "#conversationModelProvider option[value='qwen']", state="attached", timeout=10000
     )
@@ -689,10 +944,12 @@ def test_realtime_key_book_shortcut_stays_in_api_key_row(
 ):
     """Realtime fields keep their localized label and aligned key-book shortcut."""
     mock_page.set_viewport_size({"width": 1280, "height": 1000})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The alignment below is measured, so the card has to be on screen: advanced.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -733,10 +990,14 @@ def test_key_book_shortcut_targets_active_mimo_token_plan_key(
     mock_page: Page, running_server: str
 ):
     """Follow-assist shortcuts must target the Token Plan key while that mode is active."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
 
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+    # The model card holding the shortcut is on the advanced screen. Its target, the Token Plan
+    # key box, is on the provider-and-key screen: the page has to bring that screen up for the
+    # focus and selection asserted below to land.
+    _open_screen(mock_page, "advanced")
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached")
     mock_page.wait_for_selector(
         "#conversationModelProvider option[value='follow_assist']", state="attached"
@@ -804,7 +1065,7 @@ def test_key_book_shortcut_targets_active_mimo_token_plan_key(
 @pytest.mark.frontend
 def test_tts_voice_id_not_rewritten_when_gptsovits_disabled(mock_page: Page, running_server: str):
     """Ordinary HTTP TTS configuration must not become a placeholder string when GPT-SoVITS is disabled."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
 
@@ -865,7 +1126,7 @@ def test_tts_voice_id_not_rewritten_when_gptsovits_disabled(mock_page: Page, run
 @pytest.mark.frontend
 def test_assist_free_disables_assist_api_key_input(mock_page: Page, running_server: str):
     """Selecting free auxiliary API should disable the auxiliary API key input."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
 
@@ -874,6 +1135,8 @@ def test_assist_free_disables_assist_api_key_input(mock_page: Page, running_serv
     mock_page.wait_for_selector("#assistApiSelect option[value='free']", state="attached", timeout=10000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
 
+    # Both provider dropdowns are on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     mock_page.select_option("#coreApiSelect", "free")
     mock_page.select_option("#assistApiSelect", "free")
 
@@ -893,7 +1156,7 @@ def test_assist_free_disables_assist_api_key_input(mock_page: Page, running_serv
 @pytest.mark.frontend
 def test_custom_api_close_preserves_assist_provider(mock_page: Page, running_server: str):
     """Toggling custom API on/off must not rewrite the user's chosen (non-free) assist provider."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
 
@@ -943,7 +1206,7 @@ def test_free_assist_with_paid_core_is_preserved(mock_page: Page, running_server
     """assist=free with a paid core is a valid combination: neither the recommendation
     logic nor the custom API toggle may move it away; the free option must stay enabled
     and the assist key input must be locked with the free-version text."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
 
@@ -995,7 +1258,7 @@ def test_free_assist_with_paid_core_is_preserved(mock_page: Page, running_server
 def test_paid_core_key_not_overwritten_by_free_assist_on_save(mock_page: Page, running_server: str):
     """Saving core=qwen + assist=free: the paid core still requires a key (assist=free
     must not waive the check), and coreApiKey persists the real key, not free-access."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
@@ -1003,9 +1266,13 @@ def test_paid_core_key_not_overwritten_by_free_assist_on_save(mock_page: Page, r
     # Establish a clean baseline: free-service configuration plus cleared qwen auxiliary key, isolating residual session-server state.
     baseline = mock_page.evaluate("""
         async () => {
+            const cfg = await (await fetch('/api/config/page_config', { cache: 'no-store' })).json();
             const r = await fetch('/api/config/core_api', {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json'},
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': cfg.autostart_csrf_token || '',
+                },
                 body: JSON.stringify({
                     coreApiKey: 'free-access', coreApi: 'free',
                     assistApi: 'free', assistApiKeyQwen: '', enableCustomApi: false,
@@ -1018,6 +1285,8 @@ def test_paid_core_key_not_overwritten_by_free_assist_on_save(mock_page: Page, r
 
     mock_page.reload()
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The key box filled further down is on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     mock_page.wait_for_selector("#coreApiSelect option[value='qwen']", state="attached", timeout=10000)
     expect(mock_page.locator("#coreApiSelect")).to_have_value("free", timeout=5000)
 
@@ -1066,7 +1335,7 @@ def test_paid_core_key_not_overwritten_by_free_assist_on_save(mock_page: Page, r
 @pytest.mark.frontend
 def test_mimo_token_plan_locks_regular_mimo_key(mock_page: Page, running_server: str):
     """MiMo Token Plan is a MiMo-only mode and must not overwrite the normal MiMo key."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
@@ -1122,11 +1391,12 @@ def test_mimo_token_plan_locks_regular_mimo_key(mock_page: Page, running_server:
 def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, running_server: str):
     """The Assist API provider dropdown should keep the Core API width when MiMo controls appear."""
     mock_page.set_viewport_size({"width": 1280, "height": 900})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1152,7 +1422,10 @@ def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, run
     """)
 
     assert abs(metrics["assist"]["width"] - metrics["core"]["width"]) <= 1
-    assert metrics["assist"]["width"] <= 600
+    # Was: assist width <= 600 (both dropdowns were capped at 600px on the single-column page).
+    # The stellar sheet lets them span their card, so the cap became "fills its own row".
+    assert metrics["assist"]["width"] > 0
+    assert abs(metrics["assist"]["width"] - metrics["row"]["width"]) <= 1
     assert metrics["row"]["width"] <= metrics["core"]["width"] + 1
     assert metrics["toggle"]["top"] >= metrics["assist"]["bottom"] - 1
 
@@ -1160,12 +1433,15 @@ def test_mimo_token_plan_toggle_wraps_below_assist_provider(mock_page: Page, run
 @pytest.mark.frontend
 def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page, running_server: str):
     """Expanding Token Plan at the bottom should not leave the page at the old scroll limit."""
-    mock_page.set_viewport_size({"width": 1816, "height": 1376})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # Was: 1816x1376, where the old single long page still had to scroll. The provider-and-key
+    # screen holds only the two provider blocks, so it needs a short window to overflow.
+    mock_page.set_viewport_size({"width": 1280, "height": 700})
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1183,18 +1459,24 @@ def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page,
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
             const rect = content.getBoundingClientRect();
-            const customRect = document.getElementById('custom-api-section').getBoundingClientRect();
+            const saveBarRect = document.querySelector('.save-button-box').getBoundingClientRect();
+            const keyRow = document.getElementById('mimoTokenPlanKeyRow');
+            const keyRowRect = keyRow.getBoundingClientRect();
             const afterMaxScroll = content.scrollHeight - content.clientHeight;
             return {
                 beforeMaxScroll,
                 beforeScrollTop,
                 afterMaxScroll,
                 afterScrollTop: content.scrollTop,
+                contentTop: rect.top,
                 contentBottom: rect.bottom,
+                saveBarTop: saveBarRect.top,
+                saveBarBottom: saveBarRect.bottom,
                 documentScrollHeight: document.documentElement.scrollHeight,
                 viewportHeight: window.innerHeight,
-                customTop: customRect.top,
-                customDisplay: getComputedStyle(document.getElementById('custom-api-section')).display,
+                keyRowTop: keyRowRect.top,
+                keyRowBottom: keyRowRect.bottom,
+                keyRowDisplay: getComputedStyle(keyRow).display,
             };
         }
     """)
@@ -1204,21 +1486,29 @@ def test_mimo_token_plan_keeps_settings_scroll_container_stable(mock_page: Page,
     assert abs(metrics["beforeScrollTop"] - metrics["beforeMaxScroll"]) <= 2
     assert metrics["afterMaxScroll"] > metrics["beforeMaxScroll"]
     assert abs(metrics["afterScrollTop"] - metrics["afterMaxScroll"]) <= 2
-    assert abs(metrics["contentBottom"] - metrics["viewportHeight"]) <= 2
+    # Was: the scroll container reached the bottom of the window (the save bar floated over it).
+    # The save bar is now a row of its own under the scroll container, down to the window edge.
+    assert abs(metrics["contentBottom"] - metrics["saveBarTop"]) <= 2
+    assert abs(metrics["saveBarBottom"] - metrics["viewportHeight"]) <= 2
     assert metrics["documentScrollHeight"] <= metrics["viewportHeight"] + 2
-    assert metrics["customDisplay"] != "none"
-    assert 0 <= metrics["customTop"] < metrics["viewportHeight"]
+    # Was: #custom-api-section still displayed and its top inside the window. That section lives
+    # on the advanced screen now; on this screen the thing that must end up in view after the
+    # container follows the new bottom is the Token Plan key row the switch just revealed.
+    assert metrics["keyRowDisplay"] != "none"
+    assert metrics["keyRowTop"] >= metrics["contentTop"]
+    assert metrics["keyRowBottom"] <= metrics["contentBottom"] + 1
 
 
 @pytest.mark.frontend
 def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Page, running_server: str):
     """When the settings fit without scrolling, enabling Token Plan must not yank the user to the bottom."""
     mock_page.set_viewport_size({"width": 1816, "height": 1376})
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
 
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "mimo")
     expect(mock_page.locator("#mimoTokenPlanToggleRow")).to_be_visible(timeout=5000)
 
@@ -1245,7 +1535,7 @@ def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Pa
                 beforeMaxScroll,
                 afterMaxScroll: content.scrollHeight - content.clientHeight,
                 afterScrollTop: content.scrollTop,
-                customDisplay: getComputedStyle(document.getElementById('custom-api-section')).display,
+                keyRowDisplay: getComputedStyle(document.getElementById('mimoTokenPlanKeyRow')).display,
             };
         }
     """)
@@ -1254,13 +1544,15 @@ def test_mimo_token_plan_does_not_force_scroll_when_not_scrollable(mock_page: Pa
     assert metrics["beforeMaxScroll"] <= 4
     # Fix target: users initially at the top without scrolling must not be forced to the bottom after enabling Token Plan.
     assert metrics["afterScrollTop"] <= 2
-    assert metrics["customDisplay"] != "none"
+    # Was: #custom-api-section still displayed. That section lives on the advanced screen now;
+    # what this screen must still show is the Token Plan key row the switch revealed.
+    assert metrics["keyRowDisplay"] != "none"
 
 
 @pytest.mark.frontend
 def test_mimo_token_plan_connectivity_tries_endpoint_candidates(mock_page: Page, running_server: str):
     """Token Plan connectivity should try regional MiMo endpoints until one succeeds."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
@@ -1354,7 +1646,7 @@ def test_mimo_token_plan_connectivity_tries_endpoint_candidates(mock_page: Page,
 @pytest.mark.frontend
 def test_mimo_token_plan_hidden_when_assist_api_is_not_mimo(mock_page: Page, running_server: str):
     """Leaving MiMo must hide Token Plan controls and use the selected assist provider normally."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
@@ -1387,7 +1679,7 @@ def test_mimo_token_plan_hidden_when_assist_api_is_not_mimo(mock_page: Page, run
 @pytest.mark.frontend
 def test_explicit_mimo_provider_ignores_assist_token_plan(mock_page: Page, running_server: str):
     """Explicit MiMo model providers should keep normal MiMo even when assist follows Token Plan."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='mimo']", state="attached", timeout=10000)
@@ -1437,7 +1729,7 @@ def test_explicit_mimo_provider_ignores_assist_token_plan(mock_page: Page, runni
 @pytest.mark.parametrize("provider_key", ["mimo", "deepseek"])
 def test_explicit_hosted_tts_provider_is_saved_for_runtime_routing(mock_page: Page, running_server: str, provider_key):
     """Saving an explicit hosted TTS choice must preserve its runtime routing."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
@@ -1482,11 +1774,244 @@ def test_explicit_hosted_tts_provider_is_saved_for_runtime_routing(mock_page: Pa
 
 
 @pytest.mark.frontend
+def test_qwen_token_plan_tts_key_comes_from_key_book(mock_page: Page, running_server: str):
+    """The Token Plan TTS slot mirrors its Key Book entry, so saving never clears the key."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='qwen_token_plan']", state="attached", timeout=10000)
+
+    result = mock_page.evaluate("""
+        async () => {
+            document.getElementById('enableCustomApi').checked = true;
+            toggleCustomApi();
+            const provider = document.getElementById('ttsModelProvider');
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            setMaskedInput(document.getElementById('ttsModelApiKey'), 'sk-openai-custom');
+            document.getElementById('ttsModelUrl').value = 'https://my-custom.example/v1';
+
+            syncKeyToBook('qwen_token_plan', 'sk-sp-old-key');
+            provider.value = 'qwen_token_plan';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            // A Key Book edit after selecting the provider still reaches the probe and the save.
+            syncKeyToBook('qwen_token_plan', 'sk-sp-book-key');
+            const probe = ConnectivityManager.resolveEffectiveKey({ type: 'custom', modelType: 'tts' });
+            const keyInput = document.getElementById('ttsModelApiKey');
+            const defaultUrl = document.getElementById('ttsModelUrl').value;
+            // A re-render that is not a provider switch (the locale-change handler calls
+            // onCustomModelProviderChange without userInitiated) keeps an edited URL.
+            document.getElementById('ttsModelUrl').value = 'https://token-plan.maas.qianwenaiapi.com';
+            document.getElementById('ttsModelId').value = 'qwen-audio-3.0-tts-plus-edited';
+            document.getElementById('ttsVoiceId').value = 'longanlufeng';
+            onCustomModelProviderChange('tts');
+            const urlAfterRerender = document.getElementById('ttsModelUrl').value;
+            const modelAfterRerender = document.getElementById('ttsModelId').value;
+            const voiceAfterRerender = document.getElementById('ttsVoiceId').value;
+            document.getElementById('ttsModelUrl').value = defaultUrl;
+            document.getElementById('ttsModelId').value = 'qwen-audio-3.0-tts-plus';
+            document.getElementById('ttsVoiceId').value = 'longanlingxin';
+            const selected = {
+                urlAfterRerender,
+                modelAfterRerender,
+                voiceAfterRerender,
+                probe: { key: probe.key, url: probe.url, subType: probe.subType },
+                key: getRealKey(keyInput),
+                readonly: keyInput.hasAttribute('readonly'),
+                url: document.getElementById('ttsModelUrl').value,
+                model: document.getElementById('ttsModelId').value,
+                voice: document.getElementById('ttsVoiceId').value,
+            };
+
+            window.__captured = null;
+            window.saveApiKey = async (p) => { window.__captured = JSON.parse(JSON.stringify(p)); };
+            const div = document.getElementById('current-api-key');
+            if (div) div.dataset.hasKey = 'false';
+            await save_button_down({ preventDefault() {} });
+            const payload = window.__captured;
+
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            return {
+                selected, payload,
+                keyAfterLeaving: getRealKey(document.getElementById('ttsModelApiKey')),
+                urlAfterLeaving: document.getElementById('ttsModelUrl').value,
+            };
+        }
+    """)
+
+    # The re-render refreshed the read-only copy from the Key Book.
+    assert result["selected"]["key"] == "sk-sp-book-key"
+    assert result["selected"]["readonly"] is True
+    assert result["selected"]["urlAfterRerender"] == "https://token-plan.maas.qianwenaiapi.com"
+    assert result["selected"]["modelAfterRerender"] == "qwen-audio-3.0-tts-plus-edited"
+    assert result["selected"]["voiceAfterRerender"] == "longanlufeng"
+    # Another provider's URL is not kept for the Token Plan key.
+    assert result["selected"]["url"] == "https://token-plan.cn-beijing.maas.aliyuncs.com"
+    assert result["selected"]["probe"] == {
+        "key": "sk-sp-book-key",
+        "url": "https://token-plan.cn-beijing.maas.aliyuncs.com",
+        "subType": "qwen_token_plan",
+    }
+    assert result["selected"]["model"] == "qwen-audio-3.0-tts-plus"
+    assert result["selected"]["voice"] == "longanlingxin"
+    payload = result["payload"]
+    assert payload["ttsModelProvider"] == "qwen_token_plan"
+    assert payload["assistApiKeyQwenTokenPlan"] == "sk-sp-book-key"
+    # The backend mirrors the Key Book entry into the slot (see update_core_config).
+    assert "ttsModelApiKey" not in payload
+    # The Token Plan key must not stay in the slot once another provider is chosen.
+    assert result["keyAfterLeaving"] not in ("sk-sp-book-key", "sk-sp-old-key")
+    # Back on custom: the user's own address comes back, not the Token Plan default.
+    assert result["urlAfterLeaving"] == "https://my-custom.example/v1"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("saved_url, replaced", [
+    ("https://token-plan.cn-beijing.maas.aliyuncs.com", True),   # the default, as autofilled before saving
+    ("https://token-plan.maas.qianwenaiapi.com", False),        # a host the user chose
+])
+def test_saved_token_plan_url_after_reopen_follows_autofill_rules(
+    mock_page: Page, running_server: str, saved_url, replaced,
+):
+    """Reopening the page loads the saved URL; a saved default still counts as autofilled."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def seed_core_config(route):
+        response = route.fetch()
+        data = response.json()
+        data.update(
+            enableCustomApi=True,
+            ttsModelProvider="qwen_token_plan",
+            ttsModelUrl=saved_url,
+            ttsModelId="qwen-audio-3.0-tts-plus",
+            ttsVoiceId="longanlingxin",
+        )
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", seed_core_config)
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+
+    provider = mock_page.locator("#ttsModelProvider")
+    url = mock_page.locator("#ttsModelUrl")
+    expect(provider).to_have_value("qwen_token_plan")
+    expect(url).to_have_value(saved_url)
+    provider.select_option("vllm_omni", force=True, timeout=5000)
+    if replaced:
+        vllm_default = mock_page.evaluate("getTtsProviderMeta('vllm_omni').default_url")
+        assert vllm_default and "token-plan" not in vllm_default
+        expect(url).to_have_value(vllm_default)
+    else:
+        expect(url).to_have_value(saved_url)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("edit_url", [False, True])
+def test_tts_url_autofilled_by_token_plan_is_replaced_on_switch(mock_page: Page, running_server: str, edit_url):
+    """An endpoint another provider filled in is replaced on switch; a user edit is kept."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='qwen_token_plan']", state="attached", timeout=10000)
+
+    result = mock_page.evaluate("""
+        async (editUrl) => {
+            document.getElementById('enableCustomApi').checked = true;
+            toggleCustomApi();
+            const provider = document.getElementById('ttsModelProvider');
+            const url = document.getElementById('ttsModelUrl');
+            provider.value = 'qwen_token_plan';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            const tokenPlanUrl = url.value;
+            if (editUrl) url.value = 'http://127.0.0.1:8091/v1';
+            provider.value = 'vllm_omni';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            return { tokenPlanUrl, vllmUrl: url.value, vllmDefault: getTtsProviderMeta('vllm_omni').default_url };
+        }
+    """, edit_url)
+
+    assert result["tokenPlanUrl"] == "https://token-plan.cn-beijing.maas.aliyuncs.com"
+    if edit_url:
+        assert result["vllmUrl"] == "http://127.0.0.1:8091/v1"
+    else:
+        assert "token-plan" not in result["vllmUrl"]
+        assert result["vllmUrl"] == result["vllmDefault"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("previous_provider", ["qwen_token_plan", "vllm_omni"])
+def test_editable_tts_defaults_are_cleared_when_switching_to_custom(
+    mock_page: Page, running_server: str, previous_provider,
+):
+    """Another provider's default URL / model / voice are not carried over to a custom service."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='qwen_token_plan']", state="attached", timeout=10000)
+
+    result = mock_page.evaluate("""
+        async (previousProvider) => {
+            document.getElementById('enableCustomApi').checked = true;
+            toggleCustomApi();
+            const provider = document.getElementById('ttsModelProvider');
+            const fields = ['ttsModelUrl', 'ttsModelId', 'ttsVoiceId'].map(id => document.getElementById(id));
+            provider.value = previousProvider;
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            const filled = fields.map(f => f.value);
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            return { filled, custom: fields.map(f => f.value) };
+        }
+    """, previous_provider)
+
+    if previous_provider == "qwen_token_plan":
+        assert result["filled"] == [
+            "https://token-plan.cn-beijing.maas.aliyuncs.com", "qwen-audio-3.0-tts-plus", "longanlingxin",
+        ]
+    assert result["filled"][0] and result["filled"][1]
+    assert result["custom"] == ["", "", ""]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("intermediate_provider", ["qwen_token_plan", "vllm_omni"])
+def test_custom_tts_voice_survives_round_trip_through_another_provider(
+    mock_page: Page, running_server: str, intermediate_provider,
+):
+    """custom -> another provider -> custom restores the custom voice with URL / model."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='qwen_token_plan']", state="attached", timeout=10000)
+
+    result = mock_page.evaluate("""
+        async (intermediate) => {
+            document.getElementById('enableCustomApi').checked = true;
+            toggleCustomApi();
+            const provider = document.getElementById('ttsModelProvider');
+            const fields = ['ttsModelUrl', 'ttsModelId', 'ttsVoiceId'].map(id => document.getElementById(id));
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            fields[0].value = 'https://tts.example.com/v1';
+            fields[1].value = 'my-model';
+            fields[2].value = 'my-voice';
+            provider.value = intermediate;
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            return fields.map(f => f.value);
+        }
+    """, intermediate_provider)
+
+    assert result == ["https://tts.example.com/v1", "my-model", "my-voice"]
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("intermediate_provider", [None, "gptsovits"])
 def test_deepseek_tts_preserves_saved_custom_slot_in_ui(
     mock_page: Page, running_server: str, intermediate_provider,
 ):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     custom_url = "https://custom.example.com/v1/audio/speech"
 
     def seed_core_config(route):
@@ -1539,7 +2064,7 @@ def test_deepseek_tts_preserves_saved_custom_slot_in_ui(
 
 @pytest.mark.frontend
 def test_deepseek_tts_voice_placeholder_follows_provider_and_locale(mock_page: Page, running_server: str):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
 
@@ -1561,7 +2086,7 @@ def test_deepseek_tts_voice_placeholder_follows_provider_and_locale(mock_page: P
 
 @pytest.mark.frontend
 def test_custom_tts_uses_openai_speech_probe_and_protocol_hint(mock_page: Page, running_server: str):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='custom']", state="attached", timeout=10000)
@@ -1604,7 +2129,7 @@ def test_custom_tts_uses_openai_speech_probe_and_protocol_hint(mock_page: Page, 
 
 @pytest.mark.frontend
 def test_custom_tts_without_voice_explains_core_voice_fallback(mock_page: Page, running_server: str):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='custom']", state="attached", timeout=10000)
@@ -1626,10 +2151,15 @@ def test_custom_tts_without_voice_explains_core_voice_fallback(mock_page: Page, 
     type_voice("")
     provider.select_option("custom", force=True, timeout=5000)
     expect(hint).to_have_css("display", "block")
-    expect(hint).to_have_text("Voice ID 未填写时，没有设置音色的角色将使用核心 API 自带的声音。")
+    expect(hint).to_have_text("Voice ID 未填写时，没有设置音色的角色将使用语音模型自带的声音。")
 
+    # Switching language rebuilds the provider dropdowns asynchronously (the option
+    # text itself is retranslated at once, so it is no signal). Wait until the old
+    # option node is replaced so the rebuild cannot race with the edits below.
+    old_custom_option = mock_page.locator("#ttsModelProvider option[value='custom']").element_handle()
     mock_page.evaluate("window.changeLanguage('en')")
-    expect(hint).to_contain_text("Core API's built-in voice")
+    expect(hint).to_contain_text("Voice Model's built-in voice")
+    mock_page.wait_for_function("(el) => !el.isConnected", arg=old_custom_option, timeout=10000)
 
     type_voice("af_heart")
     expect(hint).to_have_css("display", "none")
@@ -1642,7 +2172,7 @@ def test_custom_tts_without_voice_explains_core_voice_fallback(mock_page: Page, 
 
 @pytest.mark.frontend
 def test_doubao_tts_is_keybook_only_and_hidden_from_tts_config(mock_page: Page, running_server: str):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#keyBookInput_doubao_tts", state="attached", timeout=10000)
@@ -1654,18 +2184,22 @@ def test_doubao_tts_is_keybook_only_and_hidden_from_tts_config(mock_page: Page, 
 
 @pytest.mark.frontend
 def test_doubao_tts_keybook_saves_independent_speech_key(mock_page: Page, running_server: str):
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#keyBookInput_doubao_tts", state="attached", timeout=10000)
     expect(mock_page.locator("label[data-i18n='api.keyBook.doubao_tts']")).not_to_have_text("api.keyBook.doubao_tts")
     assert mock_page.locator("#assistApiSelect option[value='doubao_tts']").count() == 0
     expect(mock_page.locator("#assistApiSelect option[value='doubao']")).to_be_attached()
+    expect(mock_page.locator("#coreApiSelect option[value='free']")).to_be_attached()
 
     payload = mock_page.evaluate("""
         async () => {
             setMaskedInput(document.getElementById('keyBookInput_vllm_omni'), '');
             setMaskedInput(document.getElementById('keyBookInput_doubao_tts'), 'doubao-speech-key');
+            // The free core provider needs no key, so saving does not depend on
+            // an earlier test having saved one to the shared server.
+            document.getElementById('coreApiSelect').value = 'free';
 
             window.__capturedSavePayload = null;
             window.saveApiKey = async (params) => {
@@ -1682,6 +2216,7 @@ def test_doubao_tts_keybook_saves_independent_speech_key(mock_page: Page, runnin
         }
     """)
 
+    assert payload is not None, "save_button_down returned before calling saveApiKey"
     assert payload["assistApiKeyDoubaoTts"] == "doubao-speech-key"
 
 
@@ -1697,7 +2232,7 @@ def test_gptsovits_dropdown_shows_gsv_fields_and_saves_enabled(mock_page: Page, 
       GPTSOVITS_ENABLED from ttsModelProvider), ttsModelUrl is the GSV URL,
       ttsVoiceId is the GSV voice, and no __gptsovits_disabled__| placeholder is written.
     """
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     # Registry-only providers must appear in the TTS dropdown.
@@ -1765,7 +2300,7 @@ def test_load_gptsovits_enabled_by_dropdown_with_remote_url(mock_page: Page, run
     The negative case (provider switched away while a stale URL lingers) must NOT
     re-enable GSV.
     """
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='gptsovits']", state="attached", timeout=10000)
@@ -1810,7 +2345,7 @@ def test_load_gptsovits_legacy_follow_default_and_sentinel(mock_page: Page, runn
        dropdown explicitly selects gptsovits — the explicit provider wins, and the
        URL/voice are recovered from the sentinel for migration.
     """
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='gptsovits']", state="attached", timeout=10000)
@@ -1851,7 +2386,7 @@ def test_load_gptsovits_legacy_follow_default_and_sentinel(mock_page: Page, runn
 @pytest.mark.frontend
 def test_switching_tts_provider_to_vllm_resets_stale_model(mock_page: Page, running_server: str):
     """Switching from another TTS provider to vLLM should not keep stale model IDs."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
@@ -1880,7 +2415,7 @@ def test_switching_tts_provider_to_vllm_resets_stale_model(mock_page: Page, runn
 @pytest.mark.frontend
 def test_switching_tts_provider_to_vllm_replaces_readonly_url(mock_page: Page, running_server: str):
     """Provider-derived readonly URLs must not be carried into vLLM TTS."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
@@ -1910,7 +2445,7 @@ def test_switching_tts_provider_to_vllm_replaces_readonly_url(mock_page: Page, r
     ("model_type", "follow_provider"),
     [
         ("gameMain", "follow_conversation"),
-        ("gameSummary", "follow_summary"),
+        ("gameSummary", "follow_memory"),
     ],
 )
 def test_switching_game_model_away_from_follow_clears_model_readonly(
@@ -1920,7 +2455,7 @@ def test_switching_game_model_away_from_follow_clears_model_readonly(
     follow_provider: str,
 ):
     """Game model IDs must be editable again after leaving follow-conversation/summary modes."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector(f"#{model_type}ModelProvider option[value='{follow_provider}']", state="attached", timeout=10000)
@@ -1959,7 +2494,7 @@ def test_switching_game_model_away_from_follow_clears_model_readonly(
 @pytest.mark.frontend
 def test_switching_tts_provider_away_from_vllm_clears_fallback_voice(mock_page: Page, running_server: str):
     """The vLLM fallback voice is provider-specific and must not leak into follow_* TTS."""
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
@@ -2003,7 +2538,7 @@ def test_capability_dropdowns_hide_providers_with_no_implementation(
     Picking one was silently ignored downstream while its auto-filled URL and
     key polluted that slot's credentials.
     """
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
@@ -2017,9 +2552,10 @@ def test_capability_dropdowns_hide_providers_with_no_implementation(
         }
     """)
 
-    # Text-only LLM providers have no TTS workers and must not appear in the TTS dropdown.
-    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon'):
-        assert pk not in options['tts'], f"TTS 下拉仍暴露无 TTS 能力的 {pk}"
+    # Text-only LLM providers and clone-only hosted TTS providers must not appear in the TTS dropdown.
+    for pk in ('kimi', 'kimi_code', 'claude', 'openrouter', 'silicon',
+               'elevenlabs', 'cosyvoice', 'minimax', 'minimax_intl', 'doubao_tts', 'glm_tts'):
+        assert pk not in options['tts'], f"TTS dropdown must omit incapable/clone-only provider {pk}"
 
     # The realtime omni dropdown offers no named providers. This slot becomes the process-wide
     # core API type, which also controls TTS workers, native voices, and audio credentials;
@@ -2054,7 +2590,7 @@ def test_saved_incapable_provider_falls_back_and_clears_stale_credentials(
     NOT to 'custom', which would promote an LLM chat endpoint into a real
     self-hosted TTS endpoint and start actually calling it.
     """
-    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
 
     def _seed(route):
         response = route.fetch()
@@ -2115,11 +2651,107 @@ def test_saved_incapable_provider_falls_back_and_clears_stale_credentials(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize(
+    "legacy_provider,stale_url,stale_key",
+    [
+        ("elevenlabs", "https://api.elevenlabs.io/v1", "sk-stale-eleven"),
+        ("cosyvoice", "https://dashscope.aliyuncs.com/api/v1", "sk-stale-cosy"),
+        ("minimax", "https://api.minimaxi.com/v1", "sk-stale-minimax"),
+        ("minimax_intl", "https://api.minimax.io/v1", "sk-stale-minimax-intl"),
+        ("doubao_tts", "https://openspeech.bytedance.com", "sk-stale-doubao"),
+        ("glm_tts", "https://open.bigmodel.cn/api/paas/v4", "sk-stale-glm"),
+    ],
+)
+def test_saved_hidden_clone_tts_provider_falls_back_to_follow_assist(
+    mock_page: Page, running_server: str, legacy_provider: str, stale_url: str, stale_key: str
+):
+    """Legacy saved clone-only TTS providers must fall back to follow_assist, never custom."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def _seed(route):
+        response = route.fetch()
+        data = response.json()
+        data["enableCustomApi"] = True
+        data["assistApi"] = "free"
+        data["ttsModelProvider"] = legacy_provider
+        data["ttsModelUrl"] = stale_url
+        data["ttsModelApiKey"] = stale_key
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", _seed)
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector("#ttsModelProvider option[value='vllm_omni']", state="attached", timeout=10000)
+
+    state = mock_page.evaluate("""
+        () => {
+            const read = id => {
+                const el = document.getElementById(id);
+                return el ? (el.dataset.realKey ?? el.value) : null;
+            };
+            return {
+                ttsProvider: document.getElementById('ttsModelProvider').value,
+                ttsUrl: read('ttsModelUrl'),
+                ttsKey: read('ttsModelApiKey'),
+            };
+        }
+    """)
+    assert state["ttsProvider"] == "follow_assist"
+    assert state["ttsProvider"] != "custom"
+    assert stale_url not in (state["ttsUrl"] or "")
+    assert stale_key not in (state["ttsKey"] or "")
+
+
+@pytest.mark.frontend
+def test_tts_clone_providers_hint_and_keybook_provider_deeplink(
+    mock_page: Page, running_server: str
+):
+    """Region-aware TTS clone hint and ?focus=key_book&provider=... deep-linking work end to end."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
+    mock_page.goto(f"{running_server}/api_key?focus=key_book&provider=elevenlabs")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=10000)
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_elevenlabs'", timeout=5000)
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+    # postMessage with providerKey focuses the requested Key Book input on an already-open window.
+    mock_page.evaluate("() => window.postMessage({ type: 'focus_api_key_book', providerKey: 'qwen' }, window.location.origin)")
+    mock_page.wait_for_function("() => document.activeElement && document.activeElement.id === 'keyBookInput_qwen'", timeout=5000)
+
+    # Global hint mentions ElevenLabs; clicking its shortcut button expands and scrolls to Key Book.
+    hint_key = mock_page.locator("#tts-clone-providers-hint-text").get_attribute("data-i18n")
+    assert hint_key == "api.ttsCloneProvidersHintGlobal"
+    assert "ElevenLabs" in mock_page.locator("#tts-clone-providers-hint-text").inner_text()
+
+    mock_page.evaluate("() => { document.getElementById('key-book-options').style.display = 'none'; }")
+    mock_page.evaluate("() => document.getElementById('tts-clone-providers-keybook-btn').click()")
+    assert mock_page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+
+
+@pytest.mark.frontend
 def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_page: Page, running_server: str):
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body='{"success": true, "steam_language": "english", "i18n_language": "en", "ip_country": "US", "is_mainland_china": false}',
+        ),
+    )
     mock_page.goto(f'{running_server}/api_key')
     expect(mock_page.locator('#loading-overlay')).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector('#conversationModelProvider option[value="openai"]', state='attached')
+    # The chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         document.getElementById('enableCustomApi').checked = true;
         toggleCustomApi();
@@ -2153,7 +2785,7 @@ def test_model_id_picker_named_provider_switch_clears_only_user_switches(mock_pa
         for (const type of ['tts']) {
             const select = document.getElementById(`${type}ModelProvider`);
             const target = Array.from(select.options).find(option =>
-                option.value === 'minimax');
+                option.value === 'mimo');
             select.dataset.currentProvider = 'follow_core';
             select.value = target.value;
             document.getElementById(`${type}ModelId`).value = 'user-runtime-model';
@@ -2188,10 +2820,15 @@ def test_model_id_picker_api_switch_clears_followed_models(mock_page: Page, runn
         document.getElementById('custom-api-options').style.display = 'block';
         toggleModelConfig('conversation');
     }""")
+    # The core / assist dropdown is on the provider-and-key screen and the chat-model card on
+    # the advanced screen, so the test moves between the two the way a user has to.
+    _open_screen(mock_page, "key")
     mock_page.select_option(f'#{api_select}', 'qwen')
+    _open_screen(mock_page, "advanced")
     mock_page.select_option('#conversationModelProvider', follow_mode)
     model = mock_page.locator('#conversationModelId')
     mock_page.evaluate("document.getElementById('conversationModelId').value = 'qwen-user-model'")
+    _open_screen(mock_page, "key")
     mock_page.select_option(f'#{api_select}', 'openai')
     expect(model).to_have_value('')
     mock_page.evaluate("document.getElementById('conversationModelId').value = 'gpt-user-model'")
@@ -2212,7 +2849,10 @@ def test_model_id_picker_filters_keywords_typed_while_loading(mock_page: Page, r
     mock_page.goto(f"{running_server}/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector("#assistApiSelect option[value='qwen']", state="attached", timeout=10000)
+    # The assist dropdown is on the provider-and-key screen, the chat-model card on the advanced one.
+    _open_screen(mock_page, "key")
     mock_page.select_option("#assistApiSelect", "qwen")
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -2249,7 +2889,10 @@ def test_model_id_picker_closes_when_another_picker_input_is_clicked(mock_page: 
     mock_page.goto(f'{running_server}/api_key')
     expect(mock_page.locator('#loading-overlay')).to_be_hidden(timeout=15000)
     mock_page.wait_for_selector('#assistApiSelect option[value="qwen"]', state='attached')
+    # The assist dropdown is on the provider-and-key screen, the chat-model card on the advanced one.
+    _open_screen(mock_page, "key")
     mock_page.select_option('#assistApiSelect', 'qwen')
+    _open_screen(mock_page, "advanced")
     mock_page.evaluate("""() => {
         const enableCustomApi = document.getElementById('enableCustomApi');
         enableCustomApi.checked = true;
@@ -2260,6 +2903,157 @@ def test_model_id_picker_closes_when_another_picker_input_is_clicked(mock_page: 
     mock_page.locator('#conversationModelId ~ button').click()
     menu = mock_page.locator('#conversationModelId-model-menu')
     expect(menu.locator('.api-provider-dropdown-option')).to_be_visible()
-    mock_page.evaluate("""() => document.getElementById('visionModelId')
+    mock_page.evaluate("""() => document.getElementById('recognitionModelId')
         .dispatchEvent(new MouseEvent('click', {bubbles: true}))""")
     expect(menu).to_be_hidden()
+
+
+@pytest.mark.frontend
+def test_hidden_vision_slot_is_kept_on_save_and_cleared_only_on_clear(mock_page: Page, running_server: str):
+    """The vision card is gone; a stored vision config survives saves until the user clears custom models."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def seed_core_config(route):
+        response = route.fetch()
+        data = response.json()
+        data.update(
+            enableCustomApi=True,
+            visionModelProvider="custom",
+            visionModelUrl="http://127.0.0.1:11434/v1",
+            visionModelId="llava",
+            visionModelApiKey="",
+        )
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", seed_core_config)
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    assert mock_page.locator("#vision-model-content").count() == 0
+    assert mock_page.locator("#visionModelProvider").count() == 0
+
+    capture = """async () => {
+        window.__capturedSavePayload = null;
+        window.saveApiKey = async (params) => { window.__capturedSavePayload = params; };
+        document.getElementById('current-api-key').dataset.hasKey = 'false';
+        await save_button_down({ preventDefault() {} });
+        return window.__capturedSavePayload
+            || { __status: document.getElementById('status')?.textContent || '' };
+    }"""
+    payload = mock_page.evaluate(capture)
+    assert "__status" not in payload, payload
+    assert not any(key.startswith("visionModel") for key in payload)
+
+    # A clear whose save failed is dropped when the saved settings reload.
+    mock_page.evaluate("confirmClearCustomApi()")
+    mock_page.evaluate("loadCurrentApiKey()")
+    payload = mock_page.evaluate(capture)
+    assert "__status" not in payload, payload
+    assert not any(key.startswith("visionModel") for key in payload)
+
+    mock_page.evaluate("confirmClearCustomApi()")
+    # Without custom models the page asks for the provider key before saving.
+    mock_page.evaluate("document.getElementById('apiKeyInput').value = 'test-key'")
+    payload = mock_page.evaluate(capture)
+    assert "__status" not in payload, payload
+    assert payload["visionModelProvider"] == "follow_assist"
+    assert payload["visionModelUrl"] == ""
+    assert payload["visionModelId"] == ""
+    assert payload["visionModelApiKey"] == ""
+
+
+@pytest.mark.frontend
+def test_chat_model_card_says_it_must_read_images(mock_page: Page, running_server: str):
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    title = mock_page.locator('#conversation-model-content').locator('xpath=..').locator('[data-i18n="api.conversationModelConfig"]')
+    expect(title).to_have_text("聊天模型")
+    expect(mock_page.locator('[data-i18n="api.conversationModelVisionHint"]')).to_contain_text("需要能看图")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("provider, shown", [("custom", True), ("follow_assist", False)])
+def test_legacy_vision_destination_is_visible_and_can_be_stopped(mock_page: Page, running_server: str, provider, shown):
+    """Images still going to a separately configured vision model are shown, with a way to stop it."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def seed_core_config(route):
+        response = route.fetch()
+        data = response.json()
+        data.update(
+            enableCustomApi=True,
+            visionModelProvider=provider,
+            visionModelUrl="http://127.0.0.1:11434/v1",
+            visionModelId="llava",
+            visionModelApiKey="",
+        )
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", seed_core_config)
+    mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The checks below are about real visibility; the chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
+    notice = mock_page.locator("#legacyVisionNotice")
+    mock_page.evaluate("document.getElementById('custom-api-options').style.display = 'block'; toggleModelConfig('conversation')")
+    expect(mock_page.locator("#conversationModelUrl")).to_be_visible()
+    # Real visibility, not just the hidden attribute (.field-row sets display:flex).
+    if not shown:
+        expect(notice).not_to_be_visible()
+        return
+    expect(notice).to_be_visible()
+    # Turning custom models off hides it; turning them on again shows it.
+    mock_page.evaluate("document.getElementById('enableCustomApi').checked = false; toggleCustomApi(true)")
+    assert mock_page.evaluate("getComputedStyle(document.getElementById('legacyVisionNotice')).display") == "none"
+    mock_page.evaluate("""() => {
+        document.getElementById('enableCustomApi').checked = true;
+        toggleCustomApi(true);
+        document.getElementById('custom-api-options').style.display = 'block';
+    }""")
+    expect(notice).to_be_visible()
+    expect(mock_page.locator("#legacyVisionNoticeText")).to_contain_text("llava")
+    expect(mock_page.locator("#legacyVisionNoticeText")).to_contain_text("127.0.0.1:11434")
+
+    mock_page.locator("#legacyVisionStopBtn").click()
+    expect(mock_page.locator("#legacyVisionNoticeText")).to_contain_text("保存后")
+    payload = mock_page.evaluate("""async () => {
+        window.__capturedSavePayload = null;
+        window.saveApiKey = async (params) => { window.__capturedSavePayload = params; };
+        document.getElementById('current-api-key').dataset.hasKey = 'false';
+        await save_button_down({ preventDefault() {} });
+        return window.__capturedSavePayload;
+    }""")
+    assert payload["visionModelId"] == "" and payload["visionModelUrl"] == ""
+    assert payload["enableCustomApi"] is True
+
+
+
+@pytest.mark.frontend
+def test_legacy_vision_notice_appears_when_custom_models_are_turned_on(mock_page: Page, running_server: str):
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+
+    def seed_core_config(route):
+        response = route.fetch()
+        data = response.json()
+        data.update(
+            enableCustomApi=False,
+            visionModelProvider="custom",
+            visionModelUrl="http://127.0.0.1:11434/v1",
+            visionModelId="llava",
+        )
+        route.fulfill(response=response, json=data)
+
+    mock_page.route("**/api/config/core_api", seed_core_config)
+    mock_page.goto(f"{running_server}/api_key?lang=zh-CN")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The notice has to become really visible below; the chat-model card is on the advanced screen.
+    _open_screen(mock_page, "advanced")
+    assert mock_page.evaluate("getComputedStyle(document.getElementById('legacyVisionNotice')).display") == "none"
+    mock_page.evaluate("""() => {
+        document.getElementById('enableCustomApi').checked = true;
+        toggleCustomApi(true);
+        document.getElementById('custom-api-options').style.display = 'block';
+        toggleModelConfig('conversation');
+    }""")
+    expect(mock_page.locator("#legacyVisionNotice")).to_be_visible()
+    expect(mock_page.locator("#legacyVisionNoticeText")).to_contain_text("llava")

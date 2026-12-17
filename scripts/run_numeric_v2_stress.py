@@ -334,6 +334,7 @@ class _DynamicPlayerGenerator:
             str(config.get("base_url") or ""),
             config.get("api_key"),
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
             timeout=DYNAMIC_PLAYER_TIMEOUT_SECONDS,
             max_retries=0,
             max_completion_tokens=DYNAMIC_PLAYER_MAX_OUTPUT_TOKENS,
@@ -1712,7 +1713,7 @@ async def _stress_preflight(
         getattr(config_manager, "aget_model_api_config", None)
         or getattr(config_manager, "get_model_api_config", None)
     )
-    for slot in ("conversation", "summary"):
+    for slot in ("conversation", "memory"):
         try:
             value = getter(slot) if getter is not None else None
             config = await value if inspect.isawaitable(value) else value

@@ -8,24 +8,9 @@
 | --- | ---: | --- |
 | `NEKO_MAIN_SERVER_PORT` | 48911 | 主 Web/API |
 | `NEKO_MEMORY_SERVER_PORT` | 48912 | 记忆服务 |
-| `NEKO_MONITOR_SERVER_PORT` | 48913 | 监控服务 |
 | `NEKO_COMMENTER_SERVER_PORT` | 48914 | 评论服务 |
 | `NEKO_TOOL_SERVER_PORT` | 48915 | Agent/工具服务 |
 | `NEKO_USER_PLUGIN_SERVER_PORT` | 48916 | 用户插件宿主 |
-
-## 可选 Monitor 服务
-
-| 首选变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `NEKO_MONITOR_HOST` | `0.0.0.0` | Monitor 监听地址（兼容 `MONITOR_HOST`）。IPv6 带不带方括号均可；`::` 只监听 IPv6 |
-| `NEKO_MONITOR_TOKEN` | 空 | 可选的完整权限 token，覆盖除静态模型资源外的所有 Monitor HTTP/WebSocket 路由，包括主服务写入的 `/sync*`（兼容 `MONITOR_TOKEN`） |
-| `NEKO_MONITOR_VIEWER_TOKEN` | 空 | 可选的只读 token，可访问 viewer 页面、接口和 `/ws`、`/subtitle_ws`，不能访问 `/sync*`；仅在设置了 `NEKO_MONITOR_TOKEN` 时生效（兼容 `MONITOR_VIEWER_TOKEN`） |
-
-token 为空时为兼容旧客户端而保持开放。默认开放监听只应运行在可信局域网；仅本机使用时请将 host 设为 `127.0.0.1`。不要把 token 写入日志或提交到源码。主服务直接连接 `NEKO_MONITOR_HOST`（通配地址换成同协议族的回环地址：`0.0.0.0` → `127.0.0.1`，`::` → `[::1]`），并自动携带 token。
-
-启用 token 后，原生客户端发送 `Authorization: Bearer <token>`（或 `X-Monitor-Token`）。浏览器里先用 `http://<host>:<port>/<name>?token=<token>` 打开一次 viewer：Monitor 会重定向到去掉 token 的地址，并写入 HttpOnly 的 `neko_monitor_session_<port>` cookie。分享 viewer 链接请用 `NEKO_MONITOR_VIEWER_TOKEN`：带 `NEKO_MONITOR_TOKEN` 的链接同时拥有 `/sync*` 的写权限，拿到链接的人可以向所有观看者注入字幕或聊天内容。
-
-cookie 里是 30 天有效的签名会话而不是 token，只能访问 viewer 路由（不能访问 `/sync*`）；用它发起的 WebSocket 握手必须来自同一 host 和端口；更换任一 token 后旧会话全部失效。浏览器会把 cookie 发给同一主机的所有端口，所以本机其他服务（主服务、插件宿主）也会收到它，并能在过期前用它读取 Monitor 的 viewer 数据；要立即作废所有会话，请更换 token。TLS 在反向代理终止时，请保留原始 `Host` 头（nginx：`proxy_set_header Host $http_host;`，否则实时 WebSocket 会被拒绝），并把代理地址加入 uvicorn 的 `FORWARDED_ALLOW_IPS`（默认 `127.0.0.1`），cookie 才会带上 `Secure`。
 
 Electron 的 `port_config.json` 位于平台配置目录；显式环境变量优先。
 
@@ -63,6 +48,13 @@ launcher 是前台进程：绝不守护化脱管，属主进程一消失就把�
 `NEKO_MERGED=0` 立即回退。
 
 通用布尔解析通常接受 `1/true/yes/on` 与 `0/false/no/off`；`NEKO_MERGED` 自身只接受 `1/true/yes` 与 `0/false/no`。向量变量也兼容无前缀形式。
+
+## 原生数学库线程数
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OPENBLAS_NUM_THREADS` | `1`（没有设置线程数时生效） | numpy 自带的 OpenBLAS 库使用的线程数。OpenBLAS 在 numpy 加载时为每个线程预留 32 MiB 缓冲区，按 CPU 核数的默认值会让每个导入 numpy 的进程白白预订数百 MiB。在 shell、`.env` 或容器里通过本变量、`OPENBLAS_DEFAULT_NUM_THREADS`、`GOTO_NUM_THREADS` 或 `OMP_NUM_THREADS` 设置的正整数会保留；空值、`0`、负数和非数字按未设置处理，因为 OpenBLAS 会忽略它们。插件进程继承该设置，插件启动的程序（应用启动器、stdio MCP server）也会继承。任务 agent 替你执行的命令（内置运行时和 dsh 都是）不继承：注入的默认值会从它们的环境里去掉，你自己设置的线程数则原样传入。 |
+| `NEKO_INJECTED_OPENBLAS_THREADS` | 由 N.E.K.O 写入 | 内部使用。和注入的 `OPENBLAS_NUM_THREADS` 一起写入，用来区分注入的默认值和你自己设置的值。不要手动设置。 |
 
 ## 插件自启动并发
 

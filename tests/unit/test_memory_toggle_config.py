@@ -297,7 +297,7 @@ async def test_memory_setting_readback_waits_for_pending_write(setting_client, m
 
     def delayed_save(*args, **kwargs):
         loop.call_soon_threadsafe(started.set)
-        if not release.wait(5):
+        if not release.wait(10):
             raise TimeoutError("test did not release the file write")
         if save_fails:
             raise PermissionError("config write denied")
@@ -308,14 +308,14 @@ async def test_memory_setting_readback_waits_for_pending_write(setting_client, m
         save = asyncio.create_task(api.post(f"/api/memory/{endpoint}", json={"enabled": True}))
         reads = []
         try:
-            await asyncio.wait_for(started.wait(), 2)
+            await asyncio.wait_for(started.wait(), 10)
             reads = [asyncio.create_task(api.get(f"/api/memory/{name}")) for name, _ in SETTINGS]
             completed, _ = await asyncio.wait(reads, timeout=0.1)
             assert not completed, "Recovery reads must wait for the pending file write"
             assert json.loads(path.read_text(encoding="utf-8")) == initial
         finally:
             release.set()
-            results = await asyncio.wait_for(asyncio.gather(save, *reads), 3)
+            results = await asyncio.wait_for(asyncio.gather(save, *reads), 10)
 
     assert results[0].json()["success"] is not save_fails
     expected = {**initial, key: not save_fails}

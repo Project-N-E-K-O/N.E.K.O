@@ -903,3 +903,170 @@ def test_a_seed_word_continuing_a_previous_piece_is_not_a_marker():
         visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
         assert visible == text, chunks
         assert events == []
+
+
+def test_gemini_tool_code_blocks_are_stripped_whole_and_across_chunk_splits():
+    """Gemini ``[tool_code]...[/tool_code]`` blocks are stripped at every split boundary."""
+    from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
+
+    cases = [
+        (
+            'Before [tool_code]\nprint(default_api.recall_memory(query="tea"))\n[/tool_code] After',
+            "Before  After",
+        ),
+        (
+            "好 [ TOOL_CODE ]call:dispatch_task(task='open')[ /tool_code ] 完",
+            "好  完",
+        ),
+    ]
+    for leaked, expected in cases:
+        assert strip_tool_call_leaks(leaked) == expected
+        for chunks in _split_everywhere(leaked):
+            visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+            assert visible == expected, chunks
+            assert events and events[0].pattern == "tool_code_block"
+            assert events[0].finalized is False
+
+
+def test_unclosed_tool_code_tag_is_released_literally_without_swallowing_reply():
+    """A lone ``[tool_code]`` without ``[/tool_code]`` never truncates the reply, even across splits."""
+    from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
+
+    mention = "You can use [tool_code] tags in markdown to show code. Anyway, hello there!"
+    assert strip_tool_call_leaks(mention) == mention
+    for chunks in _split_everywhere(mention):
+        visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+        assert visible == mention, chunks
+        assert events == [], chunks
+
+    # A lone [tool_code] followed by a real leak still strips the real leak.
+    mixed = "About [tool_code] here, then default_api:pvz_start{goal:'run'} done."
+    assert strip_tool_call_leaks(mixed, tool_names=_PVZ_TOOLS) == "About [tool_code] here, then  done."
+    for chunks in _split_everywhere(mixed):
+        visible, _events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+        assert visible == "About [tool_code] here, then  done.", chunks
+
+    # Long closed [tool_code] blocks (>4096 chars) stay suppressed identically across chunk sizes.
+    long_closed = "前 [tool_code]" + ("x" * 5000) + "[/tool_code] 后"
+    assert strip_tool_call_leaks(long_closed, tool_names=_PVZ_TOOLS) == "前  后"
+    visible_long, events_long = _drain(
+        ToolLeakFilter(tool_names=_PVZ_TOOLS),
+        ["前 [tool_code]" + ("x" * 5000), "[/tool_code] 后"],
+    )
+    assert visible_long == "前  后"
+    assert len(events_long) == 1 and events_long[0].pattern == "tool_code_block" and not events_long[0].finalized
+
+    # Multi-part strip_tool_call_leaks_from_parts preserves original part ownership when an
+    # unclosed [tool_code] appears alongside a real leak in another part.
+    from utils.llm_tool_leak_filter import strip_tool_call_leaks_from_parts
+
+    assert strip_tool_call_leaks_from_parts(
+        ["A [tool_code] note", "B default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [tool_code] note", "B  C"]
+    assert strip_tool_call_leaks_from_parts(
+        ["A [tool_", "code] note", "B default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [tool_", "code] note", "B  C"]
+    # Replacement opener in same part after closing an earlier block attributes to the new part.
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret", "[/tool_code] hello [tool_code] note"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", " hello [tool_code] note"]
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret", "[/tool_code][tool_code] note"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", "[tool_code] note"]
+    # Split close tag followed immediately by '[' in the next part never shifts '[' back.
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret[", "/tool_code][ok]"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", "[ok]"]
+    # Held '[' consumed into a cross-part [tool_code] block never mis-attributes a later '[' back to part 0.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "tool_code]secret[/tool_code][ok]"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A ", "[ok]"]
+    # Pending prefix spanning multiple parts restores each slice to its exact original part.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "tool_", "x default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [", "tool_", "x  C"]
+    # Held '[' already emitted back to part 0 is never double-credited onto a later opener.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "x [tool_code] note default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [", "x [tool_code] note  C"]
+    # Code fence state is preserved across unclosed [tool_code] replay so fenced leaks still get placeholder.
+    assert strip_tool_call_leaks_from_parts(
+        ["```text\n[tool_code] note", "\ndefault_api:x(a=1)\n```"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["```text\n[tool_code] note", "\n[tool-call markup omitted]\n```"]
+    # Repeated unclosed [tool_code] tags recover in a single O(N) pass while still stripping trailing calls.
+    repeated_unclosed = "[tool_code] " * 500
+    assert strip_tool_call_leaks(
+        repeated_unclosed + "default_api:x(a=1) end",
+        tool_names=_PVZ_TOOLS,
+    ) == repeated_unclosed + " end"
+    assert strip_tool_call_leaks_from_parts(
+        [repeated_unclosed, "default_api:x(a=1) end"],
+        tool_names=_PVZ_TOOLS,
+    ) == [repeated_unclosed, " end"]
+
+    # Closed [tool_code] inside a code fence is still replaced with the placeholder.
+    fenced = "```text\n[tool_code]secret[/tool_code]\n```"
+    fenced_visible, fenced_events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), [fenced])
+    assert fenced_visible == "```text\n[tool-call markup omitted]\n```"
+    assert "secret" not in fenced_visible
+    assert len(fenced_events) == 1 and fenced_events[0].pattern == "tool_code_block"
+
+
+def test_gemini_call_prefix_inline_tool_calls_are_stripped_at_every_split():
+    """Gemini ``call:default_api:<ident>(...)`` and registered ``call:<tool>(...)`` leaks are stripped."""
+    from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
+
+    tools = _PVZ_TOOLS | {"recall_memory", "dispatch_task", "get_status"}
+    cases = [
+        ('Let me check call:recall_memory(query="last week") now.', "Let me check  now."),
+        ("好 call:dispatch_task{task: 'open browser'} 完", "好  完"),
+        ('Ok call:default_api:dispatch_task(instruction="click") done', "Ok  done"),
+        ("Check call:get_status() ok", "Check  ok"),
+    ]
+    # Prose mentioning a registered tool name after "call: " with spaces is preserved.
+    prose_mention = "See call: recall_memory (the memory search tool)."
+    assert strip_tool_call_leaks(prose_mention, tool_names=tools) == prose_mention
+    for chunks in _split_everywhere(prose_mention):
+        visible, events = _drain(ToolLeakFilter(tool_names=tools), chunks)
+        assert visible == prose_mention, chunks
+        assert events == [], chunks
+    # Unambiguous call:default_api: and default recall_memory work even without extra tool_names.
+    assert strip_tool_call_leaks('Let me check call:recall_memory(query="last week") now.') == "Let me check  now."
+    assert strip_tool_call_leaks('Ok call:default_api:any_tool(instruction="click") done') == "Ok  done"
+    for leaked, expected in cases:
+        assert strip_tool_call_leaks(leaked, tool_names=tools) == expected
+        for chunks in _split_everywhere(leaked):
+            visible, events = _drain(ToolLeakFilter(tool_names=tools), chunks)
+            assert visible == expected, chunks
+            assert events and {e.pattern for e in events} == {"inline_tool_call"}
+            assert not any(e.finalized for e in events)
+
+
+def test_normal_prose_with_call_or_brackets_is_never_stripped():
+    """Ordinary English prose containing ``call``, ``call:mom(tonight)``, or other brackets stays untouched."""
+    from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
+
+    safe_texts = [
+        "I will call you later tonight.",
+        "I will call:mom(tonight) later.",
+        "Give me a call: Alice (my sister) is already here.",
+        "Roll call: everyone (please sit down).",
+        "recall:foo(bar) and callback(x=1) are not tool calls.",
+        "Check [tool_code_example] or [note] in the text.",
+        "Just wait for my call",
+    ]
+    for text in safe_texts:
+        assert strip_tool_call_leaks(text, tool_names=_PVZ_TOOLS) == text
+        for chunks in _split_everywhere(text):
+            visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+            assert visible == text, chunks
+            assert events == []

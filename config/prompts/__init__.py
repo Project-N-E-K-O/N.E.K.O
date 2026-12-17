@@ -12,4 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prompt template modules for Xiao8."""
+"""Backend prompt and runtime text modules for Xiao8.
+
+Scope boundary:
+- Allowed here: LLM prompts / tool descriptions, character voice lines,
+  persisted backend memory/ledger text, and standalone non-SPA callback pages.
+- Forbidden here: frontend UI display copy (button labels, form field/option
+  labels, card titles/hints, Toast/HUD notices, user-facing HTTP error messages).
+  Frontend copy belongs in ``static/locales/*.json`` or
+  ``frontend/plugin-manager/src/i18n/``; backend APIs should return stable
+  structured keys (``error_code`` / ``key`` / ``choice`` / ``reason``) plus
+  interpolation params (and an optional single-language English fallback).
+
+Heuristic static guardrail: ``scripts/check_prompt_hygiene.py`` checks UI naming
+and HTML snippets in ``config/prompts/`` as well as ``HTTPException``/UI payload
+references to ``config.prompts`` (plain single-language strings still rely on review).
+"""

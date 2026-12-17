@@ -89,7 +89,7 @@ async def lookup_history(config_manager: Any, session: Any, query: str) -> dict[
                 try:
                     client = await create_chat_llm_async(
                         str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                        provider_type=config.get("provider_type"), timeout=_LOOKUP_TIMEOUT_SECONDS, max_retries=0,
+                        provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=_LOOKUP_TIMEOUT_SECONDS, max_retries=0,
                         max_completion_tokens=256,
                     )
                     async with client:

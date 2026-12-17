@@ -21,6 +21,8 @@
         DEFAULT_SPEAKER_DEVICE_ID: 'default', // Chromium 的系统默认多媒体输出（不是 communications）
         MAX_SPEAKER_VOLUME: 200,             // 扬声器音量上限（200% ≈ +6 dB 增益）
         SPEAKER_VOLUME_KNEE_RATIO: 0.75,     // 100% 锚点落在轨道 75% 处：前 3/4 给 0-100%，后 1/4 给 100-200% 增强区
+        DEFAULT_SFX_VOLUME: 100,             // 系统音效默认音量（猫猫叫声、掉券音效、互动道具的音效）
+        MAX_SFX_VOLUME: 100,                 // 系统音效音量上限：它是各个音效自己音量上的一个倍数，没有增强区
         DEFAULT_SPATIAL_AUDIO_ENABLED: true, // 空间音频默认开启
         SPATIAL_AUDIO_MIN_GAIN: 0.4,         // 副屏远端最低音量保底（防止猫娘飞远后听不见）
         SPATIAL_AUDIO_MAX_PAN: 0.6,          // pan 绝对值上限（防止完全单声道，另一边留 ~31% 信号）
@@ -56,6 +58,9 @@
         animationFrameId: null,
         seqCounter: 0,
         speakerVolume: 100,
+        speakerMuted: false,             // 她的声音静音：音量数值留着，输出压到 0
+        sfxVolume: 100,                  // 系统音效音量（0–100）
+        sfxMuted: false,
         selectedSpeakerId: 'default',
         effectiveSpeakerId: 'default',
         selectedSpeakerAvailable: true,
@@ -70,6 +75,7 @@
         // --- Audio (打断/解码) ---
         interruptedSpeechId: null,
         currentPlayingSpeechId: null,
+        activeAudioSpeechGenerationId: null,
         currentPlayingSpeechCorrelationId: '',
         pendingDecoderReset: false,
         skipNextAudioBlob: false,
@@ -109,6 +115,11 @@
         // /api/config/core_api. Tri-state like coreApiSupportsIndependentAsr;
         // only an explicit true offers the local-recognition option.
         localAsrAvailable: null,
+        // Speech-recognition slot from API settings (/api/config/core_api).
+        // When active it overrides the Core route and the panel's ASR choices.
+        asrSlotActive: null,
+        asrSlotProvider: '',
+        asrSlotAvailability: '',
         // 设置是否已"水合"：server GET 合并成功或用户显式改过设置后才为 true。
         // 在此之前两个 true 都只是启动默认值，不代表服务器权威偏好；
         // independentAsrEnabled 尤其不能提前进入会话握手，
@@ -159,6 +170,9 @@
         gameVoiceSttSessionId: '',
         gameVoiceSttRecognition: null,
         gameVoiceSttListening: false,
+        // Set only once the recogniser confirms it started (onstart);
+        // gameVoiceSttListening is already true while start() is pending.
+        gameVoiceSttCapturing: false,
         gameVoiceSttStopping: false,
         gameVoiceSttRestartTimer: null,
         gameVoiceSttUnsupportedNotified: false,
@@ -200,6 +214,7 @@
         _lastSessionStartMode: null,
         voiceSessionStartEpoch: 0,
         assistantTurnId: null,
+        assistantTurnRequestId: null,
         assistantTurnStartedAt: 0,
         assistantPendingTurnServerId: null,
         assistantTurnAwaitingBubble: false,
@@ -250,6 +265,7 @@
         videoSenderInterval: null,
 
         // --- 主动搭话 ---
+        activityContextPromptEnabled: true,
         proactiveChatEnabled: true,
         proactiveVisionEnabled: false,
         proactiveVisionChatEnabled: true,
@@ -259,7 +275,6 @@
         proactivePersonalChatEnabled: false,
         proactiveMusicEnabled: true,
         proactiveMemeEnabled: true,
-        proactiveMiniGameInviteEnabled: true,
         proactiveTheaterInviteEnabled: true,
         mergeMessagesEnabled: false,
         proactiveChatTimer: null,
@@ -276,9 +291,9 @@
         isProactiveChatRunning: false,
         _proactiveSchedulerInitialized: false,
         _proactiveStartupDelayApplied: false,
-        proactiveChatInterval: 15,
+        proactiveChatInterval: window.appConst.DEFAULT_PROACTIVE_CHAT_INTERVAL,
         proactiveVisionFrameTimer: null,
-        proactiveVisionInterval: 10,
+        proactiveVisionInterval: window.appConst.DEFAULT_PROACTIVE_VISION_INTERVAL,
         _lastProactiveChatScreenTime: 0,
 
         // --- 角色切换 ---
@@ -295,6 +310,9 @@
         // 自然表达（slop reduction）总开关，默认开。promptOnly：仅改喂回模型的
         // 历史副本，用户看到的原文与持久化历史都不动（后端 utils/slop_filter.py）。
         slopFilterEnabled: true,
+        // Mask N.E.K.O's own chat history / option regions in screen frames
+        // sent to the model (app-capture-mask.js reads it on every frame).
+        captureSelfUiMaskEnabled: true,
         // 串门（docs/design/visit-infrastructure.md §3.7.6 / OD-15 v3）：visitEnabled 默认关；
         // visitVoiceEnabled 默认开（她在邻居家说话、你在自家听见）
         visitEnabled: false,
@@ -606,27 +624,49 @@
     window.appUtils = { dbToLinear, linearToDb, mapRenderQualityToFollowPerf, isMobile, kneeTrackToValue, valueToKneeTrack };
 
     // ======================== 向后兼容的全局双向绑定 ========================
-    // 使用 defineProperty 使 window.xxx 始终和 S.xxx 同步
-    const proactiveKeys = [
+    // 设置键优先委托给权威 NekoSettingsStore（单一内存真相源，由 app-settings-store.js 提供
+    // window.* 双向 shim）；未加载 app-settings-store.js 的页面（如迁移前的 chat.html 或
+    // 独立单测沙箱）降级保留 S <-> window 双向桥。运行时状态（isRecording）仍由 app-state 自管。
+    const settingsBridgeKeys = [
+        'activityContextPromptEnabled',
         'proactiveChatEnabled', 'proactiveVisionEnabled', 'proactiveVisionChatEnabled',
         'proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled', 'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled',
-        'proactiveMusicEnabled', 'proactiveMemeEnabled', 'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled',
+        'proactiveMusicEnabled', 'proactiveMemeEnabled', 'proactiveTheaterInviteEnabled',
         'mergeMessagesEnabled', 'focusModeEnabled', 'focusCognitionEnabled', 'autoMemoryRecallEnabled',
         'proactiveChatInterval', 'proactiveVisionInterval', 'avatarReactionBubbleEnabled',
-        'slopFilterEnabled', 'visitEnabled', 'visitVoiceEnabled',
-        'renderQuality', 'targetFrameRate', 'isRecording',
+        'slopFilterEnabled', 'captureSelfUiMaskEnabled', 'visitEnabled', 'visitVoiceEnabled',
+        'renderQuality', 'targetFrameRate',
+    ];
+    const storeBackedStateOnlyKeys = [
+        'noiseReductionEnabled',
+        'independentAsrEnabled',
+        'voiceInputResourceOptimizationEnabled',
+        'independentAsrProviderPreference',
+        'textGuardMaxLength',
     ];
 
-    proactiveKeys.forEach(function (key) {
-        // 先删除已有的简单赋值（如 window.proactiveChatEnabled = false）
-        // 再用 getter/setter 桥接
-        try { delete window[key]; } catch (_) { /* noop */ }
-        Object.defineProperty(window, key, {
-            get: function () { return S[key]; },
-            set: function (v) { S[key] = v; },
-            configurable: true,
-            enumerable: true,
+    const settingsStore = window.NekoSettingsStore;
+    if (settingsStore && typeof settingsStore.bindAppState === 'function') {
+        settingsStore.bindAppState(S, settingsBridgeKeys.concat(storeBackedStateOnlyKeys));
+    } else {
+        settingsBridgeKeys.forEach(function (key) {
+            try { delete window[key]; } catch (_) { /* noop */ }
+            Object.defineProperty(window, key, {
+                get: function () { return S[key]; },
+                set: function (v) { S[key] = v; },
+                configurable: true,
+                enumerable: true,
+            });
         });
+    }
+
+    // isRecording 属于会话运行时状态而非设置项，继续由 app-state.js 桥接
+    try { delete window.isRecording; } catch (_) { /* noop */ }
+    Object.defineProperty(window, 'isRecording', {
+        get: function () { return S.isRecording; },
+        set: function (v) { S.isRecording = v; },
+        configurable: true,
+        enumerable: true,
     });
 
     // cursorFollowPerformanceLevel 由 renderQuality 派生

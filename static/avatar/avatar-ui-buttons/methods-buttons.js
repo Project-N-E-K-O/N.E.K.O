@@ -159,7 +159,13 @@
         const title = getTitle(status);
         btn.dataset.socialButton = 'true';
         btn.dataset.socialLocked = locked ? 'true' : 'false';
-        btn.title = title;
+        if (btn.dataset.nkTip !== undefined && !btn.hasAttribute('title')) {
+            // 正悬停着：文案在自绘的小标签里（data-nk-tip），写回 title 会让浏览器提示也弹出来
+            btn.dataset.nkTip = title;
+            btn.setAttribute('aria-label', title);
+        } else {
+            btn.title = title;
+        }
         btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
         btn.removeAttribute('data-i18n-title');
 
@@ -192,8 +198,9 @@
     function refreshButtons() {
         const status = getStatus();
         document.querySelectorAll('[data-social-button="true"]').forEach((btn) => {
+            // 图层是图标组件画的 SVG（没有图标组件时才是两张 img）
             const images = btn.querySelectorAll('img');
-            applyButtonState(btn, images[0], images[1], status);
+            applyButtonState(btn, btn.querySelector('.nk-orb__icon--off') || images[0], btn.querySelector('.nk-orb__icon--on') || images[1], status);
         });
         if (status.unlocked && midnightTimer) {
             clearTimeout(midnightTimer);
@@ -307,6 +314,73 @@
     };
 })();
 
+// 锤子按钮（id 'agent'）：点一下直接打开喵能力界面，不再弹小面板。
+// 小面板照常建在页面里，只留给新手教程：教程平时自己调 showPopup 打开它，
+// 退路里还会模拟点一下锤子再等面板出现，所以教程运行时这里不拦，照旧弹面板。
+// 面板已经开着（比如教程留下的）时也不拦，让原来的点击把它收起。
+// 要靠屏幕共享流截图的平台（个别 Linux Wayland）也不拦：小面板的键鼠开关会在这次点击里先拿屏幕共享，
+// 喵能力界面在另一个窗口、另一个端口，做不了这一步。
+(function () {
+    function isReservedForTutorial() {
+        try {
+            if (window.isInTutorial === true) return true;
+            const manager = window.universalTutorialManager;
+            if (manager && manager.isTutorialRunning === true) return true;
+            if (typeof window.isNekoShortcutBlockedByTutorial === 'function'
+                && window.isNekoShortcutBlockedByTutorial() === true) {
+                return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
+    function isPopupOpen(prefix) {
+        const popup = document.getElementById(`${prefix}-popup-agent`);
+        return !!(popup && popup.style.display === 'flex' && popup.style.opacity === '1');
+    }
+
+    function needsCaptureStream() {
+        try {
+            return typeof window.computerUseNeedsCaptureStream === 'function'
+                && window.computerUseNeedsCaptureStream() === true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // 返回 true 表示已经打开了喵能力界面、这次点击到此为止。
+    function handleClick(event, prefix, manager) {
+        if (isReservedForTutorial() || isPopupOpen(prefix) || needsCaptureStream()) return false;
+        const hud = window.AgentHUD;
+        if (!hud || typeof hud.openPowerWindow !== 'function') return false;
+        let opened = null;
+        try {
+            opened = hud.openPowerWindow();
+        } catch (_) {
+            opened = null;
+        }
+        // 窗口没开出来（被拦截、壳拒绝打开）：照旧弹小面板，这次点击不白点。
+        if (!opened) return false;
+        if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+        // 原来点锤子会收起互斥的「设置」面板（渲染器监听里的 config.exclusive），这里照做。
+        if (manager && typeof manager.closePopupById === 'function') {
+            try {
+                manager.closePopupById('settings');
+            } catch (_) {}
+        }
+        return true;
+    }
+
+    window.nekoAgentButton = window.nekoAgentButton || {
+        isReservedForTutorial,
+        needsCaptureStream,
+        handleClick
+    };
+})();
+
 Object.assign(AvatarButtonMixin.methods, {
     buttons(ManagerPrototype, prefix, options) {
         ManagerPrototype.getDefaultButtonConfigs = function() {
@@ -315,7 +389,8 @@ Object.assign(AvatarButtonMixin.methods, {
                 {
                     id: 'mic',
                     emoji: '🎤',
-                    title: window.t ? window.t('buttons.voiceControl') : '语音控制',
+                    icon: 'mic',
+                    title: window.t ? window.t('buttons.voiceControl') : '语音聊天',
                     titleKey: 'buttons.voiceControl',
                     hasPopup: true,
                     toggle: true,
@@ -327,6 +402,7 @@ Object.assign(AvatarButtonMixin.methods, {
                     // 手机布局不渲染麦克风设置 trigger，因此保留一个可直接触发
                     // 屏幕分享的入口；桌面仍通过语音设置里的开关控制。
                     id: 'screen',
+                    icon: 'screen',
                     title: window.t ? window.t('buttons.screenShare') : '屏幕分享',
                     titleKey: 'buttons.screenShare',
                     hasPopup: false,
@@ -336,8 +412,12 @@ Object.assign(AvatarButtonMixin.methods, {
                     iconOn: `/static/icons/screen_icon_on.png${iconVersion}`
                 },
                 {
+                    // 喵能力平时收在快捷面板的磁贴里（folded），不占她身边的常驻位置。
+                    // 按钮和小面板照常建在页面里：新手教程按 id 找它们，小面板打开时按钮会跟着显示。
                     id: 'agent',
                     emoji: '🔨',
+                    icon: 'bolt',
+                    folded: true,
                     title: window.t ? window.t('buttons.agentTools') : 'Agent工具',
                     titleKey: 'buttons.agentTools',
                     hasPopup: true,
@@ -347,18 +427,10 @@ Object.assign(AvatarButtonMixin.methods, {
                     iconOn: `/static/icons/Agent_on.png${iconVersion}`
                 },
                 {
-                    // N.E.K.O.Servers 社交平台入口（替代桌面 screen 槽位）。
-                    id: 'social',
-                    title: window.t ? window.t('buttons.social') : '喵宇宙',
-                    titleKey: 'buttons.social',
-                    hasPopup: false,
-                    iconOff: `/static/icons/neko_community_off.png${iconVersion}`,
-                    iconOn: `/static/icons/neko_community_on.png${iconVersion}`,
-                    imageRendering: 'auto'
-                },
-                {
+                    // 四芒星：打开快捷面板（三行常用设置 + 去各处的磁贴）。id 仍是 settings。
                     id: 'settings',
                     emoji: '⚙️',
+                    icon: 'star',
                     title: window.t ? window.t('buttons.settings') : '设置',
                     titleKey: 'buttons.settings',
                     hasPopup: true,
@@ -368,9 +440,21 @@ Object.assign(AvatarButtonMixin.methods, {
                     iconOn: `/static/icons/set_on.png${iconVersion}`
                 },
                 {
+                    // N.E.K.O.Servers 社交平台入口（替代桌面 screen 槽位）。
+                    id: 'social',
+                    icon: 'planet',
+                    title: window.t ? window.t('buttons.social') : '喵宇宙',
+                    titleKey: 'buttons.social',
+                    hasPopup: false,
+                    iconOff: `/static/icons/neko_community_off.png${iconVersion}`,
+                    iconOn: `/static/icons/neko_community_on.png${iconVersion}`,
+                    imageRendering: 'auto'
+                },
+                {
                     id: 'goodbye',
                     emoji: '💤',
-                    title: window.t ? window.t('buttons.leave') : '请她离开',
+                    icon: 'cat-sleep',
+                    title: window.t ? window.t('buttons.leave') : '休息一下',
                     titleKey: 'buttons.leave',
                     hasPopup: false,
                     iconOff: `/static/icons/rest_off.png${iconVersion}`,
@@ -393,6 +477,10 @@ Object.assign(AvatarButtonMixin.methods, {
             }
             if (config.id === 'social') {
                 btnWrapper.dataset.communityEntry = 'true';
+            }
+            btnWrapper.dataset.nkOrbWrap = config.id;
+            if (config.folded) {
+                btnWrapper.dataset.nkFolded = 'true';
             }
             Object.assign(btnWrapper.style, {
                 position: 'relative',
@@ -418,17 +506,38 @@ Object.assign(AvatarButtonMixin.methods, {
             // 创建按钮
             const btn = document.createElement('div');
             btn.id = `${prefix}-btn-${config.id}`;
-            btn.className = opts.buttonClassPrefix;
+            btn.className = `${opts.buttonClassPrefix} nk-orb`;
+            btn.dataset.nkOrb = config.id;
             btn.title = config.title;
+            btn.setAttribute('role', 'button');
+            btn.tabIndex = 0;
+            btn.setAttribute('aria-label', config.title);
             if (config.titleKey) {
                 btn.setAttribute('data-i18n-title', config.titleKey);
+                btn.setAttribute('data-i18n-aria', config.titleKey);
             }
 
             let imgOff = null;
             let imgOn = null;
 
             // 创建按钮内容（图片或 emoji）
-            if (config.iconOff && config.iconOn) {
+            if (config.icon && window.NekoIcons && window.NekoIcons.has(config.icon)) {
+                // 圆钮看得见的那个圆画在这一层（见 neko-avatar-menu.css）：各渲染器会往按钮本身写内联的背景和阴影，
+                // 画在按钮上就只能用 !important 去盖，而那样做不了关键帧动画。按钮本身只当可点的区域。
+                const face = document.createElement('span');
+                face.className = 'nk-orb__face';
+                face.setAttribute('aria-hidden', 'true');
+                btn.appendChild(face);
+                const iconLayers = document.createElement('span');
+                iconLayers.className = 'nk-orb__icons';
+                imgOff = window.NekoIcons.create(config.icon, { className: 'nk-orb__icon nk-orb__icon--off' });
+                imgOn = window.NekoIcons.create(config.icon, { className: 'nk-orb__icon nk-orb__icon--on' });
+                imgOff.style.opacity = '0.75';
+                imgOn.style.opacity = '0';
+                iconLayers.appendChild(imgOff);
+                iconLayers.appendChild(imgOn);
+                btn.appendChild(iconLayers);
+            } else if (config.iconOff && config.iconOn) {
                 const imgContainer = document.createElement('div');
                 Object.assign(imgContainer.style, {
                     position: 'absolute',
@@ -508,10 +617,44 @@ Object.assign(AvatarButtonMixin.methods, {
                 window.nekoSocialUnlock.registerButton(btn, imgOff, imgOn);
             }
 
+            if (config.id === 'agent' && window.nekoAgentButton) {
+                // 捕获阶段先处理：打开了喵能力界面就不再走各渲染器弹小面板的监听器。
+                btn.addEventListener('click', (e) => {
+                    window.nekoAgentButton.handleClick(e, prefix, this);
+                }, true);
+            }
+
             // 阻止按钮上的指针事件传播
             const stopBtnEvent = (e) => { e.stopPropagation(); };
             ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend'].forEach(evt => {
                 btn.addEventListener(evt, stopBtnEvent);
+            });
+
+            // 圆钮旁的小标签：悬停时把 title 挪到 data-nk-tip（样式用它画标签），离开再还回去，
+            // 这样浏览器自带的提示不会跟着再弹一次；title 仍是文案的唯一来源（多语言刷新、喵宇宙充能提示都写它）。
+            const stashTitleForTip = () => {
+                const title = btn.getAttribute('title');
+                if (title) {
+                    btn.dataset.nkTip = title;
+                    btn.setAttribute('aria-label', title);
+                    btn.removeAttribute('title');
+                }
+            };
+            const restoreTitleFromTip = () => {
+                if (!btn.getAttribute('title') && btn.dataset.nkTip) {
+                    btn.title = btn.dataset.nkTip;
+                }
+            };
+            btn.addEventListener('mouseenter', stashTitleForTip);
+            btn.addEventListener('focus', stashTitleForTip);
+            btn.addEventListener('mouseleave', restoreTitleFromTip);
+            btn.addEventListener('blur', restoreTitleFromTip);
+            btn.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                // 按住不放的自动重复不算：否则面板会跟着一开一关
+                if (e.repeat) return;
+                btn.click();
             });
 
             // 悬停效果

@@ -53,6 +53,9 @@ type AvatarToolDragSession = AvatarToolDragSource & {
 
 type AvatarToolItemManagerProps = {
   open: boolean;
+  // slots：挑最多 3 个快捷道具（full 的道具弹层用）。
+  // library：只管用户自己做的那些，改、删、新做一个（compact 聊天条用，摆哪几个在条上直接整理）
+  mode?: 'slots' | 'library';
   activeToolIds: AvatarToolId[];
   availableTools: ReadonlyArray<AvatarToolItem>;
   runnableToolIds?: ReadonlySet<AvatarToolId>;
@@ -99,6 +102,7 @@ const AVATAR_TOOL_MANAGER_FOCUSABLE_SELECTOR = [
   'input:not([disabled])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'summary:not([tabindex="-1"])',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
@@ -588,6 +592,7 @@ function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
 
 export default function AvatarToolItemManager({
   open,
+  mode = 'slots',
   activeToolIds,
   availableTools,
   runnableToolIds,
@@ -1214,6 +1219,41 @@ export default function AvatarToolItemManager({
     </AvatarToolEditorWorkspace>
   ) : null;
 
+  // library：一张卡就是「改它」的按钮。内置的没有可改的，不列
+  const renderOwnTool = (tool: AvatarToolItem) => {
+    const localToolId = isLocalAvatarToolId(tool.id) ? tool.id : null;
+    if (!localToolId) return null;
+    const label = getToolLabel(tool);
+    const editable = !!onLoadDetail && !!onUpdate;
+    const loadingEdit = loadingEditToolId === tool.id;
+    return (
+      <div className="avatar-tool-manager-library-item" key={tool.id}>
+        <button
+          className="avatar-tool-manager-library-card"
+          type="button"
+          disabled={!editable || !!loadingEditToolId}
+          data-avatar-tool-edit-id={localToolId}
+          aria-label={i18n('chat.avatarToolUpdateOpen', 'Edit {{name}}', { name: label })}
+          onClick={() => { void openEdit(localToolId); }}
+        >
+          <img
+            className="avatar-tool-manager-tool-image"
+            src={withAvatarToolAssetVersion(tool.iconImagePath)}
+            style={getToolImageStyle(tool)}
+            alt=""
+            aria-hidden="true"
+          />
+          <span className="avatar-tool-manager-library-label">{label}</span>
+          <span className="avatar-tool-manager-library-status">
+            {loadingEdit
+              ? i18n('chat.avatarToolUpdateLoading', 'Opening…')
+              : i18n('chat.avatarToolUpdateModify', 'Edit')}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
   const dialogElement = editorElement ?? (
     <section
       className={`avatar-tool-manager-dialog${dialogPosition ? ' is-positioned' : ''}${isDesktopCompactDialog ? ' is-desktop-compact-layout' : ''}${managerDragging ? ' is-dragging' : ''}`}
@@ -1239,7 +1279,9 @@ export default function AvatarToolItemManager({
       >
         <div>
           <h2 id={dialogTitleId}>{i18n('chat.avatarToolManagerTitle', 'Manage tools')}</h2>
-          <p>{i18n('chat.avatarToolManagerSubtitle', 'Choose up to 3 quick tools.')}</p>
+          <p>{mode === 'library'
+            ? i18n('chat.avatarToolManagerLibrarySubtitle', 'Change the props you made, or make a new one')
+            : i18n('chat.avatarToolManagerSubtitle', 'Choose up to 3 quick tools.')}</p>
         </div>
         <button
           className="avatar-tool-manager-icon-button"
@@ -1254,7 +1296,7 @@ export default function AvatarToolItemManager({
       </header>
 
       <div className="avatar-tool-manager-body">
-        <section className="avatar-tool-manager-section" aria-label={i18n('chat.avatarToolCurrentTools', 'Current tools')}>
+        {mode === 'library' ? null : <section className="avatar-tool-manager-section" aria-label={i18n('chat.avatarToolCurrentTools', 'Current tools')}>
           <h3>{i18n('chat.avatarToolCurrentTools', 'Current tools')}</h3>
           <div className="avatar-tool-manager-slots">
             {draftSlots.map((toolId, index) => {
@@ -1308,20 +1350,21 @@ export default function AvatarToolItemManager({
                       data-neko-tooltip={`${i18n('chat.avatarToolRemove', 'Remove')} ${label}`}
                       onClick={() => handleRemoveSlot(index)}
                     >
-                      {i18n('chat.avatarToolRemove', 'Remove')}
+                      <span className="avatar-tool-sr-only">{i18n('chat.avatarToolRemove', 'Remove')}</span>
                     </button>
                   ) : null}
                 </div>
               );
             })}
           </div>
-        </section>
+        </section>}
 
         <section className="avatar-tool-manager-section" aria-label={i18n('chat.avatarToolLibrary', 'Tool library')}>
-          <h3>{i18n('chat.avatarToolLibrary', 'Tool library')}</h3>
+          {mode === 'library' ? null : <h3>{i18n('chat.avatarToolLibrary', 'Tool library')}</h3>}
           {availableTools.length > 0 ? (
             <div className="avatar-tool-manager-library">
               {availableTools.map((tool) => {
+                if (mode === 'library') return renderOwnTool(tool);
                 const label = getToolLabel(tool);
                 const equipped = equippedIdSet.has(tool.id);
                 const runnable = validToolIds.has(tool.id);
@@ -1359,7 +1402,7 @@ export default function AvatarToolItemManager({
                     </button>
                     {localToolId && onLoadDetail && onUpdate ? (
                       <button
-                        className="avatar-tool-manager-modify"
+                        className="avatar-tool-manager-modify nk-btn nk-btn--tonal nk-btn--sm"
                         type="button"
                         disabled={!!loadingEditToolId}
                         data-avatar-tool-edit-id={localToolId}
@@ -1433,19 +1476,19 @@ export default function AvatarToolItemManager({
         </p>
       ) : null}
 
-      <footer className="avatar-tool-manager-actions">
-        <button className="avatar-tool-manager-action secondary" type="button" onClick={onCancel}>
+      {mode === 'library' ? null : <footer className="avatar-tool-manager-actions">
+        <button className="avatar-tool-manager-action secondary nk-btn nk-btn--ghost" type="button" data-nk-ghost-exit="true" onClick={onCancel}>
           {i18n('chat.avatarToolCancel', 'Cancel')}
         </button>
         <button
-          className="avatar-tool-manager-action primary"
+          className="avatar-tool-manager-action primary nk-btn nk-btn--primary"
           type="button"
           disabled={catalogSaveBlocked}
           onClick={handleSave}
         >
           {i18n('chat.avatarToolSave', 'Save changes')}
         </button>
-      </footer>
+      </footer>}
 
       {dragSession?.active && dragTool ? (
         <div

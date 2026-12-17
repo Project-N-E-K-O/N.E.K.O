@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 from pathlib import Path
@@ -17,6 +18,10 @@ from plugin.server.application.plugins import (
 )
 from plugin.server.application.plugins import consent_service as service
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_consent import PluginConsentStore
 from plugin.server.infrastructure.capability_reports import CapabilityReportStore
 
@@ -29,16 +34,62 @@ class ConfigManager:
     def get_runtime_config_path(self, name):
         return self.root / name
 
-    def save_json_config(self, name, data):
+    def assert_json_config_writable(self, name):
         if self.fail:
             raise OSError("disk full")
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_operation_file_lock(monkeypatch, tmp_path):
+    """Keep source reads and freshness checks off the user's real lock file."""
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
 
 
 @pytest.fixture
-def store(tmp_path):
-    return PluginConsentStore(ConfigManager(tmp_path))
+def manager(tmp_path):
+    return ConfigManager(tmp_path)
+
+
+@pytest.fixture
+def store(manager):
+    return PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
+
+
+class Decisions:
+    """Consent decisions as the consent dialog stores and reads them: in the
+    permission store (isolated per test by conftest)."""
+
+    def decide(self, plugin_id, decision, capabilities, version="1"):
+        from plugin.server.application.plugins import permission_service
+
+        return permission_service.record_consent_decision(plugin_id, decision, capabilities)
+
+    def read(self, plugin_id):
+        from plugin.server.application.plugins import permission_service
+
+        return permission_service.consent_record(plugin_id)
+
+    def delete(self, plugin_id):
+        from plugin.server.application.plugins import permission_service
+
+        permission_service.forget_permissions(plugin_id)
+
+
+@pytest.fixture
+def decisions():
+    return Decisions()
+
+
+def seed_legacy(store, plugins):
+    path = store._resolve_store().path.parent / "plugin_consents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema_version": 2, "plugins": plugins}), encoding="utf-8")
+    return path
 
 
 @pytest.fixture
@@ -317,49 +368,53 @@ def test_source_revision_bounds_the_files_it_stats(tmp_path, monkeypatch):
     assert analysis.source_revision(tmp_path, "1") != initial
 
 
-def test_decisions_are_durable_and_delete_removes_the_record(store):
-    saved = store.decide("demo", "approved", ["memory.read", "conversations.read"], "1")
-    assert saved["decision"] == "approved"
-    assert saved["approved_capabilities"] == [
-        "conversations.read",
-        "memory.read",
-    ]
-    assert saved["version"] == "1"
-    assert saved["decided_at"]
-    restored = PluginConsentStore(store._manager_override)
-    assert restored.read("demo")["decision"] == "approved"
-    store.decide("demo", "denied", [], "1")
-    reread = PluginConsentStore(store._manager_override)
-    assert reread.read("demo")["decision"] == "denied"
-    assert reread.read("demo")["approved_capabilities"] == []
+def test_legacy_store_only_deletes_entries(store, manager):
+    seed_legacy(
+        store,
+        {
+            "demo": {"decision": "approved", "approved_capabilities": ["memory.read"]},
+            "other": {"decision": "denied", "approved_capabilities": []},
+        },
+    )
+    assert not hasattr(store, "decide") and not hasattr(store, "update")
     store.delete("demo")
-    assert PluginConsentStore(store._manager_override).read("demo") == {}
+    reread = PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
+    assert reread.read("demo") == {}
+    assert reread.read("other")["decision"] == "denied"
     store.delete("demo")
 
 
-def test_failed_save_does_not_overwrite_invalid_store(store):
-    store._manager_override.fail = True
+def test_failed_save_does_not_overwrite_invalid_store(store, manager):
+    seed_legacy(store, {"demo": {"decision": "approved", "approved_capabilities": []}})
+    assert store.read("demo")["decision"] == "approved"
+    manager.fail = True
     with pytest.raises(ServerDomainError) as error:
-        store.decide("demo", "approved", [], "1")
+        store.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
-    assert store.read("demo") == {}
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+    assert store.read("demo")["decision"] == "approved"
+    manager.fail = False
+    path = manager.get_runtime_config_path(HOST_STATE_FILENAME)
     path.write_text("not json")
-    restored = PluginConsentStore(store._manager_override)
+    restored = PluginConsentStore(HostStateStore(path=path, config_manager=manager))
     with pytest.raises(ServerDomainError) as error:
-        restored.decide("demo", "approved", [], "1")
+        restored.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_READ_FAILED"
     assert path.read_text() == "not json"
 
 
-def test_report_storage_failure_does_not_change_the_decision(store, reports, monkeypatch):
-    store.decide("demo", "approved", ["memory.read"], "1")
+def test_report_storage_failure_does_not_change_the_decision(decisions, reports, monkeypatch):
+    decisions.decide("demo", "approved", ["memory.read"], "1")
     monkeypatch.setattr(
         reports, "save", lambda *_: (_ for _ in ()).throw(OSError("disk error"))
     )
     with pytest.raises(OSError):
         reports.save("demo", {"status": "completed"})
-    assert store.read("demo")["decision"] == "approved"
+    assert decisions.read("demo")["decision"] == "approved"
 
 
 @pytest.mark.parametrize(
@@ -413,7 +468,7 @@ def test_derived_consent_state(status, capabilities, record, expected):
 
 @pytest.mark.asyncio
 async def test_background_scan_never_blocks_decisions_and_deduplicates(
-    monkeypatch, store, reports, tmp_path
+    monkeypatch, decisions, reports, tmp_path
 ):
     entered, release = threading.Event(), threading.Event()
     calls = []
@@ -431,7 +486,7 @@ async def test_background_scan_never_blocks_decisions_and_deduplicates(
         runner.ensure_analyzed("demo", tmp_path, "1")
         runner.ensure_analyzed("demo", tmp_path, "1")
         assert await asyncio.to_thread(entered.wait, 2)
-        store.decide("demo", "approved", [], "1")
+        decisions.decide("demo", "approved", [], "1")
         assert runner.report("demo", tmp_path, "1")["status"] == "running"
         release.set()
         with runner._lock:
@@ -682,6 +737,117 @@ async def test_source_reads_wait_for_plugin_directory_mutation(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
+async def test_source_revision_walks_wait_for_plugin_directory_mutation(
+    monkeypatch, tmp_path, reports
+):
+    # The revision check walks and stats the plugin tree before and after the
+    # scan, and the scan reads the sources in between. Unlocked, a read still
+    # in progress keeps handles open while an update renames the plugin
+    # directory (Windows: WinError 5). Each read is recorded separately: the
+    # first lock wait alone cannot tell whether the later reads are locked.
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+
+    root = tmp_path / "demo"
+    manifest(root)
+    (root / "main.py").write_text("self.ctx.push_message()", encoding="utf-8")
+    held = threading.local()
+    pending = threading.Event()
+    walks: list[tuple[str, bool]] = []
+    original_lock = analysis.hold_plugin_operation_file_lock
+    original_revision = analysis.source_revision
+    original_read = analysis.read_capability_sources
+
+    @contextlib.contextmanager
+    def tracked_lock(stop):
+        pending.set()
+        with original_lock(stop):
+            held.depth = getattr(held, "depth", 0) + 1
+            try:
+                yield
+            finally:
+                held.depth -= 1
+
+    def tracked_revision(*args, **kwargs):
+        walks.append(("revision", getattr(held, "depth", 0) > 0))
+        return original_revision(*args, **kwargs)
+
+    def tracked_read(*args, **kwargs):
+        walks.append(("sources", getattr(held, "depth", 0) > 0))
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(analysis, "hold_plugin_operation_file_lock", tracked_lock)
+    monkeypatch.setattr(analysis, "source_revision", tracked_revision)
+    monkeypatch.setattr(analysis, "read_capability_sources", tracked_read)
+    runner = analysis.CapabilityAnalysisService(reports)
+    try:
+        async with plugin_operation_lock.hold():
+            runner.reanalyze("demo", root, "1")
+            assert await asyncio.to_thread(pending.wait, 2)
+            # The worker is waiting for the lock and has not walked the tree.
+            assert walks == []
+            moved = root.rename(tmp_path / "moved")
+            moved.rename(root)
+        with runner._lock:
+            job = runner._jobs.get("demo", (None, None))[1]
+        if job is not None:
+            await asyncio.wrap_future(job)
+        # Both revision walks and the source read in between ran under the lock.
+        assert walks == [("revision", True), ("sources", True), ("revision", True)]
+        assert reports.read("demo")["capabilities"] == ["messages.push"]
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_job_forgotten_while_waiting_for_the_lock_reads_nothing(
+    monkeypatch, tmp_path, reports
+):
+    # Uninstall forgets the job and removes the directory under the lock; the
+    # waiting job must stop once it gets the lock, not stat the removed tree.
+    import shutil
+
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+
+    root = tmp_path / "demo"
+    manifest(root)
+    pending = threading.Event()
+    walks: list[str] = []
+    failures: list[str] = []
+    original_lock = analysis.hold_plugin_operation_file_lock
+
+    def wait_for_source_lock(stop):
+        pending.set()
+        return original_lock(stop)
+
+    def revision(*_args, **_kwargs):
+        walks.append("revision")
+        raise AssertionError("forgotten job read the plugin tree")
+
+    monkeypatch.setattr(analysis, "hold_plugin_operation_file_lock", wait_for_source_lock)
+    monkeypatch.setattr(analysis, "source_revision", revision)
+    monkeypatch.setattr(
+        analysis,
+        "logger",
+        SimpleNamespace(warning=lambda message, *_a, **_k: failures.append(message)),
+    )
+    runner = analysis.CapabilityAnalysisService(reports)
+    try:
+        async with plugin_operation_lock.hold():
+            runner.reanalyze("demo", root, "1")
+            assert await asyncio.to_thread(pending.wait, 2)
+            with runner._lock:
+                job = runner._jobs["demo"][1]
+            runner.forget("demo")
+            shutil.rmtree(root)
+        await asyncio.wrap_future(job)
+        assert walks == []
+        assert failures == []
+        assert reports.read("demo") is None
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
 async def test_stale_scan_cannot_replace_new_install_report(
     monkeypatch, store, reports, tmp_path
 ):
@@ -741,7 +907,7 @@ async def test_install_committed_runs_one_analysis_job(
 
 @pytest.mark.asyncio
 async def test_start_plugin_never_consults_consent(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.server.application.plugins import lifecycle_service as lifecycle
     from plugin.core.state import state
@@ -756,24 +922,22 @@ async def test_start_plugin_never_consults_consent(
         def is_alive(self):
             return True
 
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setitem(state.plugin_hosts, "demo", Host())
     result = await lifecycle.PluginLifecycleService().start_plugin(
         "demo", refresh_registry=False
     )
     assert result["success"] is True
     assert result["already_running"] is True
-    assert store.read("demo") == {}
+    assert decisions.read("demo") == {}
 
 
 @pytest.mark.asyncio
 async def test_batch_autostart_skips_denied_and_starts_undecided(
-    monkeypatch, store
+    monkeypatch, decisions
 ):
     from plugin.server.application.plugins import lifecycle_service as lifecycle
 
-    monkeypatch.setattr(service, "consent_store", store)
-    store.decide("denied_plugin", "denied", [], "1")
+    decisions.decide("denied_plugin", "denied", [], "1")
     started = []
 
     async def fake_start(plugin_id, **kwargs):
@@ -790,11 +954,10 @@ async def test_batch_autostart_skips_denied_and_starts_undecided(
     assert result["skipped_denied"] == ["denied_plugin"]
 
 
-def _consent_app(monkeypatch, store, report, tmp_path):
+def _consent_app(monkeypatch, decisions, report, tmp_path):
     from plugin.server.routes import plugin_consent as routes
 
     manifest(tmp_path)
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setattr(service, "plugin_source", lambda _: (tmp_path, "1"))
     monkeypatch.setattr(
         service,
@@ -804,6 +967,7 @@ def _consent_app(monkeypatch, store, report, tmp_path):
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[routes.require_plugin_token_mutation_access] = lambda: None
     return app
 
 
@@ -832,7 +996,7 @@ async def test_first_details_request_schedules_analysis(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_consent_api_records_approval_as_a_union_of_capabilities(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     report = {
         "status": "completed",
@@ -840,8 +1004,8 @@ async def test_consent_api_records_approval_as_a_union_of_capabilities(
         "evidence": [],
         "warnings": [],
     }
-    app = _consent_app(monkeypatch, store, report, tmp_path)
-    store.decide("demo", "approved", ["messages.push"], "1")
+    app = _consent_app(monkeypatch, decisions, report, tmp_path)
+    decisions.decide("demo", "approved", ["messages.push"], "1")
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://test"
     ) as client:
@@ -859,7 +1023,7 @@ async def test_consent_api_records_approval_as_a_union_of_capabilities(
             "/plugin-consent/plugins/demo", json={"approved": True, "snapshot": snapshot}
         )
         assert stale.status_code == 409
-        assert store.read("demo")["approved_capabilities"] == ["messages.push"]
+        assert decisions.read("demo")["approved_capabilities"] == ["messages.push"]
         fresh = (await client.get("/plugin-consent/plugins/demo")).json()
         snapshot["unconfirmed"] = fresh["unconfirmed"]
         response = await client.post(
@@ -878,7 +1042,7 @@ async def test_consent_api_records_approval_as_a_union_of_capabilities(
 
 @pytest.mark.asyncio
 async def test_reject_records_denied_and_stops_a_running_plugin(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.server.application.plugins import lifecycle_service as lifecycle
 
@@ -888,7 +1052,7 @@ async def test_reject_records_denied_and_stops_a_running_plugin(
         "evidence": [],
         "warnings": [],
     }
-    app = _consent_app(monkeypatch, store, report, tmp_path)
+    app = _consent_app(monkeypatch, decisions, report, tmp_path)
     stopped = []
 
     async def fake_stop(self, plugin_id, **kwargs):
@@ -905,18 +1069,18 @@ async def test_reject_records_denied_and_stops_a_running_plugin(
         assert response.status_code == 200
         assert response.json()["decision"] == "denied"
         assert stopped == ["demo"]
-        assert store.read("demo")["decision"] == "denied"
+        assert decisions.read("demo")["decision"] == "denied"
 
 
 @pytest.mark.asyncio
 async def test_reject_tolerates_a_plugin_that_is_not_running(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.server.application.plugins import lifecycle_service as lifecycle
 
     app = _consent_app(
         monkeypatch,
-        store,
+        decisions,
         {"status": "completed", "capabilities": [], "evidence": [], "warnings": []},
         tmp_path,
     )
@@ -938,20 +1102,20 @@ async def test_reject_tolerates_a_plugin_that_is_not_running(
 
 
 @pytest.mark.asyncio
-async def test_delete_consent_revokes_the_record(monkeypatch, store, tmp_path):
+async def test_delete_consent_revokes_the_record(monkeypatch, decisions, tmp_path):
     app = _consent_app(
         monkeypatch,
-        store,
+        decisions,
         {"status": "completed", "capabilities": [], "evidence": [], "warnings": []},
         tmp_path,
     )
-    store.decide("demo", "approved", ["memory.read"], "1")
+    decisions.decide("demo", "approved", ["memory.read"], "1")
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://test"
     ) as client:
         response = await client.delete("/plugin-consent/plugins/demo")
         assert response.status_code == 200
-        assert store.read("demo") == {}
+        assert decisions.read("demo") == {}
         assert response.json()["decision"] is None
 
 
@@ -983,6 +1147,7 @@ async def test_stale_notice_approval_schedules_a_new_report(tmp_path, reports, m
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_plugin_mutation_access] = lambda: None
+    app.dependency_overrides[routes.require_plugin_token_mutation_access] = lambda: None
     try:
         async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
             notice = (await client.get("/plugin-consent/notices")).json()[0]
@@ -993,7 +1158,7 @@ async def test_stale_notice_approval_schedules_a_new_report(tmp_path, reports, m
                 json={"approved": True, "snapshot": notice},
             )
             assert response.status_code == 409
-            assert service.consent_store.read("demo") == {}
+            assert Decisions().read("demo") == {}
             assert (await client.get("/plugin-consent/notices")).json() == []
             with runner._lock:
                 job = runner._jobs["demo"][1]
@@ -1008,7 +1173,7 @@ async def test_stale_notice_approval_schedules_a_new_report(tmp_path, reports, m
 
 @pytest.mark.asyncio
 async def test_notices_list_only_running_plugins_still_needing_confirmation(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.core.state import state
 
@@ -1018,13 +1183,13 @@ async def test_notices_list_only_running_plugins_still_needing_confirmation(
         "evidence": [],
         "warnings": [],
     }
-    app = _consent_app(monkeypatch, store, report, tmp_path)
+    app = _consent_app(monkeypatch, decisions, report, tmp_path)
     meta = {"config_path": str(tmp_path / "plugin.toml"), "name": "Demo", "version": "1"}
     for plugin_id in ("demo", "denied", "stopped"):
         monkeypatch.setitem(state.plugins, plugin_id, dict(meta))
     monkeypatch.setitem(state.plugin_hosts, "demo", object())
     monkeypatch.setitem(state.plugin_hosts, "denied", object())
-    store.decide("denied", "denied", [], "1")
+    decisions.decide("denied", "denied", [], "1")
     async with AsyncClient(
         transport=ASGITransport(app), base_url="http://test"
     ) as client:
@@ -1043,7 +1208,7 @@ async def test_notices_list_only_running_plugins_still_needing_confirmation(
 
 
 @pytest.mark.asyncio
-async def test_decision_waits_for_uninstall_and_revalidates(monkeypatch, store):
+async def test_decision_waits_for_uninstall_and_revalidates(monkeypatch, decisions):
     from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 
     present = True
@@ -1054,7 +1219,6 @@ async def test_decision_waits_for_uninstall_and_revalidates(monkeypatch, store):
         return Path("demo"), "1"
 
     monkeypatch.setattr(service, "plugin_source", source)
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setattr(
         service,
         "read_report",
@@ -1073,24 +1237,23 @@ async def test_decision_waits_for_uninstall_and_revalidates(monkeypatch, store):
         assert not request.done()
         # The real uninstall operation clears consent under this same lock.
         present = False
-        store.delete("demo")
+        decisions.delete("demo")
     try:
         await request
     except ServerDomainError as error:
         assert error.code == "PLUGIN_NOT_FOUND"
     else:
         pytest.fail("approved a plugin after uninstall")
-    assert store.read("demo") == {}
+    assert decisions.read("demo") == {}
 
 
 @pytest.mark.asyncio
-async def test_uninstall_waits_for_a_decision_then_forgets_it(monkeypatch, store):
+async def test_uninstall_waits_for_a_decision_then_forgets_it(monkeypatch, decisions):
     from plugin.server.application.plugins.operation_lock import (
         serialized_plugin_operation,
     )
 
     entered, release = threading.Event(), threading.Event()
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setattr(service, "plugin_source", lambda _: (Path("demo"), "1"))
     monkeypatch.setattr(
         service,
@@ -1102,18 +1265,18 @@ async def test_uninstall_waits_for_a_decision_then_forgets_it(monkeypatch, store
             "warnings": [],
         },
     )
-    original = store.decide
+    original = service.record_consent_decision
 
     def slow_decide(*args, **kwargs):
         entered.set()
         assert release.wait(3)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(store, "decide", slow_decide)
+    monkeypatch.setattr(service, "record_consent_decision", slow_decide)
 
     @serialized_plugin_operation
     async def uninstall():
-        store.delete("demo")
+        decisions.delete("demo")
 
     approval = asyncio.create_task(
         service.approve_plugin("demo", version="1", unconfirmed=[], analysis_status="completed")
@@ -1127,7 +1290,7 @@ async def test_uninstall_waits_for_a_decision_then_forgets_it(monkeypatch, store
         release.set()
     assert (await approval)["decision"] == "approved"
     await deletion
-    assert store.read("demo") == {}
+    assert decisions.read("demo") == {}
 
 
 @pytest.mark.asyncio
@@ -1135,7 +1298,7 @@ async def test_forget_plugin_removes_report_and_consent_record(
     monkeypatch, store, reports, tmp_path
 ):
     reports.save("demo", {"status": "completed"})
-    store.decide("demo", "approved", ["memory.read"], "1")
+    seed_legacy(store, {"demo": {"decision": "approved", "approved_capabilities": ["memory.read"]}})
     runner = analysis.CapabilityAnalysisService(reports)
     monkeypatch.setattr(analysis, "analysis_service", runner)
     monkeypatch.setattr(service, "consent_store", store)
@@ -1152,38 +1315,67 @@ async def test_forget_plugin_removes_report_and_consent_record(
 async def test_market_replacement_notifies_only_after_real_transaction_commit(
     monkeypatch, tmp_path, fail_validation
 ):
-    from plugin.server.routes import market_bridge as market
-    from plugin.server.application.plugins.installation_transactions import replace
     from plugin.core.plugin_layout import resolve_plugin_layout
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions import transaction
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+    )
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+    from plugin.server.routes import market_bridge as market
 
-    root = tmp_path / "demo"
+    exec_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    old_rel, root = catalog.allocate_generation_dir("demo")
     manifest(root)
+    store.mutate(
+        lambda draft: draft.setdefault("installs", {}).__setitem__(
+            make_install_key("user", old_rel),
+            {
+                "root_id": "user",
+                "rel_code_path": old_rel,
+                "channel": "market",
+                "reason": "user_requested",
+                "plugin_id": "demo",
+                "removed": False,
+            },
+        )
+    )
     notifications = []
     monkeypatch.setattr(
         analysis, "analysis_service", SimpleNamespace(installed=notifications.append)
     )
-    monkeypatch.setattr(replace, "ensure_plugin_layout_runtime_config", lambda *_: None)
 
     async def not_running(_):
         return False
 
-    monkeypatch.setattr(replace, "_plugin_is_running", not_running)
+    monkeypatch.setattr(transaction, "plugin_is_running", not_running)
     entry = SimpleNamespace(
         plugin_id="demo",
-        directory_name="demo",
+        directory_name=old_rel,
         package_id="demo",
         channel="market",
         removed=False,
         root_id="user",
+        source_detail=None,
     )
     manager = SimpleNamespace(find_active_user_entry=lambda _: entry)
 
-    async def install_new():
-        manifest(root, "2")
+    async def prepare_payload(new_plugin_dir: Path):
+        manifest(new_plugin_dir, "2")
         assert notifications == []
-        return {"installed_plugins": [{"target_dir": str(root)}]}
+        return {"installed_plugins": [{"target_dir": str(new_plugin_dir)}]}
 
-    async def validate():
+    async def validate(_new_plugin_dir: Path):
         assert notifications == []
         if fail_validation:
             raise RuntimeError("post-install validation failed")
@@ -1196,21 +1388,29 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
         installed_package_id="demo",
         plugin_dir=root,
         layout=resolve_plugin_layout("demo", root, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=validate,
+        prepare_payload=prepare_payload,
+        transaction_request=InstallTransactionRequest(
+            plugin_id="demo",
+            channel="market",
+        ),
+        catalog=catalog,
+        host_state_store=store,
+        post_commit_validate_channel=validate,
     )
     if fail_validation:
-        with pytest.raises(replace.ReplacePluginError):
+        with pytest.raises(InstallTransactionError):
             await operation
         assert notifications == []
+        assert catalog.resolve_active_dir("demo", include_projects=False) == root
         assert 'version="1"' in (root / "plugin.toml").read_text()
     else:
-        await operation
-        assert notifications == [root]
+        result = await operation
+        assert result.plugin_dir != root
+        assert notifications == [result.plugin_dir]
 
 
-def test_v1_consent_document_is_rejected(store):
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+def test_v1_consent_document_is_rejected(store, manager):
+    path = manager.get_runtime_config_path("plugin_consents.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
@@ -1228,10 +1428,13 @@ def test_v1_consent_document_is_rejected(store):
         ),
         encoding="utf-8",
     )
-    restored = PluginConsentStore(store._manager_override)
-    with pytest.raises(ServerDomainError) as error:
-        restored.read("demo")
-    assert error.value.code == "PLUGIN_CONSENT_READ_FAILED"
+    restored = PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
+    assert restored.read("demo") == {}
 
 
 def test_fixed_point_resolves_a_four_step_alias_chain(tmp_path):
@@ -1322,11 +1525,10 @@ async def test_freshness_is_uniform_across_report_statuses(
 
 @pytest.mark.asyncio
 async def test_revoke_is_serialized_with_other_plugin_operations(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setattr(service, "plugin_source", lambda _: (tmp_path, "1"))
     monkeypatch.setattr(
         service,
@@ -1338,22 +1540,21 @@ async def test_revoke_is_serialized_with_other_plugin_operations(
             "warnings": [],
         },
     )
-    store.decide("demo", "approved", ["memory.read"], "1")
+    decisions.decide("demo", "approved", ["memory.read"], "1")
     async with plugin_operation_lock.hold():
         request = asyncio.create_task(service.revoke_plugin("demo"))
         await asyncio.sleep(0)
         assert not request.done()
     await request
-    assert store.read("demo") == {}
+    assert decisions.read("demo") == {}
 
 
 @pytest.mark.asyncio
 async def test_deny_stops_a_running_plugin_without_deadlock(
-    monkeypatch, store, tmp_path
+    monkeypatch, decisions, tmp_path
 ):
     from plugin.server.application.plugins import lifecycle_service as lifecycle
 
-    monkeypatch.setattr(service, "consent_store", store)
     monkeypatch.setattr(service, "plugin_source", lambda _: (tmp_path, "1"))
     monkeypatch.setattr(
         service,
@@ -1375,4 +1576,126 @@ async def test_deny_stops_a_running_plugin_without_deadlock(
     details = await asyncio.wait_for(service.deny_plugin("demo"), timeout=10)
     assert details["decision"] == "denied"
     assert stopped == ["demo"]
-    assert store.read("demo")["decision"] == "denied"
+    assert decisions.read("demo")["decision"] == "denied"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("pass", 0),
+        ("import importlib\nimportlib.import_module(name)\n", 1),
+        # Developer-only context_loss and a followed literal import are not counted.
+        ("import threading\nthreading.Thread(target=print).start()\n", 0),
+        ("import importlib\nimportlib.import_module('json')\n", 0),
+    ],
+)
+def test_summary_counts_blind_spots_of_the_cached_report(tmp_path, reports, monkeypatch, code, expected):
+    root = tmp_path / "demo"
+    manifest(root)
+    (root / "main.py").write_text(code)
+    meta = {"config_path": str(root / "plugin.toml"), "version": "1"}
+    reports.save(
+        "demo",
+        {
+            **analyze_capabilities(root),
+            "_analyzer_version": analysis.ANALYZER_VERSION,
+            "_source": analysis.source_revision(root, "1"),
+            "_source_root": str(root),
+            "version": "1",
+        },
+    )
+    runner = analysis.CapabilityAnalysisService(reports)
+    monkeypatch.setattr(analysis, "analysis_service", runner)
+
+    assert service.consent_summary("demo", meta)["blind_spots"] == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "incomplete"),
+    [("completed", False), ("partial", True), ("failed", True)],
+)
+def test_summary_flags_an_incomplete_analysis(tmp_path, reports, monkeypatch, status, incomplete):
+    root = tmp_path / "demo"
+    manifest(root)
+    (root / "main.py").write_text("pass")
+    meta = {"config_path": str(root / "plugin.toml"), "version": "1"}
+    report = {
+        **analyze_capabilities(root),
+        "_analyzer_version": analysis.ANALYZER_VERSION,
+        "_source": analysis.source_revision(root, "1"),
+        "_source_root": str(root),
+        "version": "1",
+        "status": status,
+    }
+    if status == "failed":
+        # A failed report carries no permissions and no blind spots.
+        report.pop("permissions", None)
+        report.pop("blind_spots", None)
+    reports.save("demo", report)
+    runner = analysis.CapabilityAnalysisService(reports)
+    monkeypatch.setattr(analysis, "analysis_service", runner)
+
+    summary = service.consent_summary("demo", meta)
+    assert summary["blind_spots"] == 0
+    assert summary["analysis_incomplete"] is incomplete
+
+
+def test_summary_without_a_readable_store_reports_no_blind_spots(monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise ServerDomainError("PLUGIN_NOT_FOUND", "Plugin not found", 404)
+
+    monkeypatch.setattr(service, "_consent_view", broken)
+
+    summary = service.consent_summary("demo", {})
+    assert summary["blind_spots"] == 0
+    assert summary["analysis_incomplete"] is False
+
+
+def test_consent_store_delete_notifies_permissions_changed_and_handles_maintenance_mode(
+    monkeypatch, tmp_path
+):
+    import utils.cloudsave_runtime as cloudsave_runtime
+    from plugin.server.infrastructure import plugin_permissions as pp
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    class FencedConfigManager(ConfigManager):
+        def load_root_state(self):
+            return {"mode": "normal"}
+
+        def assert_json_config_writable(self, name):
+            cloudsave_runtime.assert_cloudsave_writable(self, operation="save", target=name)
+
+    mgr = FencedConfigManager(tmp_path)
+    store = PluginConsentStore(
+        HostStateStore(
+            path=mgr.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=mgr,
+        )
+    )
+    seed_legacy(
+        store,
+        {
+            "demo": {"decision": "denied", "approved_capabilities": []},
+            "other": {"decision": "denied", "approved_capabilities": []},
+        },
+    )
+
+    notifications: list[frozenset[str] | None] = []
+    pp.add_change_listener(notifications.append)
+    try:
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+        # Deleting again when nothing changed does not notify.
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+    finally:
+        pp.remove_change_listener(notifications.append)
+
+    def _blocked(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    monkeypatch.setattr(cloudsave_runtime, "assert_cloudsave_writable", _blocked)
+    with pytest.raises(ServerDomainError) as err:
+        store.delete("other")
+    assert err.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
+    assert err.value.status_code == 503

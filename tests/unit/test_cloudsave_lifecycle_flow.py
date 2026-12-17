@@ -1,7 +1,10 @@
 import contextlib
+import threading
+import time
 import json
 import shutil
 import asyncio
+from concurrent.futures import Future
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -33,6 +36,8 @@ def _role_state_from_session_managers(session_managers: dict) -> dict:
 import pytest
 
 from utils.cloudsave_autocloud import CloudSaveManager
+
+
 from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
 from utils.cloudsave_runtime import export_cloudsave_character_unit
 from utils.cloudsave_runtime import import_cloudsave_character_unit
@@ -44,6 +49,19 @@ from utils.steam_cloud_bundle import (
 )
 from utils.config_manager import ConfigManager
 from utils.file_utils import atomic_write_json
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_workshop_shutdown(monkeypatch):
+    """Keep real Main shutdown from stopping the next test's model admission."""
+    from services.model_workshop import runtime
+
+    # Main's N3 shutdown now drains this service too. Exercise that real step
+    # against an empty owned registry, then restore the prior process state.
+    monkeypatch.setattr(runtime, "_services", {})
+    monkeypatch.setattr(runtime, "_stopped", False)
+    yield
+    runtime.close_all()
 
 
 def _make_config_manager(tmp_root: Path):
@@ -301,6 +319,263 @@ def test_full_cloudsave_chain_runtime_snapshot_steam_cloud_and_manual_apply():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("remote_exported_at", "expected"),
+    [("2999-01-01T00:00:00Z", "skipped"), ("2000-01-01T00:00:00Z", "uploaded")],
+)
+def test_upload_never_replaces_a_newer_remote_snapshot(remote_exported_at, expected):
+    """Steam that answers only after startup skipped the download, so the local snapshot may be stale."""
+    with TemporaryDirectory() as td:
+        device = _make_config_manager(Path(td) / "device")
+        bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device, character_name="跨端角色", recent_message="本机旧快照")
+        export_cloudsave_character_unit(device, "跨端角色", overwrite=True)
+        remote_meta = json.dumps(
+            {"manifest_fingerprint": "other-device", "exported_at_utc": remote_exported_at}
+        ).encode("utf-8")
+        remote_storage = {REMOTE_BUNDLE_FILENAME: b"other-device-bundle", REMOTE_META_FILENAME: remote_meta}
+
+        with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+            "utils.steam_cloud_bundle.sys.platform",
+            "win32",
+        ), patch(
+            "utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(remote_storage)
+        ):
+            result = upload_cloudsave_bundle_to_steam(device)
+
+        assert (result["success"], result["action"]) == (True, expected)
+        kept = remote_storage == {
+            REMOTE_BUNDLE_FILENAME: b"other-device-bundle",
+            REMOTE_META_FILENAME: remote_meta,
+        }
+        assert kept is (expected == "skipped")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("already_synced", [False, True])
+def test_edit_based_on_the_downloaded_snapshot_uploads_despite_a_fast_remote_clock(already_synced):
+    """Device A's clock runs ahead: B's later edit has the earlier export time, but is its successor."""
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        remote_storage: dict[str, bytes] = {}
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device_a, character_name="跨端角色", recent_message="来自设备A")
+        export_cloudsave_character_unit(device_a, "跨端角色", overwrite=True)
+        manifest_a = json.loads(device_a.cloudsave_manifest_path.read_text(encoding="utf-8"))
+        manifest_a["exported_at_utc"] = "2999-01-01T00:00:00Z"
+        device_a.cloudsave_manifest_path.write_text(json.dumps(manifest_a, ensure_ascii=False), encoding="utf-8")
+
+        with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+            "utils.steam_cloud_bundle.sys.platform",
+            "win32",
+        ), patch(
+            "utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(remote_storage)
+        ), patch.dict("utils.steam_cloud_bundle._reconciled_remote_fingerprints", clear=True) as reconciled:
+            assert upload_cloudsave_bundle_to_steam(device_a)["action"] == "uploaded"
+            assert download_cloudsave_bundle_from_steam(device_b)["action"] == "downloaded"
+            if already_synced:
+                # A later run finds the same snapshot in place and downloads nothing.
+                reconciled.clear()
+                assert download_cloudsave_bundle_from_steam(device_b)["reason"] == "already_synced"
+            _write_runtime_state(device_b, character_name="跨端角色", recent_message="设备B的新修改")
+            export_cloudsave_character_unit(device_b, "跨端角色", overwrite=True)
+            result = upload_cloudsave_bundle_to_steam(device_b)
+
+        assert result["action"] == "uploaded"
+        manifest_b = json.loads(device_b.cloudsave_manifest_path.read_text(encoding="utf-8"))
+        assert json.loads(remote_storage[REMOTE_META_FILENAME])["manifest_fingerprint"] == manifest_b["fingerprint"]
+        assert manifest_b["fingerprint"] != manifest_a["fingerprint"]
+
+
+@contextlib.contextmanager
+def _steam_remote(storage):
+    """The in-memory Steam remote, with no download check done yet in this run."""
+    with patch("utils.steam_cloud_bundle.is_source_launch", return_value=True), patch(
+        "utils.steam_cloud_bundle.sys.platform",
+        "win32",
+    ), patch("utils.steam_cloud_bundle.steam_cloud_bundle_bridge", _build_in_memory_steam_bridge(storage)), patch.dict(
+        "utils.steam_cloud_bundle._reconciled_remote_fingerprints", clear=True
+    ) as reconciled:
+        yield reconciled
+
+
+def _snapshot_character_names(config_manager) -> set[str]:
+    profiles = json.loads((config_manager.cloudsave_profiles_dir / "character_collection.json").read_text(encoding="utf-8"))
+    return set(profiles["猫娘"])
+
+
+@pytest.mark.unit
+def test_manual_upload_after_a_missed_startup_download_keeps_the_other_devices_characters():
+    """Steam answered only after startup; then the user uploads one character and quits."""
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        remote_storage: dict[str, bytes] = {}
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        with _steam_remote(remote_storage) as reconciled:
+            _write_runtime_state(device_b, character_name="设备B角色", recent_message="B 的旧快照")
+            export_cloudsave_character_unit(device_b, "设备B角色")
+            _write_runtime_state(device_a, character_name="设备A角色", recent_message="A 的新存档")
+            export_cloudsave_character_unit(device_a, "设备A角色")
+            assert upload_cloudsave_bundle_to_steam(device_a)["action"] == "uploaded"
+            reconciled.clear()
+
+            with patch.object(cloudsave_router, "ensure_steamworks", return_value=object()):
+                _write_runtime_state(device_b, character_name="设备B新角色", recent_message="B 的新内容")
+                cloudsave_router._export_character_onto_latest_snapshot(
+                    device_b, "设备B新角色", overwrite=False, allow_bulk_delete=False
+                )
+            assert upload_cloudsave_bundle_to_steam(device_b)["action"] == "uploaded"
+
+            # What a third device would receive.
+            device_c = _make_config_manager(Path(td) / "device_c")
+            bootstrap_local_cloudsave_environment(device_c)
+            assert download_cloudsave_bundle_from_steam(device_c)["action"] == "downloaded"
+        assert _snapshot_character_names(device_c) == {"设备A角色", "设备B新角色"}
+
+
+@pytest.mark.unit
+def test_manual_overwrite_needs_a_new_confirmation_when_the_snapshot_was_just_replaced():
+    from main_routers import cloudsave_router
+    from utils.cloudsave_runtime import CloudsaveOperationError
+
+    def _upload(device):
+        return cloudsave_router._export_character_onto_latest_snapshot(
+            device, "共享角色", overwrite=True, allow_bulk_delete=False
+        )
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        with _steam_remote({}) as reconciled, patch.object(
+            cloudsave_router, "ensure_steamworks", return_value=object()
+        ):
+            _write_runtime_state(device_b, character_name="共享角色", recent_message="B 的内容")
+            export_cloudsave_character_unit(device_b, "共享角色")
+            _write_runtime_state(device_a, character_name="共享角色", recent_message="A 的新内容")
+            export_cloudsave_character_unit(device_a, "共享角色")
+            upload_cloudsave_bundle_to_steam(device_a)
+            reconciled.clear()
+
+            with pytest.raises(CloudsaveOperationError) as exc_info:
+                _upload(device_b)
+            assert exc_info.value.code == "CLOUD_CHARACTER_EXISTS"
+            # The user now saw the fresh snapshot and confirms again.
+            assert _upload(device_b)["character_name"] == "共享角色"
+            assert upload_cloudsave_bundle_to_steam(device_b)["action"] == "uploaded"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("steam_at_first_upload", [True, False])
+def test_second_manual_upload_keeps_the_first_one_staged(steam_at_first_upload):
+    """Another device publishes between two uploads; the second must not drop the first."""
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device_a = _make_config_manager(Path(td) / "device_a")
+        device_b = _make_config_manager(Path(td) / "device_b")
+        for device in (device_a, device_b):
+            bootstrap_local_cloudsave_environment(device)
+        handles = iter([object() if steam_at_first_upload else None, object()])
+        with _steam_remote({}) as reconciled, patch.object(
+            cloudsave_router, "ensure_steamworks", side_effect=lambda: next(handles)
+        ):
+            for name in ("角色一", "角色二"):
+                _write_runtime_state(device_b, character_name=name, recent_message=name)
+                cloudsave_router._export_character_onto_latest_snapshot(
+                    device_b, name, overwrite=False, allow_bulk_delete=False
+                )
+                if name == "角色一":
+                    _write_runtime_state(device_a, character_name="设备A角色", recent_message="A")
+                    export_cloudsave_character_unit(device_a, "设备A角色")
+                    upload_cloudsave_bundle_to_steam(device_a)
+            assert set(reconciled) == {str(device_a.cloudsave_dir), str(device_b.cloudsave_dir)}
+        assert _snapshot_character_names(device_b) == {"角色一", "角色二"}
+
+
+@pytest.mark.unit
+def test_concurrent_manual_uploads_check_and_stage_one_after_the_other():
+    from main_routers import cloudsave_router
+
+    events = []
+    second_started = threading.Event()
+
+    def _check(_config_manager, *, steamworks):
+        events.append("check")
+        return False
+
+    def _export(_config_manager, name, **_kwargs):
+        second_started.wait(5)
+        time.sleep(0.1)  # Time for an unguarded second check to slip in.
+        events.append("export")
+        return {"character_name": name}
+
+    def _upload(name):
+        if name == "角色二":
+            second_started.set()
+        cloudsave_router._export_character_onto_latest_snapshot(
+            SimpleNamespace(), name, overwrite=False, allow_bulk_delete=False
+        )
+
+    with patch.object(cloudsave_router, "ensure_steamworks", return_value=object()), patch.object(
+        cloudsave_router, "catch_up_remote_snapshot", _check
+    ), patch.object(cloudsave_router, "export_cloudsave_character_unit", _export), patch.object(
+        cloudsave_router, "note_local_export", lambda _config_manager: events.append("note")
+    ):
+        threads = [threading.Thread(target=_upload, args=(name,)) for name in ("角色一", "角色二")]
+        threads[0].start()
+        deadline = time.monotonic() + 5
+        while not events and time.monotonic() < deadline:
+            time.sleep(0.01)
+        threads[1].start()
+        for thread in threads:
+            thread.join(10)
+    assert events == ["check", "export", "note"] * 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("steam", ["absent", "failing"])
+def test_manual_upload_still_works_when_the_remote_cannot_be_checked(steam):
+    from main_routers import cloudsave_router
+
+    with TemporaryDirectory() as td:
+        device = _make_config_manager(Path(td) / "device")
+        bootstrap_local_cloudsave_environment(device)
+        _write_runtime_state(device, character_name="本地角色", recent_message="内容")
+        with patch.object(
+            cloudsave_router, "ensure_steamworks", return_value=None if steam == "absent" else object()
+        ), patch(
+            "utils.steam_cloud_bundle.download_cloudsave_bundle_from_steam", side_effect=RuntimeError("steam failed")
+        ) as check:
+            result = cloudsave_router._export_character_onto_latest_snapshot(
+                device, "本地角色", overwrite=False, allow_bulk_delete=False
+            )
+        assert result["character_name"] == "本地角色"
+        assert check.called is (steam == "failing")
+
+
+@contextlib.contextmanager
+def _isolate_main_limited_mode(main_server):
+    """Restore main_server's limited-mode globals after a test drives on_startup().
+
+    on_startup() and runtime init rewrite these module globals through
+    ``global`` assignments. Without this, a test that leaves the server in
+    limited mode makes every later request through the real ``main_server.app``
+    in the same pytest worker answer 409.
+    """
+    with patch.object(main_server, "_main_runtime_limited_mode_enabled", False), \
+         patch.object(main_server, "_main_runtime_limited_mode_reason", ""):
+        yield
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_main_server_manual_startup_performs_fallback_import_and_continues_boot():
     from app import main_server
@@ -336,7 +611,10 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
     with contextlib.ExitStack() as stack:
         # This storage test does not own optional sync work on its temporary loop.
         stack.enter_context(patch("services.chat_sync.runtime.schedule_desktop_chat_sync_start"))
+        stack.enter_context(patch("main_logic.watch_together.maintenance.schedule"))
+        stack.enter_context(patch("main_logic.self_settings.reconcile.schedule_self_settings_reconciliation"))
         stack.enter_context(patch.object(main_server, "_IS_MAIN_PROCESS", True))
+        stack.enter_context(_isolate_main_limited_mode(main_server))
         stack.enter_context(patch.object(main_server, "_runtime_startup_init_completed", False))
         stack.enter_context(patch.object(main_server, "_preload_task", None))
         stack.enter_context(patch.object(main_server, "agent_event_bridge", None))
@@ -356,8 +634,13 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
         mock_set_root_mode = stack.enter_context(
             patch.object(main_server, "set_root_mode", Mock(return_value={"mode": "normal"}))
         )
+        init_steam_threads = []
         mock_init_steam = stack.enter_context(
-            patch.object(main_server, "initialize_steamworks", Mock(return_value=None))
+            patch.object(
+                main_server,
+                "initialize_steamworks",
+                Mock(side_effect=lambda: init_steam_threads.append(threading.current_thread())),
+            )
         )
         mock_default_steam_info = stack.enter_context(
             patch.object(main_server, "get_default_steam_info", Mock())
@@ -395,6 +678,8 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
         mock_sync_reload.assert_awaited_once_with(fake_import_result)
         mock_set_root_mode.assert_called_once()
         mock_init_steam.assert_called_once_with()
+        # A slow Steam client must not stall the loop all three servers share.
+        assert init_steam_threads[0] is not threading.current_thread()
         # set_steamworks is wired twice on startup: init_shared_state seeds the
         # shared registry with the current (None) handle, then runtime init
         # publishes the freshly initialized handle. Under this mock
@@ -410,12 +695,23 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
         assert main_server._preload_task is not None
 
 
+def _shutdown_tracker_stub(on_submit=lambda: None):
+    """Model synchronous submission and a separately awaitable save result."""
+    def submit(**kwargs):
+        on_submit()
+        result = Future()
+        result.set_result(None)
+        return result
+
+    return SimpleNamespace(submit_save=Mock(side_effect=submit))
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_main_server_shutdown_does_not_reexport_runtime_into_cloudsave_snapshot():
     from app import main_server
 
-    fake_tracker = SimpleNamespace(save=Mock())
+    fake_tracker = _shutdown_tracker_stub()
 
     with patch.object(main_server, "_IS_MAIN_PROCESS", True), \
          patch.object(main_server, "_preload_task", None), \
@@ -427,7 +723,7 @@ async def test_main_server_shutdown_does_not_reexport_runtime_into_cloudsave_sna
          patch("utils.token_tracker.TokenTracker.get_instance", return_value=fake_tracker):
         await main_server.on_shutdown()
 
-    fake_tracker.save.assert_called_once_with()
+    fake_tracker.submit_save.assert_called_once_with(report_timeout=1.0)
     run_cloudsave_action.assert_awaited_once_with(
         "upload_existing_snapshot",
         reason="main_server_shutdown_remote_upload",
@@ -454,9 +750,7 @@ def _patched_shutdown_steps(cleanup_order: list[str], step_factory):
     """Patch every on_shutdown cleanup with a recorder built by ``step_factory``."""
     from app import main_server
 
-    fake_tracker = SimpleNamespace(
-        save=Mock(side_effect=lambda: cleanup_order.append("token"))
-    )
+    fake_tracker = _shutdown_tracker_stub(lambda: cleanup_order.append("token"))
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(main_server, "_IS_MAIN_PROCESS", True))
         stack.enter_context(patch.object(main_server, "_preload_task", None))
@@ -677,10 +971,13 @@ async def test_main_server_shutdown_waits_for_cloudsave_upload_without_deadline(
 
     assert deadlines["Steam Auto-Cloud shutdown staged snapshot upload"] is None
     assert deadlines["voice identity cleanup"] is None
+    # Token persistence now also runs in an independent worker. Normal exit
+    # waits for its terminal state; cancellation is bounded by the shared budget.
+    assert deadlines["token usage save"] is None
     assert all(
         deadline is not None
         for what, deadline in deadlines.items()
-        if what not in ("Steam Auto-Cloud shutdown staged snapshot upload", "voice identity cleanup")
+        if what not in ("Steam Auto-Cloud shutdown staged snapshot upload", "voice identity cleanup", "token usage save")
     )
 
 
@@ -742,6 +1039,7 @@ async def test_main_server_startup_aborts_when_root_mode_persist_fails():
         stack.enter_context(patch.object(main_server, "_IS_MAIN_PROCESS", True))
         stack.enter_context(patch.object(main_server, "_runtime_startup_init_completed", False))
         stack.enter_context(patch.object(main_server, "_preload_task", None))
+        stack.enter_context(_isolate_main_limited_mode(main_server))
         stack.enter_context(patch.object(main_server, "agent_event_bridge", None))
         stack.enter_context(patch.object(main_server, "_config_manager", fake_config_manager))
         stack.enter_context(
@@ -799,7 +1097,8 @@ async def test_main_server_startup_stays_limited_when_storage_barrier_is_blockin
 
     sentinel_templates = object()
 
-    with patch.dict(shared_state._state, {"templates": shared_state._UNSET}), \
+    with _isolate_main_limited_mode(main_server), \
+         patch.dict(shared_state._state, {"templates": shared_state._UNSET}), \
          patch.object(main_server, "_IS_MAIN_PROCESS", True), \
          patch.object(main_server, "templates", sentinel_templates), \
          patch.object(main_server, "role_state", {}), \
@@ -809,6 +1108,14 @@ async def test_main_server_startup_stays_limited_when_storage_barrier_is_blockin
          patch.object(main_server, "_ensure_main_server_runtime_initialized", AsyncMock()) as mock_ensure_runtime:
         await main_server.on_startup()
         assert shared_state.get_templates() is sentinel_templates
+        assert main_server._main_runtime_limited_mode_enabled is True
+        assert main_server._main_runtime_limited_mode_reason == "selection_required"
+
+    # Leaving limited mode set would 409 later tests that use the real app.
+    assert (
+        main_server._main_runtime_limited_mode_enabled,
+        main_server._main_runtime_limited_mode_reason,
+    ) == (False, "")
 
     mock_ensure_runtime.assert_not_awaited()
     mock_start_workers.assert_not_called()
@@ -834,6 +1141,8 @@ async def test_release_storage_startup_barrier_starts_integration_workers_after_
     ) as mock_start_workers, patch(
         # Sync startup and shutdown have their own lifecycle regression coverage.
         "services.chat_sync.runtime.schedule_desktop_chat_sync_start",
+    ), patch("main_logic.watch_together.maintenance.schedule"), patch(
+        "main_logic.self_settings.reconcile.schedule_self_settings_reconciliation",
     ):
         result = await main_server.release_storage_startup_barrier(reason="unit_test")
 
@@ -1158,6 +1467,61 @@ async def test_memory_server_startup_stays_limited_when_storage_barrier_is_block
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_memory_server_startup_logs_identity_even_in_limited_mode(tmp_path):
+    from app import memory_server
+    from config import APP_VERSION
+
+    cm = SimpleNamespace(app_docs_dir=tmp_path, memory_dir=tmp_path / "memory")
+    with patch.object(memory_server.runtime, "_config_manager", cm), \
+         patch.object(memory_server.runtime, "get_storage_startup_blocking_reason", Mock(return_value="selection_required")), \
+         patch.object(memory_server.runtime, "ensure_memory_server_runtime_initialized", AsyncMock()), \
+         patch.object(memory_server.runtime, "logger") as mock_logger:
+        await memory_server.startup_event_handler()
+
+    identity_calls = [
+        c for c in mock_logger.info.call_args_list
+        if c.args and str(c.args[0]).startswith("[Memory] N.E.K.O ")
+    ]
+    assert len(identity_calls) == 1
+    args = identity_calls[0].args
+    assert args[1] == APP_VERSION
+    assert args[2] == "startup"
+    assert isinstance(args[3], bool)
+    assert args[5] == tmp_path
+    assert args[6] == tmp_path / "memory"
+    mock_logger.warning.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initialized, expected_lines", [(True, 1), (False, 0)])
+async def test_memory_server_continue_startup_relogs_identity_after_init(tmp_path, initialized, expected_lines):
+    """When a limited-mode boot is released, the identity line is logged again
+    with stage=continue to mark the release moment — but only when this call
+    actually initialized the runtime."""
+    from app import memory_server
+
+    cm = SimpleNamespace(app_docs_dir=tmp_path, memory_dir=tmp_path / "memory")
+    with patch.object(memory_server.runtime, "_config_manager", cm), \
+         patch.object(memory_server.runtime, "_memory_storage_blocked_after_init", False), \
+         patch.object(memory_server.runtime, "get_storage_startup_blocking_reason", Mock(return_value=None)), \
+         patch.object(memory_server.runtime, "ensure_memory_server_runtime_initialized", AsyncMock(return_value=initialized)), \
+         patch.object(memory_server.runtime, "logger") as mock_logger:
+        result = await memory_server.continue_storage_startup(None)
+
+    assert result == {"ok": True, "initialized": initialized}
+    identity_calls = [
+        c for c in mock_logger.info.call_args_list
+        if c.args and str(c.args[0]).startswith("[Memory] N.E.K.O ")
+    ]
+    assert len(identity_calls) == expected_lines
+    if identity_calls:
+        args = identity_calls[0].args
+        assert args[2] == "continue"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_memory_server_continue_startup_refuses_active_storage_barrier():
     from app import memory_server
 
@@ -1277,7 +1641,7 @@ def test_main_server_resets_sync_shutdown_events_after_startup_rollback():
 async def test_main_server_shutdown_releases_live_sessions_then_uploads_existing_snapshot():
     from app import main_server
 
-    fake_tracker = SimpleNamespace(save=Mock())
+    fake_tracker = _shutdown_tracker_stub()
     run_cloudsave_action = AsyncMock(return_value={"success": True, "action": "uploaded"})
     manager_with_resampler = SimpleNamespace(audio_resampler=object())
     existing_steamworks = SimpleNamespace()
@@ -1304,7 +1668,7 @@ async def test_main_server_shutdown_releases_live_sessions_then_uploads_existing
     assert mock_release.await_count == 2
     mock_release.assert_any_await("角色A", reason="Steam Auto-Cloud pre-shutdown release: 角色A")
     mock_release.assert_any_await("角色B", reason="Steam Auto-Cloud pre-shutdown release: 角色B")
-    fake_tracker.save.assert_called_once_with()
+    fake_tracker.submit_save.assert_called_once_with(report_timeout=1.0)
 
 
 @pytest.mark.unit
@@ -1312,7 +1676,7 @@ async def test_main_server_shutdown_releases_live_sessions_then_uploads_existing
 async def test_main_server_shutdown_continues_when_memory_release_returns_false():
     from app import main_server
 
-    fake_tracker = SimpleNamespace(save=Mock())
+    fake_tracker = _shutdown_tracker_stub()
     with patch.object(main_server, "_IS_MAIN_PROCESS", True), \
          patch.object(main_server, "_preload_task", None), \
          patch.object(main_server, "agent_event_bridge", None), \
@@ -1336,7 +1700,7 @@ async def test_main_server_shutdown_continues_when_memory_release_returns_false(
         "Steam Auto-Cloud shutdown staged snapshot upload skipped because pre-shutdown release failed for: %s",
         "角色B",
     )
-    fake_tracker.save.assert_called_once_with()
+    fake_tracker.submit_save.assert_called_once_with(report_timeout=1.0)
 
 
 @pytest.mark.unit
@@ -1367,7 +1731,7 @@ async def test_shutdown_server_async_defers_memory_server_stop_until_main_shutdo
 async def test_main_server_shutdown_requests_memory_server_stop_after_snapshot_upload_when_deferred():
     from app import main_server
 
-    fake_tracker = SimpleNamespace(save=Mock())
+    fake_tracker = _shutdown_tracker_stub()
     call_order = []
     start_config = {
         "browser_mode_enabled": True,
@@ -1435,6 +1799,65 @@ async def test_main_shutdown_uses_one_cancel_budget_for_all_steps(monkeypatch):
             await asyncio.gather(
                 caller, *list(main_server._SHUTDOWN_STEP_TASKS), return_exceptions=True
             )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_main_shutdown_submits_real_save_after_cancel_budget_expires(tmp_path, monkeypatch):
+    """No wait budget must still enqueue the final delta without blocking exit."""
+    import atexit
+    import threading
+
+    from app import main_server
+    from utils import token_tracker
+    from utils.token_tracker import reporting
+
+    monkeypatch.setattr(main_server, "_SHUTDOWN_CANCELLED_BUDGET_SECONDS", 0.05)
+    monkeypatch.setattr(token_tracker, "get_config_manager", lambda: SimpleNamespace(config_dir=tmp_path))
+    monkeypatch.setattr(reporting, "_DO_NOT_TRACK", True)
+    tracker = token_tracker.TokenTracker()
+    atexit.unregister(tracker._atexit_save)
+    tracker.record("test-model", 2, 1, 3)
+    entered, release_voice = asyncio.Event(), asyncio.Event()
+    release_worker = threading.Event()
+    blocker = reporting._SAVE_EXECUTOR.submit(release_worker.wait, 5)
+    submitted = []
+    original_submit = tracker.submit_save
+
+    def submit(**kwargs):
+        future = original_submit(**kwargs)
+        submitted.append(future)
+        return future
+
+    monkeypatch.setattr(tracker, "submit_save", submit)
+
+    def record(name):
+        async def step(*args, **kwargs):
+            if name == "voice":
+                entered.set()
+                await release_voice.wait()
+        return step
+
+    with _patched_shutdown_steps([], record), patch.object(token_tracker.TokenTracker, "get_instance", return_value=tracker):
+        caller = asyncio.create_task(main_server.on_shutdown())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            caller.cancel("exit")
+            done, _ = await asyncio.wait({caller}, timeout=0.5)
+            assert done, "saving must not extend the shared shutdown budget"
+            with pytest.raises(asyncio.CancelledError, match="exit"):
+                caller.result()
+            assert len(submitted) == 1
+            assert not submitted[0].done(), "the save worker is still occupied"
+        finally:
+            release_voice.set()
+            release_worker.set()
+            caller.cancel()
+            await asyncio.gather(caller, *list(main_server._SHUTDOWN_STEP_TASKS), return_exceptions=True)
+            await asyncio.wrap_future(blocker)
+            if submitted:
+                await asyncio.wrap_future(submitted[0])
+    assert json.loads(tracker._storage_path.read_text())["recent_records"][0]["tt"] == 3
 
 
 @pytest.mark.unit

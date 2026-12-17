@@ -5,6 +5,7 @@ import MessageBlockView, { isGuideMessage } from './MessageBlockView';
 import MessageReactions from './MessageReactions';
 import TopicHintBubble, { isTopicHintMessage } from './TopicHintBubble';
 import {
+  isStickerOnlyMessage,
   type ChatMessage,
   type MessageAction,
 } from './message-schema';
@@ -28,6 +29,8 @@ function getBubbleClassName(message: ChatMessage) {
     'message-bubble-system': message.role === 'system',
     'message-bubble-tool': message.role === 'tool',
     'message-bubble-assistant': message.role === 'assistant',
+    'message-bubble-sticker-only': isStickerOnlyMessage(message),
+    'message-bubble-sticker-multi': isStickerOnlyMessage(message) && message.blocks.length > 1,
   });
 }
 
@@ -73,7 +76,7 @@ export default function MessageBubble({
         data-guide-message={isGuideMessage(message) ? 'true' : undefined}
         data-message-sort-key={message.sortKey ?? ''}
       >
-        <div className={clsx("system-chip", { "system-chip-card": message.blocks.some(block => block.type === "html_card") })}>
+        <div className={clsx("system-chip", { "system-chip-card": message.blocks.some(block => block.type === "html_card" || block.type === "nekopower_ask" || block.type === "task_outcome") })}>
           <span className="system-chip-time">{message.time}</span>
           {message.author ? (
             // Where this came from. A plugin may phrase its text in the

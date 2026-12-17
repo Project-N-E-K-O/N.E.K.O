@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -17,13 +18,22 @@ def test_character_switch_resets_avatar_lock_after_successful_model_load():
     assert "window.live2dManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager })" in source
     assert "rehideMainUIIfModelManagerOwnsVisibility('character-switch-lock-reset')" in source
 
-    vrm_load = source.index("await window.vrmManager.loadModel(modelUrl);")
+    vrm_branch = source.index("let modelUrl = vrmModelPath;")
     vrm_reset = source.index("resetAvatarLockForCharacterSwitch('vrm');")
-    assert vrm_load < vrm_reset
+    # The switch can capture the load Promise first to preserve its ownership token.
+    # In both forms, the load must finish and the switch must still own the renderer.
+    assert re.search(
+        r"(?:await\s+window\.vrmManager\.loadModel\(modelUrl\);"
+        r"|const\s+(?P<load>\w+)\s*=\s*\w+\.loadModel\(modelUrl\);"
+        r"[\s\S]*?\bawait\s+(?P=load);)\s*throwIfStale\(\);",
+        source[vrm_branch:vrm_reset],
+    ), "VRM must await its model and check switch ownership before resetting the lock"
 
-    mmd_load = source.index("await window.mmdManager.loadModel(mmdModelUrl, { loadingSessionId: mmdLoadingSessionId });")
+    mmd_load = source.index("await window.mmdManager.loadModel(mmdModelUrl, {")
+    mmd_load_end = source.index("});", mmd_load) + len("});")
+    assert "loadingSessionId: mmdLoadingSessionId" in source[mmd_load:mmd_load_end]
     mmd_reset = source.index("resetAvatarLockForCharacterSwitch('mmd');")
-    assert mmd_load < mmd_reset
+    assert mmd_load < mmd_load_end < mmd_reset
 
     live2d_load = source.index("await window.live2dManager.loadModel(modelConfig, {")
     live2d_reset = source.index("resetAvatarLockForCharacterSwitch('live2d');", live2d_load)
@@ -61,9 +71,9 @@ def test_character_switch_clears_goodbye_state_only_after_commit():
 def test_app_ui_exposes_shared_return_ball_hide_helper():
     source = read_js_parts(APP_UI_PATH)
 
-    assert "function hideReturnBallContainer(container, reason = 'return-ball-hide')" in source
+    assert "function hideReturnBallContainer(container" in source
     assert "scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container)" in source
-    assert "window.hideNekoReturnBallContainer = hideReturnBallContainer" in source
+    assert "window.hideNekoReturnBallContainer = rt.hideReturnBallContainer" in source
     assert "window.hideAllNekoReturnBallContainers = function(reason = 'return-ball-hide')" in source
     assert "ensureMultiWindowReturnBallDrag(null)" in source
 
@@ -90,7 +100,8 @@ def test_character_switch_does_not_restore_full_container_pointer_events():
 
     assert "live2dContainer2.style.setProperty('pointer-events', 'none', 'important');" in interpage_source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" not in app_ui_source
 
 
 def test_character_model_switch_repeated_paths_keep_only_model_entities_interactive():

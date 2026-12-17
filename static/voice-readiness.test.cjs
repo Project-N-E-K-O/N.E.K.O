@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const crypto = require('node:crypto').webcrypto;
 const input = require('./js/microphone-input.js');
+const { createSessionControlStore } = require('./app/session-control-store.js');
 const readinessSource = fs.readFileSync(path.join(__dirname, 'js/voice-identity-readiness.js'), 'utf8');
 const ownerSource = fs.readFileSync(path.join(__dirname, 'app/app-voice-readiness.js'), 'utf8');
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
@@ -16,10 +17,11 @@ function trackStream(readyState = 'live') {
 function element() {
     const handlers = new Map();
     const classes = new Set();
+    const attributes = new Map();
     const classList = { toggle(name, force) { const on = force === undefined ? !classes.has(name) : !!force; if (on) classes.add(name); else classes.delete(name); return on; }, contains: name => classes.has(name) };
-    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute() {}, removeAttribute() {}, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
+    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute(name, value) { attributes.set(name, String(value)); }, getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; }, removeAttribute(name) { attributes.delete(name); }, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
 }
-function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, cancel = () => {} } = {}) {
+function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, enrollmentAllowed, hasProfile, cancel = () => {} } = {}) {
     const elements = new Map();
     const events = new Map();
     const mediaEvents = new Map();
@@ -34,6 +36,8 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     const hooks = {
         translate, render() {}, error: errorFormatter,
         enrolling, stream: () => stream,
+        ...(enrollmentAllowed ? { enrollmentAllowed } : {}),
+        ...(hasProfile ? { hasProfile } : {}),
         async microphone() { stream = trackStream(); controller.receivedStream({ ...stream, label: stream.track.label, deviceId: 'actual-device', fallback: false }); },
         async capture() { if (captureGate) await captureGate.promise; return new ArrayBuffer(288000); },
         pause() {}, stop() { stopped++; if (stream) input.stop(stream); stream = null; }, cancel, status,
@@ -48,7 +52,7 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     };
     vm.runInNewContext(readinessSource, { window: root, document, navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener(name,fn) { mediaEvents.set(name,fn); } } }, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, crypto, AbortController, Uint8Array, Date: clock, Math, Promise }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
     controller = root.createVoiceIdentityReadiness(hooks);
-    return { controller, calls, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
+    return { controller, calls, document, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
 }
 test('shared microphone capture disables AGC for selected and fallback devices', async () => {
     const calls = [];
@@ -135,7 +139,7 @@ test('resource completion notice waits for confirmed readiness and closes after 
     assert.equal(h.controller.canStart(), false, 'resource completion does not replace the input test');
 });
 
-test('successful repair hides resource feedback and microphone setup after five seconds while keeping their entry buttons', async () => {
+test('successful repair folds resource details after five seconds while keeping microphone setup and maintenance accessible', async () => {
     const h = resourceNoticeHarness();
     const details = h.elements.get('voice-identity-resource-details');
     details.open = true;
@@ -148,18 +152,16 @@ test('successful repair hides resource feedback and microphone setup after five 
     const [id, timer] = h.notices()[0];
     h.timers.delete(id); timer.fn();
     assert.equal(details.open, false);
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'the result disappears with the folded details');
-    h.controller.controls();
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'later renders preserve the hidden result');
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
     assert.equal(h.elements.get('voice-identity-repair').disabled, false);
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true, 'microphone controls also collapse before a trial has passed');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false, 'microphone controls remain ready for the un-enrolled trial flow');
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true, 'manual collapse hides microphone controls');
     assert.equal(h.elements.get('voice-identity-input-settings').hidden, false, 'the microphone settings entry remains available');
     h.elements.get('voice-identity-input-settings').emit('click');
     assert.equal(h.elements.get('voice-identity-input-setup').hidden, false, 'settings reopens the microphone controls');
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'opening microphone controls does not restore old resource feedback');
     const retry = h.elements.get('voice-identity-repair').emit('click');
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, false, 'retry immediately reveals its progress and settings');
+    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, false, 'retry immediately reveals its progress');
     await retry;
     h.events.get('pagehide')();
 });
@@ -423,7 +425,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     const pending = button.emit('click');
     try {
         assert.equal(card.classList.contains('is-loading-resources'), true, 'feedback appears before the server reserves an operation');
-        assert.equal(button.textContent, 'Checking and loading…');
+        assert.equal(button.textContent, 'Checking…');
         assert.equal(button.disabled, true);
         assert.equal(progress.hidden, false);
         assert.match(h.elements.get('voice-identity-resource-message').textContent, /Preparing voice resources/);
@@ -441,7 +443,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     assert.equal(card.classList.contains('is-loading-resources'), false);
     assert.equal(progress.hidden, true);
     assert.equal(button.disabled, false);
-    assert.equal(button.textContent, 'Check and load resources');
+    assert.equal(button.textContent, 'Check resources');
     assert.match(h.elements.get('voice-identity-resource-summary').textContent, /Select your microphone/);
 });
 
@@ -579,7 +581,7 @@ test('a late resource reservation cannot restore loading feedback after input in
     assert.equal(h.calls.some(call => call.url.endsWith('/late-feedback/cancel')), true);
 });
 
-test('resource preparation reveals input setup without starting capture; a passed trial collapses it and can be reopened', async () => {
+test('ready resources open input setup without starting capture; a passed trial collapses it and can be reopened', async () => {
     const h = harness({ requestRouter: async url => {
         if (url === '/resources') return { can_enroll: true, resources: {} };
         if (url === '/resources/operations') return { operation_id: 'setup-operation' };
@@ -594,11 +596,12 @@ test('resource preparation reveals input setup without starting capture; a passe
     assert.equal(panel.hidden, true);
     assert.equal(settings.hidden, true);
     await h.controller.refreshResources();
-    assert.equal(panel.hidden, true, 'a ready resource snapshot alone does not open microphone settings');
+    assert.equal(panel.hidden, false, 'a ready un-enrolled snapshot opens microphone setup immediately without capturing');
+    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 'opening setup does not request input capture');
     assert.equal(h.elements.get('voice-identity-prepare').classList.contains('needs-input-setup'), true);
     await h.elements.get('voice-identity-prepare').emit('click');
     assert.equal(panel.hidden, false);
-    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 'opening setup does not request input capture');
+    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 're-checking resources does not request input capture');
     await h.elements.get('voice-identity-test').emit('click');
     assert.equal(panel.hidden, true);
     assert.equal(settings.hidden, false);
@@ -632,11 +635,12 @@ test('device controls wait for resource preparation so changing them cannot canc
         return {};
     } });
     const preparing = h.elements.get('voice-identity-prepare').emit('click');
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true);
     assert.equal(h.elements.get('voice-identity-microphone').disabled, true);
     assert.equal(h.elements.get('voice-identity-gain').disabled, true);
     gate.resolve();
     await preparing;
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
     assert.equal(h.elements.get('voice-identity-microphone').disabled, false);
     assert.equal(h.elements.get('voice-identity-gain').disabled, false);
     assert.equal(h.calls.some(call => call.url.includes('/audio/')), false);
@@ -754,7 +758,7 @@ for (const failure of ['rejected', 'release', 'cancelled', 'resources']) test(`i
         captureGate.resolve();
     }
     await trial;
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, failure === 'resources');
     assert.equal(h.elements.get('voice-identity-input-summary').hidden, true);
     assert.equal(h.controller.canStart(), false);
 });
@@ -800,7 +804,7 @@ test('fallback trial success does not promise enrollment with missing resources'
     assert.equal(h.elements.get('voice-identity-test-result').textContent, 'Input test passed.');
 });
 
-test('optional wake resources do not block enrollment and explain disabled download', async () => {
+test('optional wake resources do not block enrollment and hide disabled download clutter while wake is off', async () => {
     const h = harness({ translate: key => key, requestRouter: async url => {
         if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { wake_model: { state: 'missing' }, wake_runtime: { state: 'missing' } } };
         if (url === '/audio/check/isolation') return { token: 'opaque-ticket', ttl_seconds: 60 };
@@ -809,16 +813,16 @@ test('optional wake resources do not block enrollment and explain disabled downl
     } });
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-download').disabled, true);
-    assert.equal(h.elements.get('voice-identity-download-help').hidden, false);
-    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReady');
+    assert.equal(h.elements.get('voice-identity-wake-download-group').hidden, true);
+    assert.equal(h.elements.get('voice-identity-download-help').hidden, true);
+    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReadyForInput');
     assert.equal(h.elements.get('voice-identity-wake-summary').textContent, 'voiceIdentity.wakeOptional');
-    assert.equal(h.elements.get('voice-identity-download-help').textContent, 'voiceIdentity.downloadNeedsWakeOn');
     await h.elements.get('voice-identity-test').emit('click');
     assert.equal(h.controller.startHintKey(), 'voiceIdentity.enrollmentReady');
     assert.equal(h.controller.canStart(), true);
 });
 
-test('repair stays visible while optional wake parts retain their own readiness hints', async () => {
+test('repair stays reachable while optional wake parts retain their own readiness hints', async () => {
     let payload;
     const h = harness({ translate: key => key, requestRouter: async url => url === '/resources' ? payload : {} });
     const ready = { state: 'ready', required: true };
@@ -832,9 +836,9 @@ test('repair stays visible while optional wake parts retain their own readiness 
     };
     const summaryGreen = () => h.elements.get('voice-identity-resource-summary').classList.contains('is-ready');
     // Fresh install: wake word off and no model downloaded.
-    assert.deepEqual(await show(false, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeOptional' });
-    assert.deepEqual(await show(false, 'missing', 'missing'), { repair: true, help: 'voiceIdentity.downloadNeedsWakeOn', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeOptional' });
-    assert.deepEqual(await show(true, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeNeedsModel' });
+    assert.deepEqual(await show(false, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeOptional' });
+    assert.deepEqual(await show(false, 'missing', 'missing'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeOptional' });
+    assert.deepEqual(await show(true, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeNeedsModel' });
     // Only repair fixes this; the folded details are not the only place that says so.
     assert.deepEqual(await show(true, 'missing', 'missing'), { repair: true, help: 'voiceIdentity.downloadNeedsRuntime', summary: 'voiceIdentity.resourcesReadyWakeRepair', wake: 'voiceIdentity.wakeNeedsRepair' });
     assert.equal(summaryGreen(), false, 'a pending repair is not shown as success');
@@ -844,12 +848,12 @@ test('repair stays visible while optional wake parts retain their own readiness 
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
     assert.equal(h.elements.get('voice-identity-wake-summary').textContent, 'voiceIdentity.wakeNeedsModel');
-    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReady');
+    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReadyForInput');
     assert.equal(summaryGreen(), true);
     payload.wake_configured = true;
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
-    assert.deepEqual(await show(true, 'ready', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeNeedsResources' });
+    assert.deepEqual(await show(true, 'ready', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeNeedsResources' });
     // A configured model directory wins over the download cache: repair, not download.
     payload = { can_enroll: true, wake_enabled: true, wake_configured: true, resources: { campp: ready, silero: ready,
         wake_model: { state: 'missing', required: true }, wake_runtime: { state: 'unchecked', required: true } } };
@@ -966,7 +970,27 @@ test('a cancelled browser stop acknowledgement releases its own late token', asy
     receive({origin:h.root.location.origin,source:h.root.opener,data:{type:'neko-voice-enrollment-stopped',operationId:messages[0].operationId,stopped:true,token:'late-token'}});
     await pending;
     assert.equal(messages[1].type,'neko-voice-enrollment-release');assert.equal(messages[1].token,'late-token');
+    assert.equal(h.calls.find(call=>call.url==='/audio/check/isolation/release').config.keepalive,true);
     assert.equal(h.calls.some(call=>call.url==='/audio/check'),false);assert.equal(h.controller.canStart(),false);
+});
+
+test('an HTTP isolation ticket arriving after close is released with keepalive', async () => {
+    const ticket = deferred();
+    const h = harness({ requestRouter: async url => {
+        if (url === '/resources') return { can_enroll: true, resources: {} };
+        if (url === '/audio/check/isolation') return ticket.promise;
+        if (url === '/audio/check/isolation/release') return { released: true };
+        throw new Error('closed trial must not upload audio');
+    } });
+    await h.controller.refreshResources();
+    const testing = h.elements.get('voice-identity-test').emit('click');
+    await h.controller.close();
+    ticket.resolve({ token: 'late-http-ticket' }); await testing;
+    const release = h.calls.find(call => call.url === '/audio/check/isolation/release');
+    assert.equal(JSON.parse(release.config.body).token, 'late-http-ticket');
+    assert.equal(release.config.keepalive, true);
+    assert.equal(h.hooks.stream(), null);
+    assert.equal(h.controller.canStart(), false);
 });
 
 for (const rejected of [true, false]) {
@@ -1108,6 +1132,397 @@ function isolationHarness(stopFailure = false) {
     return {controller,receive:request=>receive(request),sent,timers,ack,S,root,document};
 }
 
+test('capture preparation waits for the desktop enrollment window to finish closing', async () => {
+    const h = isolationHarness(); const closing = deferred();
+    h.root.nekoVoiceEnrollment.close = () => closing.promise;
+    let prepared = false;
+    const preparing = h.controller.prepareCapture().then(() => { prepared = true; });
+    await Promise.resolve(); assert.equal(prepared, false);
+    closing.resolve({ closed: true }); await preparing;
+    assert.equal(prepared, true); assert.equal(h.S.isRecording, false);
+    assert.equal(h.sent.length, 0, 'page cleanup must run before a voice session is requested');
+});
+
+for (const timeoutFirst of [false, true]) {
+    test(`overlapping capture preparations retain independent release waiters${timeoutFirst ? ' after the first times out' : ''}`, async () => {
+        const h = isolationHarness();
+        const begin = h.receive({ operationId: 'shared-preview' });
+        await new Promise(resolve => setImmediate(resolve));
+        h.root.nekoVoiceEnrollment.close = async () => ({ closed: true });
+        const before = new Set(h.timers.keys());
+        let firstReady = false; let secondReady = false;
+        const first = h.controller.prepareCapture().then(() => { firstReady = true; });
+        const firstDone = timeoutFirst ? assert.rejects(first, /voice_control_timeout/) : first;
+        await new Promise(resolve => setImmediate(resolve));
+        const firstTimer = [...h.timers.entries()].find(([id]) => !before.has(id))[1];
+        const second = h.controller.prepareCapture().then(() => { secondReady = true; }, () => {});
+        await new Promise(resolve => setImmediate(resolve));
+        if (timeoutFirst) { firstTimer.fn(); await firstDone; }
+        h.ack(h.sent[0]); const result = await begin;
+        const release = h.receive({ event: 'release', operationId: 'shared-preview', token: result.token });
+        h.ack(h.sent[1]); await release;
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(secondReady, true, 'an older waiter must not clear the successor resolver');
+            if (!timeoutFirst) assert.equal(firstReady, true, 'release must wake every pending preparation');
+        } finally {
+            for (const timer of [...h.timers.values()]) if (timer.delay === 13000) timer.fn();
+            await second; await firstDone;
+        }
+        assert.equal(h.timers.size, 0);
+    });
+}
+
+for (const cancelled of [false, true]) {
+    test(`the microphone button waits for enrollment cleanup before starting the server${cancelled ? ' and honors cancellation' : ''}`, async () => {
+        const source = fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8');
+        const marker = "async function handleStartVoiceAction() {";
+        const start = source.indexOf(marker) + marker.length;
+        const end = source.indexOf('// Timeout (15s)', start);
+        assert.ok(start >= marker.length && end > start);
+        const closing = deferred(); const sent = []; let cleanupCalls = 0;
+        const S = { isRecording: false, socket: { readyState: 1, send: raw => sent.push(JSON.parse(raw)) } };
+        const sessionControl = createSessionControlStore({ document: null });
+        const window = {
+            showStatusToast() {}, showVoicePreparingToast() {}, syncFloatingMicButtonState() {}, dispatchEvent() {},
+            nekoSessionControl: sessionControl,
+            nekoVoiceCaptureReadiness: { prepareCapture() { cleanupCalls++; return closing.promise; } },
+            claimSessionStart: () => ({}), sessionStartSuperseded: () => false, ensureWebSocketOpen: async () => {}, sessionStartRequestId: () => 'voice-start'
+        };
+        const sandbox = { window, S, mod: {}, U: { isMobile: () => false },
+            document: { getElementById: () => null },
+            WebSocket: { OPEN: 1 }, clearTimeout() {}, CustomEvent: class {},
+        };
+        vm.runInNewContext('window.click = async function () {' + source.slice(start, end) + '} catch (error) { throw error; }};', sandbox);
+        const clicking = window.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(sessionControl.isMicActive(), true);
+        assert.equal(sessionControl.isMicDisabled(), true);
+        assert.equal(sessionControl.isResetDisabled(), true);
+        assert.equal(cleanupCalls, 1); assert.equal(sent.length, 0);
+        if (cancelled) {
+            S.voiceSessionStartEpoch++;
+            const rejected = assert.rejects(clicking, /Voice start cancelled/);
+            closing.resolve(); await rejected;
+            assert.equal(sent.length, 0);
+        } else {
+            closing.resolve(); await clicking;
+            assert.equal(sent.length, 1); assert.equal(sent[0].action, 'start_session'); assert.equal(sent[0].input_type, 'audio');
+        }
+    });
+}
+
+test('browser capture preparation closes the passed-trial page and waits for its preview acknowledgement', async () => {
+    const events = new Map(); let controller; let closed = false; const cleanup = deferred(); const sent = [];
+    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
+    const S = { socket, isRecording: false };
+    const root = { crypto, t: key => key, addEventListener(name, fn) { events.set(name, fn); }, setTimeout, clearTimeout };
+    const document = { readyState: 'complete', body: element(), documentElement: element(), createElement: element };
+    vm.runInNewContext(ownerSource, { window: root, document, crypto, Set, Map });
+    controller = root.createVoiceCaptureReadiness(S, async () => {});
+    const child = { opener: root, closed: false, nekoBeforeWindowClose: () => cleanup.promise,
+        close() { this.closed = true; closed = true; }, postMessage() {} };
+    const message = data => events.get('message')({ origin: 'http://localhost:48911', source: child, data });
+    root.location = { origin: 'http://localhost:48911' };
+    const preview = message({ type: 'neko-voice-enrollment-prepare', operationId: 'browser-trial' });
+    await new Promise(resolve => setImmediate(resolve));
+    controller.controlResult({ ...sent[0], ok: true, token: 'browser-token', ttl_seconds: 60 }, socket); await preview;
+    const release = message({ type: 'neko-voice-enrollment-release', operationId: 'browser-trial', token: 'browser-token' });
+    await release;
+    let prepared = false;
+    const preparing = controller.prepareCapture().then(() => { prepared = true; });
+    assert.equal(closed, false);
+    cleanup.resolve(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, true); assert.equal(prepared, false);
+    controller.controlResult({ ...sent[1], ok: true }, socket); await preparing;
+    assert.equal(prepared, true); assert.equal(controller.blocked(), false);
+});
+
+function browserCaptureHarness(cleanup) {
+    const events = new Map(); const timers = new Map(); let sequence = 0;
+    const root = { crypto, location: { origin: 'http://localhost:48911' }, t: key => key,
+        addEventListener(name, fn) { events.set(name, fn); },
+        setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { fn, delay }); return id; },
+        clearTimeout(id) { timers.delete(id); } };
+    const document = { readyState: 'complete', body: element(), documentElement: element(), createElement: element };
+    vm.runInNewContext(ownerSource, { window: root, document, crypto, Set, Map });
+    const controller = root.createVoiceCaptureReadiness({ socket: { readyState: 1 }, isRecording: false }, async () => {});
+    const child = { opener: root, closed: false, nekoBeforeWindowClose: cleanup, close() { this.closed = true; } };
+    events.get('message')({ origin: root.location.origin, source: child,
+        data: { type: 'neko-voice-enrollment-opened', operationId: 'browser-page' } });
+    return { controller, child, timers };
+}
+
+test('browser page cleanup failure still closes its microphone window', async () => {
+    const h = browserCaptureHarness(async () => { throw new Error('cleanup_failed'); });
+    await assert.rejects(h.controller.prepareCapture(), /cleanup_failed/);
+    assert.equal(h.child.closed, true);
+    assert.equal(h.timers.size, 0);
+});
+
+test('browser page cleanup timeout closes the page and rejects voice startup', async () => {
+    const cleanup = deferred(); const h = browserCaptureHarness(() => cleanup.promise);
+    const preparing = h.controller.prepareCapture();
+    const rejected = assert.rejects(preparing, /voice_control_timeout/);
+    const timeout = [...h.timers.values()].find(timer => timer.delay === 13000);
+    assert.ok(timeout, 'waiting for a page hook must have its own deadline');
+    timeout.fn(); await rejected;
+    assert.equal(h.child.closed, true);
+    assert.equal(h.timers.size, 0);
+    cleanup.resolve();
+});
+
+for (const timeout of [false, true]) {
+    test(`browser cleanup ${timeout ? 'timeout' : 'failure'} closes every page and releases the surviving preview before rejecting`, async () => {
+        const events = new Map(); const timers = new Map(); const sent = []; let sequence = 0; let secondCleanup = 0;
+        const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
+        const root = { crypto, location: { origin: 'http://localhost:48911' }, t: key => key,
+            addEventListener(name, fn) { events.set(name, fn); },
+            setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { fn, delay }); return id; },
+            clearTimeout(id) { timers.delete(id); } };
+        const document = { readyState: 'complete', body: element(), documentElement: element(), createElement: element };
+        vm.runInNewContext(ownerSource, { window: root, document, crypto, Set, Map });
+        const controller = root.createVoiceCaptureReadiness({ socket, isRecording: false }, async () => {});
+        const first = { opener: root, closed: false, close() { this.closed = true; },
+            nekoBeforeWindowClose: () => timeout ? new Promise(() => {}) : Promise.reject(new Error('first_cleanup_failed')) };
+        const stream = trackStream();
+        const second = { opener: root, closed: false, postMessage() {}, close() { this.closed = true; input.stop(stream); },
+            async nekoBeforeWindowClose() { secondCleanup++; input.stop(stream); } };
+        const message = (child, data) => events.get('message')({ origin: root.location.origin, source: child, data });
+        await message(first, { type: 'neko-voice-enrollment-opened', operationId: 'first-page' });
+        const preview = message(second, { type: 'neko-voice-enrollment-prepare', operationId: 'second-preview' });
+        await new Promise(resolve => setImmediate(resolve));
+        controller.controlResult({ ...sent[0], ok: true, token: 'second-token', ttl_seconds: 60 }, socket); await preview;
+        let closeError;
+        const closing = controller.prepareCapture().catch(error => { closeError = error; });
+        await new Promise(resolve => setImmediate(resolve));
+        if (timeout) {
+            const deadline = [...timers.values()].find(timer => timer.delay === 13000);
+            assert.ok(deadline); deadline.fn(); await new Promise(resolve => setImmediate(resolve));
+        }
+        try {
+            assert.equal(first.closed, true);
+            assert.equal(second.closed, true, 'a failing page must not skip the next microphone window');
+            assert.equal(secondCleanup, 1);
+            assert.equal(stream.track.readyState, 'ended');
+            assert.equal(sent[1]?.event, 'preview_end');
+            assert.equal(sent[1].token, 'second-token');
+            assert.equal(closeError, undefined, 'report the page error after the surviving preview is released');
+            controller.controlResult({ ...sent[1], ok: true }, socket); await closing;
+            assert.equal(closeError.message, timeout ? 'voice_control_timeout' : 'first_cleanup_failed');
+            assert.equal(controller.blocked(), false);
+            assert.equal(timers.size, 0);
+        } finally {
+            if (sent[1]?.event === 'preview_end') controller.controlResult({ ...sent[1], ok: true }, socket);
+            await closing;
+        }
+    });
+}
+
+for (const closeBeforeAcknowledgement of [false, true]) {
+    test(`browser voice startup releases a pending preview when its page is ${closeBeforeAcknowledgement ? 'closed' : 'closing'}`, async () => {
+        const events = new Map(); const timers = new Map(); const sent = []; const replies = [];
+        const cleanup = deferred(); let sequence = 0;
+        const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
+        const root = { crypto, location: { origin: 'http://localhost:48911' }, t: key => key,
+            addEventListener(name, fn) { events.set(name, fn); },
+            setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { fn, delay }); return id; },
+            clearTimeout(id) { timers.delete(id); } };
+        const document = { readyState: 'complete', body: element(), documentElement: element(), createElement: element };
+        vm.runInNewContext(ownerSource, { window: root, document, crypto, Set, Map });
+        const controller = root.createVoiceCaptureReadiness({ socket, isRecording: false }, async () => {});
+        const child = { opener: root, closed: false, nekoBeforeWindowClose: () => cleanup.promise,
+            close() { this.closed = true; }, postMessage(message) { replies.push(message); } };
+        const preview = events.get('message')({ origin: root.location.origin, source: child,
+            data: { type: 'neko-voice-enrollment-prepare', operationId: 'pending-browser-trial' } });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(sent[0].event, 'preview_begin');
+        let prepared = false;
+        const preparing = controller.prepareCapture().then(() => { prepared = true; });
+        if (closeBeforeAcknowledgement) {
+            cleanup.resolve(); await new Promise(resolve => setImmediate(resolve));
+            assert.equal(child.closed, true);
+        }
+        controller.controlResult({ ...sent[0], ok: true, token: 'late-browser-token', ttl_seconds: 60 }, socket);
+        await new Promise(resolve => setImmediate(resolve));
+        try {
+            assert.equal(sent[1]?.event, 'preview_end', 'the parent must release a token the closing page cannot own');
+            assert.equal(sent[1].token, 'late-browser-token');
+            assert.equal(replies.length, 0, 'a closing page must not receive a new trial token');
+            assert.equal(prepared, false, 'voice must still wait for release acknowledgement');
+            controller.controlResult({ ...sent[1], ok: true }, socket);
+            await preview;
+            cleanup.resolve(); await preparing;
+            assert.equal(child.closed, true);
+            assert.equal(controller.blocked(), false);
+            assert.equal(timers.size, 0);
+        } finally {
+            cleanup.resolve();
+        }
+    });
+}
+
+test('browser voice startup releases a preview reply queued to a child that closes before receiving it', async () => {
+    const events = new Map(); const timers = new Map(); const sent = []; const queued = []; let sequence = 0;
+    const socket = { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } };
+    const root = { crypto, location: { origin: 'http://localhost:48911' }, t: key => key,
+        addEventListener(name, fn) { events.set(name, fn); },
+        setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { fn, delay }); return id; },
+        clearTimeout(id) { timers.delete(id); } };
+    const document = { readyState: 'complete', body: element(), documentElement: element(), createElement: element };
+    vm.runInNewContext(ownerSource, { window: root, document, crypto, Set, Map });
+    const controller = root.createVoiceCaptureReadiness({ socket, isRecording: false }, async () => {});
+    const child = { opener: root, closed: false, nekoBeforeWindowClose: async () => {},
+        close() { this.closed = true; }, postMessage(message) { queued.push(message); } };
+    const preview = events.get('message')({ origin: root.location.origin, source: child,
+        data: { type: 'neko-voice-enrollment-prepare', operationId: 'queued-browser-trial' } });
+    await new Promise(resolve => setImmediate(resolve));
+    controller.controlResult({ ...sent[0], ok: true, token: 'queued-browser-token', ttl_seconds: 60 }, socket);
+    await preview;
+    assert.equal(queued[0].token, 'queued-browser-token', 'postMessage queues delivery before the child can claim the token');
+    let prepared = false;
+    const preparing = controller.prepareCapture().then(() => { prepared = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(child.closed, true);
+    assert.equal(sent[1]?.event, 'preview_end', 'the parent must release its closed child\'s unclaimed token');
+    assert.equal(sent[1].token, 'queued-browser-token');
+    assert.equal(prepared, false);
+    controller.controlResult({ ...sent[1], ok: true }, socket);
+    await preparing;
+    assert.equal(controller.blocked(), false);
+    assert.equal(timers.size, 0);
+});
+
+test('closing an input test stops capture immediately and waits for server-owned isolation release', async () => {
+    const capture = deferred(); const release = deferred(); const h = harness({ captureGate: capture,
+        requestRouter: async url => {
+            if (url === '/resources') return { can_enroll: true, resources: {} };
+            if (url === '/audio/check/isolation') return { token: 'owned-preview' };
+            if (url === '/audio/check/isolation/release') return release.promise;
+            throw new Error('stale trial must not upload audio');
+        }
+    });
+    await h.controller.refreshResources();
+    const testing = h.elements.get('voice-identity-test').emit('click');
+    while (!h.hooks.stream()) await new Promise(resolve => setImmediate(resolve));
+    const stream = h.hooks.stream(); let closed = false;
+    const closing = h.controller.close().then(() => { closed = true; });
+    assert.equal(stream.track.readyState, 'ended');
+    await Promise.resolve(); assert.equal(closed, false);
+    release.resolve({ released: true }); await closing;
+    capture.resolve(); await testing;
+    assert.equal(h.calls.some(call => call.url === '/audio/check'), false);
+    assert.equal(h.controller.canStart(), false);
+});
+
+for (const desktop of [false, true]) {
+    test(`closing waits for a trial's already pending ${desktop ? 'desktop' : 'HTTP'} isolation release`, async () => {
+        const release = deferred(); let releaseCalls = 0;
+        const h = harness({ requestRouter: async (url, config) => {
+            if (url === '/resources') return { can_enroll: true, resources: {} };
+            if (url === '/audio/check/isolation') return { token: 'trial-token' };
+            if (url === '/audio/check') return { accepted: true, audio_contract: { revision: 1 } };
+            if (url === '/audio/check/isolation/release') { releaseCalls++; return release.promise; }
+            throw new Error('unexpected request: ' + url);
+        } });
+        if (desktop) h.root.nekoVoiceEnrollment = {
+            prepare: async ({ operationId }) => ({ operationId, stopped: true, token: 'trial-token' }),
+            release: () => { releaseCalls++; return release.promise; }
+        };
+        await h.controller.refreshResources();
+        const testing = h.elements.get('voice-identity-test').emit('click');
+        while (!releaseCalls) await new Promise(resolve => setImmediate(resolve));
+        let closed = false;
+        const closing = h.controller.close().then(() => { closed = true; });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(closed, false, 'clearing the local token does not confirm the pending release');
+            assert.equal(releaseCalls, 1, 'closing must share the existing release');
+            if (!desktop) assert.equal(h.calls.find(call => call.url === '/audio/check/isolation/release').config.keepalive, true);
+        } finally {
+            release.resolve({ released: true }); await testing; await closing;
+        }
+        assert.equal(closed, true);
+    });
+}
+
+for (const desktop of [false, true]) {
+    test(`closing times out a stalled ${desktop ? 'desktop' : 'HTTP'} isolation release without confirming readiness`, async () => {
+        const capture = deferred(); const release = deferred();
+        const h = harness({ captureGate: capture, requestRouter: async url => {
+            if (url === '/resources') return { can_enroll: true, resources: {} };
+            if (url === '/audio/check/isolation') return { token: 'stalled-ticket' };
+            if (url === '/audio/check/isolation/release') return release.promise;
+            throw new Error('a closed trial must not upload');
+        } });
+        if (desktop) h.root.nekoVoiceEnrollment = {
+            prepare: async ({ operationId }) => ({ operationId, stopped: true, token: 'stalled-ticket' }),
+            release: () => release.promise
+        };
+        await h.controller.refreshResources();
+        const testing = h.elements.get('voice-identity-test').emit('click');
+        while (!h.hooks.stream()) await new Promise(resolve => setImmediate(resolve));
+        const stream = h.hooks.stream(); const timers = new Map();
+        h.root.setTimeout = (fn, delay) => { const id = {}; timers.set(id, { fn, delay }); return id; };
+        h.root.clearTimeout = id => timers.delete(id);
+        const closing = h.controller.close();
+        try {
+            assert.equal(stream.track.readyState, 'ended');
+            const deadline = [...timers.values()].find(timer => timer.delay === 13000);
+            assert.ok(deadline, 'manual close needs a deadline even without the parent closing the page');
+            deadline.fn();
+            await assert.rejects(closing, /voice_control_timeout/);
+            assert.equal(h.controller.canStart(), false, 'a timeout must not confirm server cleanup');
+            assert.equal([...timers.values()].some(timer => timer.delay === 13000), false);
+            assert.equal(h.calls.some(call => call.url === '/audio/check'), false);
+        } finally {
+            release.resolve({ released: true }); capture.resolve();
+            await testing; await closing.catch(() => {});
+        }
+    });
+}
+
+test('closing times out a stalled resource cancellation and lets the window close', async () => {
+    const poll = deferred(); const cancellation = deferred();
+    const h = harness({ requestRouter: async url => {
+        if (url === '/resources') return { can_enroll: true, resources: {} };
+        if (url === '/resources/operations') return { operation_id: 'stalled-cancel' };
+        if (url.endsWith('/start')) return {};
+        if (url.endsWith('/cancel')) return cancellation.promise;
+        if (url === '/resources/operations/stalled-cancel') return poll.promise;
+        throw new Error('unexpected request: ' + url);
+    } });
+    await h.controller.refreshResources();
+    const preparing = h.elements.get('voice-identity-prepare').emit('click');
+    while (!h.calls.some(call => call.url === '/resources/operations/stalled-cancel')) await new Promise(resolve => setImmediate(resolve));
+    const timers = new Map();
+    h.root.setTimeout = (fn, delay) => { const id = {}; timers.set(id, { fn, delay }); return id; };
+    h.root.clearTimeout = id => timers.delete(id);
+    const closing = h.controller.close();
+    try {
+        const deadline = [...timers.values()].find(timer => timer.delay === 13000);
+        assert.ok(deadline, 'resource cancellation must not block the close button indefinitely');
+        deadline.fn();
+        await assert.rejects(closing, /voice_control_timeout/);
+        assert.equal([...timers.values()].some(timer => timer.delay === 13000), false);
+        assert.equal(h.calls.find(call => call.url.endsWith('/cancel')).config.keepalive, true);
+    } finally {
+        cancellation.resolve({ state: 'cancelled' }); poll.resolve({ state: 'cancelled' });
+        await preparing; await closing.catch(() => {});
+    }
+});
+
+test('successful close clears its deadline and remains idempotent', async () => {
+    const h = harness(); const timers = new Map();
+    h.root.setTimeout = (fn, delay) => { const id = {}; timers.set(id, { fn, delay }); return id; };
+    h.root.clearTimeout = id => timers.delete(id);
+    const closing = h.controller.close();
+    assert.equal([...timers.values()].filter(timer => timer.delay === 13000).length, 1);
+    assert.equal(h.controller.close(), closing);
+    await closing;
+    assert.equal([...timers.values()].some(timer => timer.delay === 13000), false);
+});
+
 test('a shared preview acknowledgement cannot make another window release the owner ticket', async () => {
     const owner = isolationHarness();
     const observer = isolationHarness();
@@ -1212,6 +1627,33 @@ test('unconfirmed cancellation retains its ID and retry exit without allowing a 
     await h.elements.get('voice-identity-resource-cancel').emit('click');
     assert.equal(cancellations, 2); assert.equal(h.elements.get('voice-identity-resource-cancel').hidden, true);
     assert.equal(h.elements.get('voice-identity-prepare').disabled, false);
+});
+
+test('closing a resource operation skips page snapshots after cancellation', async () => {
+    const poll = deferred(); const snapshot = deferred(); let snapshots = 0; let statuses = 0;
+    const h = harness({ status: async () => { statuses++; }, requestRouter: async url => {
+        if (url === '/resources') return ++snapshots === 1 ? { can_enroll: true, resources: {} } : snapshot.promise;
+        if (url === '/resources/operations') return { operation_id: 'closing-resource' };
+        if (url.endsWith('/start')) return {};
+        if (url.endsWith('/cancel')) return { state: 'cancelled' };
+        if (url === '/resources/operations/closing-resource') return poll.promise;
+        throw new Error('unexpected resource request: ' + url);
+    } });
+    await h.controller.refreshResources();
+    const preparing = h.elements.get('voice-identity-prepare').emit('click');
+    while (!h.calls.some(call => call.url === '/resources/operations/closing-resource')) await new Promise(resolve => setImmediate(resolve));
+    let closed = false;
+    const closing = h.controller.close().then(() => { closed = true; });
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(closed, true, 'closing must not wait for snapshots of a disappearing page');
+        assert.equal(snapshots, 1);
+        assert.equal(statuses, 0);
+        assert.equal(h.calls.find(call => call.url.endsWith('/cancel')).config.keepalive, true);
+    } finally {
+        snapshot.resolve({ can_enroll: true, resources: {} }); poll.resolve({ state: 'cancelled' });
+        await closing; await preparing;
+    }
 });
 
 test('pagehide cancels the known operation with keepalive even while start receipt is pending', async () => {
@@ -1392,6 +1834,7 @@ test('a confirmed server failure permits an explicit new microphone attempt', as
     const h=isolationHarness(); const pending=h.receive({operationId:'rejected'});
     await new Promise(resolve => setImmediate(resolve)); h.ack(h.sent[0],{ok:false,reason:'preview_unavailable'});
     const result = await pending; assert.equal(result.stopped,false); assert.equal(result.physicalStopped,true); assert.equal(result.reason,'preview_unavailable');
+    assert.equal(result.isolationDenied, true, 'the desktop coordinator must learn that no preview ticket was granted');
     assert.equal(h.controller.blocked(),false); assert.equal(h.S.isRecording,false);
 });
 
@@ -1399,6 +1842,7 @@ test('a lost begin acknowledgement is bounded and its late token is compensated'
     const h=isolationHarness(); const pending=h.receive({operationId:'late'});
     await new Promise(resolve => setImmediate(resolve)); const timeout=[...h.timers.values()].find(timer=>timer.delay===13000);
     timeout.fn(); const result = await pending; assert.equal(result.stopped,false); assert.equal(result.physicalStopped,true); assert.equal(result.reason,'voice_control_timeout');
+    assert.equal(result.isolationDenied, false, 'an acknowledgement timeout cannot prove that the server rejected the preview');
     assert.equal(h.controller.blocked(),true);
     h.ack(h.sent[0]); assert.equal(h.sent[1].event,'preview_end');
     h.ack(h.sent[1]); await Promise.resolve();
@@ -1585,4 +2029,756 @@ test('a download still running after 120 seconds is allowed to finish within the
     await h.elements.get('voice-identity-download').emit('click');
     assert.equal(queries, 2);
     assert.equal(h.calls.some(call => call.url.endsWith('/cancel')), false);
+});
+
+test('NekoUI factory controls upgrade wake checkbox and gain slider while preserving handlers and live gain readout', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const calls = [];
+    const storage = new Map();
+    const oldWake = element();
+    oldWake.id = 'voice-identity-wake-enable';
+    const labelSpan = { getAttribute: name => (name === 'data-i18n' ? 'voiceIdentity.wakeEnable' : null), textContent: '启用唤醒词' };
+    let replacedLabelWith = null;
+    const oldLabel = {
+        parentNode: {},
+        querySelector: selector => (selector === '[data-i18n]' ? labelSpan : null),
+        replaceWith(node) { replacedLabelWith = node; }
+    };
+    oldWake.closest = selector => (selector === 'label.wake-enable-label' ? oldLabel : null);
+    elements.set('voice-identity-wake-enable', oldWake);
+
+    const upgradedWakeInput = element();
+    const upgradedWakeTitle = { textContent: '启用唤醒词' };
+    const upgradedWakeRoot = element();
+    let checkOpts = null;
+    const enhancedSliders = [];
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createCheck(opts) {
+                checkOpts = opts;
+                upgradedWakeInput.id = opts.id;
+                upgradedWakeTitle.textContent = opts.title;
+                return {
+                    element: upgradedWakeRoot,
+                    input: upgradedWakeInput,
+                    title: upgradedWakeTitle,
+                    setChecked(value) { upgradedWakeInput.checked = !!value; },
+                    setDisabled(disabled) { upgradedWakeInput.disabled = !!disabled; }
+                };
+            },
+            enhanceSlider(slider) {
+                enhancedSliders.push(slider);
+                slider.classList.toggle('nk-slider', true);
+                return slider;
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang: 'zh-CN' },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url, config) {
+            calls.push({ url, config });
+            if (url === '/resources') return { can_enroll: true, wake_enabled: true, resources: {} };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.equal(replacedLabelWith, upgradedWakeRoot);
+    assert.equal(checkOpts.id, 'voice-identity-wake-enable');
+    assert.equal(checkOpts.titleKey, 'voiceIdentity.wakeEnable');
+    assert.equal(enhancedSliders.length, 1);
+    assert.equal(enhancedSliders[0], elements.get('voice-identity-gain'));
+    assert.equal(elements.get('voice-identity-gain').classList.contains('nk-slider'), true);
+
+    await controller.refreshResources();
+    assert.equal(upgradedWakeInput.checked, true);
+    upgradedWakeInput.checked = false;
+    await upgradedWakeInput.emit('change');
+    const prefCall = calls.find(call => call.url === '/resources/wake-word/preference');
+    assert.ok(prefCall);
+    assert.equal(JSON.parse(prefCall.config.body).enabled, false);
+
+    elements.get('voice-identity-gain').value = '9';
+    elements.get('voice-identity-gain').emit('input');
+    assert.equal(elements.get('voice-identity-gain-value').textContent, '9 dB');
+});
+
+test('gain slider readout keeps uncommitted drag value across rerenders until change commits', async () => {
+    const h = harness();
+    await h.controller.refreshResources();
+    await h.elements.get('voice-identity-test').emit('click');
+    assert.equal(h.controller.canStart(), true);
+    assert.equal(h.elements.get('voice-identity-gain-value').textContent, '0 dB');
+
+    const gain = h.elements.get('voice-identity-gain');
+    const readout = h.elements.get('voice-identity-gain-value');
+    gain.value = '10';
+    gain.emit('input');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.storage.get('neko_mic_gain_db'), undefined, 'dragging must not persist before change');
+    assert.equal(h.controller.canStart(), true, 'dragging must not invalidate an accepted trial before change');
+
+    h.events.get('localechange')();
+    assert.equal(readout.textContent, '10 dB', 'localechange rerender must preserve the live slider value');
+    h.controller.controls();
+    assert.equal(readout.textContent, '10 dB', 'subsequent controls() render must preserve the live slider value');
+    assert.equal(h.controller.canStart(), true);
+
+    gain.emit('change');
+    assert.equal(h.storage.get('neko_mic_gain_db'), '10');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.controller.canStart(), false, 'committing gain change invalidates the old trial proof');
+});
+
+test('resource progress panel only collapses duplicate stage messages, keeping unique help and terminal failure reasons visible', async () => {
+    const startGate = deferred();
+    const firstPoll = deferred();
+    const secondPoll = deferred();
+    const confirmRefresh = deferred();
+    let pollCount = 0;
+    let resourceCalls = 0;
+    const h = harness({
+        requestRouter: async url => {
+            if (url === '/resources') {
+                resourceCalls++;
+                if (resourceCalls > 1) return confirmRefresh.promise;
+                return { can_enroll: false, resources: { campp: { state: 'present', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'msg-op' };
+            if (url.endsWith('/msg-op/start')) return startGate.promise;
+            if (url.endsWith('/msg-op')) {
+                pollCount++;
+                return pollCount === 1 ? firstPoll.promise : secondPoll.promise;
+            }
+            return {};
+        }
+    });
+    const timers = new Map();
+    let nextTimer = 0;
+    h.root.setTimeout = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; };
+    h.root.clearTimeout = id => timers.delete(id);
+    const pollTimers = () => [...timers.entries()].filter(([, timer]) => timer.delay === 1000);
+
+    await h.controller.refreshResources();
+    const msg = h.elements.get('voice-identity-resource-message');
+    const card = h.elements.get('voice-identity-resource-card');
+    const pending = h.elements.get('voice-identity-prepare').emit('click');
+    try {
+        assert.equal(card.classList.contains('is-loading-resources'), true);
+        assert.match(msg.textContent, /first load/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'unique prepare help must remain visible during submitting');
+
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'running', progress: 0.4 });
+        await new Promise(setImmediate);
+        assert.match(msg.textContent, /40%/);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), true, 'redundant running progress duplicates the progress panel');
+
+        const activePolls = pollTimers();
+        assert.equal(activePolls.length, 1);
+        const [pollId, pollTimer] = activePolls[0];
+        timers.delete(pollId);
+        pollTimer.fn();
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        await new Promise(setImmediate);
+        assert.equal(card.classList.contains('is-loading-resources'), true, 'still confirming while /resources refresh is in flight');
+        assert.match(msg.textContent, /failed/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'terminal failure reason must remain visible while confirming');
+    } finally {
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'failed', reason: 'network_error' });
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        for (const [id, timer] of pollTimers()) { timers.delete(id); timer.fn(); }
+        confirmRefresh.resolve({ can_enroll: false, resources: { campp: { state: 'missing', required: true } }, wake_enabled: false });
+        await pending;
+    }
+    assert.equal(card.classList.contains('is-loading-resources'), false);
+    assert.equal(msg.classList.contains('is-progress-duplicate'), false);
+});
+
+test('collapsing microphone setup before trial moves guidance to Microphone settings and respects runtime-off gating', async () => {
+    let allowed = true;
+    const h = harness({
+        enrollmentAllowed: () => allowed,
+        hasProfile: () => false,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return { can_enroll: true, resources: { campp: { state: 'ready', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'guide-op' };
+            if (url.endsWith('/guide-op/start')) return {};
+            if (url.endsWith('/guide-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const settingsBtn = h.elements.get('voice-identity-input-settings');
+    const testBtn = h.elements.get('voice-identity-test');
+    const summary = h.elements.get('voice-identity-resource-summary');
+
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+    assert.equal(settingsBtn.hidden, true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.match(summary.textContent, /Select your microphone/);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true);
+    assert.equal(settingsBtn.hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-settings');
+    assert.equal(settingsBtn.classList.contains('is-guided-action'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), true);
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.doesNotMatch(summary.textContent, /below/i, 'collapsed panel must not tell the user to test below');
+
+    settingsBtn.emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+
+    allowed = false;
+    h.controller.controls();
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide trial test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide microphone settings when collapsed');
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+});
+
+test('NekoUI.createSelect upgrades microphone selector while syncing options, change, disabled state, locale, and focus id', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const storage = new Map();
+    let lang = 'zh-CN';
+    let devices = [
+        { kind: 'audioinput', deviceId: 'usb-mic', label: 'USB Studio Mic' },
+        { kind: 'audioinput', deviceId: 'unnamed-mic', label: '' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    nativeMic.dispatchEvent = event => { nativeMic.emit(event.type, event); return true; };
+    elements.set('voice-identity-microphone', nativeMic);
+
+    let selectOpts = null;
+    const selectTrigger = element();
+    let selectOptions = [];
+    let selectValue = '';
+    let setOptionsCalls = 0;
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectOpts = opts;
+                selectOptions = opts.options.slice();
+                selectValue = opts.value;
+                selectTrigger.disabled = Boolean(opts.disabled);
+                return {
+                    element: selectTrigger,
+                    getValue: () => selectValue,
+                    setValue(value) { selectValue = value; },
+                    setOptions(next) { setOptionsCalls++; selectOptions = next.slice(); },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (key, fallback, values = {}) => {
+            const table = lang === 'zh-CN'
+                ? { 'voiceIdentity.inputDefault': '系统默认', 'voiceIdentity.inputUnnamed': '麦克风 {{index}}', 'voiceIdentity.inputSelect': '麦克风' }
+                : { 'voiceIdentity.inputDefault': 'System default', 'voiceIdentity.inputUnnamed': 'Microphone {{index}}', 'voiceIdentity.inputSelect': 'Microphone' };
+            const raw = table[key] || fallback;
+            return Object.entries(values).reduce((text, [name, value]) => text.replaceAll('{{' + name + '}}', String(value)), raw);
+        },
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'sel-op' };
+            if (url.endsWith('/sel-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        Event: class { constructor(type) { this.type = type; } },
+        navigator: { mediaDevices: { enumerateDevices: async () => devices, addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.ok(selectOpts);
+    assert.equal(selectTrigger.id, 'voice-identity-microphone', 'visible nk-select trigger owns the canonical focus/label id');
+    assert.equal(nativeMic.id, 'voice-identity-microphone-native');
+    assert.equal(nativeMic.classList.contains('mic-select-native'), true);
+    assert.equal(nativeMic.tabIndex, -1);
+    assert.equal(nativeMic.getAttribute('aria-hidden'), 'true');
+    assert.equal(selectOptions[0].label, '系统默认');
+
+    await controller.refreshResources();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: '系统默认' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: '麦克风 1' }
+    ]);
+    const callsAfterEnum = setOptionsCalls;
+    controller.controls();
+    assert.equal(setOptionsCalls, callsAfterEnum, 'unrelated render must not rebuild options or close an open menu');
+
+    selectOpts.onChange('usb-mic');
+    assert.equal(nativeMic.value, 'usb-mic');
+    assert.equal(selectValue, 'usb-mic');
+    assert.equal(selectTrigger.value, 'usb-mic');
+    assert.equal(storage.get('neko_selected_microphone'), 'usb-mic');
+
+    lang = 'en';
+    events.get('localechange')();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: 'System default' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: 'Microphone 1' }
+    ]);
+    assert.equal(selectTrigger.getAttribute('aria-label'), 'Microphone');
+
+    await elements.get('voice-identity-prepare').emit('click');
+    elements.get('voice-identity-input-close').emit('click');
+    selectTrigger.focused = false;
+    elements.get('voice-identity-input-settings').emit('click');
+    assert.equal(selectTrigger.focused, true, 'reopening microphone settings focuses the visible nk-select trigger');
+});
+
+test('syncMicSelect restores focus to trigger only when devicechange rebuilds an open focused menu', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const mediaEvents = new Map();
+    const storage = new Map();
+    let devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    elements.set('voice-identity-microphone', nativeMic);
+
+    const selectTrigger = element();
+    selectTrigger.isConnected = true;
+    const menuOption = {
+        closest: selector => (selector === '.nk-select__menu' ? {} : null)
+    };
+    const otherButton = element();
+    otherButton.closest = () => null;
+    const document = {
+        documentElement: { lang: 'en' },
+        activeElement: null,
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    selectTrigger.focus = () => {
+        selectTrigger.focused = true;
+        document.activeElement = selectTrigger;
+    };
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectTrigger.setAttribute('aria-expanded', 'false');
+                return {
+                    element: selectTrigger,
+                    getValue: () => '',
+                    setValue() {},
+                    setOptions() {
+                        // Mirror NekoUI.createSelect setOptions -> close(false) dropping active menu focus.
+                        selectTrigger.setAttribute('aria-expanded', 'false');
+                        if (document.activeElement === menuOption) document.activeElement = null;
+                    },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'focus-op' };
+            if (url.endsWith('/focus-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: {
+            mediaDevices: {
+                enumerateDevices: async () => devices,
+                addEventListener(name, fn) { mediaEvents.set(name, fn); }
+            }
+        },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    await controller.refreshResources();
+    await elements.get('voice-identity-prepare').emit('click');
+    assert.equal(elements.get('voice-identity-input-setup').hidden, false);
+
+    // (a) Focus inside open mic dropdown menu -> devicechange rebuild restores focus to trigger.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'true');
+    document.activeElement = menuOption;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' },
+        { kind: 'audioinput', deviceId: 'mic-b', label: 'Mic B' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, true);
+    assert.equal(document.activeElement, selectTrigger);
+
+    // (b) Focus on another control -> devicechange rebuild must NOT steal focus.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'false');
+    document.activeElement = otherButton;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, false);
+    assert.equal(document.activeElement, otherButton);
+});
+
+test('enrolled wake-word toggle guides wake model download with sole primary nudge until ready', async () => {
+    let wakeModelState = 'missing';
+    let allowed = true;
+    const h = harness({
+        hasProfile: () => true,
+        enrollmentAllowed: () => allowed,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return {
+                    can_enroll: true,
+                    wake_enabled: true,
+                    wake_configured: false,
+                    resources: {
+                        campp: { state: 'ready', required: true },
+                        silero: { state: 'ready', required: true },
+                        noise_reduction: { state: 'ready', required: true },
+                        wake_model: { state: wakeModelState, required: true, reason: wakeModelState === 'missing' ? 'WAKE_WORD_MODEL_MISSING' : undefined },
+                        wake_runtime: { state: 'ready', required: true }
+                    }
+                };
+            }
+            return {};
+        }
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const download = h.elements.get('voice-identity-download');
+
+    assert.equal(card.getAttribute('data-next-action'), 'wake-download');
+    assert.equal(download.classList.contains('nk-btn--primary'), true);
+    assert.equal(download.classList.contains('nk-nudge'), true);
+    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Not active yet/);
+
+    allowed = false;
+    h.controller.controls();
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-nudge'), false);
+
+    allowed = true;
+    wakeModelState = 'ready';
+    await h.controller.refreshResources();
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-btn--primary'), false);
+    assert.equal(download.classList.contains('nk-nudge'), false);
+    assert.equal(h.elements.get('voice-identity-wake-download-group').hidden, true);
+    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Wake-word components are ready/);
+});
+
+test('resourceFeedbackIssue promotes Check resources to primary nudge with cached can_enroll and clears after retry', async () => {
+    let failRefresh = false;
+    const readyPayload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async (url, config) => {
+            if (url === '/resources') {
+                if (failRefresh) throw new Error('temporary_resource_error');
+                return readyPayload;
+            }
+            if (url === '/resources/operations' && config && config.method === 'POST') {
+                return { operation_id: 'op-retry-1' };
+            }
+            if (url === '/resources/operations/op-retry-1/start') {
+                return { state: 'running' };
+            }
+            if (url === '/resources/operations/op-retry-1') {
+                return { state: 'succeeded', progress: 1 };
+            }
+            return {};
+        }
+    });
+
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const prepare = h.elements.get('voice-identity-prepare');
+    const repair = h.elements.get('voice-identity-repair');
+
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+
+    // Subsequent resource check fails while cached resources still report can_enroll=true.
+    failRefresh = true;
+    await assert.rejects(() => h.controller.refreshResources(), /temporary_resource_error/);
+    assert.equal(card.getAttribute('data-resource-health'), 'issue');
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(repair.classList.contains('nk-btn--secondary'), true);
+    assert.equal(repair.classList.contains('nk-nudge'), false);
+
+    // Retrying Check resources succeeds and restores steady maintenance state.
+    failRefresh = false;
+    await prepare.emit('click');
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+    assert.equal(prepare.classList.contains('nk-nudge'), false);
+});
+
+test('moving focused resource actions into collapsed details transfers focus to details summary', async () => {
+    let ready = false;
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return {
+                    can_enroll: ready,
+                    wake_enabled: false,
+                    resources: {
+                        campp: { state: ready ? 'ready' : 'unchecked', required: true },
+                        silero: { state: 'ready', required: true },
+                        noise_reduction: { state: 'ready', required: true },
+                        wake_runtime: { state: 'ready', required: false }
+                    }
+                };
+            }
+            return {};
+        }
+    });
+    const details = h.elements.get('voice-identity-resource-details');
+    const summaryEl = { focused: false, focus() { this.focused = true; } };
+    details.open = false;
+    details.querySelector = sel => (sel === 'summary' ? summaryEl : null);
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    maintenanceSlot.closest = sel => (sel === 'details' ? details : null);
+    primarySlot.closest = () => null;
+    actions.contains = node => node === prepare;
+
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, primarySlot);
+
+    ready = true;
+    h.document.activeElement = prepare;
+    prepare.focused = false;
+    summaryEl.focused = false;
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, maintenanceSlot);
+    assert.equal(summaryEl.focused, true);
+    assert.equal(prepare.focused, false);
+});
+
+test('managed-disabled and unchecked wake states hide download group and avoid spurious nudges', async () => {
+    let payload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_managed: true,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false, reason: 'WAKE_WORD_MODEL_MISSING' },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => (url === '/resources' ? payload : {})
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const download = h.elements.get('voice-identity-download');
+    const downloadGroup = h.elements.get('voice-identity-wake-download-group');
+
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-btn--primary'), false);
+    assert.equal(download.classList.contains('nk-nudge'), false);
+
+    // Enabled wake word with cached unchecked model/runtime hides download group, surfaces Check resources
+    // into the primary slot with sole nudge, and transfers focus from a disappearing download button.
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    actions.parentElement = maintenanceSlot;
+    downloadGroup.hidden = false;
+    h.document.activeElement = download;
+    prepare.focused = false;
+
+    payload = {
+        can_enroll: true,
+        wake_enabled: true,
+        wake_managed: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'unchecked', required: true },
+            wake_runtime: { state: 'unchecked', required: true }
+        }
+    };
+    await h.controller.refreshResources();
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(actions.parentElement, primarySlot);
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(prepare.focused, true);
 });

@@ -35,6 +35,10 @@
         maintenanceProgressLabel: null,
         maintenanceProgressValue: null,
         maintenanceProgressSteps: [],
+        maintenanceAcceptTargetButton: null,
+        maintenanceAcceptTargetMessage: null,
+        acceptTargetInFlight: false,
+        acceptTargetResult: null,
         lastMaintenanceProgressPayload: null,
         // 记录最近一次 setSelectionStatus / showError 时使用的 i18n key（如有）。
         // rebuildModalForLocale 在切语言后会优先按 key 重新翻译，避免快照里塞回旧 locale 的字面文案。
@@ -44,8 +48,9 @@
         errorTextI18nKey: '',
         errorTextI18nFallback: '',
         maintenancePollPromise: null,
+        retryMaintenanceRead: null,
         completionPollTimer: null,
-        completionPollAttempts: 0,
+        completionPollGeneration: 0,
         completionNotice: null,
         completionNoticeStartupReleased: false,
         completionNoticeDeferredKey: '',
@@ -53,6 +58,7 @@
         completionTitle: null,
         completionTarget: null,
         completionRetained: null,
+        completionRetainedLabel: null,
         completionOpenTargetButton: null,
         completionOpenRetainedButton: null,
         completionCleanupButton: null,
@@ -147,6 +153,21 @@
         } catch (_) {}
     }
 
+    function retainedHobbyPaths(migration) {
+        var paths = migration && migration.retained_hobby_paths;
+        if (!Array.isArray(paths)) return [];
+        return Array.from(new Set(paths.filter(function (path) {
+            return typeof path === 'string' && path.trim();
+        })));
+    }
+
+    function withRetainedHobbyPaths(message, migration) {
+        var paths = retainedHobbyPaths(migration);
+        if (!paths.length) return message;
+        return [message, translate('storage.retainedHobbyPaths',
+            '继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。'), ...paths].filter(Boolean).join('\n');
+    }
+
     function buildCompletionNoticeDismissKey(notice) {
         if (!notice || typeof notice !== 'object') {
             return '';
@@ -169,6 +190,8 @@
         if (skipped) {
             parts.push(skipped);
         }
+        var copies = retainedHobbyPaths(notice);
+        if (copies.length) parts.push(copies);
         return JSON.stringify(parts);
     }
 
@@ -311,12 +334,23 @@
     }
 
     function buildStorageLocationCloseButton(onClick) {
-        var closeButton = createElement('button', 'storage-location-close', '×');
+        var closeButton = createElement('button', 'storage-location-close nk-winbtn nk-winbtn--close');
         closeButton.type = 'button';
         closeButton.setAttribute('aria-label', translate('common.close', '关闭'));
         closeButton.setAttribute('title', translate('common.close', '关闭'));
+        closeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
         closeButton.addEventListener('click', onClick || requestHostWindowClose);
         return closeButton;
+    }
+
+    function buildTitleHeading(text) {
+        var row = createElement('div', 'storage-location-title-row');
+        var star = createElement('span', 'nk-star nk-star--mark nk-star--idle');
+        star.setAttribute('aria-hidden', 'true');
+        var heading = createElement('h2', 'storage-location-title', text);
+        row.appendChild(star);
+        row.appendChild(heading);
+        return { row: row, heading: heading };
     }
 
     function pathEquals(left, right) {
@@ -392,6 +426,16 @@
                 return translate('storage.pickFolderUnavailable', '当前系统目录选择器不可用，请手动输入路径。');
             case 'insufficient_space':
                 return translate('storage.blockingInsufficientSpace', '目标卷剩余空间不足，无法安全迁移。');
+            // Model migration uses stable codes; raw filesystem errors and
+            // internal ownership details never become page copy.
+            case 'model_workshop_busy':
+                return translate('storage.modelWorkshopBusy', '模型操作仍在进行，请等待完成后再迁移存储位置。');
+            case 'model_workshop_pending':
+                return translate('storage.modelWorkshopPending', '请先在当前存储位置处理未完成的模型安装，再重试迁移。');
+            case 'model_workshop_state_unreadable':
+                return translate('storage.modelWorkshopUnavailable', '无法确认模型安装状态，请检查当前存储位置并重启 N.E.K.O. 后重试。');
+            case 'model_workshop_root_conflict':
+                return translate('storage.modelWorkshopRootConflict', '所选位置会混用不同目录的模型和安装记录，请选择空文件夹。');
             case 'recovery_source_unavailable':
                 return translate('storage.recoverySourceUnavailable', '原始数据路径当前不可用。请先重连原路径，或显式切回推荐默认路径继续当前会话。');
             case 'restart_not_required':
@@ -688,6 +732,19 @@
         return payload;
     }
 
+    async function fetchStorageLocationBootstrap() {
+        var response = await fetch('/api/storage/location/bootstrap', {
+            cache: 'no-store',
+            headers: {
+                'Accept': 'application/json'
+            }
+        });
+        if (!response.ok) {
+            throw new Error('bootstrap request failed: ' + response.status);
+        }
+        return response.json();
+    }
+
     async function waitForSystemStatus() {
         var lastError = null;
 
@@ -725,6 +782,20 @@
         }
     }
 
+    function needsMigrationUpgrade(payload) {
+        var migration = payload && payload.migration;
+        var currentRoot = payload && (payload.current_root || payload.effective_root);
+        return !!(migration && migration.status === 'failed'
+            && migration.error_code === 'migration_requires_newer_version'
+            && (!payload.migration_stage || payload.migration_stage === 'failed')
+            && (!currentRoot || pathEquals(currentRoot, migration.source_root)));
+    }
+
+    function migrationUpgradeMessage() {
+        return translate('storage.migrationRequiresNewerVersion',
+            '当前版本无法迁移作品。请选择“保持当前路径”继续使用原目录，更新到支持作品迁移的版本后再发起迁移。');
+    }
+
     function updateSelectionSummary() {
         if (!state.bootstrap) return;
 
@@ -754,7 +825,10 @@
             );
         } else if (state.bootstrap.recovery_required) {
             state.banner.hidden = false;
-            state.banner.textContent = translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            var recovery = needsMigrationUpgrade(state.bootstrap)
+                ? migrationUpgradeMessage()
+                : translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            state.banner.textContent = withRetainedHobbyPaths(recovery, state.bootstrap.migration);
         } else {
             state.banner.hidden = true;
             state.banner.textContent = '';
@@ -787,6 +861,13 @@
         var blockingReason = String(bootstrapPayload.blocking_reason || '').trim();
         return blockingReason === 'selection_required'
             || (!!bootstrapPayload.selection_required && !bootstrapPayload.recovery_required && !bootstrapPayload.migration_pending);
+    }
+
+    function showStorageSelection() {
+        resetPreviewState();
+        setSelectionStatus('', false);
+        updateSelectionSummary();
+        setPhase(shouldShowSelectionIntro(state.bootstrap) ? 'selection_intro' : 'selection_required');
     }
 
     function continueFromSelectionIntro() {
@@ -1019,6 +1100,21 @@
         return translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。');
     }
 
+    function canAcceptTarget(migration) {
+        return !!(migration && migration.can_accept_target === true && migration.transaction_root);
+    }
+
+    function maintenanceTransactionPath(migration) {
+        if (migration.transaction_root) return migration.transaction_root;
+        // Older launchers only supply the root and transaction ID. This
+        // fallback is for display only, never for confirming an acceptance.
+        var root = String(migration.target_root || '').trim();
+        var prefix = String(migration.txid || '').slice(0, 12);
+        if (!root || !/^[0-9a-f]{12}$/.test(prefix)) return root;
+        var separator = /^(?:[A-Za-z]:\\|\\\\)/.test(root) ? '\\' : '/';
+        return [root, '.smtx', prefix].join(separator);
+    }
+
     function buildMaintenanceProgressModel(statusPayload) {
         var lifecycleState = String(
             statusPayload && (statusPayload.lifecycle_state || statusPayload.status) || ''
@@ -1097,7 +1193,15 @@
                     percent = 100;
                     activeIndex = 2;
                     var migrationPayload = statusPayload && statusPayload.migration;
-                    if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
+                    if (needsMigrationUpgrade(statusPayload)) {
+                        label = migrationUpgradeMessage();
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_keep_failed') {
+                        label = translate('storage.progressHobbyKeepFailed', '未能另存作品。请保留原件和下方事务目录，关闭占用相关文件的程序后重启应用重试。若仍无法恢复，请联系支持人员。');
+                        if (migrationPayload.transaction_root) label += '\n' + migrationPayload.transaction_root;
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
+                        label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
+                            + ' ' + maintenanceTransactionPath(migrationPayload);
+                    } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
                         label = translate('storage.progressSourceMissing', '原始数据目录或其中的数据不见了，迁移已暂停，新旧两边的数据都原样保留。请把原始数据目录恢复原样后重启：')
@@ -1109,24 +1213,14 @@
                         // The original target data lives in the transaction
                         // backup, the staged copies in its stage; deleting
                         // that directory would lose them.
-                        var targetRoot = String(migrationPayload.target_root || '').trim();
-                        // Join with the separator the path already uses, so a
-                        // Windows path does not end up mixing both kinds.
-                        var backslash = String.fromCharCode(92);
-                        var separator = targetRoot.indexOf(backslash) >= 0 ? backslash : '/';
                         label = migrationPayload.error_code === 'migration_stage_unreadable'
                             ? translate('storage.progressStageUnreadable', '迁移暂存的数据无法读取，迁移已暂停，新旧两边的数据都原样保留。暂存数据在下面这个事务目录的 stage 里，请勿删除，检查它的读取权限后重启应用：')
                             : translate('storage.progressPublishConflict', '迁移时目标位置被其他程序重新创建，迁移已暂停，新旧数据都已保留。原来的数据在下面这个事务目录的 backup 里，请勿删除，确认后再手动处理：');
-                        // The backup sits in this transaction's own directory,
-                        // named after the first 12 characters of its id.
-                        var transactionDir = ['.smtx', String(migrationPayload.txid || '').slice(0, 12)]
-                            .filter(function (part) { return !!part; })
-                            .join(separator);
-                        label = label
-                            + ' ' + (targetRoot ? targetRoot + separator + transactionDir : transactionDir);
+                        label += ' ' + maintenanceTransactionPath(migrationPayload);
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
+                    label = withRetainedHobbyPaths(label, migrationPayload);
                     break;
                 default:
                     percent = isRebindOnly ? 38 : 14;
@@ -1157,6 +1251,8 @@
         // 语言切换重建后立刻按当前 locale 重渲一次进度条，避免等下一次轮询。
         state.lastMaintenanceProgressPayload = statusPayload || null;
 
+        renderAcceptTarget();
+
         if (!state.maintenanceProgressBar || !state.maintenanceProgressFill) {
             return;
         }
@@ -1180,15 +1276,79 @@
         });
     }
 
+    function renderAcceptTarget() {
+        // A locale change replaces both elements, even while the request is pending.
+        var button = state.maintenanceAcceptTargetButton;
+        var message = state.maintenanceAcceptTargetMessage;
+        if (!button || !message) return;
+        var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
+        var result = state.acceptTargetResult;
+        if (!migration || !result || migration.txid !== result.txid) result = null;
+        button.hidden = !canAcceptTarget(migration) || !!(result && result.accepted);
+        button.disabled = state.acceptTargetInFlight;
+        if (!button.hidden) {
+            setMaintenanceCopy(
+                translate('storage.migrationPausedTitle', '存储迁移已暂停'),
+                translate('storage.migrationPausedChoice', '如果无法恢复原始数据，可以改用目标目录的现有数据。目标数据可能不完整。')
+            );
+        }
+        message.hidden = !result;
+        if (result) {
+            message.textContent = result.accepted
+                ? translate('storage.acceptTargetRestarting', '已选定目标目录，正在重启。暂存和备份保留在') + ' ' + result.retainedRoot
+                : result.error;
+        }
+    }
+
+    async function acceptPausedMigrationTarget() {
+        var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
+        if (state.acceptTargetInFlight || !canAcceptTarget(migration)) return;
+
+        var confirmation = [
+            translate('storage.acceptTargetConfirm', '应用将使用目标目录的现有数据并重启。目标数据可能不完整，暂存和备份会保留。'),
+            translate('storage.acceptTargetPath', '目标目录') + '\n' + migration.target_root,
+            translate('storage.acceptTargetRetained', '暂存和备份目录') + '\n' + migration.transaction_root
+        ].join('\n\n');
+        if (!window.confirm(confirmation)) return;
+
+        state.acceptTargetInFlight = true;
+        state.acceptTargetResult = null;
+        renderAcceptTarget();
+        var failed = translate('storage.acceptTargetFailed', '无法使用目标目录结束迁移，请检查存储状态后重试。');
+        try {
+            var response = await fetch('/api/storage/location/migration/accept-target', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Neko-Storage-Action': 'accept-target'
+                },
+                body: JSON.stringify({ txid: migration.txid, confirmed: true })
+            });
+            var payload = await response.json().catch(function () { return null; });
+            if (!response.ok || !payload || payload.result !== 'restart_initiated') {
+                throw new Error(extractResponseError(payload, failed));
+            }
+            state.acceptTargetResult = {
+                txid: migration.txid, accepted: true, retainedRoot: payload.retained_transaction_root
+            };
+        } catch (error) {
+            state.acceptTargetResult = { txid: migration.txid, error: String(error && error.message || failed) };
+        } finally {
+            state.acceptTargetInFlight = false;
+            renderAcceptTarget();
+        }
+    }
+
     function buildCompletionNoticeCard() {
         if (state.completionCard) return state.completionCard;
 
-        var card = createElement('section', 'storage-location-completion-card');
+        var card = createElement('section', 'storage-location-completion-card nk nk-glass--sky nk-shell-enter');
         card.hidden = true;
         card.appendChild(buildStorageLocationCloseButton(dismissCompletionNotice));
 
         var title = createElement('h3', 'storage-location-panel-title', translate('storage.completionTitle', '存储迁移已完成'));
-        var pathList = createElement('div', 'storage-location-path-list storage-location-completion-path-list');
+        var pathList = createElement('div', 'storage-location-path-list storage-location-completion-path-list nk-card');
 
         var targetItem = buildInfoPathRow(translate('storage.targetLabel', '当前生效路径'), 'completionTarget', 'storage-location-completion-path-item');
         var retainedItem = buildInfoPathRow(translate('storage.retainedRoot', '旧数据目录'), 'completionRetained', 'storage-location-completion-path-item');
@@ -1211,18 +1371,20 @@
         skippedNote.hidden = true;
 
         var actions = createElement('div', 'storage-location-actions storage-location-completion-actions');
-        var cleanupButton = createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.cleanupRetainedRoot', '清理旧数据'));
+        var cleanupButton = createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary nk-btn--sm', translate('storage.cleanupRetainedRoot', '清理旧数据'));
         cleanupButton.type = 'button';
         cleanupButton.addEventListener('click', cleanupRetainedSourceRoot);
         actions.appendChild(cleanupButton);
 
-        var deferButton = createElement('button', 'storage-location-btn storage-location-completion-later', translate('storage.deferRetainedRootCleanup', '暂时不处理'));
+        var deferButton = createElement('button', 'storage-location-btn storage-location-completion-later nk-btn nk-btn--ghost nk-btn--sm', translate('storage.deferRetainedRootCleanup', '暂时不处理'));
         deferButton.type = 'button';
+        deferButton.setAttribute('data-nk-ghost-exit', 'true');
         deferButton.addEventListener('click', deferCompletionNoticeForSession);
         actions.appendChild(deferButton);
 
         state.completionCard = card;
         state.completionTitle = title;
+        state.completionRetainedLabel = retainedItem.children[0];
         state.completionOpenTargetButton = openTargetButton;
         state.completionOpenRetainedButton = openRetainedButton;
         state.completionCleanupButton = cleanupButton;
@@ -1246,7 +1408,7 @@
             return !!(
                 target
                 && target.closest
-                && target.closest('button, a, input, textarea, select, [role="button"]')
+                && target.closest('button, a, input, textarea, select, [role="button"], .storage-location-completion-skipped')
             );
         }
 
@@ -1303,7 +1465,8 @@
 
     function applyCompletionNotice(notice) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
-        if (!state.completionNotice || state.completionNotice.completed !== true || !state.completionNotice.retained_root_exists) {
+        var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
+        if (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)) {
             if (state.completionCard) {
                 state.completionCard.hidden = true;
             }
@@ -1329,12 +1492,22 @@
         }
 
         var card = buildCompletionNoticeCard();
+        state.completionTitle.textContent = targetAccepted
+            ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
+            : translate('storage.completionTitle', '存储迁移已完成');
+        state.completionRetainedLabel.textContent = targetAccepted
+            ? translate('storage.acceptTargetRetained', '暂存和备份目录')
+            : translate('storage.retainedRoot', '旧数据目录');
+        state.completionOpenRetainedButton.textContent = targetAccepted
+            ? translate('storage.openRetainedTransaction', '打开暂存和备份目录')
+            : translate('storage.openRetainedRoot', '打开旧数据目录');
         state.completionTarget.textContent = String(state.completionNotice.target_root || '').trim();
         state.completionRetained.textContent = String(state.completionNotice.retained_root || '').trim();
         state.completionOpenTargetButton.hidden = !String(state.completionNotice.target_root || '').trim();
-        state.completionOpenRetainedButton.hidden = !String(state.completionNotice.retained_root || '').trim();
-        state.completionCleanupButton.hidden = !state.completionNotice.cleanup_available;
-        var skippedText = describeV1CatchUpSkipped(state.completionNotice);
+        state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
+            || !String(state.completionNotice.retained_root || '').trim();
+        state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
+        var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
         state.completionSkipped.textContent = skippedText;
         state.completionSkipped.hidden = !skippedText;
         card.hidden = false;
@@ -1373,14 +1546,22 @@
     }
 
     async function checkReadyStateCompletionNotice() {
+        var generation = state.completionPollGeneration;
         try {
             var statusPayload = await fetchStorageLocationStatus();
+            if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
-                applyCompletionNotice(statusPayload.completion_notice);
+                var notice = statusPayload.completion_notice;
+                if (notice && statusPayload.migration && statusPayload.migration.status === 'completed') {
+                    notice = Object.assign({}, notice, {
+                        retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
+                    });
+                }
+                applyCompletionNotice(notice);
                 return !!(
                     statusPayload.completion_notice
                     && statusPayload.completion_notice.completed === true
-                    && statusPayload.completion_notice.retained_root_exists
+                    && (statusPayload.completion_notice.retained_root_exists || statusPayload.completion_notice.accepted_existing_target)
                 );
             }
         } catch (error) {
@@ -1390,7 +1571,9 @@
     }
 
     function clearCompletionNoticePolling() {
-        if (state.completionPollTimer) {
+        // A status fetch may outlive its timer and finish during maintenance.
+        state.completionPollGeneration += 1;
+        if (state.completionPollTimer !== null) {
             window.clearTimeout(state.completionPollTimer);
             state.completionPollTimer = null;
         }
@@ -1398,15 +1581,15 @@
 
     function scheduleCompletionNoticePolling() {
         clearCompletionNoticePolling();
-        state.completionPollAttempts = 0;
+        var generation = state.completionPollGeneration;
+        var attempts = 0;
 
         async function tick() {
-            state.completionPollAttempts += 1;
+            if (generation !== state.completionPollGeneration) return;
+            state.completionPollTimer = null;
+            attempts += 1;
             var completed = await checkReadyStateCompletionNotice();
-            if (completed || state.completionPollAttempts >= 10) {
-                clearCompletionNoticePolling();
-                return;
-            }
+            if (generation !== state.completionPollGeneration || completed || attempts >= 10) return;
             state.completionPollTimer = window.setTimeout(tick, 500);
         }
 
@@ -1603,21 +1786,66 @@
         }
     }
 
+    function waitForMaintenanceRetry(intervalMs) {
+        return new Promise(function (resolve) {
+            function retry() {
+                if (state.retryMaintenanceRead !== retry) return;
+                window.clearTimeout(timer);
+                state.retryMaintenanceRead = null;
+                resolve();
+            }
+            var timer = window.setTimeout(retry, Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 1200);
+            state.retryMaintenanceRead = retry;
+        });
+    }
+
     async function startMaintenancePolling() {
         if (state.maintenancePollPromise) {
             return state.maintenancePollPromise;
         }
 
-        state.maintenancePollPromise = (async function () {
+        var poll = (async function () {
             var failureCount = 0;
+            var readRetryMs = null;
 
-            while (state.phase === 'maintenance') {
+            while (state.phase === 'maintenance' || (readRetryMs !== null && state.phase === 'error')) {
+                if (readRetryMs !== null) {
+                    await waitForMaintenanceRetry(readRetryMs);
+                    if (state.maintenancePollPromise !== poll || state.phase !== 'error') return;
+                }
                 var pollIntervalMs = 0;
                 try {
                     var statusPayload = await fetchStorageLocationStatus();
+                    if (state.maintenancePollPromise !== poll) return;
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
+                    // A repaired root or a safely stopped migration can require /select.
+                    // Keep the barrier and poll ownership until we have the current paths.
+                    var refreshSelection = (readRetryMs !== null || needsMigrationUpgrade(statusPayload))
+                        && !statusPayload.error_code && shouldShowSelectionView(statusPayload);
+                    if (refreshSelection) {
+                        statusPayload = await fetchStorageLocationBootstrap();
+                        if (state.maintenancePollPromise !== poll) return;
+                        state.bootstrap = statusPayload;
+                    }
+                    if (showRootStateError(statusPayload)) {
+                        if (statusPayload.error_code === 'storage_state_unreadable') {
+                            readRetryMs = pollIntervalMs;
+                            continue;
+                        }
+                        state.maintenancePollPromise = null;
+                        return;
+                    }
+                    if (refreshSelection && !shouldShowMaintenanceView(statusPayload) && shouldShowSelectionView(statusPayload)) {
+                        state.maintenancePollPromise = null;
+                        showStorageSelection();
+                        return;
+                    }
+                    if (readRetryMs !== null) {
+                        readRetryMs = null;
+                        setPhase('maintenance');
+                    }
                     if (statusPayload.ready === true) {
                         setMaintenanceCopy(
                             translate('storage.maintenanceTitle', '正在优化存储布局...'),
@@ -1641,8 +1869,12 @@
                     );
                     applyMaintenanceProgress(statusPayload);
                 } catch (_) {
+                    if (state.maintenancePollPromise !== poll) return;
+                    // Only a fresh storage read may clear the error, even if the system reports ready.
+                    if (readRetryMs !== null) continue;
                     try {
                         var fallbackStatusPayload = await fetchSystemStatus();
+                        if (state.maintenancePollPromise !== poll) return;
                         failureCount = 0;
                         if (!shouldBlockMainUi(fallbackStatusPayload)) {
                             setMaintenanceCopy(
@@ -1667,6 +1899,7 @@
                         );
                         applyMaintenanceProgress(fallbackStatusPayload);
                     } catch (error) {
+                        if (state.maintenancePollPromise !== poll) return;
                         failureCount += 1;
                         setMaintenanceCopy(
                             translate('storage.maintenanceTitle', '正在优化存储布局...'),
@@ -1687,9 +1920,11 @@
                     pollIntervalMs = failureCount > 0 ? 1200 : 900;
                 }
                 await sleep(pollIntervalMs);
+                if (state.maintenancePollPromise !== poll) return;
             }
         })();
 
+        state.maintenancePollPromise = poll;
         return state.maintenancePollPromise;
     }
 
@@ -1727,6 +1962,7 @@
         buildModalDom();
         clearCompletionNoticePolling();
         state.externalMaintenanceNoticeKey = noticeKey;
+        if (state.retryMaintenanceRead) state.retryMaintenanceRead();
         state.maintenancePollPromise = null;
         state.pendingSelection.path = targetRoot;
         state.pendingSelection.source = String(normalizedPayload.selection_source || 'custom').trim();
@@ -1833,7 +2069,15 @@
         }
     }
 
-    function showError(error) {
+    function showRootStateError(payload) {
+        var code = payload && payload.error_code;
+        if (code !== 'storage_state_invalid' && code !== 'storage_state_unreadable') return false;
+        // A failed state read cannot tell us which root to offer for recovery.
+        showError(null, code);
+        return true;
+    }
+
+    function showError(error, errorCode) {
         if (error) {
             // 运行时透传的错误（fetch / parse 失败等）。文案由调用方/异常自带，
             // 不打 i18n key，rebuild 切语言时按原文回填。
@@ -1841,7 +2085,9 @@
             state.errorTextI18nFallback = '';
             state.errorText.textContent = String(error.message || error);
         } else {
-            state.errorTextI18nKey = 'storage.bootstrapError';
+            state.errorTextI18nKey = errorCode === 'storage_state_invalid'
+                ? 'storage.storageStateInvalid'
+                : 'storage.bootstrapError';
             state.errorTextI18nFallback = '无法读取存储位置初始化信息，请重试。';
             state.errorText.textContent = translate(state.errorTextI18nKey, state.errorTextI18nFallback);
         }
@@ -1888,7 +2134,7 @@
         var shell = createElement('div', 'storage-location-shell storage-location-shell--selection');
 
         var hero = createElement('div', 'storage-location-hero');
-        hero.appendChild(createElement('h2', 'storage-location-title', translate('storage.selectionTitle', '存储位置选择')));
+        hero.appendChild(buildTitleHeading(translate('storage.selectionTitle', '存储位置选择')).row);
         shell.appendChild(hero);
 
         var banner = createElement('div', 'storage-location-banner');
@@ -1898,7 +2144,7 @@
 
         var grid = createElement('div', 'storage-location-grid');
 
-        var pathsPanel = createElement('section', 'storage-location-panel storage-location-selection-panel');
+        var pathsPanel = createElement('section', 'storage-location-panel storage-location-selection-panel nk-card');
         var pathList = createElement('div', 'storage-location-path-list');
 
         pathList.appendChild(buildInfoPathRow(
@@ -1930,7 +2176,7 @@
         inputRow.appendChild(customInput);
 
         var pickFolderButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-btn--compact', translate('storage.pickFolder', '选择文件夹'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-btn--compact nk-btn nk-btn--secondary nk-btn--sm', translate('storage.pickFolder', '选择文件夹'))
         );
         pickFolderButton.type = 'button';
         pickFolderButton.addEventListener('click', pickOtherDirectory);
@@ -1945,7 +2191,7 @@
         var actions = createElement('div', 'storage-location-actions storage-location-selection-actions');
 
         var recommendedButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.useRecommended', '使用推荐路径'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('storage.useRecommended', '使用推荐路径'))
         );
         recommendedButton.type = 'button';
         recommendedButton.addEventListener('click', continueWithRecommendedPath);
@@ -1953,14 +2199,14 @@
         actions.appendChild(recommendedButton);
 
         var currentButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('storage.useCurrent', '保持当前路径'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('storage.useCurrent', '保持当前路径'))
         );
         currentButton.type = 'button';
         currentButton.addEventListener('click', continueWithCurrentPath);
         actions.appendChild(currentButton);
 
         var useOtherButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('storage.previewOther', '提交该位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('storage.previewOther', '提交该位置'))
         );
         useOtherButton.type = 'button';
         useOtherButton.addEventListener('click', useOtherPath);
@@ -1975,7 +2221,7 @@
         state.selectionStatus = selectionStatus;
         shell.appendChild(selectionStatus);
 
-        var previewPanel = createElement('section', 'storage-location-panel storage-location-preview-panel');
+        var previewPanel = createElement('section', 'storage-location-panel storage-location-preview-panel nk-card');
         previewPanel.hidden = true;
         state.previewPanel = previewPanel;
         var previewText = createElement('p', 'storage-location-note storage-location-preview-note');
@@ -2007,14 +2253,14 @@
 
         var previewActions = createElement('div', 'storage-location-restart-actions');
         var backButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('common.back', '返回重新选择'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('common.back', '返回重新选择'))
         );
         backButton.type = 'button';
         backButton.addEventListener('click', backToSelection);
         previewActions.appendChild(backButton);
 
         var confirmRestartButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.confirmRestart', '确认并重启'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('storage.confirmRestart', '确认并重启'))
         );
         confirmRestartButton.type = 'button';
         confirmRestartButton.addEventListener('click', requestRestart);
@@ -2034,7 +2280,7 @@
         view.hidden = true;
 
         var shell = createElement('div', 'storage-location-shell storage-location-shell--intro');
-        var card = createElement('section', 'storage-location-intro-card');
+        var card = createElement('section', 'storage-location-intro-card nk-glass--sky');
         var artwork = createElement('div', 'storage-location-intro-art');
         var image = document.createElement('img');
         image.className = 'storage-location-intro-image';
@@ -2047,7 +2293,7 @@
         var content = createElement('div', 'storage-location-intro-content');
         var introText = createElement(
             'p',
-            'storage-location-intro-text',
+            'storage-location-intro-text nk-voice',
             translate(
                 'storage.selectionIntroBody',
                 '喵呜～人类注意啦！为了让你的角色、记忆和设定更安全，我们把数据搬到更稳的专属小窝啦！再也不怕目录乱跑、权限捣乱弄丢数据咯～你可以继续用原来的窝，也可以给她们选个新的小窝哦！'
@@ -2057,14 +2303,14 @@
 
         var actions = createElement('div', 'storage-location-actions storage-location-intro-actions');
         var useDedicatedButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary storage-location-intro-button storage-location-intro-button--primary', translate('storage.selectionIntroPickNew', '推荐存储位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary storage-location-intro-button storage-location-intro-button--primary nk-btn nk-btn--primary', translate('storage.selectionIntroPickNew', '推荐存储位置'))
         );
         useDedicatedButton.type = 'button';
         useDedicatedButton.addEventListener('click', continueWithCurrentPath);
         actions.appendChild(useDedicatedButton);
 
         var chooseOtherButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-intro-button storage-location-intro-button--secondary', translate('storage.selectionIntroUseCurrent', '其他位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-intro-button storage-location-intro-button--secondary nk-btn nk-btn--secondary', translate('storage.selectionIntroUseCurrent', '其他位置'))
         );
         chooseOtherButton.type = 'button';
         chooseOtherButton.addEventListener('click', continueFromSelectionIntro);
@@ -2085,11 +2331,12 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        var loadingTitle = createElement('h2', 'storage-location-title', translate('storage.loadingTitle', '正在确认存储布局状态'));
+        var loadingHeading = buildTitleHeading(translate('storage.loadingTitle', '正在确认存储布局状态'));
+        var loadingTitle = loadingHeading.heading;
         var loadingSubtitle = createElement('p', 'storage-location-subtitle', translate('storage.loadingSubtitle', '主业务界面会在存储状态确认完成后再继续加载。'));
         state.loadingTitle = loadingTitle;
         state.loadingSubtitle = loadingSubtitle;
-        hero.appendChild(loadingTitle);
+        hero.appendChild(loadingHeading.row);
         hero.appendChild(loadingSubtitle);
         shell.appendChild(hero);
         shell.appendChild(createElement('div', 'storage-location-loader'));
@@ -2105,9 +2352,10 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        var maintenanceTitle = createElement('h2', 'storage-location-title', translate('storage.maintenanceTitle', '正在优化存储布局...'));
+        var maintenanceHeading = buildTitleHeading(translate('storage.maintenanceTitle', '正在优化存储布局...'));
+        var maintenanceTitle = maintenanceHeading.heading;
         var maintenanceSubtitle = createElement('p', 'storage-location-subtitle', translate('storage.maintenanceWaitingSubtitle', '正在关闭，数据会在关闭后迁移并自动重启。'));
-        var maintenanceProgress = createElement('section', 'storage-location-progress');
+        var maintenanceProgress = createElement('section', 'storage-location-progress nk-card');
         var progressMeta = createElement('div', 'storage-location-progress-meta');
         var progressLabel = createElement('div', 'storage-location-progress-label', translate('storage.progressWaitingShutdown', '正在关闭'));
         var progressValue = createElement('div', 'storage-location-progress-value', '14%');
@@ -2149,10 +2397,23 @@
         state.maintenanceProgressValue = progressValue;
         state.maintenanceProgressSteps = maintenanceStepItems;
 
-        hero.appendChild(maintenanceTitle);
+        hero.appendChild(maintenanceHeading.row);
         hero.appendChild(maintenanceSubtitle);
         shell.appendChild(hero);
         shell.appendChild(maintenanceProgress);
+
+        var acceptTargetButton = createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary',
+            translate('storage.acceptTargetAction', '使用目标现有数据'));
+        acceptTargetButton.type = 'button';
+        acceptTargetButton.hidden = true;
+        acceptTargetButton.addEventListener('click', acceptPausedMigrationTarget);
+        var acceptTargetMessage = createElement('p', 'storage-location-note');
+        acceptTargetMessage.setAttribute('role', 'status');
+        acceptTargetMessage.hidden = true;
+        shell.appendChild(acceptTargetButton);
+        shell.appendChild(acceptTargetMessage);
+        state.maintenanceAcceptTargetButton = acceptTargetButton;
+        state.maintenanceAcceptTargetMessage = acceptTargetMessage;
         view.appendChild(shell);
 
         state.maintenanceView = view;
@@ -2165,16 +2426,20 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        hero.appendChild(createElement('h2', 'storage-location-title', translate('storage.errorTitle', '暂时无法读取存储位置引导信息')));
+        hero.appendChild(buildTitleHeading(translate('storage.errorTitle', '暂时无法读取存储位置引导信息')).row);
         var errorText = createElement('p', 'storage-location-error-text');
         state.errorText = errorText;
         hero.appendChild(errorText);
         shell.appendChild(hero);
 
         var actions = createElement('div', 'storage-location-error-actions');
-        var retryButton = createElement('button', 'storage-location-btn storage-location-btn--primary', translate('common.retry', '重试'));
+        var retryButton = createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('common.retry', '重试'));
         retryButton.type = 'button';
         retryButton.addEventListener('click', function () {
+            if (state.maintenancePollPromise) {
+                if (state.retryMaintenanceRead) state.retryMaintenanceRead();
+                return;
+            }
             beginSentinelFlow();
         });
         actions.appendChild(retryButton);
@@ -2192,7 +2457,7 @@
         overlay.id = 'storage-location-overlay';
         overlay.hidden = true;
 
-        var modal = createElement('div', 'storage-location-modal');
+        var modal = createElement('div', 'storage-location-modal nk nk-glass--ice nk-shell-enter nk-surface-enter');
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
         modal.setAttribute('aria-label', translate('storage.dialogLabel', '存储位置选择'));
@@ -2284,6 +2549,8 @@
         state.maintenanceProgressLabel = null;
         state.maintenanceProgressValue = null;
         state.maintenanceProgressSteps = [];
+        state.maintenanceAcceptTargetButton = null;
+        state.maintenanceAcceptTargetMessage = null;
         state.actionButtons = [];
 
         if (state.completionCard && state.completionCard.parentNode) {
@@ -2293,6 +2560,7 @@
         state.completionTitle = null;
         state.completionTarget = null;
         state.completionRetained = null;
+        state.completionRetainedLabel = null;
         state.completionOpenTargetButton = null;
         state.completionOpenRetainedButton = null;
         state.completionCleanupButton = null;
@@ -2397,25 +2665,15 @@
             );
         }, remainingDelay);
         try {
-            var response = await fetch('/api/storage/location/bootstrap', {
-                cache: 'no-store',
-                headers: {
-                    'Accept': 'application/json'
-                }
-            });
+            state.bootstrap = await fetchStorageLocationBootstrap();
             clearTimeout(showTimer);
-            if (!response.ok) {
-                throw new Error('bootstrap request failed: ' + response.status);
-            }
-
-            state.bootstrap = await response.json();
+            if (showRootStateError(state.bootstrap)) return;
             if (shouldShowMaintenanceView(state.bootstrap)) {
                 enterMaintenanceMode(state.bootstrap);
                 return;
             }
-            updateSelectionSummary();
             if (shouldShowSelectionView(state.bootstrap)) {
-                setPhase(shouldShowSelectionIntro(state.bootstrap) ? 'selection_intro' : 'selection_required');
+                showStorageSelection();
                 return;
             }
 

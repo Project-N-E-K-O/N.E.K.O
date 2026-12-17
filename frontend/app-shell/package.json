@@ -1,0 +1,22 @@
+{
+  "name": "neko-app-shell",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "jsdom": "^27.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  }
+}

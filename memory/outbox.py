@@ -66,6 +66,7 @@ logger = get_module_logger(__name__, "Memory")
 # to _periodic_signal_extraction_loop; the handler now only bumps counters, detects repetition,
 # runs check_feedback, and supplies OFF-mode Stage-1 fallback. Rename the symbol but retain its value.
 OP_POST_TURN_SIGNALS = "extract_facts"
+OP_REPAIR_CACHE_INDEX = "repair_cache_index"
 OP_PERSIST_PROMPT_LOCALE = "persist_prompt_locale"
 
 
@@ -93,12 +94,35 @@ class Outbox:
     # ── path / lock ─────────────────────────────────────────────
 
     def _outbox_path(self, name: str) -> str:
-        # Lazy import avoids memory/__init__.py <-> memory/outbox.py circular dependencies.
-        from memory import ensure_character_dir
+        """Return the outbox path for reading; never creates the character directory."""
         return os.path.join(
-            ensure_character_dir(self._config_manager.memory_dir, name),
+            str(self._config_manager.memory_dir),
+            name,
             'outbox.ndjson',
         )
+
+    def _write_outbox_path(self, name: str) -> str:
+        """Return the outbox path for writing, creating the character directory on demand.
+
+        Refuses writes while a rename/delete fence is active for ``name``.
+        Preserves custom paths when callers/tests override ``_outbox_path``.
+        """
+        from memory import ensure_character_dir
+        from utils.character_memory import is_character_write_fenced
+
+        if is_character_write_fenced(name):
+            raise PermissionError(
+                f"[Outbox] character {name!r} is write-fenced; refusing outbox write"
+            )
+        path = self._outbox_path(name)
+        default_dir = os.path.join(str(self._config_manager.memory_dir), name)
+        if os.path.dirname(path) == default_dir:
+            ensure_character_dir(self._config_manager.memory_dir, name)
+            return path
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        return path
 
     def _get_lock(self, name: str) -> threading.Lock:
         if name not in self._locks:
@@ -136,7 +160,7 @@ class Outbox:
         }
         line = json.dumps(record, ensure_ascii=False)
         with self._get_lock(name):
-            self._write_line(self._outbox_path(name), line)
+            self._write_line(self._write_outbox_path(name), line)
         return op_id
 
     def append_done(self, name: str, op_id: str) -> None:
@@ -148,7 +172,7 @@ class Outbox:
         }
         line = json.dumps(record, ensure_ascii=False)
         with self._get_lock(name):
-            self._write_line(self._outbox_path(name), line)
+            self._write_line(self._write_outbox_path(name), line)
 
     def append_attempt(self, name: str, op_id: str) -> None:
         """Record one failed handler attempt (Site 7 liveness fallback).
@@ -167,7 +191,7 @@ class Outbox:
         }
         line = json.dumps(record, ensure_ascii=False)
         with self._get_lock(name):
-            self._write_line(self._outbox_path(name), line)
+            self._write_line(self._write_outbox_path(name), line)
 
     # ── scan ────────────────────────────────────────────────────
 
@@ -185,7 +209,7 @@ class Outbox:
                     records.append(json.loads(raw))
                 except json.JSONDecodeError:
                     logger.warning(
-                        f"[Outbox] {path} 第 {lineno} 行无法解析，跳过: {raw[:120]!r}"
+                        f"[Outbox] {path} 第 {lineno} 行无法解析，跳过 (len={len(raw)})"
                     )
         return records
 
@@ -268,14 +292,19 @@ class Outbox:
             if total_lines == kept:
                 return 0  # No discardable rows: avoid unnecessary I/O.
 
+            from utils.character_memory import is_character_write_fenced
+
+            if is_character_write_fenced(name):
+                return 0
+            write_path = self._write_outbox_path(name)
             if kept == 0:
                 # All completed: clear directly.
-                atomic_write_text(path, '', encoding='utf-8')
+                atomic_write_text(write_path, '', encoding='utf-8')
             else:
                 body = '\n'.join(
                     json.dumps(r, ensure_ascii=False) for r in kept_records
                 ) + '\n'
-                atomic_write_text(path, body, encoding='utf-8')
+                atomic_write_text(write_path, body, encoding='utf-8')
             return total_lines - kept
 
     def maybe_compact(self, name: str) -> int:

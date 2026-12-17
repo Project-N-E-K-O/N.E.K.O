@@ -17,6 +17,7 @@ jobs:
       !github.event.release.prerelease &&
       startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Validate stable release assets
         id: validate

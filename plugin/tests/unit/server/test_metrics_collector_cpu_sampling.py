@@ -25,6 +25,10 @@ class _FakePsProcess:
     def memory_info(self) -> SimpleNamespace:
         return SimpleNamespace(rss=64 * 1024 * 1024)
 
+    def memory_full_info(self) -> SimpleNamespace:
+        # USS is smaller than RSS because shared pages are excluded.
+        return SimpleNamespace(rss=64 * 1024 * 1024, uss=32 * 1024 * 1024)
+
     def memory_percent(self) -> float:
         return 1.5
 
@@ -136,6 +140,93 @@ def test_prune_drops_plugins_no_longer_in_hosts(fake_psutil: type[_FakePsProcess
 
 
 @pytest.mark.plugin_unit
+def test_uss_is_reported_next_to_rss(fake_psutil: type[_FakePsProcess]) -> None:
+    collector = module.MetricsCollector()
+
+    result = collector._collect_plugin_metrics_sync("demo", _host(1001))
+
+    assert result is not None
+    assert result.memory_mb == 64.0
+    assert result.memory_uss_mb == 32.0
+    payload = collector._metrics_to_dict(result)
+    assert payload["memory_mb"] == 64.0
+    assert payload["memory_uss_mb"] == 32.0
+
+
+@pytest.mark.plugin_unit
+def test_uss_access_denied_degrades_to_none_and_keeps_rss(
+    fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _denied(self: _FakePsProcess) -> SimpleNamespace:
+        raise module.psutil.AccessDenied()
+
+    monkeypatch.setattr(_FakePsProcess, "memory_full_info", _denied)
+    collector = module.MetricsCollector()
+
+    result = collector._collect_plugin_metrics_sync("demo", _host(1001))
+
+    # The extended counters being denied must not void the whole sample.
+    assert result is not None
+    assert result.memory_uss_mb is None
+    assert result.memory_mb == 64.0
+    payload = collector._metrics_to_dict(result)
+    assert payload["memory_uss_mb"] is None
+    assert payload["memory_mb"] == 64.0
+
+
+@pytest.mark.plugin_unit
+def test_uss_missing_from_full_info_is_none(
+    fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Platforms without a USS field in the full-info struct (the BSD variants).
+    monkeypatch.setattr(
+        _FakePsProcess, "memory_full_info", lambda self: SimpleNamespace(rss=64 * 1024 * 1024)
+    )
+    collector = module.MetricsCollector()
+
+    result = collector._collect_plugin_metrics_sync("demo", _host(1001))
+
+    assert result is not None
+    assert result.memory_uss_mb is None
+    assert collector._metrics_to_dict(result)["memory_uss_mb"] is None
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize(
+    "error_kind", ["no_such_process", "not_implemented", "missing_attribute", "file_not_found"]
+)
+def test_uss_read_errors_degrade_to_none(
+    fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch, error_kind: str
+) -> None:
+    def _gone(self: _FakePsProcess) -> SimpleNamespace:
+        raise module.psutil.NoSuchProcess()
+
+    def _unsupported(self: _FakePsProcess) -> SimpleNamespace:
+        raise NotImplementedError
+
+    def _vanished(self: _FakePsProcess) -> SimpleNamespace:
+        # procfs files can disappear between the open and the read.
+        raise FileNotFoundError("/proc/1001/smaps")
+
+    if error_kind == "missing_attribute":
+        # Older/limited platforms may not expose memory_full_info at all.
+        monkeypatch.delattr(_FakePsProcess, "memory_full_info")
+    elif error_kind == "not_implemented":
+        monkeypatch.setattr(_FakePsProcess, "memory_full_info", _unsupported)
+    elif error_kind == "file_not_found":
+        monkeypatch.setattr(_FakePsProcess, "memory_full_info", _vanished)
+    else:
+        monkeypatch.setattr(_FakePsProcess, "memory_full_info", _gone)
+    collector = module.MetricsCollector()
+
+    result = collector._collect_plugin_metrics_sync("demo", _host(1001))
+
+    assert result is not None
+    assert result.memory_uss_mb is None
+    assert result.memory_mb == 64.0
+
+
+@pytest.mark.plugin_unit
 @pytest.mark.parametrize("late_action", ["write", "delete"])
 async def test_late_sampling_thread_from_stopped_round_does_not_touch_new_cache(
     fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch, late_action: str
@@ -194,4 +285,114 @@ async def test_late_sampling_thread_from_stopped_round_does_not_touch_new_cache(
         assert collector._ps_processes.get("demo") is new_entry
     finally:
         release_old.set()
+        await collector.stop()
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_round_pid_samples_isolated_across_stop_start_and_direct_calls(
+    fake_psutil: type[_FakePsProcess], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-tick PID sample dedup must stay tick-local and never leak across rounds or direct calls."""
+    old_entered = threading.Event()
+    release_old = threading.Event()
+    old_done = threading.Event()
+    new_entered = threading.Event()
+    release_new = threading.Event()
+    new_round_done = threading.Event()
+
+    cpu_values = iter([99.0, 11.0, 22.0])
+    cpu_calls: list[int] = []
+    cpu_lock = threading.Lock()
+    state = {"old_blocked": False}
+
+    def _sequenced_cpu(self: _FakePsProcess, interval: object = "unset") -> float:
+        should_block = False
+        with cpu_lock:
+            cpu_calls.append(self.pid)
+            if not state["old_blocked"]:
+                state["old_blocked"] = True
+                should_block = True
+        if should_block:
+            old_entered.set()
+            assert release_old.wait(5)
+        with cpu_lock:
+            return next(cpu_values)
+
+    monkeypatch.setattr(_FakePsProcess, "cpu_percent", _sequenced_cpu)
+
+    collector = module.MetricsCollector(interval=3600)
+    assert not hasattr(collector, "_round_pid_samples")
+
+    original_collect = collector._collect_plugin_metrics_sync
+    new_round_seen = {"alpha_paused": False}
+    new_round_plugins_done: set[str] = set()
+    round_lock = threading.Lock()
+
+    def _tracked_collect(plugin_id: str, host: object, *args: object, **kwargs: object):
+        if plugin_id == "old_alpha":
+            try:
+                return original_collect(plugin_id, host, *args, **kwargs)
+            finally:
+                old_done.set()
+
+        if plugin_id == "new_alpha":
+            should_pause = False
+            with round_lock:
+                if not new_round_seen["alpha_paused"]:
+                    new_round_seen["alpha_paused"] = True
+                    should_pause = True
+            if should_pause:
+                new_entered.set()
+                assert release_new.wait(5)
+
+        result = original_collect(plugin_id, host, *args, **kwargs)
+        with round_lock:
+            new_round_plugins_done.add(plugin_id)
+            if {"new_alpha", "new_beta"}.issubset(new_round_plugins_done):
+                new_round_done.set()
+        return result
+
+    monkeypatch.setattr(collector, "_collect_plugin_metrics_sync", _tracked_collect)
+
+    try:
+        # Round 1 enters psutil sampling for PID 555 and blocks inside to_thread.
+        await collector.start(lambda: {"old_alpha": _host(555)})
+        assert await asyncio.to_thread(old_entered.wait, 5)
+
+        # Immediately stop() and start() round 2 for two co-located plugins on the same PID 555.
+        await collector.stop()
+        await collector.start(lambda: {"new_alpha": _host(555), "new_beta": _host(555)})
+        assert await asyncio.to_thread(new_entered.wait, 5)
+
+        # Let round 1 finish while round 2 is already in-flight with its own tick-local dict.
+        release_old.set()
+        assert await asyncio.to_thread(old_done.wait, 5)
+
+        # A direct synchronous call while round 2 is active must sample independently.
+        direct = original_collect("direct_caller", _host(555))
+        assert direct is not None
+        assert direct.cpu_percent == 11.0
+
+        # Now let round 2 complete: it must sample once (22.0) and share 22.0 across both plugins.
+        release_new.set()
+        assert await asyncio.to_thread(new_round_done.wait, 5)
+
+        # Wait briefly for the tick commit to publish live plugin IDs.
+        deadline = asyncio.get_running_loop().time() + 5.0
+        by_id: dict[str, dict[str, object]] = {}
+        while asyncio.get_running_loop().time() < deadline:
+            by_id = {row["plugin_id"]: row for row in collector.get_current_metrics()}
+            if {"new_alpha", "new_beta"}.issubset(by_id):
+                break
+            await asyncio.sleep(0.01)
+
+        assert not hasattr(collector, "_round_pid_samples")
+        assert set(by_id) == {"new_alpha", "new_beta"}
+        assert by_id["new_alpha"]["cpu_percent"] == 22.0
+        assert by_id["new_beta"]["cpu_percent"] == 22.0
+        assert cpu_calls == [555, 555, 555]
+    finally:
+        release_old.set()
+        release_new.set()
         await collector.stop()

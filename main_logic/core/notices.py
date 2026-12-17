@@ -35,18 +35,28 @@ _prominent_notice_lock = threading.Lock()
 _prominent_notice_seq: int = 0  # Monotonically increasing; assigned when each notice is enqueued
 
 
-def enqueue_prominent_notice(notice: "str | dict"):
+def enqueue_prominent_notice(notice: "str | dict", *, deduplicate_by_code: bool = False):
     """Put a prominent notice into the buffer pool, awaiting frontend pickup.
-    
+
     Accepts a string (automatically wrapped as {"message": ...}) or a structured
-    dict (recommended fields: "code", "message", "message_en", "details").
+    dict (recommended fields: "code", "message", "details", where "code" maps to
+    a frontend locale key and "message" is an optional single-language English
+    fallback). When ``deduplicate_by_code`` is True and the notice carries a
+    non-empty ``code``, any older unacknowledged entries with the same ``code``
+    are atomically replaced under ``_prominent_notice_lock``.
     """
     global _prominent_notice_seq
     if isinstance(notice, str):
         item: dict = {"message": notice}
     else:
         item = dict(notice)
+    dedupe_code = item.get("code") if deduplicate_by_code else None
     with _prominent_notice_lock:
+        if dedupe_code:
+            remaining = [it for it in _prominent_notice_queue if it.get("code") != dedupe_code]
+            if len(remaining) != len(_prominent_notice_queue):
+                _prominent_notice_queue.clear()
+                _prominent_notice_queue.extend(remaining)
         _prominent_notice_seq += 1
         item["_nid"] = _prominent_notice_seq
         _prominent_notice_queue.append(item)
@@ -81,6 +91,27 @@ def drain_prominent_notices(up_to_cursor: int) -> list[dict]:
     return drained
 
 
+def remove_prominent_notices_by_codes(codes: "set[str] | frozenset[str] | tuple[str, ...]") -> int:
+    """Remove queued prominent notices matching any code in ``codes``.
+
+    Returns the count of removed entries while leaving unrelated notices and
+    ``_prominent_notice_seq`` untouched.
+    """
+    code_set = set(codes)
+    if not code_set:
+        return 0
+    with _prominent_notice_lock:
+        before = len(_prominent_notice_queue)
+        if not before:
+            return 0
+        remaining = [it for it in _prominent_notice_queue if it.get("code") not in code_set]
+        removed = before - len(remaining)
+        if removed:
+            _prominent_notice_queue.clear()
+            _prominent_notice_queue.extend(remaining)
+        return removed
+
+
 # ---------------------------------------------------------------------------
 # Deduplicate legacy CosyVoice voice notices (module-level, shared by startup and LLMSessionManager)
 # ---------------------------------------------------------------------------
@@ -99,7 +130,6 @@ def enqueue_voice_migration_notice(legacy_names: list) -> None:
     _notified_legacy_voices.update(new_names)
     enqueue_prominent_notice({
         "code": "notice.voiceMigration.legacyDetected",
-        "message": "检测到旧版 CosyVoice 音色可能已失效，建议重新克隆语音。",
-        "message_en": "Legacy CosyVoice voices detected that may no longer work. Consider re-cloning your voices.",
+        "message": "Legacy CosyVoice voices detected that may no longer work. Consider re-cloning your voices.",
         "details": {"voices": new_names},
     })

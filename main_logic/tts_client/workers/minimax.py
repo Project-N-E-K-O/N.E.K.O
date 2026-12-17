@@ -21,8 +21,11 @@ import json
 from functools import partial
 from urllib.parse import urlparse, urlunparse
 
+from .._http_pool import make_tts_http_client
 from .._infra import _resample_audio, _enqueue_error, _run_sentence_tts_worker
 from .._telemetry import _record_tts_telemetry
+from .dummy import dummy_tts_worker
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -154,9 +157,8 @@ async def _minimax_sse_synthesize(
                                     flush_audio(force=True)
                                     return
                             except json.JSONDecodeError:
-                                # Upstream responses may contain raw TTS text; do not write them through logger.
+                                # Upstream responses may contain raw TTS text; do not write them through logger or stdout.
                                 logger.warning("MiniMax TTS SSE JSON 解析失败 (len=%d)", len(json_str))
-                                print(f"[MiniMax TTS] SSE JSON 解析失败 raw: {json_str[:200]}")
                                 continue
 
                 # Process the final line remaining in buffer after stream end if the server omitted a trailing newline.
@@ -170,7 +172,6 @@ async def _minimax_sse_synthesize(
                                 process_event(event)
                             except json.JSONDecodeError:
                                 logger.warning("MiniMax TTS SSE JSON 解析失败 (残留, len=%d)", len(json_str))
-                                print(f"[MiniMax TTS] SSE JSON 解析失败 (残留) raw: {json_str[:200]}")
 
             # JSON stream format: application/json (one JSON object per line).
             else:
@@ -200,9 +201,8 @@ async def _minimax_sse_synthesize(
                                 flush_audio(force=True)
                                 return
                         except json.JSONDecodeError:
-                            # Warn and skip incomplete or malformed JSON, without writing raw text through logger.
+                            # Warn and skip incomplete or malformed JSON, without writing raw text through logger or stdout.
                             logger.warning("MiniMax TTS JSON 解析失败 (len=%d)", len(line))
-                            print(f"[MiniMax TTS] JSON 解析失败 raw: {line[:200]}")
                             continue
 
                 # Process any final line remaining in buffer after stream end.
@@ -218,7 +218,6 @@ async def _minimax_sse_synthesize(
                             process_event(event)
                         except json.JSONDecodeError:
                             logger.warning("MiniMax TTS JSON 解析失败 (残留, len=%d)", len(residual))
-                            print(f"[MiniMax TTS] JSON 解析失败 (残留) raw: {residual[:200]}")
 
             flush_audio(force=True)
 
@@ -256,9 +255,11 @@ def minimax_tts_worker(request_queue, response_queue, audio_api_key, voice_id, b
                 )
                 raise RuntimeError("MiniMax TTS 探测失败")
 
-        client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=10, read=None, write=10, pool=10),
-            limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+        client = make_tts_http_client(
+            # Finite read timeout (the longest gap between two chunks): a kept-
+            # alive connection a middlebox dropped silently must not hang the
+            # sentence forever.
+            timeout=httpx.Timeout(connect=10, read=60, write=10, pool=10),
         )
 
         async def synthesize(text: str, speech_id: str) -> None:
@@ -274,8 +275,8 @@ def minimax_tts_worker(request_queue, response_queue, audio_api_key, voice_id, b
 
 # -- Cloned-voice providers (selected by voice_meta.provider, hosted SaaS) --
 # Unlike configuration-based vllm/gptsovits selection, these three route via voice_meta for the user's chosen cloned voice.
-# is_selected reads ctx.voice_meta lazily, without triggering it on vllm/gptsovits matches. resolve reproduces
-# the old get_tts_worker cloning block, including the missing cosyvoice_intl key -> dummy credential fallback.
+# is_selected reads ctx.voice_meta lazily, without triggering it on vllm/gptsovits matches. resolve fails closed to
+# dummy_tts_worker when the provider's own API key is missing, preventing cross-provider key leakage.
 
 def _minimax_clone_is_selected(ctx) -> bool:
     vm = ctx.voice_meta
@@ -284,9 +285,16 @@ def _minimax_clone_is_selected(ctx) -> bool:
 def _minimax_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
     provider = vm.get('provider') or 'minimax'
+    api_key = normalize_usable_tts_api_key(ctx.cm.get_tts_api_key(provider))
+    if not api_key:
+        logger.warning(
+            "MiniMax 克隆音色 %s (provider=%s) 已选中但 API Key 缺失，"
+            "改用 dummy TTS worker 避免用错凭证打 MiniMax 端点",
+            ctx.voice_id, provider,
+        )
+        return dummy_tts_worker, None, None
     logger.info("检测到 MiniMax 克隆音色: %s (provider=%s)，使用 MiniMax TTS Worker",
                 ctx.voice_id, provider)
-    api_key = ctx.cm.get_tts_api_key(provider)
     from utils.tts.providers.minimax import MINIMAX_DOMESTIC_BASE_URL, MINIMAX_INTL_BASE_URL
     base_url = vm.get('minimax_base_url') or (
         MINIMAX_INTL_BASE_URL if provider == 'minimax_intl' else MINIMAX_DOMESTIC_BASE_URL

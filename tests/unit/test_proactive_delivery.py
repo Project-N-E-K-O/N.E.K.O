@@ -915,6 +915,21 @@ def test_filter_deliverable_callbacks_drops_expired_and_paired_mirror():
     assert future.done() and future.result is False
 
 
+def test_filter_deliverable_callbacks_drops_a_toolkit_notice_once_the_user_spoke():
+    # A builtin post-turn follow-up queued for user turn 4 (main_logic.toolkit.turn_check).
+    mgr = _make_session_mgr()
+    mgr._user_turn_serial = 4
+    notice = _proactive_cb("toolkit notice")
+    notice["context_type"] = "toolkit"
+    notice["metadata"] = {"context_type": "toolkit", "user_turn_serial": 4}
+    mgr.enqueue_agent_callback(notice)
+
+    assert core_module.LLMSessionManager.filter_deliverable_callbacks(mgr, [notice]) == [notice]
+    mgr._user_turn_serial = 5
+    assert core_module.LLMSessionManager.filter_deliverable_callbacks(mgr, [notice]) == []
+    assert mgr.pending_agent_callbacks == []
+
+
 def test_drain_skips_read_superseded_by_manager_held_respond():
     # Codex scenario: a newer respond cue is submitted and PARKED in the
     # delivery manager (playback / min-gap keeps it from releasing). If the
@@ -1483,7 +1498,7 @@ def test_model_image_profile_constants_are_pinned() -> None:
 def test_compress_screenshot_bounds_width_only_when_asked() -> None:
     """``max_w`` is opt-in, so existing callers keep their exact old output.
 
-    nekoclaw/builtin/desktop.py asks for target_h=1080 deliberately; making the
+    nekopower/builtin/desktop.py asks for target_h=1080 deliberately; making the
     width bound a new floor everyone inherits would have changed what it produces.
     """
     from PIL import Image

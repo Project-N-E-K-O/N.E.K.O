@@ -206,7 +206,7 @@
             async finish(moved) {
                 if (!moved) return;
                 if (typeof manager.restartLayeredAnimationLoop === 'function') {
-                    manager.restartLayeredAnimationLoop();
+                    manager.restartLayeredAnimationLoop({ preserveTimeline: Boolean(manager._trackedPlayback) });
                 }
                 if (dragSequence !== null &&
                     typeof manager.isExternalPositionDragCurrent === 'function' &&

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -34,7 +35,15 @@ from ._shared import is_auth_rejection, normalize_zh_en_language
 
 
 _OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
-_OPENAI_MODEL = "gpt-4o-mini-transcribe-2025-12-15"
+# gpt-4o-mini-transcribe (and its 2025-12-15 snapshot) shuts down 2027-02-26;
+# gpt-transcribe is OpenAI's documented replacement for transcribing committed
+# turns over a Realtime transcription session. gpt-live-transcribe is not used:
+# it supports neither server_vad nor semantic_vad, and this worker relies on
+# server_vad for endpointing. Mirrors the Realtime session's input transcription.
+_OPENAI_MODEL = "gpt-transcribe"
+# session.updated may echo the alias as requested or the dated snapshot it
+# resolved to (e.g. gpt-transcribe-2026-01-01); both mean the model was accepted.
+_OPENAI_ACCEPTED_MODEL = re.compile(re.escape(_OPENAI_MODEL) + r"(?:-\d{4}-\d{2}-\d{2})?")
 _OPENAI_VAD_THRESHOLD = 0.5
 _OPENAI_PREFIX_PADDING_MS = 300
 _OPENAI_SILENCE_DURATION_MS = 1_000
@@ -349,7 +358,10 @@ async def openai_asr_worker(
                         accepted_model=accepted_model,
                         accepted_turn_detection=accepted_turn_detection,
                     )
-                    if accepted_model != _OPENAI_MODEL or accepted_vad != "server_vad":
+                    model_accepted = isinstance(
+                        accepted_model, str
+                    ) and bool(_OPENAI_ACCEPTED_MODEL.fullmatch(accepted_model))
+                    if not model_accepted or accepted_vad != "server_vad":
                         await _emit_error(
                             "ASR_OPENAI_PROTOCOL_ERROR",
                             "OpenAI did not accept the requested transcription session",
@@ -558,7 +570,8 @@ async def openai_asr_worker(
             return
         transcription: dict[str, Any] = {"model": _OPENAI_MODEL}
         if language is not None:
-            transcription["language"] = language
+            # gpt-transcribe takes the plural ``languages`` hint list.
+            transcription["languages"] = [language]
         session_update = {
             "type": "session.update",
             "session": {

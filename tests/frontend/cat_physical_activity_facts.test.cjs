@@ -5,13 +5,17 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
+const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
 const nativeDragPath = path.join(projectRoot, 'static/app/app-ui/return-window-drag.js');
 const manualDragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/methods-return.js');
 const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
 const vrmDragPath = path.join(projectRoot, 'static/vrm/vrm-ui-buttons.js');
+const playgroundPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-playground.js');
 
 function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+  const source = filePath === nativeDragPath
+    ? readMigratedPartSource('static/app/app-ui/return-window-drag.js', { repoRoot: projectRoot, transpile: true })
+    : fs.readFileSync(filePath, 'utf8');
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
@@ -107,7 +111,8 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
     setTimeout: () => 0,
     _isNekoIdleCat1PlaygroundEntryOrDropActive: () => false,
     _dispatchNekoIdleReturnBallManualMove: (target, reason, detail) => {
-      terminalCalls.push({ target, reason, detail });
+      if (reason === 'return-ball-drag-active') rawEvents.push({ detail: { reason, ...detail } });
+      else terminalCalls.push({ target, reason, detail });
     }
   };
   const flushAnimationFrames = () => {
@@ -131,6 +136,11 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
 
   vm.createContext(context);
   vm.runInContext(sourceBetween(
+    playgroundPath,
+    'function _isNekoIdleReturnCatDragMovement(',
+    'function _dispatchNekoIdleCat1PlaygroundCatDragFact('
+  ), context);
+  vm.runInContext(sourceBetween(
     vrmDragPath,
     'VRMManager.prototype._setupReturnButtonDrag = function',
     '/**\n * 添加"请她回来"按钮的呼吸灯动画效果'
@@ -151,6 +161,7 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
   assert.equal(terminalCalls[0].target, container);
   assert.equal(terminalCalls[0].reason, 'return-ball-drag-end');
   assert.match(terminalCalls[0].detail.activityId, /^return-cat-drag-vrm:1000:1$/);
+  assert.ok(rawEvents.every(({ detail }) => detail.activityId === terminalCalls[0].detail.activityId));
   assert.equal(terminalCalls[0].detail.pathDistancePx, 10);
   assert.equal(terminalCalls[0].detail.displacementPx, 10);
   assert.equal(terminalCalls[0].detail.durationMs, 450);
@@ -222,7 +233,7 @@ test('cat walk producer aggregates actual step path once', () => {
   assert.equal(context._completeNekoIdleCat1WalkActivity(state), null);
 });
 
-test('cat1 small move keeps plan facts after clearing its active plan', () => {
+test('cat1 small move keeps identity but never charges a plan without measured steps', () => {
   const finishSource = sourceBetween(journeyPath,
     'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentLanlanName'
   ) + sourceBetween(
@@ -273,8 +284,8 @@ test('cat1 small move keeps plan facts after clearing its active plan', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(reported.detail.detail)), {
     restored: true,
     activityId: 'cat1_small_move:run-4',
-    distancePx: 5,
-    pathDistancePx: 5,
+    distancePx: 0,
+    pathDistancePx: 0,
     plannedDurationMs: 700
   });
 });

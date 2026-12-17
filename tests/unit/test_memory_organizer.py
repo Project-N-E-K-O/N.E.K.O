@@ -630,3 +630,20 @@ async def test_a_merge_that_drops_nothing_this_device_held_leaves_no_notice(owne
     await server.exchange(owner)
     assert await owner.native.consume(UID)
     assert stored() == ['r-1'] and owner.adapter.evidence_trimmed_at(UID) is None
+
+
+@pytest.mark.asyncio
+async def test_snapshot_hold_arriving_after_model_reply_cancels_the_desktop_vote(monkeypatch):
+    from app.memory_server import signal_extraction, long_term_sync
+    from types import SimpleNamespace
+    store = SimpleNamespace(aload_facts=AsyncMock(return_value=[
+        {'id': 'f', 'signal_processed': False, '_sync_metadata': {'status': 'pending'}}]),
+        amark_signal_processed=AsyncMock())
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(long_term_sync, '_published_organizer', lambda name: ('id', 'device', None))
+    monkeypatch.setattr(signal_extraction, '_organizes', lambda name: True)
+    monkeypatch.setattr(signal_extraction, '_adispatch_evidence_signals', dispatch)
+    monkeypatch.setattr(signal_extraction.runtime, 'fact_store', store)
+    assert not await signal_extraction._commit_fact_judgments(NAME, [{'source_fact_id': 'f'}], ['f'])
+    dispatch.assert_not_awaited()
+    store.amark_signal_processed.assert_not_awaited()

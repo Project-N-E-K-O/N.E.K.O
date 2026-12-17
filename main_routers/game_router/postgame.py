@@ -88,6 +88,7 @@ _POSTGAME_REALTIME_NUDGE_DELAYS = (1.5, 5.0, 9.0)
 
 
 _POSTGAME_REALTIME_UNORGANIZED_LIMIT = 12
+_postgame_nudge_tasks: set[asyncio.Task[Any]] = set()
 
 
 _POSTGAME_REALTIME_UNORGANIZED_MAX_TOKENS = 1500
@@ -837,7 +838,7 @@ async def _deliver_postgame_to_realtime(
     if options.get("trigger_voice", True):
         trigger = getattr(mgr, "trigger_voice_proactive_nudge", None)
         if callable(trigger):
-            asyncio.create_task(_run_postgame_realtime_nudge_task(
+            nudge_task = asyncio.create_task(_run_postgame_realtime_nudge_task(
                 mgr,
                 dict(archive),
                 dict(options),
@@ -845,6 +846,8 @@ async def _deliver_postgame_to_realtime(
                 expected_session=session,
                 source_state=source_state,
             ))
+            _postgame_nudge_tasks.add(nudge_task)
+            nudge_task.add_done_callback(_postgame_nudge_tasks.discard)
             nudge_scheduled = True
             nudge_reason = "scheduled"
             logger.info(

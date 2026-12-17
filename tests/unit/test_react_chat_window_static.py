@@ -5,7 +5,7 @@ import shutil
 import pytest
 from pathlib import Path
 from tests.node_harness import run_node_script
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
 
 
 class JavaScriptParts:
@@ -295,7 +295,7 @@ def test_subtitle_window_dark_mode_keeps_transparent_background():
 def test_standalone_subtitle_page_initializes_theme_before_subtitle_scripts():
     source = SUBTITLE_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    assert '<script src="/static/theme-manager.js"></script>' in source
+    assert re.search(r'<script\s+src="/static/theme-manager\.js(?:\?[^"]*)?"\s*></script>', source)
     assert source.index('/static/theme-manager.js') < source.index('/static/subtitle/subtitle-shared.js')
 
 
@@ -473,27 +473,20 @@ def test_chat_templates_version_react_chat_bundle_from_react_assets():
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in chat_template
     assert 'neko-chat-window.css?v={{ react_chat_asset_version }}' in index_template
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in index_template
-    interpage_parts = (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    )
-    for part_name in interpage_parts:
-        versioned_path = f'app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        assert versioned_path in chat_template
-        assert versioned_path in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_static_app_part_filenames_are_semantic_not_numbered():
     app_root = Path(__file__).resolve().parents[2] / "static" / "app"
 
     for directory_name in ("app-react-chat-window", "app-ui", "app-interpage"):
-        part_names = [path.name for path in sorted((app_root / directory_name).glob("*.js"))]
-        assert part_names, f"no JavaScript parts found under {directory_name}"
+        part_names = [path.name for path in domain_source_paths(app_root / directory_name)]
+        assert part_names, f"no source parts found under {directory_name}"
         assert all(not re.match(r"^\d", name) for name in part_names), part_names
 
 
@@ -584,11 +577,12 @@ def test_chat_host_initial_surface_mode_prefers_template_override_before_storage
         "function initAfterStorageBarrier()",
         1,
     )[0]
-    initial_assignment = "state.chatSurfaceMode = readInitialChatSurfaceMode();"
+    initial_assignment = "var initialSurfaceMode = readInitialChatSurfaceMode();"
     storage_read = "readChatSurfaceModePreference()"
 
     assert initial_assignment in init_block
-    assert init_block.index(initial_assignment) < init_block.index("lastRestorableChatSurfaceMode = state.chatSurfaceMode;")
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert init_block.index(initial_assignment) < init_block.index("shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);")
     assert storage_read not in init_block.split(initial_assignment, 1)[0]
 
 
@@ -599,16 +593,16 @@ def test_close_from_minimized_preserves_compact_surface_mode():
         "window.addEventListener('neko:main-ui-hidden-by-model-manager-changed'",
         1,
     )[0]
-    minimized_block = close_block.split("if (minimized)", 1)[1].split("overlay.hidden = true;", 1)[0]
+    minimized_block = close_block.split("if (isSurfaceMinimized() || shellMinimizedApplied)", 1)[1].split("overlay.hidden = true;", 1)[0]
 
     assert "state.chatSurfaceMode = 'full'" not in minimized_block
-    assert "minimized = false;" in minimized_block
+    assert "shellMinimizedApplied = false;" in minimized_block
     # closeWindow clears the minimized shell without routing through
     # setChatSurfaceMode, so it must restore the logical surface to the last
-    # restorable mode. Otherwise the next openWindow() rebuilds the React props
-    # with chatSurfaceMode:'minimized' and renders a blank body.
+    # restorable mode via the unified state machine. Otherwise the next
+    # openWindow() rebuilds the React props with chatSurfaceMode:'minimized'.
     assert (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
+        "commitSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode),"
         in minimized_block
     )
     assert "syncChatSurfaceModeUI();" in minimized_block
@@ -619,18 +613,17 @@ def test_close_from_minimized_preserves_compact_surface_mode():
 def test_open_from_minimized_restores_surface_mode_before_mounting():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    open_block = source.split("function openWindow()", 1)[1].split(
-        "function closeWindow()",
+    open_block = source.split("function applyOpenWithIntent(", 1)[1].split(
+        "function openWindow(options)",
         1,
     )[0]
+    restore_branch = open_block.split("if (wasMinimized) {", 1)[1]
     # The minimized restore branch must reset the logical surface BEFORE
     # mountWindow() so React rebuilds the compact body instead of the blank
     # minimized surface — symmetric with closeWindow's reset.
-    restore_assignment = (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
-    )
-    assert restore_assignment in open_block
-    assert open_block.index(restore_assignment) < open_block.index("if (!mountWindow())")
+    restore_assignment = "machine.commitLocalSurfaceMode(restoredMode,"
+    assert restore_assignment in restore_branch
+    assert restore_branch.index(restore_assignment) < restore_branch.index("!mountWindow()")
 
 
 def test_minimized_restore_uses_previous_real_surface_mode():
@@ -665,9 +658,11 @@ def test_minimized_restore_uses_previous_real_surface_mode():
     assert "return coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);" in next_mode_block
     assert "lastRestorableChatSurfaceMode = normalized;" in set_mode_block
     assert "lastRestorableChatSurfaceMode = previousMode;" in set_mode_block
+    assert "shellStateMachine.applyViewPropsSurfaceMode(" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = normalizedChatSurfaceMode;" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = previousChatSurfaceMode;" in set_view_props_block
-    assert "lastRestorableChatSurfaceMode = state.chatSurfaceMode;" in init_block
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert "lastRestorableChatSurfaceMode = initialSurfaceMode;" in init_block
 
 
 def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
@@ -879,7 +874,7 @@ def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
     assert "var(--compact-export-history-max-inline-size)" in active_inline_size
     assert "--compact-export-history-max-inline-size: calc(100vw - var(--compact-export-history-viewport-gutter));" in anchor_block
     assert "--compact-export-preview-min-height: 360px;" in anchor_block
-    assert "--compact-export-preview-max-height: 78vh;" in anchor_block
+    assert "--compact-export-preview-max-height: min(78vh, var(--compact-stack-cap));" in anchor_block
     assert "--compact-export-preview-region-height: min(" in anchor_block
     assert "max(var(--compact-export-history-region-height), var(--compact-export-preview-min-height))" in anchor_block
     assert "var(--compact-export-preview-max-height)" in anchor_block
@@ -911,7 +906,7 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
         1,
     )[0]
     resize_shell_block = css_block(styles, ".compact-chat-surface-shell {", ".compact-chat-surface-frame")
-    frame_block = css_block(styles, ".compact-chat-surface-frame {", ".compact-chat-surface-frame[data-compact-chat-state")
+    frame_block = css_block(styles, "\n.compact-chat-surface-frame {", "\n}")
     handle_block = css_block(styles, ".compact-chat-resize-handle {", ".compact-chat-resize-handle-left")
     resize_clamp_block = script.split("function clampCompactSurfaceResizeWidthForSide", 1)[1].split(
         "function applyCompactSurfaceResizeRequest",
@@ -967,15 +962,26 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
 
     assert "--compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));" in resize_shell_block
     assert "width: var(--compact-surface-active-width);" in resize_shell_block
-    assert "width: 100%;" in frame_block
-    assert "width: 12px;" in handle_block
+    # 玻璃跟着外框的宽度（拉宽改的是外框）：左右贴齐，不另写宽度
+    assert "left: 0;" in frame_block
+    assert "right: 0;" in frame_block
+    assert "width:" not in frame_block.split("transition:", 1)[0]
+    # 拉宽的把手：两端各 16px（一半在玻璃外），高度跟着玻璃（玻璃往上往下长时两端照样能拉）
+    assert "width: 16px;" in handle_block
+    assert "height: var(--compact-frame-h);" in handle_block
     assert "cursor: ew-resize;" in handle_block
     assert "pointer-events: auto;" in handle_block
     assert "touch-action: none;" in handle_block
     assert "z-index: 100004;" in handle_block
-    assert ".compact-chat-resize-handle::before" not in styles
-    assert "left: -4px;" in styles
-    assert "right: -4px;" in styles
+    assert css_block(styles, ".compact-chat-resize-handle-left {", "}").strip() == "left: -8px;"
+    assert css_block(styles, ".compact-chat-resize-handle-right {", "}").strip() == "right: -8px;"
+    # 鼠标靠近两端时端头显出一小段主色的弧（提示这里能拖），平时看不见
+    arc_block = css_block(styles, ".compact-chat-resize-handle::after {", "}")
+    assert "opacity: 0;" in arc_block
+    assert "pointer-events: none;" in arc_block
+    assert "border-left-color: var(--nk-primary);" in css_block(styles, ".compact-chat-resize-handle-left::after {", "}")
+    assert "border-right-color: var(--nk-primary);" in css_block(styles, ".compact-chat-resize-handle-right::after {", "}")
+    assert "opacity: 1;" in css_block(styles, ".compact-chat-resize-handle:hover::after,", "}")
 
 
 def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
@@ -1032,6 +1038,47 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "overflow: visible;" in mobile_compact_overflow_block
 
 
+def test_minimized_preview_css_is_in_the_shared_react_chat_asset_version():
+    from main_routers.pages_router import _REACT_CHAT_ASSET_VERSION_PATHS
+
+    stylesheet = Path(__file__).resolve().parents[2] / "static/css/minimized-chat-message.css"
+    assert stylesheet in _REACT_CHAT_ASSET_VERSION_PATHS
+
+
+def test_compact_position_restores_legacy_top_and_current_bottom():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
+    start = source.index("I.loadCompactSurfacePosition = function")
+    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    script = f"""
+const assert = require('node:assert/strict');
+let position = {{ left: 100, top: 250 }};
+const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
+const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
+const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
+{source[start:end]}
+const measured = height => ({{ height, heightMeasured: true }});
+// A placeholder height before the composer mounts must not lock the legacy bottom.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+// A legacy record keeps the bottom from its first measured restore while the composer grows.
+assert.equal(I.loadCompactSurfacePosition(measured(198)).top, 162);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+position.height = 110;
+// New-format records also ignore placeholder heights.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(150)).top, 210);
+"""
+    result = run_node_script(
+        node_path, script, cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_position():
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
@@ -1048,222 +1095,103 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
     assert "body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.electron-chat-window)" not in styles
     assert "left: clamp(24px, 6vw, 72px) !important;" in fixed_block
-    assert "top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;" in fixed_block
+    assert "--guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));" in styles
+    assert "top: auto !important;" in fixed_block
     assert "width: min(400px, calc(100vw - 32px)) !important;" in fixed_block
-    assert "bottom: auto !important;" in fixed_block
+    assert "bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;" in fixed_block
     assert "left: calc(clamp(24px, 6vw, 72px) + 200px);" in choice_anchor_block
-    assert "top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
-    assert "bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);" in choice_anchor_block
+    assert "top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
+    assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
-def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
+def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
-    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
+    geometry_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    fan_block = css_block(styles, ".compact-input-tool-fan {", ".compact-chat-surface-shell *")
-    compact_input_block = css_block(
-        styles,
-        '.compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input {',
-        '.compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder',
+    # 按钮挂在聊天条外面：跟着条走的绝对定位，不是挂在视口上的浮层，也不把玻璃撑高
+    hang_block = css_block(styles, "\n.compact-tool-hang {", "\n}")
+    assert "position: absolute;" in hang_block
+    assert "position: fixed;" not in hang_block
+    frame_block = css_block(styles, "\n.compact-chat-surface-frame {", "\n}")
+    assert "height: var(--compact-frame-h);" in frame_block
+    assert "--compact-drawer-h" not in styles
+    assert "--compact-drawer-h" not in app_source
+
+    # 外面那两个框（一串圆钮、候选面板）只用来撑桌面窗口的大小，用 group 不用 item：
+    # 壳给触屏画输入区域时会把带 item 的元素整块算进去，圆钮之间的空隙就点不穿了
+    for group in ("toolHangers", "toolTray"):
+        assert f'data-compact-geometry-group="{group}"' in hangers_source
+    assert "data-compact-geometry-item=" not in hangers_source
+    assert "data-compact-geometry-hit-scope" in hangers_source
+    # 宿主得认 group，不然这两块报不上去，桌面窗口不长大，按钮被裁在窗口外面
+    assert re.search(
+        r"getAttribute\('data-compact-geometry-item'\)\s*\|\| element\.getAttribute\('data-compact-geometry-group'\)",
+        geometry_source,
     )
-    compact_mobile_block = css_block(
-        styles,
-        "@media (max-width: 820px) {",
-        "/* ===================================================================",
-    )
-    wheel_block = styles.split(".compact-input-tool-fan .compact-input-tool-item {", 1)[1].split(
-        ".compact-input-tool-fan .composer-tool-btn img",
-        1,
-    )[0]
-    collector_block = script.split("function collectCompactToolFanGeometryItems(element)", 1)[1].split(
-        "function collectCompactCompositeGeometryItems(element, kind)",
-        1,
-    )[0]
-    native_hit_block = collector_block.split("nativeRects.forEach", 1)[1].split("return items.concat", 1)[0]
-    geometry_sync_block = app_source.split(
-        "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));",
-        1,
-    )[1].split(
-        "const openCompactInputToolFan",
-        1,
-    )[0]
+    # 能点的是里面一颗颗圆钮、末尾的小加号、整块候选面板
+    for region in ("`input:tool:${id}`", "input:tool-arrange", "input:tool-tray"):
+        assert region in hangers_source
+    # 开合、换了手上的道具都要让宿主重新量一遍；加减一颗、换位置由挂件自己报
+    geometry_effect = app_source.split(
+        "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));", 1
+    )[1].split("]);", 1)[0]
+    for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "effectiveCompactChatState"):
+        assert dependency in geometry_effect
+    # 宿主只在收到 refresh 时重新采集；change 是它采完往外发的
+    assert "new CustomEvent('neko:compact-interaction-geometry-refresh')" in hangers_source
+    assert "neko:compact-interaction-geometry-change" not in hangers_source
 
-    assert "position: absolute;" in fan_block
-    assert "--compact-tool-wheel-hover-radius: 116px;" in fan_block
-    assert "--compact-tool-wheel-music-control-cutout-width: 160px;" in fan_block
-    assert "--compact-tool-wheel-music-control-cutout-height: 96px;" in fan_block
-    assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
-    assert "--compact-tool-fan-focus-x: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-fan-focus-y: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-center-x: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-center-y: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-transform-duration: 0.22s;" in fan_block
-    assert "--compact-tool-wheel-transform-easing: cubic-bezier(0.2, 0.9, 0.22, 1.12);" in fan_block
-    assert "--compact-tool-wheel-charge-first-angle: 0deg;" in fan_block
-    assert "--compact-tool-wheel-charge-second-angle: 0deg;" in fan_block
-    assert "--compact-tool-toggle-center-x: calc(100% - 31px);" in fan_block
-    assert "--compact-tool-toggle-center-y: 31px;" in fan_block
-    assert "left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));" in fan_block
-    assert "top: calc(var(--compact-tool-toggle-center-y) - var(--compact-tool-fan-focus-y));" in fan_block
-    assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
-    assert "height: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
-    assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
-    assert "touch-action: none;" in fan_block
-    assert "position: fixed;" not in fan_block
-    assert "--compact-input-tool-fan-origin-left" not in fan_block
-    assert ".compact-input-tool-fan-hit-region" in styles
-    assert ".compact-input-tool-wheel-charge" in styles
-    assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region' in styles
-    assert '.app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden]))' in styles
-    assert "var(--compact-tool-wheel-music-control-cutout-width)" in styles
-    assert "var(--compact-tool-wheel-music-control-cutout-height)" in styles
-    assert "function getCompactToolFanMusicControlCutoutRect(element, parentRect)" in script
-    assert "#music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])" in script
-    assert "function subtractCompactRect(rect, cutoutRect)" in script
-    assert "COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_WIDTH = 160;" in script
-    assert "COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_HEIGHT = 96;" in script
-    assert "--compact-tool-wheel-music-control-cutout-width" in script
-    assert "--compact-tool-wheel-music-control-cutout-height" in script
-    assert "nativeRects = nativeRects.reduce" in collector_block
-    assert "subtractCompactRect(nativeRect, musicControlCutoutRect)" in collector_block
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-active="true"] .compact-input-tool-wheel-charge' in styles
-    assert "conic-gradient(" in styles
-    assert "--compact-tool-wheel-charge-first-angle" in styles
-    assert "--compact-tool-wheel-charge-second-angle" in styles
-    assert ".compact-input-tool-wheel-charge::after" in styles
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-direction="backward"] .compact-input-tool-wheel-charge' in styles
-    assert "calc(360deg - var(--compact-tool-wheel-charge-first-angle))" in styles
-    assert "calc(360deg - var(--compact-tool-wheel-charge-second-angle))" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="false"]' in styles
-    assert "visibility: hidden;" in styles
-    assert "pointer-events: none !important;" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"]' in styles
-    assert "visibility: visible;" in styles
-    assert (
-        '.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] '
-        '.compact-input-tool-toggle:hover'
-    ) in styles
-    assert "--compact-chat-minimize-ball-size: 46px;" in styles
-    assert "--compact-chat-minimize-ball-inset: 2px;" in styles
-    assert "--compact-chat-minimize-ball-gap: 8px;" in styles
-    assert "--compact-chat-minimize-ball-slot: calc(" in styles
-    fixed_ball_block = css_block(
-        styles,
-        ".compact-chat-surface-frame .compact-chat-minimize-ball {",
-        ".compact-chat-capsule-button",
-    )
-    assert "position: absolute;" in fixed_ball_block
-    assert "left: var(--compact-chat-minimize-ball-inset);" in fixed_ball_block
-    assert "top: 50%;" in fixed_ball_block
-    assert "transform: translateY(-50%);" in fixed_ball_block
-    assert "width: auto;" in compact_input_block
-    assert "min-width: 0;" in compact_input_block
-    assert "padding: 10px 8px 10px 0;" in compact_input_block
-    assert 'padding: 5px 62px 5px var(--compact-chat-minimize-ball-slot);' in styles
-    assert '.compact-chat-surface-frame[data-compact-chat-state="input"]' in compact_mobile_block
-    assert 'padding: 5px 62px 5px var(--compact-chat-minimize-ball-slot);' in compact_mobile_block
-    assert 'padding: 5px 8px 5px 18px;' not in compact_mobile_block
-    assert '.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"]:not([data-compact-chat-state="input"])' in styles
-    assert 'padding-right: 62px;' in styles
-    assert 'right: 9px;' in styles
-    assert "transform: none;" in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]' in styles
-    assert "rotate(calc(107.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-107.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(calc(-17.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(17.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(-48.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(48.51deg)" in styles
-    assert "rotate(138.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(-138.51deg)" in styles
-    assert "translateX(83.82px)" not in wheel_block
-    assert "translateX(89.74px)" not in wheel_block
-    assert "translateX(92.06px)" not in wheel_block
-    assert "scale(0.56)" in wheel_block
-    assert "scale(0.86)" in wheel_block
-    assert "scale(0.98)" in wheel_block
-    assert "scale(1.04)" in wheel_block
-    assert "bubbleFloat 3.2s ease-in-out infinite" in styles
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-fast-animation="true"]' in styles
-    assert "--compact-tool-wheel-transform-duration: 0.07s;" in styles
-    assert "pointer-events: none;" in styles
-    assert "activeAvatarToolId" in geometry_sync_block
-    assert "toolMenuOpen" in geometry_sync_block
-    assert "var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_X = 6;" in script
-    assert "var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y = 12;" in script
-    assert "function buildCompactAvatarToolChoiceHitRect(rect)" in script
-    assert ".composer-icon-popover .composer-icon-button" in collector_block
-    assert "toolFan:avatarToolChoice:" in collector_block
-    assert "var hitRect = isAvatarToolChoice ? buildCompactAvatarToolChoiceHitRect(rect) : rect;" in collector_block
-    assert "nativeRect: hitRect" in collector_block
-    assert "slot.indexOf('hidden') === 0" in collector_block
-    assert "style.pointerEvents !== 'none'" not in collector_block
-    assert "var tooltip = child.querySelector && child.querySelector('.compact-input-tool-tooltip');" in collector_block
-    assert "id: itemId + ':tooltip'" in collector_block
-    assert "visualRect: tooltipRect" in collector_block
-    assert "hitRect: null" in collector_block
-    assert "nativeRect: tooltipRect" in collector_block
-    assert "interactive: false" in collector_block
-    assert "hitRect: nativeRect" in native_hit_block
-    assert "interactive: true" in native_hit_block
-    assert "hitRect: null" not in native_hit_block
-    assert "var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT = 18;" in script
-    assert "function buildCompactToolFanCircleSliceRects(rect, element)" in script
-    assert "readCompactToolFanPixelVar(style, '--compact-tool-wheel-center-x', 116)" in script
-    assert "readCompactToolFanPixelVar(style, '--compact-tool-wheel-hover-radius', 116)" in script
-    assert "Math.sqrt(Math.max(0" in script
-    assert "id: index === 0 ? 'toolFan:native' : 'toolFan:native:' + index" in script
+    # 左边收成小球、右边圆钮都在玻璃里，按 --compact-down 跟着玻璃往下长的那一截走
+    ball_block = css_block(styles, ".compact-chat-minimize-ball {", "\n}")
+    assert "position: absolute;" in ball_block
+    assert "bottom: calc(var(--compact-down) + 4px - var(--nk-stroke));" in ball_block
+    plus_block = css_block(styles, ".compact-input-tool-plus {", "\n}")
+    assert "position: absolute;" in plus_block
+    assert "bottom: calc(var(--compact-down) + 27px - 16px - var(--nk-stroke));" in plus_block
+    # 轮盘、抽屉那两套都没了
+    for gone in (
+        ".compact-input-tool-fan",
+        "--compact-tool-wheel-",
+        ".compact-input-tool-wheel-charge",
+        "data-compact-tool-wheel-slot",
+        ".compact-input-tool-slot",
+        ".compact-input-tool-tooltip",
+        ".compact-input-tool-drawer-page",
+    ):
+        assert gone not in styles
 
 
-def test_compact_tool_fan_tooltips_stay_noninteractive_and_anchored():
+def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_frame():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
 
-    tooltip_block = css_block(
-        styles,
-        ".compact-input-tool-fan .compact-input-tool-tooltip {",
-        ".compact-input-tool-fan button.compact-input-tool-item:not(:disabled):focus-within,",
-    )
-    visible_block = css_block(
-        styles,
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] button.compact-input-tool-item:not(:disabled)[data-compact-tool-pointer-hovered="true"] > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] button.compact-input-tool-item:not(:disabled):focus-visible > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] .compact-input-tool-item-avatar[data-compact-tool-pointer-hovered="true"]:has(> .composer-emoji-btn:not(:disabled)) > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] .compact-input-tool-item-avatar:has(> .composer-emoji-btn:not(:disabled):focus-visible) > .compact-input-tool-tooltip {',
-        ".compact-input-tool-fan .compact-input-tool-item > img,",
-    )
-    dark_tooltip_block = css_block(
-        styles,
-        '[data-theme="dark"] .compact-input-tool-fan .compact-input-tool-tooltip {',
-        # End markers must be the immediately following rule: distant .avatar-tool-quickbar previously
-        # caused slicing to include .neko-chat-tooltip::after, so assertions
-        # actually tested another rule.
-        '[data-theme="dark"] .neko-chat-tooltip::after {',
-    )
-
-    # Assert behavior, not appearance values. #2447 redesigned the tooltip from a white square flat label
-    # into rounded/gradient/backdrop-filter glass; earlier assertions for
-    # border-radius:0 / background:#ffffff / box-shadow:none / specific dark colors
-    # were intentionally obsolete and produced false alarms on visual iterations.
-    assert re.search(r"\bpointer-events\s*:\s*none(?:\s*!important)?\s*;", tooltip_block), "tooltip 不能吃掉指针事件"
-    assert "user-select: none;" in tooltip_block
-    assert "left: calc(100% + 5px);" in tooltip_block, "tooltip 锚点定在按钮右侧"
-    assert "top: calc(100% - 6px);" in tooltip_block
-    assert "transform-origin: 0 0;" in tooltip_block
-    # Visible state must use resting geometry, without residual translation/scale that offsets labels.
-    assert "transform: translate(0, 0);" in visible_block
-    assert "scale(" not in visible_block
-    # Dark mode needs its own background/text colors rather than light-mode inheritance; do not pin exact colors.
-    assert "background:" in dark_tooltip_block
-    assert "color:" in dark_tooltip_block
+    # 首页宿主给上报区域里的所有元素写了 pointer-events: auto：这里得用 !important 压回去，只放开圆钮
+    off_rule = styles.split(".compact-tool-hang .compact-tool-hangers *,", 1)[1].split("}", 1)[0]
+    assert "pointer-events: none !important;" in off_rule
+    on_rule = styles.split(
+        '.compact-tool-hang:is([data-hang-phase="opening"], [data-hang-phase="open"]) .compact-tool-hangers .compact-tool-orb,', 1
+    )[1].split("}", 1)[0]
+    assert "pointer-events: auto !important;" in on_rule
+    # 晃动是有限次的样式动画，没有常驻、没有逐帧循环
+    block = styles[styles.index("/* ---------- 挂在条外面的按钮"):]
+    block = block[:block.index("\n/* ---------- ", 10)]
+    assert "infinite" not in block
+    assert "requestAnimationFrame(" not in hangers_source.replace("window.requestAnimationFrame(notify)", "")
+    assert "setInterval(" not in hangers_source
 
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
 
+    # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
     assert "compactToolWheelRotateRequest = null" in app_source
-    assert "rotateCompactInputToolWheelSteps(request.direction, request.stepCount" in app_source
+    rotate_effect = app_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
+    assert "openCompactToolDrawer({ ignoreDisabled: true });" in rotate_effect
+    assert "rotateCompactInputToolWheelSteps" not in app_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1483,13 +1411,13 @@ def test_compact_geometry_snapshot_separates_base_surface_from_extra_islands():
 def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    rect_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
+    rect_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
         "function applyYuiGuideChatSpotlight",
         1,
     )[0]
 
     assert (
-        "var radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
+        "const radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
         "Math.round((sourceRect.height + padding * 2) / 2)));"
     ) in rect_block
 
@@ -1497,25 +1425,25 @@ def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius()
 def test_externalized_chat_input_spotlight_uses_global_overlay_only():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    update_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
-        "function applyYuiGuideChatSpotlight(kind, options)",
+    update_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
+        "function applyYuiGuideChatSpotlight(",
         1,
     )[0]
 
-    assert "var pcOverlayAvailable = isYuiGuidePcOverlayAvailable();" in update_block
+    assert "const pcOverlayAvailable = rt.isYuiGuidePcOverlayAvailable();" in update_block
     assert "if (pcOverlayAvailable) {" in update_block
-    assert "var pcWindowMetrics = pcOverlayAvailable && typeof getYuiGuideWindowMetrics === 'function'" in update_block
-    assert "getYuiGuideChatSpotlightSourceRect(kind, yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
+    assert "const pcWindowMetrics = pcOverlayAvailable && typeof rt.getYuiGuideWindowMetrics === 'function'" in update_block
+    assert "getYuiGuideChatSpotlightSourceRect(kind, rt.yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
     assert "metrics.waylandWorkAreaCarrier === true" in script
     assert "metrics.niriWaylandRuntime !== true" in script
-    assert "var sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
-    assert "toYuiGuideScreenRect({" in update_block
-    assert "}, kind, yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
+    assert "const sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
+    assert "rt.toYuiGuideScreenRect({" in update_block
+    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
     assert "kind !== 'input' && isYuiGuidePcOverlayAvailable()" not in update_block
     assert "hideYuiGuideChatSpotlightElement" not in script
     assert "hideYuiGuideChatSpotlightElements" not in script
     assert "is-plain-capsule" not in update_block
-    assert "getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
+    assert "rt.getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
     assert "renderYuiGuideChatSpotlight(" not in update_block
     assert "function renderYuiGuideChatSpotlight" not in script
 
@@ -1523,7 +1451,7 @@ def test_externalized_chat_input_spotlight_uses_global_overlay_only():
 def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_do_not():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(action, message)", 1)[1].split(
+    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(", 1)[1].split(
         "function isMainUIHiddenByModelManager()",
         1,
     )[0]
@@ -1538,11 +1466,11 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
     assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
-    assert "!shouldBypassYuiGuideMessageDedup(message.action, message)" in script
-    assert "!shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(message.action, message)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
     assert "case 'yui_guide_set_chat_cursor':" in script
     assert "case 'yui_guide_drag_chat_cursor':" in script
-    assert "case 'yui_guide_arc_chat_cursor':" in script
+    assert "case 'yui_guide_arc_chat_cursor':" not in script
     assert "relayYuiGuideChatCommand(Object.assign({}, event.data," in script
     assert "neko:tutorial-overlay-relay" in script
     assert "__nekoTutorialOverlayRelay" in script
@@ -1556,63 +1484,62 @@ def test_yui_guide_external_compact_history_open_is_bridged_to_react_host():
     assert "compactHistoryOpenRequest" in react_host
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in react_host
     assert "case 'yui_guide_set_compact_history_open'" in interpage
-    assert "function applyYuiGuideCompactHistoryOpen(open, reason)" in interpage
+    assert "function applyYuiGuideCompactHistoryOpen(" in interpage
     assert "host.setCompactHistoryOpen(open === true, reason || 'external-yui-guide');" in interpage
 
 
 def test_yui_guide_compact_chat_fixed_layout_is_bridged_to_standalone_chat_body():
     interpage = APP_INTERPAGE_PATH.read_text(encoding="utf-8")
 
-    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
         "function ensureYuiGuideStandaloneInteractionShield",
         1,
     )[0]
-    broadcast_block = interpage.split("handleNekoBroadcastMessage = async function (event)", 1)[1].split(
+    broadcast_block = interpage.split("rt.handleNekoBroadcastMessage = async function (event", 1)[1].split(
         "console.log('[BroadcastChannel] 初始化失败",
         1,
     )[0]
-    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(action)", 1)[1].split(
+    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(", 1)[1].split(
         "function resetYuiGuidePcOverlayRunForRetry()",
         1,
     )[0]
-    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(reason", 1)[1].split(
+    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(", 1)[1].split(
         "function cleanupAppInterpageTransientResources()",
         1,
     )[0]
 
-    assert "function applyYuiGuideCompactChatFixedLayout(fixed)" in interpage
+    assert "function applyYuiGuideCompactChatFixedLayout(" in interpage
     assert "document.body.classList.toggle('yui-guide-compact-chat-fixed', fixed === true);" in interpage
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in relayed_block
-    assert "applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in broadcast_block
     assert "applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);" in broadcast_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in scoped_block
     # prepare captures this tutorial's capsule restoration snapshot and must reject late old-run messages too.
     assert "case 'yui_guide_prepare_compact_chat':" in scoped_block
-    assert "applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
 
 
 def test_interpage_defers_broadcast_binding_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    relay_part = (root / "guide-message-relay.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    relay_part = read_path_or_parts(root / "guide-message-relay.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleNekoBroadcastMessage = async function (event)" in relay_part
-    assert "I.nekoBroadcastChannel.onmessage =" not in relay_part
-    assert "I.nekoBroadcastChannel.onmessage = I.handleNekoBroadcastMessage;" in final_part
+    assert "rt.handleNekoBroadcastMessage = async function (event" in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage =" not in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage = rt.handleNekoBroadcastMessage;" in final_part
 
 
 def test_interpage_defers_tutorial_relay_listeners_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    bridge_part = (root / "cross-window-broadcast-and-bridge.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    bridge_part = read_path_or_parts(root / "cross-window-broadcast-and-bridge.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleYuiGuideRelayedCustomEvent = function" in bridge_part
-    assert "I.handleYuiGuideRelayedWindowMessage = function" in bridge_part
-    assert bridge_part.count("I.handleYuiGuideRelayedCustomEvent") == 1
-    assert bridge_part.count("I.handleYuiGuideRelayedWindowMessage") == 1
-    assert "I.handleYuiGuideRelayedCustomEvent" in final_part
-    assert "I.handleYuiGuideRelayedWindowMessage" in final_part
+    assert "rt.handleYuiGuideRelayedCustomEvent = handleYuiGuideRelayedCustomEvent;" in bridge_part
+    assert "rt.handleYuiGuideRelayedWindowMessage = handleYuiGuideRelayedWindowMessage;" in bridge_part
+    assert "addEventListener(window, 'neko:tutorial-overlay-relay'" not in bridge_part
+    assert "rt.handleYuiGuideRelayedCustomEvent" in final_part
+    assert "rt.handleYuiGuideRelayedWindowMessage" in final_part
 
 
 def test_new_user_icebreaker_choice_prompt_dispatches_host_event():
@@ -1944,12 +1871,14 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
     interpage = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
     assert "yui_guide_set_chat_input_locked: true" in bridge_bus
-    bridge_replay_block = interpage.split("function handleYuiGuideChatBridgeData(data)", 1)[1].split(
-        "function drainPendingYuiGuideChatBridgeQueue",
+    relay_handler_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
+        "function handleYuiGuideRelayedCustomEvent",
         1,
     )[0]
-    assert "case 'yui_guide_set_chat_input_locked':" in bridge_replay_block
-    assert "applyYuiGuideChatInputLocked(data.locked === true, data.reason || '')" in bridge_replay_block
+    assert "case 'yui_guide_set_chat_input_locked':" in relay_handler_block
+    assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_handler_block
+    assert "case 'yui_guide_set_chat_input_locked':" in interpage
+    assert "applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '')" in interpage
     ready_block = takeover.split("onExternalChatReady()", 1)[1].split(
         "destroy()",
         1,
@@ -1958,54 +1887,58 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
 
 
 def test_new_user_icebreaker_choice_listener_posts_context():
-    script = (Path(__file__).resolve().parents[2] / "static" / "icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
-    choice_block = script.split("function completeFromChoice(detail)", 1)[1].split(
-        "function handleTutorialEnded",
+    script = (Path(__file__).resolve().parents[2] / "static" / "tutorial/icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
+    choice_block = script.split("function handleChoice(detail)", 1)[1].split(
+        "function applyFreeTextInterpretation",
+        1,
+    )[0]
+    append_block = script.split("function appendChatMessage(role, text, meta)", 1)[1].split(
+        "function speakViaProjectTts",
+        1,
+    )[0]
+    context_block = script.split("function postContextWithHeaders(headers, allowRetry)", 1)[1].split(
+        "function recordChoiceToPool",
         1,
     )[0]
 
-    assert "const option = detail && detail.option" in choice_block
-    assert "const choice = String((detail && detail.choice) || option.choice || '')" in choice_block
-    assert "const label = String((detail && detail.label) || option.label || '')" in choice_block
-    assert "const contextSynced = await postContext('user', label || choice, session.id);" in choice_block
-    assert "completed: contextSynced" in choice_block
-    assert "contextSyncPending: !contextSynced" in choice_block
-    assert "activeSession = null;" in choice_block
-    assert "fetch('/api/icebreaker/context'" in script
-    assert "return !!(body && body.ok === true);" in script
+    assert "window.addEventListener('neko:icebreaker-choice-selected'" in script
+    assert "handleChoice(event && event.detail);" in script
+    assert "var choice = String(detail.choice || '');" in choice_block
+    assert "var label = (detail.option && detail.option.label) || getText(session.localeData, option.labelKey);" in choice_block
+    assert "appendChatMessage('user', label, {" in choice_block
+    assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in choice_block
+    assert "return appendLlmContext(role, messageText, meta || {}).then(" in append_block
+    assert "var ICEBREAKER_API_BASE = '/api/icebreaker';" in script
+    assert "fetch(ICEBREAKER_API_BASE + '/context'" in context_block
+    assert "return !!(data && data.ok);" in script
 
 
 def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():
     index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
     chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    for part_name in (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    ):
-        static_path = f'/static/app/app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        react_path = f'/static/app/app-interpage/{part_name}?v={{{{ react_chat_asset_version }}}}'
-        assert static_path in index_template
-        assert static_path in chat_template
-        assert react_path not in index_template
-        assert react_path not in chat_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_externalized_chat_input_spotlight_retries_after_message_layout():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(kind, pcOverlayRunId)", 1)[1].split(
-        "function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)",
+    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(", 1)[1].split(
+        "function updateYuiGuideChatSpotlight(",
         1,
     )[0]
 
     assert "if (!isYuiGuideChatInputSpotlightKind(retryKind))" in retry_block
-    assert "if (yuiGuideChatSpotlightKind === retryKind)" in retry_block
+    assert "if (rt.yuiGuideChatSpotlightKind === retryKind)" in retry_block
     assert "updateYuiGuideChatSpotlight(retryKind, retryRunId);" in retry_block
     assert "scheduleYuiGuideChatInputSpotlightRetry(normalizedKind, pcOverlayRunId);" in script
 
@@ -2013,13 +1946,15 @@ def test_externalized_chat_input_spotlight_retries_after_message_layout():
 def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    scrollable_block = css_block(
-        styles,
-        '.compact-chat-capsule-text[data-compact-preview-scrollable="true"],',
-        ".compact-chat-capsule-text::-webkit-scrollbar",
-    )
-
-    assert "text-overflow: clip;" in scrollable_block
+    # 她那一行不再用省略号截断：单行那一层整段不折行，放不下时显示句尾（往左挪、左边渐隐），
+    # 停一会儿还能往上长成全文
+    line_block = css_block(styles, ".compact-chat-capsule-text {", "}")
+    assert "white-space: pre;" in line_block
+    assert "text-overflow" not in line_block
+    assert "translate: var(--compact-speech-shift, 0px) 0;" in line_block
+    view_block = css_block(styles, ".compact-chat-speech-view {", "\n}")
+    assert "var(--compact-speech-fade-l)" in view_block
+    assert "var(--compact-speech-fade-r)" in view_block
 
 
 def test_compact_input_geometry_preserves_drag_surface_native_region():
@@ -2057,7 +1992,10 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
     assert "nativeRect: null" in shell_block
 
     assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in app_source
-    assert "if (!isCompactSurface || composerHidden)" in app_source
+    # 字幕态（没在打字）也能从圆钮打开工具抽屉：打开的前提只看 compact、语音模式、本地纯文字、小剧场，不看是不是输入态
+    open_drawer_block = app_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
+    assert "if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;" in open_drawer_block
+    assert "effectiveCompactChatState" not in open_drawer_block
     assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in app_source
     assert 'data-compact-hit-region-id="input:text"' in app_source
     assert 'data-compact-hit-region-kind="input-text"' in app_source
@@ -2243,7 +2181,7 @@ def test_compact_minimize_targets_inline_yarn_ball_button_center():
         "rememberCompactMinimizeBallTargetAnchor();"
     )
     assert set_mode_block.index("rememberCompactMinimizeBallTargetAnchor();") < set_mode_block.index(
-        "state.chatSurfaceMode = normalized;"
+        "commitSurfaceMode(normalized,"
     )
 
     target_block = script.split("function getMinimizedTarget(rect)", 1)[1].split(
@@ -2275,18 +2213,24 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
         "function handleMiniGameInviteChoice(option)",
         1,
     )[0]
+    # React 已经把条收成了小球（拉线头）才调这里：宿主当场换成小球，没有要等的擦除、没有兜底定时器
     assert request_block.count(
-        "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true });"
-    ) == 2
+        "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });"
+    ) == 1
+    assert "rememberCompactMinimizeBallTargetAnchor();" in request_block
+    assert "setTimeout" not in request_block
+    assert "animationend" not in request_block
+    assert "neko-minimize-ball-pressing" not in script
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
         "function cycleChatSurfaceMode()",
         1,
     )[0]
-    assert "if (transitionOptions.skipShellCollapseAnimation === true" in set_mode_block
+    assert "(transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())" in set_mode_block
     assert "&& previousMode === 'compact'" in set_mode_block
-    assert "&& !isElectronChatWindow()" in set_mode_block
-    assert "&& !window.__LANLAN_IS_ELECTRON_PET__" in set_mode_block
+    # 小球由本页画的只有网页和同窗的桌面聊天页；桌面 Pet 页不画
+    assert "var pageMinimizedBall = usesPageBall() && !window.__LANLAN_IS_ELECTRON_PET__;" in set_mode_block
+    assert "&& pageMinimizedBall" in set_mode_block
     assert "setMinimized(nextMinimized, { skipShellCollapseAnimation: true });" in set_mode_block
     assert "setMinimized(nextMinimized);" in set_mode_block
 
@@ -2330,20 +2274,23 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "shell.classList.remove('is-mobile-content-capped', 'is-minimized');" in compact_restore
     assert "syncCompactSurfaceAnchor();" in compact_restore
     assert "scheduleMobileContentLayout();" in compact_restore
-    assert "COMPACT_EXPAND_WIPE_MS + COMPACT_EXPAND_TRANSITION_BUFFER_MS" in compact_restore
+    # 条自己从小球放线（compactYarnFold.ts）：宿主等它画出第一帧（onCompactUnfoldPainted）就放开形态锁，没等到按兜底时长放
+    assert "finishCompactUnfoldTakeover = finishCompactExpand;" in compact_restore
+    assert "COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS" in compact_restore
     assert "shell.classList.add('is-expanding');" not in compact_restore
     assert "scale(" not in compact_restore
 
-    host_duration = re.search(r"var COMPACT_EXPAND_WIPE_MS = (\d+);", script)
-    css_duration = re.search(
-        r"\.compact-chat-surface-shell\.neko-compact-expanding\s*\{[^}]*"
-        r"animation:\s*neko-compact-expand-wipe\s+(\d+)ms",
-        styles,
-        re.DOTALL,
-    )
-    assert host_duration is not None
-    assert css_duration is not None
-    assert host_duration.group(1) == css_duration.group(1)
+    # 换回条之前先把小球钉在原地，告诉条从哪颗球放线；条画好第一帧回调宿主拿掉它
+    assert set_mode_block.index("pinMinimizedYarnGhost()") < set_mode_block.index("renderWindow();")
+    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in set_mode_block
+    painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
+    assert "releaseMinimizedYarnGhost()" in painted
+    assert "finishCompactUnfoldTakeover()" in painted
+    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in app_source
+    # 旧的左右擦除不再有
+    assert "neko-compact-expand-wipe" not in styles
+    assert "COMPACT_EXPAND_WIPE_MS" not in script
 
 
 def test_queued_surface_mode_preserves_compact_transition_options():
@@ -2650,11 +2597,7 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
         ".compact-export-history-controls {",
         ".compact-export-history-controls-content",
     )
-    history_handle_block = css_block(
-        styles,
-        ".compact-history-visibility-handle {",
-        ".compact-history-visibility-handle::before",
-    )
+    history_handle_block = css_block(styles, ".compact-history-visibility-handle {", "\n}")
     control_button_block = css_block(styles, ".compact-export-history-control {", ".compact-export-history-control:hover")
 
     assert "Geometry-critical" in anchor_block
@@ -2680,18 +2623,23 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "padding 0.16s ease" not in controls_block
     assert ".compact-export-history-controls.is-collapsed" not in styles
     assert ".compact-export-history-controls-toggle" not in styles
+    # 历史把手：玻璃顶边正中一道短横（两段），历史开着时连续地折成向下的小尖角
     assert "position: fixed;" in history_handle_block
-    assert "--compact-history-handle-line-width: clamp(38px, calc(var(--compact-history-handle-surface-width) * 0.102), 50px);" in history_handle_block
-    assert ".compact-history-visibility-handle.is-open {" in history_handle_block
-    assert "--compact-history-handle-line-width: 100%;" in history_handle_block
-    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);" in history_handle_block
+    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 4px);" in history_handle_block
     assert "bottom: auto;" in history_handle_block
     assert "bottom: calc(100vh - var(--desktop-compact-surface-top" not in history_handle_block
-    assert "transform: translate(-50%, -50%);" in history_handle_block
+    assert "transform: translateX(-50%);" in history_handle_block
     assert "z-index: 100002;" in history_handle_block
     assert "pointer-events: auto;" in history_handle_block
     assert "-webkit-app-region: no-drag;" in history_handle_block
-    assert ".compact-history-visibility-handle-triangle {\n  display: none;\n}" in styles
+    assert "rotate: calc(var(--compact-handle-fold) * 24deg);" in css_block(
+        styles, ".compact-history-visibility-handle-seg-left {", "}"
+    )
+    assert "rotate: calc(var(--compact-handle-fold) * -24deg);" in css_block(
+        styles, ".compact-history-visibility-handle-seg-right {", "}"
+    )
+    assert "@property --compact-handle-fold" in styles
+    assert ".compact-history-visibility-handle-triangle" not in styles
     assert "height: var(--compact-export-controls-action-height);" in control_button_block
 
 
@@ -2750,21 +2698,35 @@ def _reduced_motion_media_blocks(styles: str) -> list[str]:
     return blocks
 
 
+def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
+    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    compact_blocks = [
+        block for block in _reduced_motion_media_blocks(styles)
+        if ".compact-chat-surface-shell *::after" in block
+    ]
+    assert len(compact_blocks) == 1, "the compact bar needs one reduced-motion block covering every descendant"
+    block = compact_blocks[0]
+    for selector in (
+        ".compact-chat-surface-shell,",
+        ".compact-chat-surface-shell *,",
+        ".compact-chat-surface-shell *::before,",
+        ".compact-chat-surface-shell *::after",
+    ):
+        assert selector in block
+    assert "transition: none !important;" in block
+    assert "animation: none !important;" in block
+
+
 def test_compact_history_reduced_motion_closing_hides_immediately():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    weak_rattle = '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"]'
-    matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if weak_rattle in block]
-    assert len(matching_blocks) == 1, "expected exactly one reduced-motion block covering the tool fan"
+    closing_selector = '.compact-export-history-anchor[data-compact-export-history-visibility="closing"] {'
+    matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if closing_selector in block]
+    assert len(matching_blocks) == 1, "expected exactly one reduced-motion block covering the closing history"
     reduced_motion_block = matching_blocks[0]
-    assert weak_rattle in reduced_motion_block
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="strong"]' in reduced_motion_block
-    rattle_block = css_block(
-        reduced_motion_block,
-        '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"],',
-        ".compact-input-tool-fan .compact-input-tool-tooltip",
-    )
-    assert "animation: none !important;" in rattle_block
+    # 轮盘（连同它的抖动、蓄力环）已经拿掉，不该再有它的减少动效规则
+    assert "compact-input-tool-fan" not in styles
+    assert "compact-tool-wheel-charge-rattle" not in styles
 
     closing_block = css_block(
         reduced_motion_block,
@@ -2866,14 +2828,15 @@ def test_avatar_popup_positioning_uses_niri_physical_crop_coordinates_only_when_
     assert "catch (_) {\n            return normalized;" in source
     assert "container.dataset.niriPhysicalCropPositioned = 'true';" in position_sidepanel_block
     assert (
-        "const goLeft = isNiriPetPhysicalCrop\n"
+        "const goLeft = preserveCropPlacement\n"
         "            ? false\n"
         "            : (popup ? (popup.dataset.opensLeft === 'true' || !popup.dataset.opensLeft) : true);"
     ) in position_sidepanel_block
     assert "const popupRect = toPlacementRect" in position_sidepanel_block
     assert "placementApi)" in position_sidepanel_block
     niri_early_return_block = position_sidepanel_block.split("if (isNiriPetPhysicalCrop) {", 1)[1].split("}", 1)[0]
-    assert "return;" in niri_early_return_block
+    assert "if (preserveCropPlacement) return;" in niri_early_return_block
+    assert "const preserveCropPlacement = isNiriPetPhysicalCrop && !niriViewport.isPowerSave;" in position_sidepanel_block
 
     ui_source = AVATAR_UI_POPUP_PATH.read_text(encoding="utf-8")
     assert "container.dataset.niriPhysicalCropPositioned === 'true' && hasPositionStyles" in ui_source
@@ -2986,7 +2949,7 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "scrollNode.getAttribute('data-compact-scrollbar-visible') !== 'true'" in script
     assert "element.querySelector('.compact-export-history-scrollbar-hit')" in script
     scrollbar_block = script.split("function getCompactHistoryScrollbarRect(element, parentRect)", 1)[1].split(
-        "var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT",
+        "function isCompactSurfaceBaseAnchorKind(kind)",
         1,
     )[0]
     assert "if (hitStyle && hitStyle.pointerEvents === 'none') return null;" in scrollbar_block
@@ -3014,7 +2977,8 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "function getCompactMusicMountTarget()" in music_ui_source
     assert "document.querySelector('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
     assert "document.querySelectorAll('#music-player-mount')" in music_ui_source
-    assert "document.getElementById(MUSIC_CONFIG.dom.containerId)" in music_ui_source
+    assert "chat-container" not in music_ui_source
+    assert "text-input-area" not in music_ui_source
     assert "mutation.type === 'attributes' && isMusicMountMutationTarget(mutation.target)" in music_ui_source
     assert "function isCompactMusicGeometryMutationTarget(node)" in music_ui_source
     assert "node.closest('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
@@ -3085,31 +3049,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
         "    pointer-events: auto;\n"
         "}"
     )
-    tool_fan_passthrough_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_tool_fan_interactive_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item:not([data-compact-tool-wheel-slot="hidden"]):not([data-compact-tool-wheel-slot="hidden-forward"]):not([data-compact-tool-wheel-slot="hidden-backward"]),\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar * {{\n'
-        "    pointer-events: auto !important;\n"
-        "}"
-    )
-    hidden_tool_fan_slots_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_music_tool_fan_cutout_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])) .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region {{\n'
-        "    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) 0);\n"
-        "}"
-    )
     compact_music_interactive_rule = (
         f'{compact_surface_prefix} #music-player-mount,\n'
         f'{compact_surface_prefix} #music-player-mount * {{\n'
@@ -3142,10 +3081,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     )
 
     assert broad_surface_rule in styles
-    assert tool_fan_passthrough_rule in styles
-    assert visible_tool_fan_interactive_rule in styles
-    assert hidden_tool_fan_slots_rule in styles
-    assert visible_music_tool_fan_cutout_rule in styles
     assert compact_music_interactive_rule in styles
     assert compact_music_hidden_rule in styles
     assert history_passthrough_rule in styles
@@ -3154,10 +3089,14 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert styles.index(compact_music_interactive_rule) < styles.index(compact_music_hidden_rule)
     assert styles.index(compact_music_hidden_rule) < styles.index(history_passthrough_rule)
     assert styles.index(history_passthrough_rule) < styles.index(history_interactive_rule)
-    assert styles.index(broad_surface_rule) < styles.index(tool_fan_passthrough_rule)
-    assert styles.index(tool_fan_passthrough_rule) < styles.index(visible_tool_fan_interactive_rule)
-    assert styles.index(visible_tool_fan_interactive_rule) < styles.index(hidden_tool_fan_slots_rule)
     assert ".compact-export-history-scroll,\n" in history_passthrough_rule
+    # 工具抽屉长在聊天条那块玻璃里（玻璃带 data-compact-geometry-owner="surface"），跟着上面那条整体接鼠标；
+    # 轮盘那套「圆形命中层放行、藏起来的格子不接、给音乐条挖洞」的规则都不要了
+    assert "compact-input-tool-fan" not in styles
+    assert "compact-tool-wheel" not in styles
+    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    frame_open_tag = app_source.split('className="compact-chat-surface-frame"', 1)[1].split("\n                  >", 1)[0]
+    assert 'data-compact-geometry-owner="surface"' in frame_open_tag
 
 
 def test_compact_inline_export_uses_windowless_app_chat_export_api():
@@ -3430,3 +3369,97 @@ def test_special_enter_submission_paths_request_auto_collapse_only_after_accepta
     assert icebreaker_block.index("dispatchHostEvent('icebreaker-free-text-submit'") < icebreaker_block.index(
         "requestAutoCollapseAfterAcceptedEnter(detail)"
     )
+
+
+def test_composer_submit_hands_the_host_send_result_back_to_react():
+    # 紧凑条点发送就亮「等她回复」的三个点；宿主没发出去（会话没起来、图片处理失败）时要靠这个返回值收掉
+    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+    submit_block = script.split("function handleComposerSubmit(payload)", 1)[1].split(
+        "function prepareCompactHistoryDropSubmit",
+        1,
+    )[0]
+    lock_block = submit_block.split("getEffectiveComposerHidden()", 1)[1].split("var requestId", 1)[0]
+    assert "return false;" in lock_block
+    assert "submitResult = state.onComposerSubmit(detail);" in submit_block
+    assert "submitResult = window.appButtons.sendTextPayload(detail.text, {" in submit_block
+    after_dispatch = submit_block.split("dispatchHostEvent('submit', detail);", 1)[1]
+    assert "return submitResult;" in after_dispatch
+    # 串门：过了阶段检查返回的是真正发没发出去的 Promise，原样交回
+    visit_block = submit_block.split("isVisitChatActive()", 1)[1].split("new_user_icebreaker", 1)[0]
+    assert "return visitResult;" in visit_block
+    # 选项模式点选项也走 handleComposerSubmit，结果接着往回交
+    galgame_block = script.split("function handleGalgameOptionSelect(option)", 1)[1].split(
+        "function handleChoiceSelect",
+        1,
+    )[0]
+    assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
+    assert "return submitResult;" in galgame_block
+
+
+def test_yarn_ball_new_reply_light_is_its_own_not_the_old_cyan_glow():
+    # 新回复那一下，毛线球只有自己那一套（拽线头、一圈光、未读小星）；index.css 里给小球图标套的青光不能再叠上去
+    index_css = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
+    yarn_css = (STATIC_INDEX_CSS_PATH.parent / "chat-yarn-ball.css").read_text(encoding="utf-8")
+    unread_icon_selectors = [
+        selector.strip()
+        for selector in re.findall(r"([^{}]+)\{", re.sub(r"/\*.*?\*/", "", index_css, flags=re.S))
+        if "[data-minimized-message-unread]" in selector and ".react-chat-minimized-icon" in selector
+    ]
+    assert len(unread_icon_selectors) >= 2
+    for selector in unread_icon_selectors:
+        assert ':not([data-neko-yarn-skin="yarn"])' in selector, selector
+    assert "animation: neko-yarn-ping" in yarn_css
+
+
+def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
+    # 网页小球的球身偏左上（右下留给线头）：气泡摆放和尾巴按球身算，不按 51px 外框的中心
+    preview = (STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js").read_text(encoding="utf-8")
+    place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
+    assert "I.getMinimizedBallAnchorRect(handle)" in place
+    assert "ballCenter" in place
+
+
+def _css_rules(css: str) -> list[tuple[str, str]]:
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_only_the_yarn_skin_waits_to_hide_while_it_rolls_into_the_cat():
+    # 只有毛线球皮会滚进猫怀里：别的皮（旧 full 形态的呼吸灯球）收到「猫在玩毛线」立刻藏
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    delayed = [sel for sel, body in rules if "--neko-yarn-roll-in" in body]
+    assert delayed
+    for sel in delayed:
+        assert '[data-neko-yarn-skin="yarn"]' in sel, sel
+        assert '[data-neko-cat1-play-hidden="true"]' in sel, sel
+
+
+def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
+    # 默认定位的选择器带着 [data-kind]:not([data-kind=""])：旧呼吸灯球那条也要带上，才压得过它（贴右上角）
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    default = [sel for sel, body in rules if ".react-chat-minimized-ask-badge" in sel and "left: 27px" in body]
+    legacy = [sel for sel, body in rules if ".is-legacy-full-ball" in sel and ".react-chat-minimized-ask-badge" in sel and "right: -2px" in body]
+    assert default and legacy
+    for sel in default + legacy:
+        assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel
+
+
+def test_compact_drawer_names_the_galgame_toggle_inspiration_in_every_locale():
+    # The drawer cell of the GalGame toggle carries a short word for what it gives (ideas for a
+    # reply); the hover hint keeps the full "GalGame Mode". The cell fits about 49px of text, so a
+    # new word has to be measured in the real page before it goes in here.
+    locales_dir = Path(__file__).resolve().parents[2] / "static" / "locales"
+    names = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))["chat"]["toolDrawerChoices"]
+        for path in sorted(locales_dir.glob("*.json"))
+    }
+    assert names == {
+        "en": "Ideas",
+        "es": "Ideas",
+        "ja": "着想",
+        "ko": "영감",
+        "pt": "Ideias",
+        "ru": "Идеи",
+        "zh-CN": "灵感",
+        "zh-TW": "靈感",
+    }

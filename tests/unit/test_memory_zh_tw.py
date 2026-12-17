@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import re
@@ -549,20 +550,24 @@ async def test_new_dialog_request_preserves_locale_provenance(
     manager._conversation_render_language = render_language
 
     assert await manager._start_session_fetch_new_dialog("Neko", 48912) == "ok"
-    # Session start waits for /new_dialog, so it preempts a summary holding the settle lock.
-    expected_kwargs = {
-        "timeout": 5.0,
-        "params": {**(expected_params or {}), "preempt_summary": "true"},
-    }
+    # Cold start reads disk directly without waiting on background summaries.
+    expected_kwargs = {"timeout": 5.0}
+    if expected_params:
+        expected_kwargs["params"] = dict(expected_params)
     assert calls == [expected_kwargs]
     assert manager._new_dialog_request_kwargs() == expected_kwargs
     # Hot-swap preparation runs beside the live session: it waits for the summary instead.
     from main_logic.core._shared import _HOT_SWAP_NEW_DIALOG_TIMEOUT_S
 
-    hot_swap_kwargs = {"timeout": _HOT_SWAP_NEW_DIALOG_TIMEOUT_S}
-    if expected_params is not None:
-        hot_swap_kwargs["params"] = expected_params
+    hot_swap_kwargs = {
+        "timeout": _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
+        "params": {**(expected_params or {}), "wait_summary": "true"},
+    }
     assert manager._new_dialog_request_kwargs(foreground=False) == hot_swap_kwargs
+    manager._memory_summary_boundary_id = "renewal-boundary"
+    hot_swap_kwargs["params"]["until"] = "renewal-boundary"
+    assert manager._new_dialog_request_kwargs(foreground=False) == hot_swap_kwargs
+    assert manager._new_dialog_request_kwargs() == expected_kwargs
 
 
 def test_sync_connector_omits_seeded_fallback_locale(monkeypatch):
@@ -747,7 +752,10 @@ async def test_game_archive_writer_omits_global_fallback_locale(monkeypatch):
 
     class Client:
         async def post(self, url, **kwargs):
-            calls.append((url, kwargs))
+            # A written archive also posts its shared-experience card; this
+            # test is about the language fields of the archive write.
+            if "/cache/" in url:
+                calls.append((url, kwargs))
             return Response()
 
     async def highlights(_archive):
@@ -869,15 +877,18 @@ async def test_new_dialog_durable_locale_read_failure_uses_render_fallback(monke
 
 @pytest.mark.asyncio
 async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
-    from app.memory_server import locale_state, routes, runtime
+    from app.memory_server import locale_state, long_term_sync, routes, runtime
 
     class Recorded(RuntimeError):
         pass
 
     events = []
 
-    async def load_characters():
+    async def consume_for_name(_name):
         assert events == ["capture"]
+        events.append("sync")
+
+    async def load_characters():
         events.append("validate")
         return {"猫娘": {"Neko": {}}}
 
@@ -886,6 +897,7 @@ async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
         assert isinstance(order, int)
         raise Recorded
 
+    monkeypatch.setattr(long_term_sync, "consume_for_name", consume_for_name)
     monkeypatch.setattr(runtime._config_manager, "aload_characters", load_characters)
     monkeypatch.setattr(
         locale_state,
@@ -907,7 +919,7 @@ async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
     with pytest.raises(Recorded):
         await routes._new_dialog("Neko", "zh-TW")
 
-    assert events == ["capture", "validate", "rebase"]
+    assert events == ["capture", "sync", "validate", "rebase"]
 
 
 @pytest.mark.asyncio
@@ -1250,6 +1262,10 @@ async def test_new_dialog_render_locale_is_request_only_fallback(monkeypatch):
         lambda _name: None,
     )
     monkeypatch.setattr(routes, "_write_new_dialog_locale", write_locale)
+    monkeypatch.setattr(
+        locale_state, "capture_character_prompt_locale_order",
+        lambda _: pytest.fail("render-only requests must not take a locale order"),
+    )
     monkeypatch.setattr(routes, "_activate_request_language", activate)
 
     with pytest.raises(StopAfterLocale):
@@ -1312,6 +1328,80 @@ async def test_new_dialog_reenters_restored_locale_for_nested_renderers(monkeypa
         await routes._new_dialog("Neko", None)
 
     assert observed == ["zh-TW"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("republished", [False, True])
+async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_path, republished):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.memory_server import locale_state, review, routes, runtime
+
+    name = "SummaryLocaleNeko"
+    locale_path = tmp_path / "prompt_locale.json"
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_summary(character):
+        assert character == name
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(review, "wait_for_background_summary", wait_for_summary)
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_new_dialog_locale_generations", {})
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    monkeypatch.setattr(locale_state, "_character_locale_admission_orders", {})
+    monkeypatch.setattr(locale_state, "_character_locale_capture_offsets", {})
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(
+        aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}),
+        aget_character_data=AsyncMock(return_value=("Master", None, None, None, {}, None, None, None, {})),
+    ))
+    monkeypatch.setattr(runtime, "user_profile_store", None)
+    monkeypatch.setattr(runtime, "recent_history_manager", SimpleNamespace(
+        aget_recent_history=AsyncMock(return_value=[]),
+    ))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(
+        aget_last_conversation_time=AsyncMock(return_value=None),
+    ))
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile")),
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+    ) as client:
+        path = f"/new_dialog/{name}"
+        older = asyncio.create_task(client.get(path, params={"language": "ja", "wait_summary": "true"}))
+        try:
+            await asyncio.wait_for(waiting.wait(), 3)
+            assert not locale_path.exists()
+            if republished:
+                routes._replace_locale_identity(name)
+            newer = await asyncio.wait_for(
+                client.get(path, params={"language": "zh-TW"}), 3,
+            )
+            assert newer.status_code == 200
+            assert prompts_memory.PERSONA_HEADER["zh-TW"].format(name=name) in newer.text
+            saved = json.loads(locale_path.read_text(encoding="utf-8"))
+            assert saved["language"] == "zh-TW"
+        finally:
+            release.set()
+            response = await asyncio.wait_for(older, 3)
+
+    assert response.status_code == 200
+    assert json.loads(locale_path.read_text(encoding="utf-8")) == saved
+    assert routes._new_dialog_locale_generations[name] == saved["order"]
+    if republished:
+        assert response.text == ""
+    else:
+        assert prompts_memory.PERSONA_HEADER["ja"].format(name=name) in response.text
 
 
 @pytest.mark.asyncio
@@ -3962,6 +4052,7 @@ async def test_idle_history_tasks_use_durable_character_locale(
             *,
             detailed,
             on_compress_done,
+            defer_summary=False,
         ):
             observed.append((
                 "compress",
@@ -3969,6 +4060,8 @@ async def test_idle_history_tasks_use_durable_character_locale(
                 name,
                 detailed,
                 on_compress_done,
+                defer_summary,
+                runtime._get_settle_lock(name).locked(),
                 get_global_language_full(),
             ))
 
@@ -3976,27 +4069,42 @@ async def test_idle_history_tasks_use_durable_character_locale(
         observed.append(("review", name, get_global_language_full()))
 
     locale_path = tmp_path / "prompt_locale.json"
-    monkeypatch.setattr(locale_state, "_locale_path", lambda _name: str(locale_path))
+    locale_resolve_locks = []
+
+    def resolve_locale_path(_name):
+        locale_resolve_locks.append(runtime._get_settle_lock(_name).locked())
+        return str(locale_path)
+
+    monkeypatch.setattr(locale_state, "_locale_path", resolve_locale_path)
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    monkeypatch.setattr(runtime, "_settle_locks", {})
     monkeypatch.setattr(runtime, "recent_history_manager", RecentHistoryManager())
     monkeypatch.setattr(review, "maybe_spawn_review", maybe_spawn_review)
-    locale_state._locale_cache.clear()
     locale_state.record_character_prompt_locale("Neko", "zh-TW")
     locale_state._locale_cache.clear()
+    locale_resolve_locks.clear()
 
     await evidence_loops._compress_recent_history("Neko")
+    assert locale_resolve_locks == [False]
     await evidence_loops._spawn_review_with_character_language("Neko")
 
-    assert observed == [
-        (
-            "compress",
-            [],
-            "Neko",
-            True,
-            review._on_compress_done,
-            "zh-TW",
-        ),
-        ("review", "Neko", "zh-TW"),
-    ]
+    assert len(observed) == 2
+    tag, messages, name, detailed, compress_cb, defer_summary, locked, lang = observed[0]
+    assert (tag, messages, name, detailed, defer_summary, locked, lang) == (
+        "compress",
+        [],
+        "Neko",
+        True,
+        True,
+        True,
+        "zh-TW",
+    )
+    assert isinstance(compress_cb, functools.partial)
+    assert compress_cb.func is review._on_compress_done
+    assert compress_cb.args == ()
+    assert compress_cb.keywords == {"override_equal": False}
+    assert observed[1] == ("review", "Neko", "zh-TW")
+    assert not runtime._get_settle_lock("Neko").locked()
 
 
 @pytest.mark.asyncio
@@ -4271,8 +4379,8 @@ async def test_reflect_endpoint_uses_durable_character_locale(monkeypatch, tmp_p
 async def test_plugin_memory_query_omits_process_locale(monkeypatch):
     """The plugin server must not push its own process locale across the boundary.
 
-    ``/search_for_memory`` is a deprecated placeholder endpoint, and the plugin
-    server has no session locale to contribute. Its ``get_global_language_full()``
+    The plugin server has no session locale to contribute to ``/query_memory``.
+    Its ``get_global_language_full()``
     also misses the Steam resolver that only the main server registers, so on a
     Steam=Traditional / system=English machine it resolves to ``en`` and would
     override the memory server's own (correct) resolution.
@@ -4283,13 +4391,15 @@ async def test_plugin_memory_query_omits_process_locale(monkeypatch):
     calls = []
 
     class Response:
+        def __init__(self, payload):
+            self._payload = payload
+
         @staticmethod
         def raise_for_status():
             return None
 
-        @staticmethod
-        def json():
-            return {"items": []}
+        def json(self):
+            return self._payload
 
     class Client:
         async def __aenter__(self):
@@ -4298,9 +4408,13 @@ async def test_plugin_memory_query_omits_process_locale(monkeypatch):
         async def __aexit__(self, *_args):
             return None
 
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return Response({"results": []})
+
         async def get(self, url, **kwargs):
             calls.append((url, kwargs))
-            return Response()
+            return Response({"effective_language": "zh-TW"})
 
     monkeypatch.setattr(
         load_httpx(),
@@ -4314,9 +4428,12 @@ async def test_plugin_memory_query_omits_process_locale(monkeypatch):
         timeout=5,
     )
 
-    assert result == {"result": {"items": []}}
+    assert result == {"result": ""}
     assert calls, "the query must still reach the memory server"
     assert all("params" not in kwargs for _url, kwargs in calls)
+    assert all(
+        "language" not in (kwargs.get("json") or {}) for _url, kwargs in calls
+    )
     # The module must not even hold a handle to the process-locale resolver —
     # re-importing it is how this regression would come back.
     assert not hasattr(memory_query_service, "get_global_language_full")

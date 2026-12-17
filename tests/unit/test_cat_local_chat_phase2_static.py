@@ -1,4 +1,5 @@
 from pathlib import Path
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -7,7 +8,7 @@ INTERPAGE = ROOT / "static" / "app" / "app-interpage"
 
 
 def read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 def test_cat_local_chat_scripts_are_loaded_in_both_chat_hosts():
@@ -113,7 +114,7 @@ def test_cat_text_only_prop_is_shared_and_auto_dock_is_guarded():
     assert "!catLocalTextOnly" in effective_hidden
     assert "I.state.composerHidden || I.state.goodbyeComposerHidden" in effective_hidden
     assert dock.count("isCatLocalChatActive()) return") >= 2
-    compact_restore = dock.split("I.state.chatSurfaceMode = normalized;", 1)[1].split(
+    compact_restore = dock.split("commitSurfaceMode(normalized,", 1)[1].split(
         "I.renderWindow();", 1
     )[0]
     assert "if (normalized === 'compact')" in compact_restore

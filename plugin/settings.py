@@ -293,7 +293,22 @@ RUN_EXECUTION_TIMEOUT = _get_float_env("NEKO_RUN_EXECUTION_TIMEOUT", 300.0)
 # Env: NEKO_RUN_STORE_MAX_COMPLETED, default=500
 RUN_STORE_MAX_COMPLETED = _get_int_env("NEKO_RUN_STORE_MAX_COMPLETED", 500)
 
-BLOB_STORE_DIR = os.getenv("NEKO_BLOB_STORE_DIR", str((Path(__file__).parent / "store" / "blobs").resolve()))
+def get_blob_store_dir() -> Path:
+    """Return the runtime directory used for temporary run upload blobs.
+
+    - Env: ``NEKO_BLOB_STORE_DIR`` (honored when non-empty).
+    - Default: ``<runtime data root>/plugin-runtime/blobs`` so blobs live under
+      a regenerable runtime directory instead of the source repository tree.
+    """
+    custom_path = os.getenv("NEKO_BLOB_STORE_DIR", "").strip()
+    if custom_path:
+        return Path(custom_path).expanduser().resolve()
+    from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+
+    return (resolve_runtime_data_root() / "plugin-runtime" / "blobs").resolve()
+
+
+BLOB_STORE_DIR = str(get_blob_store_dir())
 BLOB_UPLOAD_MAX_BYTES = _get_int_env("NEKO_BLOB_UPLOAD_MAX_BYTES", 200 * 1024 * 1024)
 BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env("NEKO_BLOB_UPLOAD_SESSION_TTL_SECONDS", 3600.0)
 
@@ -695,6 +710,23 @@ if _sync_policy not in ("warn", "reject"):
     _sync_policy = "warn"
 SYNC_CALL_IN_HANDLER_POLICY = _sync_policy
 
+# Plugin permission checks master switch. Off by default: checks are in force.
+# Switched on, the host still judges and records every use but refuses none.
+# Only the host's own configuration can set it; plugins cannot.
+# Env: NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED, default=false
+PLUGIN_PERMISSION_CHECKS_DISABLED = _get_bool_env("NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+
+# Deprecated alias of the master switch, read only when set and kept for one
+# release: "off" / "observe" switch checks off, "enforce" leaves them on. Any
+# other value is ignored. None when unset. See plugin.core.capability_policy.
+# Env: NEKO_PLUGIN_CAPABILITY_POLICY
+def _get_optional_lower_env(name: str) -> str | None:
+    value = os.getenv(name)
+    return value.strip().lower() if value is not None else None
+
+
+PLUGIN_CAPABILITY_POLICY = _get_optional_lower_env("NEKO_PLUGIN_CAPABILITY_POLICY")
+
 # ========== Plugin-state persistence ==========
 
 # Shared plugin-state persistence backend for freeze and autosave.
@@ -975,6 +1007,8 @@ __all__ = [
     "PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS",
     "PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS",
     "SYNC_CALL_IN_HANDLER_POLICY",
+    "PLUGIN_PERMISSION_CHECKS_DISABLED",
+    "PLUGIN_CAPABILITY_POLICY",
 
     # Message plane
     "MESSAGE_PLANE_ZMQ_RPC_ENDPOINT",
@@ -988,6 +1022,8 @@ __all__ = [
     # Run configuration.
     "RUN_EXECUTION_TIMEOUT",
     "RUN_STORE_MAX_COMPLETED",
+    "get_blob_store_dir",
+    "BLOB_STORE_DIR",
 
     # Validation functions.
     "validate_config",

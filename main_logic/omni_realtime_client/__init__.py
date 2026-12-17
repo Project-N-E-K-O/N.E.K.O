@@ -14,6 +14,7 @@
 # limitations under the License.
 
 from ._shared import (  # noqa: F401 - preserve the legacy module namespace
+    RESPONSE_DONE_SID_ROTATION,
     Any,
     AudioProcessor,
     Awaitable,

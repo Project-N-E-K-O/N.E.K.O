@@ -622,3 +622,54 @@ def test_connect_lowers_the_frame_copy_latch() -> None:
         and node.value.value is False
     ]
     assert resets, "connect 没把 _frame_copies_closed 落下——重连后帧抄送永久停摆"
+
+
+@pytest.mark.asyncio
+async def test_transport_facade_monkeypatches_reach_extracted_mixins(monkeypatch) -> None:
+    """Patches on ``_transport`` reach extracted ingress, media, and lifecycle mixins."""
+    from types import SimpleNamespace
+
+    # 1. _transport_lifecycle: calculate_text_similarity
+    client = _make_client("qwen3-omni-flash-realtime", api_type="qwen")
+    client._recent_responses = ["hello", "hello"]
+    client.on_repetition_detected = AsyncMock()
+    monkeypatch.setattr(transport_module, "calculate_text_similarity", lambda _a, _b: 0.0)
+    assert await client._check_repetition("hello") is False
+    client.on_repetition_detected.assert_not_awaited()
+
+    # 2. _transport_ingress: time module replacement in stream_audio
+    fake_clock = SimpleNamespace(time=lambda: 100.0, monotonic=lambda: 100.0)
+    monkeypatch.setattr(transport_module, "time", fake_clock)
+    client.send_event = AsyncMock(return_value=True)
+    loud_pcm = (b"\x00\x40") * 320
+    await client.stream_audio(loud_pcm)
+    assert client._last_local_loud_time == 100.0
+
+    # 3. _transport_media: time + NATIVE_IMAGE_MIN_INTERVAL + IMAGE_IDLE_RATE_MULTIPLIER
+    # Defaults are 1.5s * 5 = 7.5s; verify both rejection and acceptance under the fake clock
+    # so bypassing fake_clock or either constant patch fails loudly instead of passing green.
+    monkeypatch.setattr(transport_module, "NATIVE_IMAGE_MIN_INTERVAL", 0.5)
+    monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 2)
+    client._client_vad_active = False
+    client._supports_native_image = True
+    payload = base64.b64encode(b"\xff\xd8\xff\xd9").decode()
+
+    client._last_native_image_time = 99.2  # 0.8s elapsed < 0.5 * 2 = 1.0s (proves fake_clock reaches _transport_media)
+    throttled = await client.stream_image(payload)
+    assert throttled.accepted is False
+    assert client._last_native_image_time == 99.2
+
+    client._last_native_image_time = 98.5  # 1.5s elapsed >= 1.0s patched (< 7.5s default)
+    result = await client.stream_image(payload)
+    assert result.accepted is True
+    assert client._last_native_image_time == 100.0
+
+    # Raising either constant independently must re-throttle the same 1.5s gap.
+    monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 4)
+    client._last_native_image_time = 98.5  # 1.5s < 0.5 * 4 = 2.0s
+    assert (await client.stream_image(payload)).accepted is False
+
+    monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 2)
+    monkeypatch.setattr(transport_module, "NATIVE_IMAGE_MIN_INTERVAL", 1.0)
+    client._last_native_image_time = 98.5  # 1.5s < 1.0 * 2 = 2.0s
+    assert (await client.stream_image(payload)).accepted is False

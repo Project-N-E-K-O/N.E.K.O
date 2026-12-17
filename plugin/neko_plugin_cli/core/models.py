@@ -287,6 +287,8 @@ class BuildResult(_BaseModel):
     profile_files: ResolvedPathList = Field(default_factory=list)
     staged_files: ResolvedPathList = Field(default_factory=list)
     payload_hash: PayloadHashValue
+    # Problems that did not block the build (e.g. a uv.lock without wheels for some platform).
+    warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_layout(self) -> BuildResult:

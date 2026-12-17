@@ -21,7 +21,6 @@ from utils.llm_client import HumanMessage, SystemMessage
 class Client:
     model = "trace-test-model"
     max_completion_tokens = 300
-    temperature = 0.5
     api_key = "SECRET_AUTH"
 
     def __init__(self, content="原始回复", error=None):
@@ -228,6 +227,8 @@ async def test_workflow_traces_retries_reviews_history_and_atomic_commit(tmp_pat
     monkeypatch.setattr(history, "_model_config", config)
     monkeypatch.setattr(history, "create_chat_llm_async", history_client)
     monkeypatch.setattr(workflow.NumericV2Actor, "_character_profile", lambda self: "温和。")
+    # This scenario exercises exhausting a four-call allowance mid-rewrite.
+    monkeypatch.setattr("services.theater.numeric_v2_turn_control.MODEL_CALLS_PER_TURN", 4)
     outcomes = []
     call_counts = []
     for enabled in (False, True):

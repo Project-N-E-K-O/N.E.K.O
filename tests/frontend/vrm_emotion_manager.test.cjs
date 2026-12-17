@@ -1034,3 +1034,43 @@ test('current reported upload preserves its saved success message and releases t
     assert.equal(s.controller.manager.currentModel, null);
     assert.equal(s.controller.retainedLoadCount, 0);
 });
+
+test('localechange refreshes visible load-state panel and status bar messages and disambiguates colliding expression labels', async t => {
+    const dict = {
+        zh: {
+            'vrmEmotionManager.waitingForModel': 'ZH_WAITING',
+            'vrmEmotionManager.expressionsLoadedFromModel': 'ZH_LOADED',
+            'vrmEmotionManager.expressionLabels.happy': '开心',
+            'vrmEmotionManager.expressionLabels.neutral': '平静',
+        },
+        en: {
+            'vrmEmotionManager.waitingForModel': 'EN_WAITING',
+            'vrmEmotionManager.expressionsLoadedFromModel': 'EN_LOADED',
+            'vrmEmotionManager.expressionLabels.happy': 'Happy',
+            'vrmEmotionManager.expressionLabels.neutral': 'Neutral',
+        },
+    };
+    let lang = 'zh';
+    const s = surface(t, { state: 'loading', expressions: ['happy', 'Happy'] });
+    s.w.i18next = { isInitialized: true, t: (k, opts) => dict[lang][k] || (opts && typeof opts.defaultValue === 'string' ? opts.defaultValue : k) };
+
+    await s.select('A');
+    assert.equal(s.w.document.getElementById('emotion-load-message').textContent, 'ZH_WAITING');
+
+    lang = 'en';
+    s.w.dispatchEvent(new s.w.Event('localechange'));
+    assert.equal(s.w.document.getElementById('emotion-load-message').textContent, 'EN_WAITING');
+
+    lang = 'zh';
+    s.setState('ready');
+    await s.advance(250);
+    assert.equal(s.w.document.getElementById('status-message').textContent, 'ZH_LOADED');
+    const zhPreviewLabels = Array.from(s.w.document.querySelectorAll('.preview-btn')).map(b => b.textContent);
+    assert.equal(zhPreviewLabels.length, new Set(zhPreviewLabels).size);
+
+    lang = 'en';
+    s.w.dispatchEvent(new s.w.Event('localechange'));
+    assert.equal(s.w.document.getElementById('status-message').textContent, 'EN_LOADED');
+    const enPreviewLabels = Array.from(s.w.document.querySelectorAll('.preview-btn')).map(b => b.textContent);
+    assert.equal(enPreviewLabels.length, new Set(enPreviewLabels).size);
+});

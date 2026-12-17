@@ -220,9 +220,28 @@ async def save_workshop_config_api(config_data: dict):
 def _assert_under_base(path: str, base: str) -> str:
     full = os.path.realpath(os.path.normpath(path))
     base_full = os.path.realpath(os.path.normpath(base))
-    if os.path.commonpath([full, base_full]) != base_full:
+    try:
+        common = os.path.commonpath([full, base_full])
+    except ValueError:
+        # On Windows, commonpath raises ValueError when the two paths are on
+        # different drives (e.g. a symlink resolving to another drive). Such a
+        # path cannot be under base, so report it like any other escape.
+        raise PermissionError("path not allowed") from None
+    if common != base_full:
         raise PermissionError("path not allowed")
     return full
+
+
+def _path_not_allowed_response(action: str) -> JSONResponse:
+    # Only the containment check is mapped to 403: a PermissionError raised
+    # later (e.g. the OS denying open/listdir) is a server-side failure and
+    # stays on the generic 500 branch. This 403 message is fixed and carries
+    # no path (the generic 500 branch is unchanged).
+    logger.warning(f"{action}: path not allowed")
+    return JSONResponse(
+        content={"success": False, "error": f"{action}: 路径不在允许的范围内"},
+        status_code=403,
+    )
 
 
 @router.get('/read-file')
@@ -233,37 +252,45 @@ async def read_workshop_file(path: str):
         
         # Decode URL-encoded paths.
         decoded_path = unquote(path)
-        decoded_path = _assert_under_base(
-            decoded_path, await get_workshop_path_async()
-        )
+        # Resolve the root outside the try: a PermissionError while reading the
+        # config is a server-side failure, not a rejected path.
+        workshop_root = await get_workshop_path_async()
+        try:
+            decoded_path = _assert_under_base(decoded_path, workshop_root)
+        except PermissionError:
+            return _path_not_allowed_response("读取文件失败")
         logger.info(f"解码后的路径: {decoded_path}")
-        
-        # Check file existence.
-        if not os.path.exists(decoded_path) or not os.path.isfile(decoded_path):
-            logger.warning(f"文件不存在: {decoded_path}")
-            return JSONResponse(content={"success": False, "error": "文件不存在"}, status_code=404)
         
         # Check file-size limits, e.g. 5 MB.
         MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
-        file_size = os.path.getsize(decoded_path)
-        if file_size > MAX_FILE_SIZE:
-            logger.warning(f"文件过大: {decoded_path} ({file_size / 1024 / 1024:.2f}MB > {MAX_FILE_SIZE / 1024 / 1024}MB)")
-            return JSONResponse(content={"success": False, "error": "文件过大"}, status_code=413)
-        
+
         # Detect file type and choose the appropriate read method.
         file_extension = os.path.splitext(decoded_path)[1].lower()
         is_binary = file_extension in ['.mp3', '.wav', '.png', '.jpg', '.jpeg', '.gif']
-        
-        if is_binary:
-            # Read binary files and base64-encode them.
-            import base64
-            with open(decoded_path, 'rb') as f:
-                binary_content = f.read()
-            content = base64.b64encode(binary_content).decode('utf-8')
-        else:
+
+        def _read_file_payload() -> tuple[str, int, str | None]:
+            if not os.path.exists(decoded_path) or not os.path.isfile(decoded_path):
+                return ("not_found", 0, None)
+            size = os.path.getsize(decoded_path)
+            if size > MAX_FILE_SIZE:
+                return ("too_large", size, None)
+            if is_binary:
+                # Read binary files and base64-encode them.
+                import base64
+                with open(decoded_path, 'rb') as f:
+                    binary_content = f.read()
+                return ("ok", size, base64.b64encode(binary_content).decode('utf-8'))
             # Read text files.
             with open(decoded_path, 'r', encoding='utf-8') as f:
-                content = f.read()
+                return ("ok", size, f.read())
+
+        status, file_size, content = await asyncio.to_thread(_read_file_payload)
+        if status == "not_found":
+            logger.warning(f"文件不存在: {decoded_path}")
+            return JSONResponse(content={"success": False, "error": "文件不存在"}, status_code=404)
+        if status == "too_large":
+            logger.warning(f"文件过大: {decoded_path} ({file_size / 1024 / 1024:.2f}MB > {MAX_FILE_SIZE / 1024 / 1024}MB)")
+            return JSONResponse(content={"success": False, "error": "文件过大"}, status_code=413)
         
         logger.info(f"成功读取文件: {decoded_path}, 是二进制文件: {is_binary}")
         return JSONResponse(content={"success": True, "content": content, "is_binary": is_binary})
@@ -279,9 +306,12 @@ async def list_chara_files(directory: str):
         logger.info(f"列出创意工坊目录下的角色卡文件请求，目录: {directory}")
         
         # Decode URL-encoded paths.
-        decoded_dir = _assert_under_base(
-            unquote(directory), await get_workshop_path_async()
-        )
+        # Resolve the root outside the try (see read_workshop_file).
+        workshop_root = await get_workshop_path_async()
+        try:
+            decoded_dir = _assert_under_base(unquote(directory), workshop_root)
+        except PermissionError:
+            return _path_not_allowed_response("列出角色卡文件失败")
         logger.info(f"解码后的目录路径: {decoded_dir}")
         
         # Check directory existence.
@@ -314,9 +344,12 @@ async def list_audio_files(directory: str):
         logger.info(f"列出创意工坊目录下的音频文件请求，目录: {directory}")
         
         # Decode URL-encoded paths and validate Workshop containment.
-        decoded_dir = _assert_under_base(
-            unquote(directory), await get_workshop_path_async()
-        )
+        # Resolve the root outside the try (see read_workshop_file).
+        workshop_root = await get_workshop_path_async()
+        try:
+            decoded_dir = _assert_under_base(unquote(directory), workshop_root)
+        except PermissionError:
+            return _path_not_allowed_response("列出音频文件失败")
         logger.info(f"解码后的目录路径: {decoded_dir}")
         
         # Check directory existence.

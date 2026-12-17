@@ -27,10 +27,9 @@ async def rpc_hosts(monkeypatch, tmp_path):
         lambda timeout=1: hosts,
     )
 
-    async def config(**kwargs):
-        return {"config": {"answer": 42}}
-
-    monkeypatch.setattr(plugin_config.config_query_service, "get_plugin_config", config)
+    monkeypatch.setattr(
+        plugin_config, "load_plugin_config", lambda _plugin_id: {"config": {"answer": 42}}
+    )
     router = PluginRouter()
     await router.start()
     try:

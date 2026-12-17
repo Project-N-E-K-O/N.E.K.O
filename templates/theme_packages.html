@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title data-i18n="themePackages.title">Theme packages</title>
+    <link rel="icon" href="/static/favicon.ico">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/theme_packages.css?v={{ static_asset_version }}">
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+    <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/js/theme-packages-settings.js?v={{ static_asset_version }}" defer></script>
+</head>
+<body>
+<header class="theme-heading">
+    <div class="theme-brand">
+        <img src="/static/icons/paw_ui.png" alt="" width="30" height="30" draggable="false">
+        <h1 data-i18n="themePackages.title">Theme packages</h1>
+    </div>
+    <div class="neko-window-controls">
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" data-i18n-aria="common.pinWindow" data-i18n-title="common.pinWindow" aria-label="Pin window" title="Pin window" aria-pressed="false" hidden>
+            <span class="neko-window-pin-icon" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-aria="common.minimize" data-i18n-title="common.minimize" aria-label="Minimize" title="Minimize" hidden>
+            <span class="neko-window-minimize-icon" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-aria="common.maximize" data-i18n-title="common.maximize" aria-label="Maximize" title="Maximize" hidden>
+            <span class="neko-window-maximize-icon" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="close-page-btn" data-neko-window-control="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="Close" title="Close"></button>
+    </div>
+</header>
+<main class="theme-settings">
+    <p class="theme-intro" data-i18n="themePackages.intro">Apply a theme to the chat interface or import a new package.</p>
+
+    <section class="theme-card" aria-labelledby="theme-installed-title">
+        <div class="theme-card-head">
+            <h2 id="theme-installed-title" data-i18n="themePackages.current">Installed themes</h2>
+            <button type="button" class="theme-btn" id="theme-retry" data-i18n="common.retry" hidden>Retry</button>
+        </div>
+        <div class="theme-active" id="theme-active" hidden>
+            <span class="theme-active-icon" aria-hidden="true"></span>
+            <div>
+                <span class="theme-detail" data-i18n="themePackages.active">In use</span>
+                <strong id="theme-active-name" dir="auto"></strong>
+            </div>
+        </div>
+        <div id="theme-controls" hidden>
+            <div class="theme-select">
+                <select id="theme-selection" aria-labelledby="theme-installed-title" disabled></select>
+            </div>
+            <label class="theme-effects">
+                <span>
+                    <span class="theme-field-title" id="theme-effects-label" data-i18n="themePackages.effects">Enable additional glass and animation effects</span>
+                    <span class="theme-detail" id="theme-effects-hint" data-i18n="themePackages.effectsHint">Adds glass blur and motion when the theme supports them.</span>
+                </span>
+                <input type="checkbox" role="switch" id="theme-effects" aria-labelledby="theme-effects-label" aria-describedby="theme-effects-hint" disabled>
+                <span class="theme-switch" aria-hidden="true"></span>
+            </label>
+        </div>
+        <div class="theme-card-footer" id="theme-apply-footer" hidden>
+            <div>
+                <p id="theme-pending" class="theme-status" role="status" data-i18n="themePackages.pending" hidden>Changes ready to apply</p>
+                <p id="theme-status" class="theme-status" role="status"></p>
+            </div>
+            <button type="button" class="theme-btn theme-primary" id="theme-apply" data-i18n="themePackages.apply" disabled>Apply</button>
+        </div>
+    </section>
+
+    <section class="theme-card" aria-labelledby="theme-import-title">
+        <div class="theme-card-head theme-import-head">
+            <div>
+                <h2 id="theme-import-title" data-i18n="themePackages.import">Import a theme package</h2>
+                <p class="theme-detail"><bdi>.zip</bdi> · <bdi>.neko-theme</bdi> · 8 MiB</p>
+            </div>
+            <label class="theme-btn theme-file">
+                <span id="theme-choose-file" data-i18n="themePackages.chooseFile">Choose file</span>
+                <input id="theme-file" type="file" accept=".zip,.neko-theme,application/zip" aria-labelledby="theme-choose-file">
+            </label>
+        </div>
+        <div id="theme-preview" class="theme-preview" hidden>
+            <header>
+                <h3 id="theme-preview-name" dir="auto" tabindex="-1"></h3>
+                <p id="theme-preview-attribution" class="theme-detail" hidden>
+                    <span data-i18n="themePackages.author">Author</span> <bdi id="theme-preview-author"></bdi>
+                </p>
+                <p id="theme-preview-description" class="theme-detail" dir="auto" hidden></p>
+            </header>
+            <div id="theme-preview-modes" class="theme-preview-modes">
+                <figure class="theme-preview-mode">
+                    <figcaption data-i18n="themePackages.light">Light color preview</figcaption>
+                    <div id="theme-preview-light" class="theme-chat-sample" aria-hidden="true">
+                        <span class="sample-reply"></span>
+                        <span class="sample-message"></span>
+                        <span class="sample-input"></span>
+                        <span class="sample-send"><img src="/static/icons/send_new_icon.png" alt=""></span>
+                    </div>
+                </figure>
+                <figure class="theme-preview-mode theme-preview-dark">
+                    <figcaption data-i18n="themePackages.dark">Dark color preview</figcaption>
+                    <div id="theme-preview-dark" class="theme-chat-sample" aria-hidden="true">
+                        <span class="sample-reply"></span>
+                        <span class="sample-message"></span>
+                        <span class="sample-input"></span>
+                        <span class="sample-send"><img src="/static/icons/send_new_icon.png" alt=""></span>
+                    </div>
+                </figure>
+            </div>
+            <p id="theme-preview-compatibility" class="theme-warning" data-i18n="themePackages.partial" role="status" hidden>Some settings in this package are unsupported by this version of N.E.K.O. and will be skipped.</p>
+            <div class="theme-preview-actions">
+                <button type="button" class="theme-btn" id="theme-cancel" data-i18n="common.cancel">Cancel</button>
+                <button type="button" class="theme-btn theme-primary" id="theme-install" data-i18n="themePackages.install">Install</button>
+            </div>
+        </div>
+        <p id="theme-import-status" class="theme-status theme-import-status" role="status"></p>
+    </section>
+</main>
+</body>
+</html>

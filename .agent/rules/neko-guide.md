@@ -7,18 +7,20 @@ trigger: always_on
 ## 基本规则
 
 - 使用 i18n 支持国际化，目前支持 en.json、ja.json、ko.json、zh-CN.json、zh-TW.json、ru.json、es.json、pt.json 八种。每次改 i18n 字符串时必须同步更新全部 8 个 locale 文件，只改部分会被打回。
-- **后端 Python 多语言字符串一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 的语言映射，都必须放在 `config/prompts/prompts_*` 下。`scripts/check_prompt_hygiene.py` 只抓平铺结构，但规范是"加新语言时一次扫 `config/` 即可补全"——嵌套 dict 即使 lint 没抓也算技术债，需自觉搬迁。新增后端模块若有翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
+- **前后端多语言归属边界（不要把前端 UI 文案塞进后端）**：
+  - **前端界面展示文案一律放前端 locale 包**（主前端 `static/locales/*.json`，插件管理页 `frontend/plugin-manager/src/i18n/locales/*.ts` 及按模块拆分的 `frontend/plugin-manager/src/i18n/<module>/*.ts`）：按钮标签、表单参数名/分组名、卡片标题与提示、HUD / Toast 通知、API 面向用户的错误与校验文案等，后端只返回稳定结构化标识（如 `error_code` / `key` / `choice` / `reason`）+ 插值参数（以及必要时的单语英文 fallback），禁止在后端维护多语言 UI 字典或靠请求头做服务端 UI 翻译。落地范式与反例见 `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`。
+  - **后端 Python 多语言字符串仅用于 LLM prompt / 角色口吻台词 / 后端持久化文本 / 无前端 SPA 承载的独立回调页，且一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]` / `dict[str, tuple/list[...]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 等语言码的映射，都不得散落在普通业务代码里（`scripts/check_prompt_hygiene.py` 的 `I18N_NOT_IN_CONFIG` 会同时拦截新增的平铺与嵌套多语言字典，`PROMPT_UI_COPY` 会拦截往 `config/prompts/` 塞前端 UI 文案或在路由里直接把 `config.prompts` 塞进 `HTTPException` / UI 提示载荷）。新增后端模块若有上述后端侧翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
 - 使用 `uv run` 来运行本项目的任何 Python 程序（pytest、脚本等），不要直接用系统 Python。原因：pyproject.toml 限制了 Python 版本（3.11），uv 会自动选择合适版本并管理虚拟环境。
 - 任何涉及用户隐私（原始对话）的 log 只能用 `print` 输出，不得使用 `logger`。
 - 翻译 system prompt 时，即使出于其他原因也应当保留 `======以上为`，这是一个水印。
+- **不要给模型调用设置 `temperature`（全仓库，CI 必拦）**：除了守卫里逐条写明的例外，任何代码都不设采样温度，让各家模型用自己的默认值。包括关键字参数 `temperature=`、请求体／`extra_body`／`generation_config` 里的 `"temperature"` 键、名为 `temperature` 的函数参数、`.temperature = ...` 赋值和配置类里的 `temperature` 字段；`create_chat_llm` / `ChatOpenAI` / `ChatAnthropic` 也已没有这个参数。理由：(1) o1/o3/gpt-5-thinking/Claude extended-thinking 拒收该字段；(2) 各处自定温度会引入难复现的回归。守门：`scripts/check_no_temperature.py` 扫全仓库（CI 见 `.github/workflows/analyze.yml`）。插件模型网关也一样：插件请求里带的 `temperature` 照常接受，但转发前丢掉并记一次 warning；模型槽不再有默认温度。例外只在脚本的 `EXEMPTIONS` 里逐条写理由，目前是：本身接收 temperature 的语音接口（GLM / Qwen 实时语音会话、Gemini Live、Gemini 语音识别），验证上述丢弃行为的插件网关测试，以及天气插件的气温字段。
 - **辅助 LLM 调用约定（memory/ + utils/）**：
-  - **不下发 `temperature`**：所有 `utils.llm_client.create_chat_llm` / `ChatOpenAI` 及其包装 helper 一律不传 `temperature=...`，默认 `None` 表示"不写进请求体"。理由：(1) 兼容 o1/o3/gpt-5-thinking/Claude extended-thinking；(2) 各 task 自定温度会引入难复现的回归。守门：`scripts/check_no_temperature.py`（CI 见 `.github/workflows/analyze.yml`）。
   - **每个 LLM 调用必须有 budget + timeout（硬性，全仓生效）**：
     - **输出**：每个 `create_chat_llm()` / `ChatOpenAI()` 构造都必须带 **token budget**（`max_completion_tokens=` 或 `max_tokens=`）**和** `timeout=`（或 `request_timeout=`）。没有 budget 输出会失控（成本 / 延迟 / 上下文爆炸），没有 timeout 上游卡死会拖垮整条 async 管线——两者在 `utils/llm_client.py` 都**没有安全默认值**。若 budget/timeout 改在 **调用时** per-call 设（`invoke/ainvoke/astream/..(**overrides)`、或裸 `_client.chat.completions.create()`、或 `asyncio.timeout()/wait_for()` 包裹），**或藏在 `**kwargs` splat 里**（lint 看不到 splat 内容），在构造行加 `# noqa: LLM_OUTPUT_BUDGET` 并注明理由。
     - **输入**：每条拼进 `messages` 的字符串都要先过 token budget（`truncate_to_tokens` / `truncate_head_tail_tokens` / `*_MAX_TOKENS` 常量，见 `docs/design/llm-prompt-budget.md`）。lint 用启发式检查"调用所在函数里有没有 budget 痕迹"，故意保守、会有误报；确实不该 cap 的（用户配置 / OS 窗口标题等"咎由自取"项，见 §6）用 `# noqa: LLM_INPUT_BUDGET` 并注明理由。
     - 守门：`scripts/check_llm_budget.py`（CI 见 `.github/workflows/analyze.yml`）。预算常量统一维护在 `config/__init__.py` §3.7，索引见 `docs/design/llm-prompt-budget.md`。
   - **模型从 tier 拿，不 hardcoded fallback**：每个 LLM 调用都通过 `config_manager.get_model_api_config(<tier>)` 拿 model/base_url/api_key 三件套。不要再写 `api_config.get('model', SETTING_PROPOSER_MODEL)` 这类 fallback——`SETTING_PROPOSER_MODEL` / `SETTING_VERIFIER_MODEL` 已于 2026-04 退环境。tier 未配好时让 API 直接拒绝，比静默回退到 qwen-max 更安全。
-  - **memory 子模块按职责选 tier**：fact extraction / signal detection / reflection synthesis / fact dedup / recall rerank 走 `summary`；recent.review + persona.correction + promotion merge 走 `correction`。不要为单点新增 hardcoded 模型名。
+  - **memory 子模块按职责选 tier**：记忆的活统一走 `memory`（设置页叫「记忆整理（大模型）」；2026-11 起原 `correction` 档并入它，同月代码名由 `summary` 改为 `memory`），需要深想的调用（recent.review、persona.correction、promotion merge 等）靠调用点开 thinking，不靠换档；用户在等的轻活（recall rerank 的聊天模型兜底、galgame 选项、窗口搜索关键词）走 `recognition`（设置页叫「识别模型（小模型）」，2026-11 前代码名是 `emotion`）。老名字 `summary` / `emotion` 只为兼容保留别名，新代码不要再用。不要为单点新增 hardcoded 模型名。
 
 ## 提交规范：高风险模块回归报告 + 大 PR 不拆分理由
 
@@ -71,6 +73,13 @@ CI 守门：
 聊天 UI 只有一份实现：`/frontend/react-neko-chat/` 构建出 `neko-chat-window.iife.js`。`index.html` 和 `chat.html` 都挂载同一个 React 组件到 `#react-chat-window-root`，区别仅在于 index.html 里是可收起的浮层，chat.html 里是全屏铺满。
 
 旧的 `#chat-container`（纯 DOM 聊天）已弃用，CSS 强制隐藏。`app-chat-adapter.js` 拦截所有遗留的 `appendMessage()` 调用并统一路由到 React 侧。修改聊天 UI/逻辑时去 `/frontend/react-neko-chat/` 改，不要碰 `#chat-container` 的旧代码。
+
+## 前端 UI 改造：晴窗与星辉设计语言
+
+- 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
+- 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
+- 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
+- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红；它只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
 
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 
@@ -133,24 +142,28 @@ wire-format 路径例外：provider 自家的 worker 内部（如 `gemini_tts_wo
 - **CPU 密集循环**（BM25 重排、遍历上千条记录、批量 embedding 归一化）→ `await asyncio.to_thread(...)` offload。例：`brain/plugin_filter.stage1_filter` 已 offload。
 - **`time.sleep(...)`** → `await asyncio.sleep(...)`。
 - **`threading.Lock` 持锁跨 `await`** → 改用 `asyncio.Lock`；仅当整个临界区都是纯内存/CPU 操作、绝不 `await` 时才允许保留 `threading.Lock`。
+- **循环内超时等待用 `async with asyncio.timeout(...):` 代替 `asyncio.wait_for()`**：Python 3.11 下 `asyncio.wait_for()` 在内层 `.wait()` / `.get()` / `.recv()` 完成与外层 `task.cancel()` 落在同一事件循环调度点时会吞掉取消请求；在 `while` 循环中必须使用 Python 3.11 原生 `async with asyncio.timeout(...):`，确需豁免时加 `# noqa: ASYNC_WAIT_FOR_LOOP` 并写明理由。
+- **禁止丢弃 `asyncio.create_task()` / `asyncio.ensure_future()` 返回值**：Python 3.11 事件循环仅对任务保持弱引用，火发后忘的任务可能在中途被 GC 销毁；必须保存到模块/实例的 `set` 并在 `add_done_callback(tasks.discard)` 清理，确需豁免时加 `# noqa: ASYNC_FIRE_AND_FORGET` 并写明理由。
 
 配置写入遵循对偶模式：`ConfigManager.save_characters` / `JukeboxConfig.save()` 等同步版留给启动期 & sync 迁移；async 路径一律走 `asave_characters` / `asave()` 之类的 `a*` 版本，内部就是 `asyncio.to_thread(self.<sync>, ...)`。新增写磁盘方法时请保持这个对偶。
 
 事件循环慢回调检测需要开启 asyncio debug 模式才会触发（设置 `NEKO_DEBUG_ASYNC=1`；`PYTHONASYNCIODEBUG=1` 或 `python -X dev` 也可）。启用后 `main_server.py` 会把 `loop.slow_callback_duration` 收紧到 50ms，超过的 sync 回调会打 `Executing ... took X seconds` warning。提 PR 前请在调试模式下扫一眼启动日志。
 
-## NekoClaw 术语：界面叫「使魔」，代码叫 task agent
+Python 3.11 异步陷阱由 `scripts/check_py311_async_pitfalls.py` 做 diff-only 静态守门（CI 见 `.github/workflows/analyze.yml`），仅检查新增或改动的行，避免存量代码一次性报红。
 
-NekoClaw（猫爪，`nekoclaw/`）里同一样东西，界面和代码用不同的名字：
+## NekoPower 术语：界面叫「使魔」，代码叫 task agent
+
+NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用不同的名字：
 
 | 界面叫法 | 代码里 | 说明 |
 |---|---|---|
 | 使魔 | task agent（`task_agent`、`TaskAgent*`、`TASK_AGENT_*`） | 替她办一件事的执行会话。存盘值（`route` / `source` / `channel`）是 `"task_agent"`，数据目录是 `task_agents/` |
-| — | agent runtime（`AgentRuntime`，`nekoclaw/runtime/`） | 运行 task agent 的那一层：内置运行时，或将来可选的 dsh |
+| — | agent runtime（`AgentRuntime`，`nekopower/runtime/`） | 运行 task agent 的那一层：内置运行时，或将来可选的 dsh |
 | — | harness（`AgentHarness`，子类 `SessionHarness`） | 移植自 dsh 的内部循环，在 agent runtime 里面 |
 
 - 「使魔」只出现在界面文案（八种语言）和她说给用户的话里，比如回执「可以交给使魔」、认用户说「告诉使魔」的词表。后端代码、注释、日志、协议和发给模型的提示词里不写 familiar，写 task agent。
 - 不用裸 `agent`：仓库里已有 agent 进程、agent 模型槽、旧的 `brain/`、`agent_task_id` 等，容易撞名。
-- 详见 `docs/design/nekoclaw-rewrite.md` 开头的术语对照和第 3 节。
+- 详见 `docs/design/nekopower-rewrite.md` 开头的术语对照和第 3 节。
 
 ## 经验文档索引（`.agent/skills/`）
 
@@ -163,15 +176,16 @@ NekoClaw（猫爪，`nekoclaw/`）里同一样东西，界面和代码用不同�
 | `testing-pitfalls` | 跑 pytest、写测试、写源码守卫、做变异验证、说「测试通过」之前 |
 | `local-env-pitfalls` | 在 worktree 里干活、借用别的检出的环境、在 Windows 上写 shell 命令、用脚本批量改文件 |
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
-| `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager` 等），或要再拆别的大文件 |
+| `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
+| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检），评审界面 PR，或者要改设计总纲（界面 PR 踩过的坑、怎么评审、改总纲要批准） |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |
 | `llm-providers-and-prompts` | 改厂商参数、接入新的 provider 或网关、写或翻译提示词、改反套话改写 |
 | `memory-system` | 改 `memory/`、`app/memory_server/`、记忆类提示词、记忆落盘和同步、`/new_dialog` 开场链路 |
 | `proactive-chat` | 改主动搭话、防复读、用户禁令、截图授权、开屏问候、凝神，或动隐私模式和首启实验分支 |
 | `plugin-host-pitfalls` | 改插件宿主和插件框架（写插件本身看 `neko-plugin`） |
-| `nekoclaw` | 改 `nekoclaw/`、`app/agent_server/`、主对话的派发和查询工具、键鼠和浏览器工具 |
+| `nekopower` | 改 `nekopower/`、`app/agent_server/`、主对话的派发和查询工具、键鼠和浏览器工具 |
 | `catgirl-visit` | 改串门相关代码，或处理串门相关的评审意见 |
 | `i18n-pitfalls` | 改 `static/locales`、`config/prompts` 的多语言表、按语言分支的后端代码（前端硬编码中文的替换看 `i18n`） |
 | `feature-notes` | 改区域判定、遥测、版本问卷、角色配置、小游戏、小剧场、卡片锻造、屏幕分享等功能 |

@@ -1,19 +1,17 @@
 """Plugin-supplied ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholder substitution
 contract (issue #1337).
 
-Five host-side injection sites must funnel plugin-supplied text through the
+Four host-side injection sites must funnel plugin-supplied text through the
 same substitution helper:
 
 1. ``_render_callback_inner_item`` — proactive/passive callback drain into
    the LLM prompt.
 2. ``_format_voice_swap_item`` — voice-mode ``pending_extra_replies``
    hot-swap rendering into ``prime_context``.
-3. ``app/main_server/character_runtime.py`` direct_reply — plugin text bypassing the LLM and
-   going verbatim to TTS via ``send_lanlan_response``.
-4. ``app/main_server/character_runtime.py`` ``render_chat_blocks`` — the text
+3. ``app/main_server/character_runtime.py`` ``render_chat_blocks`` — the text
    blocks of a ``visibility=["chat"]`` push, rendered as a system message for
    every ``ai_behavior`` (blind included).
-5. ``app/main_server/character_runtime.py`` HUD ``agent_notification`` — ``visibility=["hud"]``
+4. ``app/main_server/character_runtime.py`` HUD ``agent_notification`` — ``visibility=["hud"]``
    toast text.
 
 If any of these grow a new code path that bypasses ``apply_role_placeholders``,
@@ -194,23 +192,17 @@ def test_voice_swap_render_pipeline_plumbs_names_through():
 # trigger _handle_agent_event end-to-end so the wiring stays covered.
 
 
-def _mgr_for_main_server(send_lanlan_return=True):
-    """Stub session manager with attributes / methods main_server reads on
-    the verbatim-exit paths."""
+def _mgr_for_main_server():
+    """Stub the session manager at the plugin event boundary."""
     fake_mgr = MagicMock()
     fake_mgr.lanlan_name = "兰兰"
     fake_mgr.master_name = "小明"
-    fake_mgr.send_lanlan_response = AsyncMock(return_value=send_lanlan_return)
+    fake_mgr.send_lanlan_response = AsyncMock(return_value=True)
     fake_mgr.handle_proactive_complete = AsyncMock()
-    fake_mgr.current_speech_id = "previous-turn"
-    fake_mgr._chat_original_turns = {}
-    async def rotate():
-        fake_mgr.current_speech_id = "plugin-reply-turn"
-    fake_mgr.rotate_speech_id_for_response_done = AsyncMock(side_effect=rotate)
-    fake_mgr.passthrough_to_chat_bubble = AsyncMock(return_value=True)
+    fake_mgr.rotate_speech_id_for_response_done = AsyncMock()
     fake_mgr.render_chat_blocks = AsyncMock(return_value=True)
     fake_mgr.enqueue_agent_callback = MagicMock()
-    fake_mgr.trigger_agent_callbacks = AsyncMock()
+    fake_mgr.submit_proactive_callback = MagicMock()
     fake_mgr.websocket = MagicMock()
     fake_mgr.websocket.send_json = AsyncMock()
     fake_mgr._pending_agent_callback_task = None
@@ -223,76 +215,115 @@ def _patch_main_server(monkeypatch, fake_mgr):
 
 
 @pytest.mark.unit
-async def test_main_server_direct_reply_substitutes_master_name(monkeypatch, capsys):
-    """task_result + direct_reply → text goes verbatim to send_lanlan_response
-    (skipping the LLM). The placeholder must be expanded at this boundary or
-    the literal token reaches TTS."""
+@pytest.mark.parametrize("event_type", ["task_result", "proactive_message"])
+@pytest.mark.parametrize("delivery_mode", ["proactive", "passive", "silent"])
+async def test_legacy_reply_flag_keeps_model_and_display_delivery_independent(
+    monkeypatch, capsys, event_type, delivery_mode,
+):
     from app import main_server
+    from main_logic.core import _build_callback_instruction
 
-    fake_mgr = _mgr_for_main_server()
-    _patch_main_server(monkeypatch, fake_mgr)
-    private_reply = "PRIVATE_DIRECT_REPLY_MARKER"
+    mgr = _mgr_for_main_server()
+    _patch_main_server(monkeypatch, mgr)
+    display_text = "PRIVATE_DISPLAY_MARKER for {MASTER_NAME}: build 42, full log"
+    fact = "Build 42 finished for {MASTER_NAME}."
+    event = {
+        "event_type": event_type,
+        "lanlan_name": "兰兰",
+        "task_id": "t-1",
+        "channel": "plugin:demo",
+        "text": display_text,
+        "summary": fact,
+        "detail": "",
+        "direct_reply": True,
+        "visibility": ["chat", "hud"],
+        "delivery_mode": delivery_mode,
+    }
 
-    await main_server._handle_agent_event(
-        {
-            "event_type": "task_result",
-            "lanlan_name": "兰兰",
-            "text": "ignored",
-            "detail": f"搞定了，{private_reply}，要不要跟 {{MASTER_NAME}} 报告一下？",
-            "direct_reply": True,
-            "channel": "plugin:demo",
-            "task_id": "t-1",
-            "media_parts": [],
-        }
+    await main_server._handle_agent_event(event)
+
+    mgr.send_lanlan_response.assert_not_awaited()
+    mgr.rotate_speech_id_for_response_done.assert_not_awaited()
+    mgr.handle_proactive_complete.assert_not_awaited()
+    expected_display = display_text.replace("{MASTER_NAME}", "小明")
+    mgr.render_chat_blocks.assert_awaited_once_with(
+        [{"type": "text", "text": expected_display}],
+        request_id="t-1", source="plugin", source_name="demo",
     )
+    (hud,) = [
+        call.args[0] for call in mgr.websocket.send_json.await_args_list
+        if call.args[0]["type"] == "agent_notification"
+    ]
+    assert hud["text"] == expected_display
+    if delivery_mode == "proactive":
+        mgr.submit_proactive_callback.assert_called_once()
+        mgr.enqueue_agent_callback.assert_not_called()
+        callback = mgr.submit_proactive_callback.call_args.args[0]
+    elif delivery_mode == "passive":
+        mgr.submit_proactive_callback.assert_not_called()
+        mgr.enqueue_agent_callback.assert_called_once()
+        callback = mgr.enqueue_agent_callback.call_args.args[0]
+    else:
+        mgr.submit_proactive_callback.assert_not_called()
+        mgr.enqueue_agent_callback.assert_not_called()
+        callback = None
 
-    fake_mgr.send_lanlan_response.assert_awaited_once()
-    # No origin is pinned here; send_lanlan_response creates the rotated turn's ordinary proof.
-    assert fake_mgr._chat_original_turns == {}
-    assert fake_mgr.send_lanlan_response.await_args.kwargs["turn_id"] == "plugin-reply-turn"
-    assert fake_mgr.send_lanlan_response.await_args.kwargs["expected_speech_id"] == "plugin-reply-turn"
-    sent_text = fake_mgr.send_lanlan_response.await_args.args[0]
-    assert "{MASTER_NAME}" not in sent_text
-    assert "跟 小明 报告" in sent_text
+    if callback is not None:
+        assert callback["summary"] == fact
+        assert callback["detail"] == ""
+        assert callback["delivery_mode"] == delivery_mode
+        assert "direct_reply" not in callback
+        prompt = _build_callback_instruction(
+            [callback], lang="en", lanlan_name="兰兰", master_name="小明",
+        )
+        assert "Build 42 finished for 小明." in prompt
+        assert "PRIVATE_DISPLAY_MARKER" not in prompt
+
     captured = capsys.readouterr()
-    assert private_reply not in captured.out
-    assert private_reply not in captured.err
-
+    assert "PRIVATE_DISPLAY_MARKER" not in captured.out
+    assert "PRIVATE_DISPLAY_MARKER" not in captured.err
 
 
 @pytest.mark.unit
-async def test_main_server_direct_reply_closes_the_turn_it_was_sent_in(monkeypatch):
-    """The completion is told the reply's turn as it was before the send: a
-    user turn begun during the send keeps its words and tool calls."""
+@pytest.mark.parametrize("facts", [{}, {"summary": " \t", "detail": "\n"}])
+@pytest.mark.parametrize("visibility", [["chat"], ["hud"], ["chat", "hud"], []])
+async def test_only_legacy_text_events_use_display_text_as_callback_facts(
+    monkeypatch, facts, visibility,
+):
     from app import main_server
 
-    fake_mgr = _mgr_for_main_server()
-    fake_mgr.last_user_engagement_time = 100.0
+    mgr = _mgr_for_main_server()
+    _patch_main_server(monkeypatch, mgr)
+    display_text = "Full build log for {MASTER_NAME}"
+    await main_server._handle_agent_event({
+        "event_type": "proactive_message",
+        "lanlan_name": "兰兰",
+        "task_id": "t-display",
+        "channel": "plugin:demo",
+        "text": display_text,
+        "visibility": visibility,
+        **facts,
+    })
 
-    async def send(*args, **kwargs):
-        # The user starts typing while the reply is being sent.
-        fake_mgr.last_user_engagement_time = 101.0
-        return True
+    expected_display = "Full build log for 小明"
+    if "chat" in visibility:
+        mgr.render_chat_blocks.assert_awaited_once_with(
+            [{"type": "text", "text": expected_display}],
+            request_id="t-display", source="plugin", source_name="demo",
+        )
+    else:
+        mgr.render_chat_blocks.assert_not_awaited()
+    hud = [
+        call.args[0]["text"] for call in mgr.websocket.send_json.await_args_list
+        if call.args[0]["type"] == "agent_notification"
+    ]
+    assert hud == ([expected_display] if "hud" in visibility else [])
+    if facts:
+        mgr.submit_proactive_callback.assert_not_called()
+    else:
+        mgr.submit_proactive_callback.assert_called_once()
+        assert mgr.submit_proactive_callback.call_args.args[0]["summary"] == display_text
 
-    fake_mgr.send_lanlan_response = AsyncMock(side_effect=send)
-    _patch_main_server(monkeypatch, fake_mgr)
-
-    await main_server._handle_agent_event(
-        {
-            "event_type": "task_result",
-            "lanlan_name": "兰兰",
-            "text": "ignored",
-            "detail": "搞定了",
-            "direct_reply": True,
-            "channel": "plugin:demo",
-            "task_id": "t-2",
-            "media_parts": [],
-        }
-    )
-
-    fake_mgr.handle_proactive_complete.assert_awaited_once_with(
-        expected_speech_id="plugin-reply-turn", expected_user_engagement_time=100.0
-    )
 
 @pytest.mark.unit
 async def test_main_server_chat_passthrough_substitutes_master_name(monkeypatch):
@@ -430,3 +461,47 @@ async def test_main_server_event_failure_logs_only_exception_type(monkeypatch):
         }
     )
     assert printed == [], "非 DEBUG 级下不应打印 traceback"
+
+
+@pytest.mark.unit
+async def test_plugin_can_send_a_factual_respond_cue_and_separate_verbatim_record(monkeypatch):
+    from app import main_server
+    from plugin.server.messaging.proactive_bridge import ProactiveBridge
+
+    mgr = _mgr_for_main_server()
+    _patch_main_server(monkeypatch, mgr)
+    bridge = ProactiveBridge()
+    socket = MagicMock()
+    raw_record = "Build 42: exact path /var/log/reports/build  42.txt"
+    fact = "Build 42 completed."
+    for visibility, behavior, text in [
+        (["chat", "hud"], "blind", raw_record),
+        ([], "respond", fact),
+    ]:
+        bridge._dispatch(
+            {
+                "plugin_id": "demo",
+                "schema": "push_message.v2",
+                "visibility": visibility,
+                "ai_behavior": behavior,
+                "parts": [{"type": "text", "text": text}],
+                "direct_reply": True,
+            },
+            socket,
+        )
+
+    for call in socket.send_json.call_args_list:
+        event = call.args[0]
+        assert "direct_reply" not in event
+        await main_server._handle_agent_event(event)
+
+    mgr.send_lanlan_response.assert_not_awaited()
+    mgr.render_chat_blocks.assert_awaited_once_with(
+        [{"type": "text", "text": raw_record}],
+        request_id=None, source="plugin", source_name="demo",
+    )
+    mgr.submit_proactive_callback.assert_called_once()
+    callback = mgr.submit_proactive_callback.call_args.args[0]
+    assert callback["summary"] == fact
+    assert callback["detail"] == fact
+    assert callback["source_kind"] == "plugin"

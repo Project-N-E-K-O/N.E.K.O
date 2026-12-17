@@ -11,7 +11,7 @@
     </div>
     
     <div v-else-if="error" class="error-overlay">
-      <el-icon :size="48" color="var(--el-color-danger)">
+      <el-icon :size="48" class="error-icon">
         <WarningFilled />
       </el-icon>
       <p class="error-message">{{ error }}</p>
@@ -21,7 +21,7 @@
     </div>
     
     <div v-else-if="!hasUI" class="no-ui-overlay">
-      <el-icon :size="48" color="var(--el-color-info)">
+      <el-icon :size="48" class="no-ui-icon">
         <InfoFilled />
       </el-icon>
       <p>{{ t('plugins.ui.noUI') }}</p>
@@ -84,6 +84,9 @@ const iframeGeneration = ref(0)
 const pendingSurfaceMessages: unknown[] = []
 const maxPendingSurfaceMessages = 100
 let currentRequestId = 0
+// Legacy static plugin pages rely on same-origin `/runs`, `/security/csrf-token`,
+// `/plugin/{id}/ui-api/*`, ES modules, and `localStorage`, so keep same-origin
+// until static plugins move to a dedicated origin (tracked separately).
 const expectedOrigin = window.location.origin
 const displayTarget = ref<HTMLElement | null>(null)
 const display = usePluginDisplayFrame({
@@ -274,9 +277,9 @@ watch(() => props.pluginId, () => {
   position: relative;
   width: 100%;
   min-height: 0;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-bg-color);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
   overflow: hidden;
 }
 
@@ -289,8 +292,8 @@ watch(() => props.pluginId, () => {
   display: block;
 }
 
-.plugin-ui-frame:fullscreen { height: 100% !important; background: var(--el-bg-color); }
-.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--el-bg-color); }
+.plugin-ui-frame:fullscreen { height: 100% !important; background: var(--nk-surface-solid); }
+.plugin-display-exit { flex: none; padding: 6px 10px; text-align: right; background: var(--nk-surface-solid); border-bottom: 1px solid var(--nk-line); }
 
 .loading-overlay,
 .error-overlay,
@@ -305,10 +308,10 @@ watch(() => props.pluginId, () => {
   align-items: center;
   justify-content: safe center;
   overflow: auto;
-  padding: var(--spacing-lg);
-  gap: 12px;
-  background: var(--el-bg-color);
-  color: var(--el-text-color-secondary);
+  padding: var(--nk-s-6);
+  gap: var(--nk-s-3);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
 }
 
 .loading-overlay > *,
@@ -317,14 +320,22 @@ watch(() => props.pluginId, () => {
   flex-shrink: 0;
 }
 
+.error-icon {
+  color: var(--nk-danger);
+}
+
+.no-ui-icon {
+  color: var(--nk-ink-3);
+}
+
 .error-message {
   margin: 0;
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
   text-align: center;
   max-width: 80%;
 }
 
 .loading-overlay .el-icon {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 </style>

@@ -12,11 +12,11 @@ Project N.E.K.O. 由三个主要 Python 服务进程组成：主服务器拥有 
 |---|---:|---|---|
 | **主服务器** | 48911 | `app/main_server/__main__.py` | Web UI/静态资源、REST API、浏览器 WebSocket、逐角色会话、外部 TTS |
 | **记忆服务器** | 48912 | `app/memory_server/__main__.py` | 对话接收、近期上下文、事实/反思/persona、启动上下文渲染与召回 |
-| **Agent / Tool Server** | 48915 | `app/agent_server/__main__.py` | 能力状态、猫爪（NekoClaw）宿主（任务台账、派发、task agent）、取消与任务汇报 |
+| **Agent / Tool Server** | 48915 | `app/agent_server/__main__.py` | 能力状态、喵能力（NekoPower）宿主（任务台账、派发、task agent）、取消与任务汇报 |
 
 每个服务的 FastAPI app 与实现都位于对应 package 中。特别是 Agent 实现位于 `app/agent_server/`。
 
-Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 user-plugin FastAPI 服务。它是第二个 HTTP listener，不是第四个主要进程。可选 Monitor Server 位于 `:48913`，接收逐角色 mirror stream，也不属于三个核心服务的控制路径。
+Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 user-plugin FastAPI 服务。它是第二个 HTTP listener，不是第四个主要进程。
 
 ## 通信图
 
@@ -28,7 +28,6 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
   ├── HTTP ───────────────> 记忆服务器 :48912
   ├── HTTP control ───────> Agent Tool Server :48915
   ├── HTTP proxy/call ────> 内嵌 User-Plugin :48916
-  ├── WebSocket mirror ───> Monitor Server :48913（可选）
   └── ZeroMQ bridge
        PUB  :48961 ───────> Agent SUB       session/lifecycle 事件
        PUSH :48963 ───────> Agent PULL      可靠 turn-check request
@@ -61,4 +60,4 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
 - [数据流](/zh-CN/architecture/data-flow) —— 浏览器输入、模型输出与持久化路径
 - [会话管理](/zh-CN/architecture/session-management) —— 模式选择与热切换生命周期
 - [记忆系统](/zh-CN/architecture/memory-system) —— 持久化、自动渲染与按需召回
-- [Agent 系统](/zh-CN/architecture/agent-system) —— 任务工具、猫爪宿主、汇报与事后检查
+- [Agent 系统](/zh-CN/architecture/agent-system) —— 任务工具、喵能力宿主、汇报与事后检查

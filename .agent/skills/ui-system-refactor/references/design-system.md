@@ -1,6 +1,8 @@
-# 🐾 Project N.E.K.O. 设计系统规范 (V1.0)
+# 🐾 Project N.E.K.O. 设计系统规范 (V1.0 · 已过时归档)
 
-本规范定义了 Project N.E.K.O. 的前端视觉识别系统与交互标准，是所有 UI 组件开发的权威指南。
+> **⚠️ 已过时**：本文件记录的是早期 V1.0（胶囊 50px / 20 层 text-shadow / 写死品牌蓝）样式方案，仅供阅读尚未迁移的老页面代码时参考。**所有新界面和重做界面请以 [`docs/design/ui-overhaul/00-design-language.md`](../../../../docs/design/ui-overhaul/00-design-language.md)（晴窗与星辉）和 [`anti-flat-layout.md`](anti-flat-layout.md) 为准。**
+
+本规范定义了 Project N.E.K.O. 的早期前端视觉识别系统与交互标准。
 
 ## 1. 核心设计理念
 

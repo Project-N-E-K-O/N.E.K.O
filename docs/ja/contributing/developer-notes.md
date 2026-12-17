@@ -23,7 +23,7 @@ uv run ruff check .
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-ユーザー向け i18n の変更では `static/locales/` の全ファイルを更新します。プラグインマネージャーの locale には独自の同期グループがあります。CI が同期差分を検査します。
+ユーザー向け i18n の変更では `static/locales/` の全ファイルを更新します。プラグインマネージャーの locale には独自の同期グループ（`frontend/plugin-manager/src/i18n/locales/` および `power/`、`authoring/` などのモジュール別ディレクトリ）があります。CI が同期差分を検査します。フロントエンドの UI 文言やユーザー向け API エラー文をバックエンド Python や `config/prompts/prompts_*.py` に入れないでください。バックエンドは安定した構造化キーと補間パラメーター（および必要に応じた単一言語の英語フォールバック）を返し、フロントエンドでローカライズします。`scripts/check_prompt_hygiene.py` は `config/` 外の多言語辞書、`config/prompts/` 内の UI 命名／HTML、および `config.prompts` を直接渡す `HTTPException`／UI ペイロードに対するヒューリスティックな CI ガードを提供しますが、単一言語の直接文字列はレビューで確認します。
 
 ### プライバシーに関わる出力
 
@@ -51,7 +51,7 @@ Provider／backend／feature は構造的に対になっています。一つの
 - async handler でブロッキング処理を直接実行しません。
 - 起動時の同期 config write を async 経路でも使う場合は、対応する async `a*` interface を提供します。
 - main package の layering と `main_logic/core/` facade 契約は CI が検査します。
-- 制限対象の LLM 構築／呼び出しへ `temperature=` を渡さず、output、timeout、input の budget を監視します。
+- リポジトリ内のコードはモデルの `temperature` を設定しません。例外（リアルタイム音声セッションなど）は理由とともに `scripts/check_no_temperature.py` に列挙します（リポジトリ全体を CI が検査）。output、timeout、input の budget を監視します。
 
 ## メモリ
 

@@ -64,10 +64,11 @@ def test_is_default_prompt_accepts_legacy_in_place_wording() -> None:
         "en": ('"settings/character setting"', '"character setting"'),
     }
     for lang, (current, legacy) in cases.items():
-        current_prompt = get_lanlan_prompt(lang)
+        current_prompt = get_lanlan_prompt(lang, "v1")
         assert current in current_prompt, f"{lang}: current wording absent from template"
         legacy_prompt = current_prompt.replace(current, legacy)
         assert is_default_prompt(legacy_prompt) is True, f"{lang}: legacy wording not normalized"
+        assert is_default_prompt(get_lanlan_prompt(lang, "v2")) is True, f"{lang}: v2 default not recognized"
 
 
 def test_is_default_prompt_accepts_legacy_screen_capture_typo() -> None:

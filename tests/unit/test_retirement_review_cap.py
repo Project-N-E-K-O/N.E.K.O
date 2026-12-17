@@ -301,3 +301,23 @@ async def test_a_drained_candidate_keeps_its_proof_when_no_retirements_are_left(
                                                        encoding='utf-8')
     [row] = await h._apersist_new_facts('小天', [], source_messages=[], progress_pass='a')
     assert row['source_message_ids'] == ['sync:' + 'c' * 32]
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_candidate_anchors_on_when_its_messages_were_said(tmp_path):
+    """The prompt counted its offsets from the latest timed line; a candidate
+    that waits keeps that time, not the time it was held back."""
+    from memory.long_term_sync import conversation_present
+    from memory.retirement_review_queue import ANCHOR
+    directory = tmp_path / '小天'
+    _retirements(directory, 25, ['sync:' + letter * 32 for letter in 'abc'])
+    h = _harness(tmp_path, [])
+    h._allm_call_with_retries = _reviewer([])
+    messages = [_trusted_sync_message(letter, 1000) for letter in 'abc']
+    facts = [{'entity': 'master', 'text': f'新事实 {i}', 'source_indices': [i + 1],
+              'event_when': {'start': {'offset': -1, 'unit': 'day'}}} for i in range(3)]
+
+    await h._apersist_new_facts('小天', facts, source_messages=messages, progress_pass='a')
+
+    [waiting] = _queue(directory)
+    assert waiting['candidate'][ANCHOR] == conversation_present(messages).isoformat()

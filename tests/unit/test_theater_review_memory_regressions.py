@@ -14,6 +14,9 @@ from utils.llm_client import messages_to_dict
 @pytest.fixture(autouse=True)
 def _writable_memory(monkeypatch):
     monkeypatch.setattr("memory.recent.assert_cloudsave_writable", lambda *a, **kw: None)
+    # Keep theater recent/timeindex tests isolated from any process-global
+    # experience_store initialized by earlier tests in the same xdist worker.
+    monkeypatch.setattr("app.memory_server.runtime.experience_store", None)
 
 
 @pytest.mark.asyncio

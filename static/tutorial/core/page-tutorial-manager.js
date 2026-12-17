@@ -481,6 +481,12 @@
             const live2dSteps = [
                 {
                     element: '#persistent-expression-select-btn',
+                    onHighlighted: () => {
+                        const disclosure = document.getElementById('persistent-disclosure');
+                        if (disclosure && !disclosure.open) {
+                            disclosure.open = true;
+                        }
+                    },
                     popover: {
                         title: this.t('tutorial.model_manager.live2d.step4.title', '常驻表情'),
                         description: this.t('tutorial.model_manager.live2d.step4.desc', '选择一个常驻表情，让模型持续保持该表情，直到你再次更改。')
@@ -669,6 +675,8 @@
                 },
                 {
                     element: '#api-key-settings-btn',
+                    // 按钮收在折叠的「描述」里：讲到它时先展开，讲完还原
+                    onHighlighted: () => this.openCharaGuideNote(),
                     popover: {
                         title: this.t('tutorial.chara_manager.step5.title', 'API Key 设置'),
                         description: this.t('tutorial.chara_manager.step5.desc', '点击这里配置 AI 服务的 API Key。这是猫娘能够进行对话的必要配置。')
@@ -682,14 +690,14 @@
                 {
                     element: '#coreApiSelect-dropdown-trigger',
                     popover: {
-                        title: this.t('tutorial.settings.step2.title', '核心 API 服务商'),
-                        description: this.t('tutorial.settings.step2.desc', '这是最重要的设置。核心 API 负责对话功能。')
+                        title: this.t('tutorial.settings.step2.title', '语音模型供应商'),
+                        description: this.t('tutorial.settings.step2.desc', '这是最重要的设置。语音模型供应商负责语音对话。')
                     }
                 },
                 {
                     element: '#apiKeyInput',
                     popover: {
-                        title: this.t('tutorial.settings.step3.title', '核心 API Key'),
+                        title: this.t('tutorial.settings.step3.title', '语音模型 API Key'),
                         description: this.t('tutorial.settings.step3.desc', '将您选择的 API 服务商的 API Key 粘贴到这里。如果选择了免费版，这个字段可以留空。')
                     }
                 }
@@ -851,6 +859,46 @@
             this.setMemoryBrowserRolePanelOpen(state.roleOpen);
         }
 
+        openCharaGuideNote() {
+            const note = document.querySelector('.sidebar-guide-note');
+            if (!note || note.open) return;
+            note.open = true;
+            this._charaGuideNoteOpened = note;
+        }
+
+        restoreCharaGuideNote() {
+            if (this._charaGuideNoteOpened) this._charaGuideNoteOpened.open = false;
+            this._charaGuideNoteOpened = null;
+        }
+
+        captureModelManagerTutorialUiState() {
+            if (this.currentPage !== 'model_manager' || this._modelManagerTutorialUiState) return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (!disclosure) return;
+            this._modelManagerTutorialUiState = {
+                persistentDisclosureOpen: !!disclosure.open
+            };
+        }
+
+        prepareModelManagerTutorialUi() {
+            if (this.currentPage !== 'model_manager') return;
+            if (PageTutorialManager.getModelManagerDisplayMode() !== 'live2d') return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (disclosure && !disclosure.open) {
+                disclosure.open = true;
+            }
+        }
+
+        restoreModelManagerTutorialUiState() {
+            const state = this._modelManagerTutorialUiState;
+            this._modelManagerTutorialUiState = null;
+            if (!state) return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (disclosure) {
+                disclosure.open = !!state.persistentDisclosureOpen;
+            }
+        }
+
         isElementVisible(element) {
             if (!element) return false;
             const style = window.getComputedStyle(element);
@@ -908,10 +956,14 @@
 
             this.captureMemoryBrowserTutorialUiState();
             this.prepareMemoryBrowserTutorialUi();
+            this.captureModelManagerTutorialUiState();
+            this.prepareModelManagerTutorialUi();
             const steps = this.getValidSteps();
             if (steps.length === 0) {
                 console.warn('[PageTutorial] no valid tutorial steps:', this.currentPage);
                 this.restoreMemoryBrowserTutorialUiState();
+                this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -919,6 +971,8 @@
             if (!DriverClass) {
                 console.warn('[PageTutorial] driver missing');
                 this.restoreMemoryBrowserTutorialUiState();
+                this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -1176,6 +1230,8 @@
             this.hideSkipButton();
             this.restoreEmotionPicker();
             this.restoreMemoryBrowserTutorialUiState();
+            this.restoreModelManagerTutorialUiState();
+            this.restoreCharaGuideNote();
 
             this.isTutorialRunning = false;
             this.driver = null;

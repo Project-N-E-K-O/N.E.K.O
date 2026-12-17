@@ -28,6 +28,14 @@ def register(subparsers: argparse._SubParsersAction, *, defaults: CliDefaults) -
     parser.add_argument("--package-name", help="Bundle package name")
     parser.add_argument("--package-description", help="Bundle package description")
     parser.add_argument("--version", help="Bundle package version")
+    parser.add_argument(
+        "--include-vendor",
+        action="store_true",
+        help=(
+            "Also pack vendor/ for plugins that have a uv.lock (by default they are packed "
+            "with the lock only, and users' machines install the dependencies from it)"
+        ),
+    )
     parser.set_defaults(handler=handle, _defaults=defaults)
 
 
@@ -70,10 +78,13 @@ def _handle_bundle(args: argparse.Namespace, *, plugin_dirs: list[Path], target_
             package_description=args.package_description,
             version=args.version or "0.1.0",
             keep_staging=args.keep_staging,
+            include_vendor=args.include_vendor,
         )
     except Exception as exc:
         print(f"[FAIL] bundle: {exc}", file=sys.stderr)
         return 1
+
+    print_warnings(result.warnings)
 
     print(f"[OK] {result.plugin_id} -> {result.package_path}")
     print(f"  package_type={result.package_type}")
@@ -85,6 +96,11 @@ def _handle_bundle(args: argparse.Namespace, *, plugin_dirs: list[Path], target_
         print(f"  profile_file_count={result.profile_file_count}")
     print("Completed: built=1, failed=0")
     return 0
+
+
+def print_warnings(warnings: list[str]) -> None:
+    for warning in warnings:
+        print(f"[WARN] {warning}", file=sys.stderr)
 
 
 def _build_auto_bundle_id(plugin_dirs: list[Path]) -> str:
@@ -107,11 +123,15 @@ def _handle_single(args: argparse.Namespace, *, plugin_dirs: list[Path], target_
             else target_dir / f"{plugin_dir.name}.neko-plugin"
         )
         try:
-            result = core.build_plugin(plugin_dir, output_path, keep_staging=args.keep_staging)
+            result = core.build_plugin(
+                plugin_dir, output_path, keep_staging=args.keep_staging, include_vendor=args.include_vendor,
+            )
         except Exception as exc:
             failed_count += 1
             print(f"[FAIL] {plugin_dir.name}: {exc}", file=sys.stderr)
             continue
+
+        print_warnings(result.warnings)
 
         built_count += 1
         print(f"[OK] {result.plugin_id} -> {result.package_path}")

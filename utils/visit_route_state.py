@@ -28,9 +28,12 @@ mini game cannot grab the same character in between.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import MutableMapping
 from contextvars import ContextVar
-from typing import Dict, Optional
+from typing import Optional
 from weakref import WeakValueDictionary
+
+from utils.takeover_lease import get_takeover_lease_registry
 
 VISIT_ROUTE_KIND = "neko_visit"
 """External route kind (and takeover owner) of the visit runtime."""
@@ -47,7 +50,9 @@ VISIT_SOCKET_DELIVERED_ATTR = "neko_visit_delivered_debrief"
 VISIT_SOCKET_SENT_ATTR = "neko_visit_sent_debrief"
 """Attribute holding the debrief block request ids written on this display-socket connection."""
 
-_visit_route_states: Dict[str, dict] = {}
+_visit_route_states: MutableMapping[str, dict] = (
+    get_takeover_lease_registry().make_visit_states_view()
+)
 
 # Per-character lock registry. Entries outlive the state slot on purpose: a
 # new reservation racing against the tail of a finalize must serialize on the
