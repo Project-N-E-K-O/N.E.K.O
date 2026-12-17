@@ -2914,5 +2914,69 @@ describe('interpage app-shell domain contract', () => {
     expect(env.win._lastModelReloadResult).toBe(false);
     expect((env.win.lanlan_config as Record<string, unknown>).model_type).toBe('live2d');
     expect(toasts).toEqual([]);
+
+    // (4) #1296 Scenario A: Competing async host.activate({ kind: 'vrm' }) leaves activeKind=null and latestRequestedKind='vrm'
+    let latestRequestedHostKind: string | null = 'vrm';
+    let hasPngAdapter = true;
+    let pngResumeCalls = 0;
+    env.win.AvatarRuntimeHost = {
+      getSwitchToken: () => hostToken,
+      getActiveKind: () => activeHostKind,
+      getLatestRequestedKind: () => latestRequestedHostKind,
+      hasAdapter: (k: string) => (k === 'pngtuber' ? hasPngAdapter : true),
+      getAdapter: (k: string) => (k === 'pngtuber' ? { resumeRendering() { pngResumeCalls += 1; } } : null),
+      unmountOthers() {
+        vrmUnmounts += 1;
+        return { stale: false };
+      },
+    };
+    (env.win.lanlan_config as Record<string, unknown>).model_type = 'vrm';
+    (env.win.lanlan_config as Record<string, any>).pngtuber = { idle_image: '/keep.png' };
+    env.win.vrmModel = '/user_vrm/winner.vrm';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      activeHostKind = 'pngtuber';
+      latestRequestedHostKind = 'pngtuber';
+      hostToken += 1;
+      if (opts?.resultTarget) {
+        opts.resultTarget.mounted = true;
+        opts.resultTarget.stale = false;
+        opts.resultTarget.hostToken = hostToken;
+      }
+      // Simulate real async host.activate({ kind: 'vrm' }): clears activeKind to null, advances switchToken & latestRequestedKind
+      activeHostKind = null as unknown as string;
+      latestRequestedHostKind = 'vrm';
+      hostToken += 1;
+      (env.win.lanlan_config as Record<string, unknown>).model_type = 'vrm';
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect(vrmUnmounts).toBe(0);
+    expect(pngResumeCalls).toBe(0);
+    expect((env.win.lanlan_config as Record<string, unknown>).model_type).toBe('vrm');
+    expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/keep.png');
+    expect(env.win.vrmModel).toBe('/user_vrm/winner.vrm');
+
+    // (5) #1296 Scenario B: Same-kind newer PNGTuber B advances hostToken during settle window -> stale A must NOT overwrite B
+    activeHostKind = 'pngtuber';
+    latestRequestedHostKind = 'pngtuber';
+    hasPngAdapter = true;
+    (env.win.lanlan_config as Record<string, unknown>).model_type = 'pngtuber';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      hostToken += 1;
+      if (opts?.resultTarget) {
+        opts.resultTarget.mounted = true;
+        opts.resultTarget.stale = false;
+        opts.resultTarget.hostToken = hostToken;
+      }
+      // Newer PNGTuber B marks active and writes newer config before A resumes
+      hostToken += 1;
+      (env.win.lanlan_config as Record<string, any>).pngtuber = { idle_image: '/newer-B.png' };
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/newer-B.png');
+    expect(toasts).toEqual([]);
   });
 });

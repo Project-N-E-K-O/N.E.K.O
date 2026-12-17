@@ -1968,9 +1968,18 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         if (window.appState?.isSwitchingCatgirl) return true;
                         if ((window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt) return true;
                         if (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) return true;
+                        const latestHostKind = typeof hostForPng?.getLatestRequestedKind === 'function'
+                            ? hostForPng.getLatestRequestedKind()
+                            : '';
+                        if (latestHostKind && latestHostKind !== 'pngtuber') return true;
                         const activeHostKind = typeof hostForPng?.getActiveKind === 'function'
                             ? hostForPng.getActiveKind()
                             : '';
+                        if (typeof hostForPng?.hasAdapter === 'function'
+                            && hostForPng.hasAdapter('pngtuber')
+                            && activeHostKind !== 'pngtuber') {
+                            return true;
+                        }
                         if (activeHostKind && activeHostKind !== 'pngtuber') return true;
                         if (expectedPostLoadToken !== null
                             && typeof hostForPng?.getSwitchToken === 'function'
@@ -2017,15 +2026,20 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     if (pngtuberResult.mounted === false && pngtuberResult.reason === 'load-failed') {
                         throw new Error('PNGTuber model load failed');
                     }
-                    if (isPngReloadStale()) {
+                    const atomicPostLoadToken = typeof pngtuberResult.hostToken === 'number'
+                        ? pngtuberResult.hostToken
+                        : null;
+                    if (isPngReloadStale(atomicPostLoadToken)) {
                         console.log('[Model] PNGTuber 热重载在加载完成后已被新切换取代，跳过配置覆写与旧模型卸载');
                         return;
                     }
 
                     if (hostForPng && typeof hostForPng.unmountOthers === 'function') {
-                        const postLoadHostToken = typeof hostForPng.getSwitchToken === 'function'
-                            ? hostForPng.getSwitchToken()
-                            : null;
+                        const postLoadHostToken = atomicPostLoadToken !== null
+                            ? atomicPostLoadToken
+                            : (typeof hostForPng.getSwitchToken === 'function'
+                                ? hostForPng.getSwitchToken()
+                                : null);
                         const unmountRes = hostForPng.unmountOthers('pngtuber', 'switch', {
                             forceAllOthers: false,
                             isStale: () => isPngReloadStale(postLoadHostToken)

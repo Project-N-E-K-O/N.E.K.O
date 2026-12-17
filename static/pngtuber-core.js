@@ -8345,7 +8345,10 @@
                 window._nekoPendingHotSwitchVrm = null;
             }
             if (options.skipMarkActive !== true) {
-                window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+                const marked = window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+                if (marked && resultTarget && typeof window.AvatarRuntimeHost?.getSwitchToken === 'function') {
+                    resultTarget.hostToken = window.AvatarRuntimeHost.getSwitchToken();
+                }
             }
             if (resultTarget) {
                 resultTarget.mounted = true;

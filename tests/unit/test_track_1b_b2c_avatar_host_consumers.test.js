@@ -1785,6 +1785,154 @@ test('9. Review regression (#1283 #4 + #1285 #2A/#2B): interpage PNGTuber hot re
             h.cleanup();
         }
     }
+
+    // (D1) #1296 Scenario A: Real async host.activate({ kind: 'vrm' }) during settle window
+    //      sets activeKind=null, latestRequestedKind='vrm', vrm in-flight -> reloadModel MUST NOT unmount in-flight VRM,
+    //      MUST NOT resume unmounted PNGTuber, MUST NOT overwrite lanlan_config or vrmModel, and MUST emit 0 toasts.
+    for (const includeHostToken of [true, false]) {
+        const h = createInterpageHarness();
+        try {
+            let vrmUnmountCalls = 0;
+            let pngResumeCalls = 0;
+            let pngMounted = false;
+            let resolveVrmMount = null;
+            h.host.registerAdapter(makeSimpleHostAdapter('vrm', { current: {} }, {
+                isMounted: () => false,
+                mount: () => new Promise((r) => {
+                    resolveVrmMount = () => r({ mounted: true });
+                }),
+                unmount: () => { vrmUnmountCalls += 1; },
+            }).adapter);
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }, {
+                isMounted: () => pngMounted,
+                unmount: () => { pngMounted = false; },
+                resumeRendering: () => { pngResumeCalls += 1; },
+            }).adapter);
+            h.host.markActive('vrm', { source: 'init' });
+            let competingVrmPromise = null;
+            h.win.loadPNGTuberAvatar = async (_cfg, opts) => {
+                pngMounted = true;
+                const marked = h.host.markActive('pngtuber', { source: 'pngtuber-load' });
+                if (includeHostToken && marked) opts.resultTarget.hostToken = h.host.getSwitchToken();
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                // Competing real async host.activate({ kind: 'vrm' }) starts during settle window
+                // (unmounts pngtuber -> pngMounted=false, clears activeKind -> null, sets latestRequestedKind -> 'vrm', puts vrm in-flight)
+                competingVrmPromise = h.host.activate({ kind: 'vrm', modelPath: '/user_vrm/winner.vrm', source: 'competing-async-vrm' });
+                h.win.lanlan_config.model_type = 'vrm';
+                return {};
+            };
+            await h.rt.handleModelReload('Neko');
+            assert.equal(h.host.getActiveKind(), null, `includeHostToken=${includeHostToken}: competing async VRM should still be in-flight (activeKind=null)`);
+            assert.equal(h.host.getLatestRequestedKind(), 'vrm', `includeHostToken=${includeHostToken}: latestRequestedKind must remain vrm`);
+            assert.equal(h.win._lastModelReloadResult, false, `includeHostToken=${includeHostToken}: stale reloadModel must abort when async VRM activate is in-flight`);
+            assert.equal(vrmUnmountCalls, 0, `includeHostToken=${includeHostToken}: stale reloadModel must NOT unmount in-flight competing VRM`);
+            assert.equal(pngResumeCalls, 0, `includeHostToken=${includeHostToken}: stale reloadModel must NOT resume unmounted PNGTuber`);
+            assert.equal(h.win.lanlan_config.model_type, 'vrm', `includeHostToken=${includeHostToken}: model_type must NOT be overwritten back to pngtuber`);
+            assert.equal(h.win.lanlan_config.pngtuber.idle_image, '/existing.png', `includeHostToken=${includeHostToken}: lanlan_config.pngtuber must NOT be overwritten`);
+            assert.equal(h.win.vrmModel, '/user_vrm/winner.vrm', `includeHostToken=${includeHostToken}: vrmModel must NOT be cleared`);
+            assert.equal(h.toasts.length, 0, `includeHostToken=${includeHostToken}: stale reloadModel must emit 0 toasts`);
+            if (resolveVrmMount) resolveVrmMount();
+            if (competingVrmPromise) await competingVrmPromise;
+        } finally {
+            h.cleanup();
+        }
+    }
+
+    // (E) #1296 Scenario B: Same-kind newer PNGTuber B completes markActive('pngtuber') and writes newer config
+    //     during stale PNGTuber A's settle window -> atomic hostToken catches it so A MUST NOT clobber B's config.
+    {
+        const h = createInterpageHarness();
+        try {
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }).adapter);
+            h.host.markActive('pngtuber', { source: 'init' });
+            h.win.lanlan_config.model_type = 'pngtuber';
+            h.win.loadPNGTuberAvatar = async (_cfg, opts) => {
+                // Stale A marks active and atomically records its own hostToken BEFORE pngtuber-model-loaded/settle
+                const marked = h.host.markActive('pngtuber', { source: 'pngtuber-load-A' });
+                if (marked) opts.resultTarget.hostToken = h.host.getSwitchToken();
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                // Newer PNGTuber B wins during settle window: bumps host switchToken and writes newer config
+                h.host.markActive('pngtuber', { source: 'pngtuber-load-B' });
+                h.win.lanlan_config.pngtuber = { idle_image: '/newer-B.png' };
+                return {};
+            };
+            await h.rt.handleModelReload('Neko');
+            assert.equal(h.win._lastModelReloadResult, false, 'stale PNGTuber A must abort when newer PNGTuber B advanced hostToken');
+            assert.equal(h.win.lanlan_config.pngtuber.idle_image, '/newer-B.png', 'stale PNGTuber A must NOT overwrite newer PNGTuber B config');
+            assert.equal(h.toasts.length, 0, 'stale PNGTuber A must emit 0 toasts');
+        } finally {
+            h.cleanup();
+        }
+    }
+
+    // (F) #1296 End-to-End with real static/pngtuber-core.js loadPNGTuberAvatar + real AvatarRuntimeHost:
+    //     verify loadPNGTuberAvatar writes resultTarget.hostToken BEFORE dispatching pngtuber-model-loaded,
+    //     so a competing PNGTuber B triggered synchronously on pngtuber-model-loaded is caught by reloadModel.
+    {
+        const h = createInterpageHarness();
+        try {
+            const coreSrc = readRepoFile('static/pngtuber-core.js');
+            const startIdx = coreSrc.indexOf('    async function loadPNGTuberAvatar(');
+            const endIdx = coreSrc.indexOf('    function playPNGTuberAnimation(', startIdx);
+            assert.ok(startIdx >= 0 && endIdx > startIdx, 'must locate loadPNGTuberAvatar in static/pngtuber-core.js');
+            const loaderSrc = coreSrc.slice(startIdx, endIdx);
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }).adapter);
+            h.host.markActive('pngtuber', { source: 'init' });
+            h.win.lanlan_config.model_type = 'pngtuber';
+            let tokenObservedInLoadedEvent = null;
+            const pngMgr = {
+                async load() { return true; },
+                show() {},
+                hide() {},
+                resumeRendering() {},
+            };
+            h.win.pngtuberManager = pngMgr;
+            h.win.dispatchEvent = (ev) => {
+                if (ev && ev.type === 'pngtuber-model-loaded') {
+                    // Record host switchToken at the exact moment pngtuber-model-loaded fires,
+                    // then simulate newer PNGTuber B committing immediately.
+                    tokenObservedInLoadedEvent = h.host.getSwitchToken();
+                    h.host.markActive('pngtuber', { source: 'pngtuber-load-B-during-event' });
+                    h.win.lanlan_config.pngtuber = { idle_image: '/newer-B-from-event.png' };
+                }
+            };
+            const loaderSandbox = {
+                console: { log() {}, warn() {}, error() {} },
+                window: h.win,
+                document: { body: { classList: { contains: () => false } } },
+                CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+                pngtuberLoadSequence: 0,
+                normalizeConfig: (c) => c,
+                hideOtherAvatarRuntimesForPNGTuber: async () => {},
+                PNGTuberManager: class {},
+            };
+            vm.createContext(loaderSandbox);
+            vm.runInContext(loaderSrc, loaderSandbox);
+            let capturedResultTarget = null;
+            h.win.loadPNGTuberAvatar = async (cfg, opts) => {
+                capturedResultTarget = opts?.resultTarget || null;
+                return loaderSandbox.loadPNGTuberAvatar(cfg, opts);
+            };
+            await h.rt.handleModelReload('Neko');
+            assert.equal(typeof tokenObservedInLoadedEvent, 'number', 'pngtuber-model-loaded must fire');
+            assert.equal(
+                capturedResultTarget?.hostToken,
+                tokenObservedInLoadedEvent,
+                'static/pngtuber-core.js must record resultTarget.hostToken atomically BEFORE pngtuber-model-loaded',
+            );
+            assert.equal(h.win._lastModelReloadResult, false, 'reloadModel must detect hostToken drift from real loadPNGTuberAvatar');
+            assert.equal(
+                h.win.lanlan_config.pngtuber.idle_image,
+                '/newer-B-from-event.png',
+                'stale A must NOT overwrite newer PNGTuber B config committed during pngtuber-model-loaded',
+            );
+            assert.equal(h.toasts.length, 0, 'stale A must emit 0 toasts');
+        } finally {
+            h.cleanup();
+        }
+    }
 });
 
 test('10. Review regression (#1285 #1A/#1B): checkAndLoadVRM respects goodbye/return state, _modelReloadInFlight, and steady-state visibilitychange', async () => {
