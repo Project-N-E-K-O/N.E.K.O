@@ -75,7 +75,10 @@ the import path ``nekopower.host.task_agents`` is unchanged):
 - ``messaging``: cross-session messaging, resting commissions, and scheduled wakes (``MessagingMixin``).
 - ``delegation``: leader hand-over, child task agents, and session/file holds (``DelegationMixin``).
 - ``opening``: opening prompt assembly, space brief, repo docs, and project filing (``OpeningMixin``).
-- ``manager``: ``TaskAgentManager`` (``__init__`` and core scheduling/events/driving/shutdown).
+- ``scheduling``: commission submission, session allocation, runtime launch specs, and queue release (``SchedulingMixin``).
+- ``runtime_events``: runtime event dispatch, doing-status updates, completion/error handling, and parent wakeups (``RuntimeEventsMixin``).
+- ``steering``: live commission steering (interrupt, abort, tell, answer, redirect, side-ask, and note handoff) (``SteeringMixin``).
+- ``manager``: ``TaskAgentManager`` (``__init__``, runtime/dialogue hooks, taint tracking, and shutdown).
 - ``__init__``: compatibility facade re-exporting all original top-level names; mixin and
   manager methods read test-patched facade symbols late through ``_task_agents_facade``.
 """
