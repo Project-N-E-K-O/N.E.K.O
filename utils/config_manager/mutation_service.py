@@ -47,6 +47,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -156,6 +157,15 @@ _SERVICE_INIT_GUARD = _ForkSafeLock()
 # operations (re-exported by imported_voices.py as VOICE_STORAGE_LOCK).
 VOICE_STORAGE_LOCK = _ForkSafeRLock()
 
+# Fallback service registries for managers that reject setattr (e.g. __slots__
+# classes without a _config_mutation_service slot). Managers supporting weak
+# references are stored in _FALLBACK_SERVICES_WEAK and auto-evicted on GC;
+# pure __slots__ managers without __weakref__ use a bounded strong map so
+# repeated get_mutation_service() calls still share one service and lock set.
+_FALLBACK_SERVICES_WEAK: dict[int, tuple[weakref.ref[Any], ConfigMutationService]] = {}
+_FALLBACK_SERVICES_STRONG: dict[int, ConfigMutationService] = {}
+_MAX_STRONG_FALLBACK_SERVICES = 256
+
 
 def _reset_mutation_locks_after_fork() -> None:
     """Reset module-level mutation locks in-place in a POSIX forked child.
@@ -170,6 +180,8 @@ def _reset_mutation_locks_after_fork() -> None:
     _HELD_JSON_FILES.__dict__.clear()
     _SERVICE_INIT_GUARD._reset_after_fork()
     VOICE_STORAGE_LOCK._reset_after_fork()
+    _FALLBACK_SERVICES_WEAK.clear()
+    _FALLBACK_SERVICES_STRONG.clear()
 
 
 if hasattr(os, "register_at_fork"):
@@ -312,10 +324,24 @@ def _file_signature(path: str | os.PathLike[str]) -> tuple[int, int]:
 class ConfigMutationService:
     """Cohesive mutation coordinator for a single ``ConfigManager`` instance."""
 
-    def __init__(self, manager: Any) -> None:
+    def __init__(self, manager: Any, *, _weak_manager: bool = False) -> None:
         """Bind the mutation service to ``manager``."""
-        self._manager = manager
+        if _weak_manager:
+            self._manager_ref: weakref.ref[Any] | None = weakref.ref(manager)
+            self._manager_obj: Any = None
+        else:
+            self._manager_ref = None
+            self._manager_obj = manager
         self._fallback_locks: dict[str, Any] = {}
+
+    @property
+    def _manager(self) -> Any:
+        if self._manager_ref is not None:
+            resolved = self._manager_ref()
+            if resolved is None:
+                raise ReferenceError("underlying ConfigManager has been garbage-collected")
+            return resolved
+        return self._manager_obj
 
     @property
     def manager(self) -> Any:
@@ -788,6 +814,51 @@ class ConfigMutationService:
         await run_async_mutation(_save_locked)
 
 
+def _lookup_fallback_service_locked(manager: Any) -> ConfigMutationService | None:
+    """Return a cached fallback service for ``manager`` (caller holds ``_SERVICE_INIT_GUARD``)."""
+    mgr_id = id(manager)
+    weak_entry = _FALLBACK_SERVICES_WEAK.get(mgr_id)
+    if weak_entry is not None:
+        ref, svc = weak_entry
+        if ref() is manager:
+            return svc
+        _FALLBACK_SERVICES_WEAK.pop(mgr_id, None)
+    strong_svc = _FALLBACK_SERVICES_STRONG.get(mgr_id)
+    if strong_svc is not None:
+        if strong_svc.manager is manager:
+            return strong_svc
+        _FALLBACK_SERVICES_STRONG.pop(mgr_id, None)
+    return None
+
+
+def _store_fallback_service_locked(manager: Any) -> ConfigMutationService:
+    """Create and cache a shared fallback service for a slotted/read-only ``manager``."""
+    mgr_id = id(manager)
+
+    def _evict(dead_ref: weakref.ref[Any]) -> None:
+        with _SERVICE_INIT_GUARD:
+            current = _FALLBACK_SERVICES_WEAK.get(mgr_id)
+            if current is not None and current[0] is dead_ref:
+                _FALLBACK_SERVICES_WEAK.pop(mgr_id, None)
+
+    try:
+        ref = weakref.ref(manager, _evict)
+    except TypeError:
+        service = ConfigMutationService(manager)
+        if (
+            mgr_id not in _FALLBACK_SERVICES_STRONG
+            and len(_FALLBACK_SERVICES_STRONG) >= _MAX_STRONG_FALLBACK_SERVICES
+        ):
+            oldest_key = next(iter(_FALLBACK_SERVICES_STRONG))
+            _FALLBACK_SERVICES_STRONG.pop(oldest_key, None)
+        _FALLBACK_SERVICES_STRONG[mgr_id] = service
+        return service
+
+    service = ConfigMutationService(manager, _weak_manager=True)
+    _FALLBACK_SERVICES_WEAK[mgr_id] = (ref, service)
+    return service
+
+
 def get_mutation_service(manager: Any) -> ConfigMutationService:
     """Return the ``ConfigMutationService`` attached to ``manager`` (lazy, thread-safe)."""
     service = getattr(manager, "_config_mutation_service", None)
@@ -797,9 +868,12 @@ def get_mutation_service(manager: Any) -> ConfigMutationService:
         service = getattr(manager, "_config_mutation_service", None)
         if isinstance(service, ConfigMutationService) and service.manager is manager:
             return service
+        cached = _lookup_fallback_service_locked(manager)
+        if cached is not None:
+            return cached
         service = ConfigMutationService(manager)
         try:
             setattr(manager, "_config_mutation_service", service)
         except (AttributeError, TypeError):
-            pass
+            return _store_fallback_service_locked(manager)
     return service

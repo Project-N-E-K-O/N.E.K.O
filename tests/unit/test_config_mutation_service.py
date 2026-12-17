@@ -853,7 +853,8 @@ def test_voice_storage_transaction_honors_imported_voices_lock_monkeypatch(monke
 
 
 def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
-    """Managers using ``__slots__`` without lock slots must still share one lock per domain."""
+    """Repeated ``get_mutation_service()`` on ``__slots__`` managers must share service and locks."""
+    import gc
 
     class _SlottedManager:
         __slots__ = ("config_dir",)
@@ -861,8 +862,16 @@ def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
         def __init__(self, config_dir: Path):
             self.config_dir = config_dir
 
-    svc = ConfigMutationService(_SlottedManager(tmp_path))
+    class _WeakSlottedManager:
+        __slots__ = ("config_dir", "__weakref__")
+
+        def __init__(self, config_dir: Path):
+            self.config_dir = config_dir
+
+    slotted = _SlottedManager(tmp_path)
+    other_slotted = _SlottedManager(tmp_path)
     barrier = threading.Barrier(6)
+    services: list[object] = []
     reloads: list[object] = []
     caches: list[object] = []
     workshops: list[object] = []
@@ -870,6 +879,8 @@ def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
 
     def _grab() -> None:
         barrier.wait(timeout=5)
+        svc = mutation_service.get_mutation_service(slotted)
+        services.append(svc)
         reloads.append(svc.characters_reload_lock())
         caches.append(svc.characters_cache_lock())
         workshops.append(svc.workshop_config_lock())
@@ -882,11 +893,25 @@ def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
         t.join(timeout=5)
         assert not t.is_alive()
 
+    assert len({id(svc) for svc in services}) == 1
     assert len({id(lock) for lock in reloads}) == 1
     assert len({id(lock) for lock in caches}) == 1
     assert len({id(lock) for lock in workshops}) == 1
     assert len({id(lock) for lock in last_goods}) == 1
-    assert reloads[0] is svc.characters_reload_lock()
-    assert caches[0] is svc.characters_cache_lock()
-    assert workshops[0] is svc.workshop_config_lock()
-    assert last_goods[0] is svc.workshop_last_good_lock()
+    assert mutation_service.get_mutation_service(slotted) is services[0]
+    assert mutation_service.get_mutation_service(other_slotted) is not services[0]
+    assert reloads[0] is mutation_service.get_mutation_service(slotted).characters_reload_lock()
+    assert caches[0] is mutation_service.get_mutation_service(slotted).characters_cache_lock()
+    assert workshops[0] is mutation_service.get_mutation_service(slotted).workshop_config_lock()
+    assert last_goods[0] is mutation_service.get_mutation_service(slotted).workshop_last_good_lock()
+
+    weak_mgr = _WeakSlottedManager(tmp_path)
+    weak_id = id(weak_mgr)
+    weak_svc_1 = mutation_service.get_mutation_service(weak_mgr)
+    weak_svc_2 = mutation_service.get_mutation_service(weak_mgr)
+    assert weak_svc_1 is weak_svc_2
+    assert weak_svc_1.characters_reload_lock() is weak_svc_2.characters_reload_lock()
+    assert weak_id in mutation_service._FALLBACK_SERVICES_WEAK
+    del weak_svc_1, weak_svc_2, weak_mgr
+    gc.collect()
+    assert weak_id not in mutation_service._FALLBACK_SERVICES_WEAK
