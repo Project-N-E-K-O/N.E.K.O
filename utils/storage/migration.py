@@ -245,6 +245,11 @@ def _is_migrated_runtime_entry(name: str) -> bool:
 _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES = ("companion/hobbies",)
 
 
+def _recovery_entries() -> tuple[str, ...]:
+    """Fixed names recognized while recovering, including older catch-up leftovers."""
+    return tuple(dict.fromkeys((*MIGRATED_RUNTIME_ENTRY_NAMES, *_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES)))
+
+
 def _is_recoverable_runtime_entry(name: str) -> bool:
     return _is_migrated_runtime_entry(name) or name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES
 
@@ -1714,14 +1719,16 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
             # a file before the process stopped. That goes back first; if it
             # cannot, the transaction stays.
             trash_root = transaction_root / "trash"
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
-                if _has_linked_parent(trash_root, entry_name):
-                    logger.warning("Kept a transaction with a linked trash directory: %s", trash_root)
-                    return
+            target_root = normalize_runtime_root(raw_target_root)
+            rescues = []
+            for entry_name in _recovery_entries():
+                _require_recovery_parents(entry_name, trash_root)
                 trashed = trash_root / entry_name
-                if not os.path.lexists(trashed) or not _tree_has_user_file(trashed):
+                if _path_is_absent(trashed) or not _tree_has_user_file(trashed):
                     continue
-                target_root = normalize_runtime_root(raw_target_root)
+                _require_recovery_parents(entry_name, target_root)
+                rescues.append((entry_name, trashed))
+            for entry_name, trashed in rescues:
                 ensure_entry_parents(target_root, entry_name)
                 if not _rescue_from_trash(trashed, target_root / entry_name):
                     logger.warning("Kept a transaction holding user data: %s", trashed)
@@ -1755,7 +1762,7 @@ def _transaction_entries_diverged_from_source(
         try:
             listed = {child.name for child in stage_root.iterdir()}
             entries.extend(listed)
-            for entry_name in (*MIGRATED_RUNTIME_ENTRY_NAMES, *_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES):
+            for entry_name in _recovery_entries():
                 if "/" not in entry_name or entry_name.split("/")[0] not in listed:
                     continue
                 _require_recovery_parents(entry_name, stage_root)
