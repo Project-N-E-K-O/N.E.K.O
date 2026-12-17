@@ -10,7 +10,6 @@ const {
   extractFunctionSource,
 } = require('./_avatar_base_vm_helper.cjs');
 const ACTIONS_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts');
-const ASSETS_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-assets-and-question.ts');
 const DRAG_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts');
 const RETURN_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/floating-controls/methods-return.ts');
 const PRESENTATION_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts');

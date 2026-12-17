@@ -4,12 +4,9 @@
 // 在 vm 里跑真实源码，验证持久化、按钮显隐和跨窗口同步。
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const { readAvatarPartSource } = require('../frontend/_avatar_base_vm_helper.cjs');
 const METHODS_SOURCE = readAvatarPartSource('methods-buttons.js');
 const STORAGE_KEY = 'neko.communityEntry.hidden';
