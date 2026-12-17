@@ -1,0 +1,656 @@
+"""One invited video, one background reader. No implicit sharing or voice turns.
+
+The trusted player adapter grants caption access to MediaSession separately
+from analysis by a provider. It reports player events in order and must call
+close() on withdrawal, loss of control or a source change. No subtitle data
+is accepted as configuration, player timing or tool input.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import deque
+from collections.abc import Callable
+from contextlib import ExitStack, nullcontext
+from functools import partial
+from dataclasses import dataclass, field, replace
+
+from main_logic.media_session import Cue, Evidence, MediaSession, Playback, PlayedRows
+from main_logic.role_runtime import resources
+from main_logic.role_runtime.sessions import cancel_on_change
+
+from .caption_text import (
+    NEARBY_SECONDS, callback_index, paired_reveal, sentence_end, suspended_answer,
+)
+
+_PIVOT = re.compile(
+    r"其实|然而|可是|结果|原来|居然|才怪|根本|明明|并不|并没|才不|不对|哪有|反而|"
+    r"其實|結果|原來|並不|並沒|不對|也沒想到|だけど|まさか|ところが|"
+    r"\b(?:but|actually|instead|except|never|turns out|sin embargo|en cambio|en realidad|"
+    r"porém|no entanto|na verdade|однако|на самом деле|зато|оказалось|그런데|하지만|오히려|사실은)\b",
+    re.IGNORECASE,
+)
+_TERMS = re.compile(r"[a-zA-Z]{5,}|[\u3400-\u9fff]{2,}")
+_NUMBER = re.compile(r"\d+|[一二三四五六七八九十百千万两]+(?=[份只个次碗盘点岁分钟天])")
+
+
+def _terms(text: str) -> set[str]:
+    # A word or a shared Chinese bigram is only a reason to inspect a beat.
+    return {
+        part for word in _TERMS.findall(text.casefold())
+        for part in ([word] if word.isascii() else [word[i:i + 2] for i in range(len(word) - 1)])
+    }
+
+
+def _citable(text: str) -> bool:
+    chars = (c for c in text if c.isalnum())
+    return next(chars, None) is not None and next(chars, None) is not None
+
+
+def _possible(lines: tuple[Cue, ...], *, continuation: bool = False) -> bool:
+    previous, now = lines[-2].text, lines[-1].text
+    if lines[-1].end_s is not None:
+        # Native captions can just retire the top row. If *all* we have
+        # is one uninterrupted repeat, the question hasn't been answered.
+        # Keep the visible version editable. An earlier distinct premise,
+        # a speaker label or a gap can make a repetition a real callback.
+        rows = now.splitlines()
+        if rows and all(
+            before.end_s == after.start_s and before.text.splitlines()[-len(rows):] == rows
+            for before, after in zip(lines, lines[1:])
+        ):
+            return False
+    # A verdict needs two actual characters in each citation. Don't spend
+    # a question's only opportunity on punctuation or a one-letter filler.
+    if not _citable(now) or not any(_citable(c.text) for c in lines[:-1]):
+        return False
+    if lines[-1].end_s is not None:
+        # A trailing reveal is not the answer. Re-evaluate only when a
+        # complete cue actually appears; never ask for the next track item.
+        if suspended_answer(now) and sentence_end(previous) == "question":
+            return False
+        if (len(lines) >= 3 and suspended_answer(previous)
+                and sentence_end(lines[-3].text) == "question"):
+            adjacent = continuation and all(
+                c.end_s is not None and 0 <= d.start_s - c.end_s <= 0.5
+                for c, d in zip(lines[-3:-1], lines[-2:])
+            )
+            if any("\n" in cue.text for cue in lines[-3:]):
+                # A repeated name is not an alternative way to establish
+                # alignment after a row swap, partial reveal or scene break.
+                return adjacent and bool(paired_reveal(lines[-3].text, previous, now))
+            if (adjacent and sentence_end(now) == "statement" and not now.endswith("...")
+                    and not re.search(r"[:：]", now)):
+                return True
+    if _PIVOT.search(now) or sentence_end(previous) == "question":
+        return True
+    if _NUMBER.search(previous) and _NUMBER.search(now):
+        return True
+    terms = _terms(now)
+    if not terms or not any(terms.intersection(_terms(c.text)) for c in lines[:-1]):
+        return False
+    # A question echoing only an older topic can spend the final slot
+    # before the answer appears. Keep all cues for that answer, including
+    # corrections. An adjacent exchange or explicit self-quote can stand alone.
+    return (
+        sentence_end(now) != "question" or bool(terms.intersection(_terms(previous)))
+        or callback_index(tuple(c.text for c in lines)) is not None
+    )
+
+
+@dataclass(slots=True)
+class ReadingBudget:
+    """Host-owned allowance shared across rebinds. Attempts include timeouts."""
+
+    limit: int
+    reviews: int = 0
+    attempts: int = 0
+    failed: int = 0
+    prepared: int = 0
+    presented: int = 0  # First paint only. Browser reading and follow-up are separate.
+    readable: int = field(default=0, init=False)
+    insufficient: int = field(default=0, init=False)
+    legacy_paints: int = field(default=0, init=False)
+    followup_ready: int = field(default=0, init=False)
+    short_window: int = field(default=0, init=False)
+    candidates: int = 0
+    suppressed: int = 0
+    discarded: int = 0
+    expired: int = 0
+    stale_verdicts: int = 0
+    context_overflow: int = field(default=0, init=False)
+    timed_out: int = 0
+    abstained: int = 0
+    rejected: int = 0
+    malformed: int = 0
+    _busy: bool = field(default=False, init=False)
+    _window: deque[float] = field(default_factory=deque, init=False, repr=False)
+    _burst: deque[float] = field(default_factory=deque, init=False, repr=False)
+    _due: float | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        if type(self.limit) is not int or self.limit < 0:
+            raise ValueError("invalid caption budget")
+
+    def _admit(self, *, spend: bool) -> bool:
+        now = time.monotonic()
+        for window in (self._window, self._burst):
+            while window and window[0] <= now - 3600:
+                window.popleft()
+        if len(self._window) >= self.limit:
+            return False
+
+        # Leave one sixth of the hourly budget for bursts. A steady stream of
+        # candidates must not consume a whole hour in the first half of a film.
+        # Keep very small, explicitly chosen limits usable immediately.
+        burst = min(self.limit, max(6, self.limit // 6))
+        steady = self.limit - burst
+        regular = steady > 0 and (self._due is None or now >= self._due)
+        if not regular and len(self._burst) >= burst:
+            return False
+        if spend:
+            if regular:
+                # Keep fractional cadence across unevenly spaced cues. A long
+                # quiet scene can carry forward at most one extra opportunity.
+                previous = now if self._due is None else self._due
+                self._due = max(now, previous + 3600 / steady)
+            else:
+                self._burst.append(now)
+            self._window.append(now)
+        return True
+
+    def available(self) -> bool:
+        return self._admit(spend=False)
+
+    def spend(self) -> bool:
+        if not self._admit(spend=True):
+            return False
+        self.attempts += 1
+        return True
+
+    def account(self, job: dict) -> None:
+        # These outcomes already spent an attempt. Keep only aggregate
+        # counts, never a line, quotation, raw response or diagnostic.
+        outcome = job.get("caption_outcome")
+        if outcome == "abstained":
+            self.abstained += 1
+        elif outcome == "rejected":
+            self.rejected += 1
+        elif job.get("structured_output_failures"):
+            self.malformed += 1
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class Reaction:
+    evidence: Evidence
+    line: str
+    relation: str
+
+
+def _indices(rows: PlayedRows) -> tuple[int, ...]:
+    """Consider nearby cues, allowing a longer callback only for an explicit quotation."""
+    if len(rows) < 2:
+        return ()
+    now = rows[-1][1]
+    indices = tuple(range(len(rows)))
+    if len(rows) == 2 and now - rows[0][1] <= NEARBY_SECONDS:
+        return indices
+    # A unique self-quote can reach back beyond the normal horizon on a
+    # committed track. Preserve the actual cue objects, never merged text.
+    nearby = tuple(i for i in indices if now - rows[i][1] <= NEARBY_SECONDS)
+    index = callback_index(tuple(text for text, _ in rows))
+    if index is not None:
+        if now - rows[index][1] > NEARBY_SECONDS:
+            # The quote can refer back across a silence. It cannot replace
+            # a correction that was just played or revive other distant rows.
+            return (index, *nearby)
+        return indices[index:]
+    return nearby if len(nearby) >= 2 else ()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Draft:
+    """A local miss, including whether the previous cue was also a local miss."""
+
+    key: str
+    start_s: float
+    stamp: tuple
+    continuation: bool
+
+    def matches(self, cue: Cue) -> bool:
+        return self.key == cue.key and self.start_s == cue.start_s
+
+
+@dataclass(slots=True, eq=False, repr=False)
+class _Reading:
+    """Only committed cue identities can back a display or its receipt."""
+
+    texts: tuple[str, ...]
+    cues: tuple[Cue, ...]
+    until_s: float
+
+def input_generation(manager):
+    owner = manager._role_runtime
+    return owner.input_revision, owner.reload_generation
+
+
+def activity_stamp(manager) -> tuple:
+    session = manager.session
+    # A queued utterance may start and finish between two observations
+    # without changing the speech ID. Retire pending candidates, but leave
+    # an already confirmed quip available for the user's next question.
+    return input_generation(manager) + (
+        getattr(manager, "_playback_epoch", None),
+        getattr(manager, "last_user_engagement_time", None),
+        getattr(session, "_user_recent_activity_time", None),
+        getattr(session, "_ai_recent_activity_time", None),
+        getattr(manager, "current_speech_id", None),
+    )
+
+
+class CaptionActivity:
+    """Bound to a single playback run on the host's event loop."""
+
+    def __init__(
+        self, manager, media: MediaSession, owner: Playback, *,
+        authorised: Callable[[], bool], budget: ReadingBudget, cfg: dict,
+        persona: str, character: str, language: str, branch, timeout_s: float = 2.5, max_age_s: float = 2.5,
+        reserve_s: float = 0,
+    ):
+        if type(timeout_s) not in (int, float) or not 0 < timeout_s <= 10:
+            raise ValueError("invalid caption timeout")
+        if type(max_age_s) not in (int, float) or not 0 < max_age_s <= 2.5:
+            raise ValueError("invalid caption age")
+        self._branch = branch
+        self._fragment = None
+        self._age = max_age_s
+        self._reserve = reserve_s
+        self._manager, self._session = manager, manager.session
+        self._media, self._owner = media, owner
+        self._authorised = authorised
+        self._budget, self._timeout = budget, timeout_s
+        self._params = dict(cfg=cfg, persona=persona, character=character, language=language)
+        self._last: tuple[str, float] | None = None
+        self._origin = input_generation(manager)
+        self._observed_through = -1.0
+        self._retired_through = -1.0
+        self._stamp: tuple | None = None
+        self._draft: _Draft | None = None
+        self._silent: tuple[Cue, tuple] | None = None
+        self._reaction: Reaction | None = None
+        self._task: asyncio.Task | None = None
+        self._reading: _Reading | None = None
+        self._handoff: tuple[Cue, float, float, tuple] | None = None
+        self._closed = False
+
+    def _retire_fragment(self):
+        if self._fragment is not None:
+            self._fragment.close()
+            self._fragment = None
+
+    def discard(self, item: Reaction | None, *, expired=False) -> None:
+        if item is not None and self._reaction is item:
+            self._budget.discarded += 1
+            self._budget.expired += int(expired)
+            self._reaction = None
+            self._retire_fragment()
+
+    def close(self) -> None:
+        self._closed = True
+        self._handoff = None
+        self._silent = None
+        self._retire_fragment()
+        self.discard(self._reaction)
+        self._media.revoke(self._owner)
+        if self._task is not None and not self._task.cancelling():
+            self._task.cancel()
+
+    def _welcome(self) -> bool:
+        manager = self._manager
+        if self._closed:
+            return False
+        state = self._branch.host.component("work")
+        if state is None:
+            return False
+        state = state.read()
+        if state["mode"] != "game" or not state["invited"] or state["initiative"] == "quiet":
+            return False
+        try:
+            # Same local playback, goodbye, takeover and reply gate as plugin
+            # results. The adapter separately verifies current control + grant.
+            active = getattr(manager, "_independent_asr_user_turn_active", None)
+            route = getattr(manager, "_asr_route_mode", None)
+            if route == "native":
+                # Local onset precedes server VAD. Unlike a hot swap, a later
+                # caption need not wait for a model reply to an empty utterance.
+                session = self._session
+                local_open = (
+                    getattr(session, "_voice_handoff_input_open", False)
+                    and getattr(session, "_voice_handoff_input_generation", None)
+                    == getattr(session, "_connection_generation", None)
+                )
+                if (
+                    local_open or getattr(session, "_audio_in_buffer", False)
+                    or getattr(getattr(session, "_response_arbiter", None), "is_busy", False)
+                ):
+                    return False
+            if route == "independent" and not callable(active):
+                return False
+            return (
+                self._session is not None and manager.session is self._session
+                and self._authorised() is True and manager._can_release_proactive() is True
+                and not getattr(self._session, "_client_vad_active", False)
+                and not (callable(active) and active())
+            )
+        except Exception:
+            return False
+
+    def _window(self, result: Cue, until_s: float) -> tuple[Cue, ...]:
+        lines = self._media.window(self._owner, result, until_s=until_s, max_age_s=self._age)
+        # The previous user turn also retires nearby evidence. A batch
+        # can contain several new cues, so cut at the last observed onset,
+        # not at the current answer. Keep the original objects for receipts.
+        if lines and lines[0].start_s <= self._retired_through:
+            lines = tuple(c for c in lines if c.start_s > self._retired_through)
+        rows = tuple((c.text, c.start_s) for c in lines)
+        return tuple(lines[i] for i in _indices(rows))
+
+    def interrupt(self) -> None:
+        self._origin = None
+        self.withdraw()
+
+    def observe_committed(self, result: Cue) -> None:
+        """Only the playback onset survives, never the actual subtitle."""
+        origin = input_generation(self._manager)
+        if self._origin != origin:
+            self._origin = origin
+            self._retired_through = self._observed_through
+        self._observed_through = result.start_s
+
+    def offer(
+        self, result: Cue, *, until_s: float,
+        previous: Cue | None = None, replacement_at: float | None = None,
+    ) -> asyncio.Task | None:
+        """Offer a stable cue once. A trusted turn boundary can flag an implicit callback."""
+        draft, self._draft = self._draft, None
+        silent, self._silent = self._silent, None
+        self.observe_committed(result)
+        if self._closed:
+            return None
+        if self._budget._busy:
+            # Only the cue that just cancelled our own request can inherit
+            # its opportunity. Other players and ordinary contention never queue.
+            if (replacement_at is not None and self._task is not None
+                    and self._budget.available() and self._welcome()):
+                self._handoff = (result, replacement_at, until_s, activity_stamp(self._manager))
+            return None
+        lines = self._window(result, until_s)
+        if len(lines) < 2 or self._last == (result.key, result.start_s):
+            return None
+        # This reader cannot infer when a keyword was actually heard. If a
+        # known cue end is already out of bounds there is no possible reveal.
+        if result.end_s is not None and result.end_s >= until_s:
+            return None
+        # Silent native fragments fold into the first cue in the evidence
+        # window. The pending decision belongs to the last physical cue.
+        prior = previous or lines[-2]
+        continuation = (
+            draft is not None and len(lines) >= 3 and draft.stamp == activity_stamp(self._manager)
+            # An edit replaces only the answer. Carry forward its original
+            # adjacency, never a verdict or an opportunity from an older cue.
+            and (draft.matches(prior) or (previous is None and draft.continuation and draft.matches(result)))
+        )
+        # A track can split one uninterrupted line across many native
+        # cue IDs. Reuse only a local miss or explicit abstention. A positive
+        # verdict, timeout or superseded request never transfers.
+        identical = (
+            previous is not None and previous.end_s == result.start_s
+            and previous.text == result.text and result.end_s is not None
+        )
+        repeat = identical and silent == (previous, activity_stamp(self._manager))
+        if repeat or not _possible(lines, continuation=continuation):
+            # A live native cue may grow from a fragment into a payoff.
+            # Only a purely local miss can be reconsidered. No deferred
+            # work on busy, blocked, already dispatched or expired turns.
+            if result.end_s is not None and self._budget.available() and self._welcome():
+                stamp = activity_stamp(self._manager)
+                self._draft = _Draft(result.key, result.start_s, stamp, continuation)
+                self._silent = (result, stamp)
+                if identical:
+                    self._media.mark_continuation(self._owner, result)
+            return None
+        if not self._welcome():
+            return None
+        self._budget.candidates += 1
+        if not self._budget.available():
+            self._budget.suppressed += 1
+            return None
+        self._last = (result.key, result.start_s)
+        return self._start(_Reading(
+            tuple(c.text for c in lines), lines, until_s,
+        ))
+
+    def _start(self, reading: _Reading) -> asyncio.Task:
+        self.discard(self._reaction)
+        self._retire_fragment()
+        self._stamp = activity_stamp(self._manager)
+        self._budget._busy = True
+        self._reading = reading
+        self._task = asyncio.create_task(self._read(reading))
+        # A cancellation before the coroutine first runs also releases the slot.
+        self._task.add_done_callback(self._finished)
+        return self._task
+
+    def observe_input(self) -> None:
+        """Retire even a transient interruption that leaves no transcript."""
+        pending = self._task is not None or self._reaction is not None
+        if self._draft is None and self._silent is None and not pending and self._handoff is None:
+            return
+        stamp = activity_stamp(self._manager) if self._welcome() else None
+        if self._handoff is not None and self._handoff[-1] != stamp:
+            self._handoff = None
+        if self._silent is not None and self._silent[-1] != stamp:
+            self._silent = None
+        if self._draft is not None and self._draft.stamp != stamp:
+            self._draft = None
+        if pending and self._stamp is not None and self._stamp != stamp:
+            self.withdraw()
+
+    def editable(self, cue: Cue) -> bool:
+        return (
+            self._draft is not None and self._draft.matches(cue)
+            and self._draft.stamp == activity_stamp(self._manager)
+            and self._welcome()
+        )
+
+    def _finished(self, task: asyncio.Task) -> None:
+        if self._task is task:
+            self._task = None
+            self._reading = None
+            self._budget._busy = False
+
+    def supersede_native(self) -> bool:
+        # A second replacement cannot reuse an earlier cancellation.
+        self._handoff = None
+        if self._task is None or self._task.done():
+            return False
+        owned = not self._task.cancelling() and self._current()
+        self.withdraw()
+        return owned
+
+    def recheck_native(self, cue: Cue | None, position: float, until_s: float | None = None) -> None:
+        """Only a fresh player observation can start work, never the release callback."""
+        # Keep a dispatched review on the same visible version. Its media
+        # deadline depends on playback speed, unlike the real time limit.
+        if cue is not None and until_s is not None:
+            reading, item = self._reading, self._reaction
+            if reading is not None and reading.cues and reading.cues[-1] is cue:
+                reading.until_s = until_s
+            if item is not None and item.evidence.result is cue and item.evidence.until_s != until_s:
+                evidence = self._media.retime_native(self._owner, item.evidence, until_s)
+                if evidence is not item.evidence:
+                    self._reaction = replace(item, evidence=evidence)
+        if self._handoff is None:
+            return
+        expected, start, deadline, stamp = self._handoff
+        if cue is not expected or until_s != deadline or stamp != activity_stamp(self._manager):
+            self._handoff = None
+        elif position > start and self._task is None:
+            self._handoff = None
+            self.offer(expected, until_s=deadline)
+
+    def withdraw(self) -> None:
+        """Cancel obsolete work. Only _finished may release the shared slot."""
+        self._handoff = None
+        self._retire_fragment()
+        self._stamp = self._draft = self._silent = None
+        self.discard(self._reaction)
+        self._media.dialogue(self._owner)
+        if self._task is not None and not self._task.cancelling():
+            self._task.cancel()
+
+    def _current(self) -> bool:
+        return self._welcome() and self._stamp == activity_stamp(self._manager)
+
+    def _prepare(self, reading: _Reading, verdict: dict) -> None:
+        if self._fragment is None or self._fragment.read() != verdict:
+            return
+        setup = reading.cues[verdict["setup"]]
+        evidence = self._media.prepare(
+            self._owner, setup, reading.cues[-1], until_s=reading.until_s, max_age_s=self._age,
+        )
+        if evidence is not None:
+            self._reaction = Reaction(evidence, verdict["line"], verdict["relation"])
+            self._budget.prepared += 1
+
+    async def _read(self, reading: _Reading) -> None:
+        pool = resources.inference_budget
+        role = self._branch.kernel.role_id
+        job = {}
+        sent = False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._timeout
+        fragment = None
+
+        def current():
+            if loop.time() >= deadline or not self._current():
+                return False
+            return self._window(reading.cues[-1], reading.until_s) == reading.cues
+
+        def permitted():
+            return (current() and fragment is not None
+                    and fragment.read() == {"lines": list(reading.texts)})
+
+        def fits() -> bool:
+            # Keep enough time for a readable gap after dispatch.
+            return not self._reserve or bool(self._media.window(
+                self._owner, reading.cues[-1], until_s=reading.until_s,
+                max_age_s=self._age, reserve_s=self._reserve,
+            ))
+
+        def before_request() -> bool:
+            nonlocal sent
+            if sent or not permitted():
+                return False
+            if not fits():
+                self._budget.short_window += 1
+                return False
+            sent = stack.enter_context(pool.attempt(role, "caption_review", spend=self._budget.spend))
+            if sent:
+                stack.callback(self._budget.account, job)
+            else:
+                self._budget.suppressed += 1
+            return sent
+
+        if not current():
+            return
+        if pool.preflight_external(role, "caption_review") != "available":
+            self._budget.suppressed += 1
+            return
+        self._budget.reviews += 1
+        try:
+            from main_logic.watch_together.caption_reader import review
+
+            fragment = self._branch.open_fragment(reading.texts, self._timeout)
+            self._fragment = fragment
+            snapshot = fragment.read()
+            if not snapshot:
+                return
+            state = self._branch.host.component("work").read()
+            with ExitStack() as stack:
+                changed, remaining = fragment.kernel.watch_projection(fragment.handle, fragment.version)
+                deadline = min(deadline, loop.time() + remaining)
+                with cancel_on_change(changed):
+                    async with asyncio.timeout_at(deadline):
+                        verdict = await review(
+                            **self._params, lines=tuple(snapshot["lines"]), length=state["length"], job=job,
+                            distant_quote=reading.cues[-1].start_s - reading.cues[0].start_s > NEARBY_SECONDS,
+                            before_request=before_request,
+                            request_scope=lambda: nullcontext(partial(pool.record_usage, role, "caption_review")),
+                        )
+            if not sent:
+                if job.get("caption_outcome") == "context_overflow":
+                    self._budget.context_overflow += 1
+                return
+            if not verdict:
+                if (job.get("caption_outcome") == "abstained" and reading.cues
+                        and reading.cues[-1].end_s is not None and current()):
+                    last = reading.cues[-1]
+                    self._silent = (last, self._stamp)
+                return
+            if not current():
+                self._budget.stale_verdicts += 1
+                return
+            verdict = fragment.complete(verdict)
+            if not verdict:
+                self._budget.stale_verdicts += 1
+                return
+            self._prepare(reading, verdict)
+        except TimeoutError:
+            self._budget.timed_out += 1
+            self._budget.failed += 1
+        except Exception:
+            # A dispatch veto also closes the client with PermissionError.
+            if sent:
+                self._budget.failed += 1
+        finally:
+            if fragment is not None and self._fragment is fragment and self._reaction is None:
+                self._retire_fragment()
+
+    @property
+    def prepared(self) -> bool:
+        return self._reaction is not None
+
+    def read(self) -> Reaction | None:
+        """Read back only after the caption has finished playing."""
+        item = self._reaction
+        if item is None:
+            return None
+        if not self._current() or (self._fragment is None or self._fragment.read() is None):
+            self.discard(item)
+            return None
+        live = self._media.pending(self._owner, item.evidence)
+        if self._media.ready(self._owner, item.evidence):
+            return item
+        if not self._media.pending(self._owner, item.evidence):
+            self.discard(item, expired=live)
+        elif self._fragment is not None:
+            self._fragment.waiting_for_reveal()
+        return None
+
+    def claim(self, item: Reaction) -> bool:
+        return (
+            item is not None and item is self.read()
+            and self._media.claim(self._owner, item.evidence)
+        )
+
+    def receipt(self, item: Reaction) -> bool:
+        """Call only at actual presentation start, never when the model finishes."""
+        if item is None or item is not self.read() or not self._media.receipt(self._owner, item.evidence):
+            return False
+        self._reaction = None
+        self._retire_fragment()
+        self._budget.presented += 1
+        return True

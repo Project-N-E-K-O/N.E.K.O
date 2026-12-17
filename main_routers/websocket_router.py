@@ -749,6 +749,13 @@ def _handle_ws_telemetry(message: dict, *, lanlan_name: str) -> None:
         logger.debug(f"WS telemetry handler error (non-critical): {e}")
 
 
+@router.websocket("/ws/companion/visible")
+async def visible_captions(websocket: WebSocket):
+    from .browser_viewing import browser_host
+
+    await browser_host.serve(websocket)
+
+
 @router.websocket("/ws/{lanlan_name}")
 async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     _config_manager = get_config_manager()

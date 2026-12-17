@@ -1,0 +1,452 @@
+"""One invited, visible player. The extension never selects a role or receives chat data."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass
+
+from fastapi import WebSocket, WebSocketDisconnect
+from starlette.requests import HTTPConnection
+
+from main_logic.role_runtime import resources, settings
+from main_logic.role_runtime.viewing_branch import ViewingBranch
+from main_logic.watch_together.caption_activity import ReadingBudget
+from main_logic.watch_together.visible_player import VisiblePlayer, reading_ms
+from utils.deployment import has_forwarding_metadata, is_behind_proxy, is_remote_backend_deployment
+from utils.external_route_registry import is_external_route_active
+from utils.theater_activity import is_theater_active
+from utils.token_tracker.call_context import llm_call_context
+
+from . import shared_state, terminal_control
+
+
+def _local(socket):
+    return (
+        socket.client is not None and socket.client.host in {"127.0.0.1", "::1"}
+        and socket.url.hostname in {"127.0.0.1", "::1", "localhost"}
+        and not has_forwarding_metadata(socket.headers)
+    )
+
+
+def paired_caption_extension(scope) -> bool:
+    """A desktop-only origin registration for this WebSocket and no other route."""
+    extension = settings.browser_extension()
+    if (not extension or scope.get("type") != "websocket" or scope.get("scheme") != "ws"
+            or scope.get("path") != "/ws/companion/visible" or scope.get("root_path")
+            or scope.get("query_string") or is_remote_backend_deployment() or is_behind_proxy()):
+        return False
+    socket = HTTPConnection(scope)
+    return (
+        _local(socket) and socket.headers.getlist("origin") == [f"chrome-extension://{extension}"]
+        and len(socket.headers.getlist("host")) == 1 and socket.url.hostname == "127.0.0.1"
+    )
+
+
+def _eligible(invitation):
+    if not invitation or not invitation.current() or not _local(invitation.controller):
+        return False
+    manager = invitation.owner.manager
+    work = invitation.owner.component("work")
+    return (
+        work is not None and work.mode == "game" and work.invited and not work.quiet
+        and terminal_control.current_viewing_controller(manager) is not None
+        and not getattr(manager, "_takeover_token", None)
+        and not is_external_route_active(manager.lanlan_name) and not is_theater_active(manager.lanlan_name)
+    )
+
+
+def _target():
+    found = None
+    for manager in shared_state.get_session_manager().values():
+        owner = getattr(manager, "_role_runtime", None)
+        view = owner and owner.component("viewing")
+        invite = view and view.invitation
+        if invite and time.monotonic() < invite.expires and _eligible(invite):
+            if found is not None:  # No guessing between two live desktop invitations.
+                return None
+            found = invite
+    return found
+
+
+def _unique(items):
+    body = dict(items)
+    if len(body) != len(items):
+        raise ValueError
+    return body
+
+
+async def _receive(socket, timeout):
+    async with asyncio.timeout(timeout):
+        raw = await socket.receive_text()
+    if len(raw) > 4096:
+        raise ValueError
+    body = json.loads(raw, object_pairs_hook=_unique)
+    if type(body) is not dict:
+        raise ValueError
+    return body
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ReadingWindow:
+    """The sole paint awaiting continuous visibility, without subtitle evidence."""
+
+    seq: int
+    at: int
+    mounted: float
+    needed: int
+    line: str
+
+    def expired(self, now: float) -> bool:
+        return (now - self.mounted) * 1000 > self.needed + 350
+
+    def confirms(self, at: int, played: int, now: float) -> bool:
+        # The observer cannot advance the host clock. The receipt cannot
+        # create a new window, recover a stale paint or extend this one.
+        return (
+            self.needed <= at - self.at <= self.needed + 350
+            and self.needed <= (now - self.mounted) * 1000 <= self.needed + 350
+            and type(played) is int and played >= self.needed
+            and abs(played - (at - self.at)) <= 150
+        )
+
+
+class Viewing:
+    """A page can only publish a quip that was visible through a readable gap."""
+
+    def __init__(self, socket, invite, budget):
+        self.socket = socket
+        self.invitation = invite
+        self.manager = invite.owner.manager
+        self.view = invite.owner.component("viewing")
+        self.session = invite.session
+        self.config = self.manager._config_manager
+        self.branch = ViewingBranch(self.manager)
+        self.owner = asyncio.current_task()
+        self.budget = budget
+        self.closed = False
+        self.paused = True
+        self.last_stamp = 0
+        self.player = self.pending = self.displayed = self._reading = self._rate = None
+        self._shown_at = self._speech = None
+        self._sending = asyncio.Lock()
+        self._display_timer = self._cancelling = None
+
+    def current(self):
+        return (
+            not self.closed and self.view.browser is self and _eligible(self.invitation)
+            and self.manager._config_manager is self.config and self.branch.current()
+            and shared_state.get_session_manager().get(self.manager.lanlan_name) is self.manager
+            and paired_caption_extension(self.socket.scope)
+        )
+
+    def interrupt(self):
+        self._retract()
+        if self.player is not None:
+            self.player.interrupt()
+        if self._shown_at != self.invitation.owner.input_revision - 1:
+            self._forget()
+
+    def _forget(self):
+        self._shown_at = self._speech = None
+        self.branch.forget()
+
+    def _remember(self, window):
+        self._forget()
+        ttl = 15.0 - (time.monotonic() - self.displayed[1])
+        if ttl > 0 and self.branch.shown(window.line, ttl):
+            self._shown_at = self.invitation.owner.input_revision
+            self._speech = getattr(self.manager, "current_speech_id", None)
+            self.budget.followup_ready += 1
+
+    def follow_up(self, turn):
+        if (self._shown_at != turn.revision - 1 or not self.current()
+                or self._speech != getattr(self.manager, "current_speech_id", None)):
+            return None
+
+        def read():
+            if turn.current() and self._shown_at == turn.revision - 1 and self.current():
+                if fact := self.branch.read():
+                    return json.dumps({"character_activity": fact}, ensure_ascii=False, separators=(",", ":"))
+            return None
+
+        return read
+
+    def _watch_display(self):
+        # Native onset, independent ASR and playback do not all pass through
+        # begin_input. Only watch during the short lifetime of a real offer.
+        if self._display_timer is not None:
+            self._display_timer.cancel()
+            self._display_timer = None
+        if self.closed or (self.pending is None and self.displayed is None):
+            return
+        delay = 0.016 if self.pending is not None else 0.05
+        self._display_timer = asyncio.get_running_loop().call_later(delay, self._check_display)
+
+    def _check_display(self):
+        self._display_timer = None
+        if self.closed or (self.pending is None and self.displayed is None):
+            return
+        now = time.monotonic()
+        if self.displayed is not None and now - self.displayed[1] > 3.2:
+            self._end_display()
+        expired = self.pending is not None and now - self.pending[2] > 0.5
+        if self.pending is not None:
+            # Recheck the exact offered fragment during the unacknowledged
+            # interval, even when the page has stopped reporting new frames.
+            invalid = expired or self.player.read() is not self.pending[1]
+        else:
+            invalid = not self.player.still_welcome() or (self._reading is not None and self._reading.expired(now))
+        if invalid:
+            self._retract(expired=expired)
+        else:
+            self._watch_display()
+
+    def _end_display(self):
+        if self._reading is not None:
+            self.budget.insufficient += 1
+            self._reading = None
+        self.displayed = None
+
+    def _retract(self, *, expired=False):
+        """Retire before any await. A confirmed receipt can still answer a follow-up."""
+        if self.closed or self._cancelling is not None:
+            return
+        sequences = []
+        if self.pending is not None:
+            seq, item, _ = self.pending
+            self.pending = None
+            self.player.discard(item, expired=expired)
+            sequences.append(seq)
+        if self.displayed is not None:
+            sequences.append(self.displayed[0])
+            self._end_display()
+        if not sequences:
+            return
+        self._watch_display()
+
+        async def cancel():
+            try:
+                for seq in sequences:
+                    await self.send({"kind": "cancel", "seq": seq})
+            except Exception:
+                # The extension also clears the overlay on disconnect.
+                self.close()
+            finally:
+                self._cancelling = None
+
+        self._cancelling = asyncio.create_task(cancel())
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self._watch_display()
+        if self._cancelling is not None and self._cancelling is not asyncio.current_task():
+            self._cancelling.cancel()
+        self._forget()
+        if self.view.browser is self:
+            self.view.browser = None
+        if self.player is not None:
+            self.player.close()
+        self.branch.close()
+        self.pending = None
+        self._end_display()
+        if self.owner is not asyncio.current_task():
+            self.owner.cancel()
+
+    async def start(self):
+        from main_logic.watch_together.preparation import session_language
+
+        async with asyncio.timeout(5):
+            cfg = await self.config.aget_model_api_config("conversation")
+        if not self.current() or not cfg.get("model"):
+            return
+        self.player = VisiblePlayer(
+            self.manager, branch=self.branch, current=self.current, budget=self.budget,
+            cfg=dict(cfg), persona=str(getattr(self.manager, "lanlan_prompt", "") or ""),
+            character=self.manager.lanlan_name, language=session_language(self.manager),
+        )
+        await self.send({"kind": "ready"})
+        first = True
+        while self.current():
+            body = await _receive(self.socket, 15 if first else 25 if self.paused else 2)
+            first = False
+            if body.get("kind") == "revoke" or not self.current():
+                break
+            if self.paused and body == {"kind": "idle"}:
+                continue
+            await self.accept(body)
+
+    async def send(self, body):
+        # A user input can beat the return of send_json(line). Keep the
+        # cancellation behind that write without blocking the user's turn.
+        async with asyncio.timeout(0.25), self._sending:
+            if not self.closed:
+                await self.socket.send_json(body)
+
+    async def _receipt(self, body, seq, at):
+        now = time.monotonic()
+        phase = body.get("phase")
+        if phase == "readable":
+            window = self._reading
+            if window is None or window.seq != seq:
+                return
+            if (len(body) != 4 or at < self.last_stamp or not window.confirms(at, body.get("played"), now)
+                    or not self.player.still_welcome()):
+                self._retract()
+                return
+            self.last_stamp = at
+            self._reading = None
+            self.budget.readable += 1
+            self._remember(window)
+            return
+
+        legacy = len(body) == 2
+        if not legacy and (phase != "mounted" or len(body) != 3):
+            return
+        if self.pending is None or seq != self.pending[0]:
+            return
+        _, item, started = self.pending
+        self.pending = None
+        # Port order permits an earlier sample in the same gap, never
+        # a paint that predates an already forwarded observation.
+        if at < self.last_stamp or now - started > 0.5 or not self.player.receipt(item):
+            self.player.discard(item, expired=now - started > 0.5)
+            await self.send({"kind": "cancel", "seq": seq})
+            return
+        self.last_stamp = at
+        self.displayed = seq, started
+        if legacy:
+            # A pre-upgrade observer confirms paint only. It may show text,
+            # but cannot authorize a follow-up or refresh an earlier one.
+            self.budget.legacy_paints += 1
+            return
+        self._reading = _ReadingWindow(seq, at, now, reading_ms(item.line), item.line)
+
+    async def accept(self, body):
+        at = body.pop("at", None)
+        if type(at) is not int or not -50 <= time.time_ns() // 1_000_000 - at <= 350:
+            raise ValueError
+        kind, seq = body.get("kind"), body.get("seq")
+        if type(seq) is not int or seq < 1:
+            raise ValueError
+        if kind == "shown":
+            await self._receipt(body, seq, at)
+            return
+        if at < self.last_stamp:
+            raise ValueError
+        self.last_stamp = at
+        # Older observers use an unspecified pause for seeks too. Preserve
+        # only a confirmed display at a stationary pause, never a queued line.
+        # visible-cues.mjs emits pause with (0, 1, null). A hold is a
+        # single transition out of live playback, never a new position.
+        if kind == "resume" or (kind == "pause" and (
+            self.paused or body.get("hold") is not True or body.get("cue") is not None
+            or type(body.get("position")) not in (int, float) or body["position"] != 0
+            or type(body.get("rate")) not in (int, float) or body["rate"] != 1
+        )):
+            self._forget()
+        self.paused = kind == "pause"
+        # Each read is scheduled independently of this loop. A late verdict
+        # cannot be offered until the next fresh sample of the same playback.
+        with llm_call_context("caption_review"):
+            self.player.observe(body)
+        if self.player.closed:
+            raise ValueError
+        if self.displayed is not None:
+            shown, started = self.displayed
+            if kind != "frame" or body.get("cue") or time.monotonic() - started > 3.2:
+                self._end_display()
+            elif self._rate != body["rate"] or not self.player.still_welcome():
+                self._end_display()
+                await self.send({"kind": "cancel", "seq": shown})
+                return
+        self._rate = body["rate"]
+        if self._cancelling is not None:
+            return
+        if self.pending is None and not self.player.prepared:
+            return
+        item = self.player.read()
+        if self.pending is not None:
+            sent, earlier, started = self.pending
+            if item is earlier and time.monotonic() - started <= 0.5:
+                return
+            self.pending = None
+            self.player.discard(earlier, expired=item is earlier)
+            await self.send({"kind": "cancel", "seq": sent})
+            return
+        if item is not None and self.player.claim(item):
+            # A question can beat the new browser receipt to the host. No
+            # earlier quip is a safe substitute, even if delivery then fails.
+            self._forget()
+            self.pending = seq, item, time.monotonic()
+            self._watch_display()
+            await self.send({"kind": "line", "seq": seq, "line": item.line})
+
+
+class BrowserHost:
+    """One observer and one rolling analysis allowance per desktop process."""
+
+    def __init__(self):
+        self.active = None
+        self.budget = None
+
+    async def serve(self, socket: WebSocket):
+        view = None
+        code = 1008
+        try:
+            if self.active is not None or not paired_caption_extension(socket.scope):
+                return
+            invite = _target()
+            if invite is None:
+                return
+            await socket.accept()
+            body = await _receive(socket, 5)
+            if (body.keys() != {"kind", "captions", "analysis"} or body["kind"] != "start"
+                    or body["captions"] is not True or body["analysis"] is not True
+                    or invite is not _target() or self.active is not None
+                    or not paired_caption_extension(socket.scope)):
+                return
+            limit = resources.caption_limit()
+            if not limit:
+                return
+            if self.budget is None:
+                self.budget = ReadingBudget(limit)
+            else:
+                self.budget.limit = limit
+            view = Viewing(socket, invite, self.budget)
+            view.view.invitation = None
+            self.active = view.view.browser = view
+            await view.start()
+            code = 1000
+        except WebSocketDisconnect:
+            return
+        except asyncio.CancelledError:
+            if view is None or not view.closed:
+                raise
+            code = 1000
+        except (TimeoutError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            pass
+        except Exception:
+            # Configuration and provider failures can contain sensitive data.
+            code = 1011
+        finally:
+            if view is not None:
+                view.close()
+                # A WebSocket close is also a write. Let a cancelled send
+                # release the transport before the owner closes it.
+                if view._cancelling is not None:
+                    await asyncio.gather(view._cancelling, return_exceptions=True)
+                    view._cancelling = None
+                if self.active is view:
+                    self.active = None
+            try:
+                async with asyncio.timeout(0.25):
+                    await socket.close(code=code)
+            except (TimeoutError, RuntimeError, WebSocketDisconnect, OSError):
+                pass
+
+
+browser_host = BrowserHost()

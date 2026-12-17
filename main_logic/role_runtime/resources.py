@@ -25,8 +25,13 @@ RECENT_ROLE_LIMIT = 256  # Idle counters per external kind, separate from latenc
 _EXTERNAL_QUOTAS = {
     "proactive": "proactive_round",
     "watch_live": "watch_scene",
+    "caption_review": "browser_player",
     "research": "research_session",
 }
+
+
+def caption_limit() -> int:
+    return _limit("NEKO_BROWSER_CAPTION_LIMIT", 360)
 
 
 def deliberation_limit() -> int:

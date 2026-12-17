@@ -1,0 +1,394 @@
+"""One selected caption track, no future timing or trusted voice gap."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from main_logic.role_runtime import runtime, resources
+from main_logic.role_runtime.viewing_branch import ViewingBranch
+from main_logic.watch_together import caption_reader
+from main_logic.watch_together.caption_activity import ReadingBudget
+from main_logic.watch_together.visible_player import VisiblePlayer
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def player(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    p = SimpleNamespace(
+        now=0.0, seq=0, selected=True, analysis=True, calls=[], budget=ReadingBudget(4),
+        release=asyncio.Event(), waiting=asyncio.Event(), stopped=asyncio.Event(),
+    )
+    p.manager = SimpleNamespace(
+        session=SimpleNamespace(), _can_release_proactive=lambda: True, lanlan_name="K",
+        lanlan_basic_config={"K": {"_reserved": {"character_uid": "a" * 32}}},
+    )
+    owner = runtime.get_runtime(p.manager)
+    owner.component("work").select("game", invited=True)
+    p.host = VisiblePlayer(
+        p.manager, current=lambda: p.selected and p.analysis, budget=p.budget,
+        cfg={"model": "offline"}, persona="", character="K", language="zh", clock=lambda: p.now,
+        branch=ViewingBranch(p.manager),
+    )
+
+    async def review(**kw):
+        if not kw["before_request"]():
+            return None
+        p.calls.append(kw["lines"])
+        p.waiting.set()
+        try:
+            await p.release.wait()
+        finally:
+            p.stopped.set()
+        return {"setup": 0, "line": "说好的只吃一碗呢？", "relation": "reversal"}
+
+    monkeypatch.setattr(caption_reader, "review", review)
+
+    def send(position=0, cue=None, kind="frame", **kwargs):
+        p.seq += 1
+        p.now += 0.25
+        p.host.observe(dict(
+            {"position": position, "kind": kind, "seq": p.seq, "rate": 1, "cue": cue}, **kwargs,
+        ))
+
+    p.send = send
+    p.a = {"key": "1", "text": "真的只吃一碗", "start": 0, "end": 0.5}
+    p.b = {"key": "2", "text": "结果又添了三碗", "start": 0.5, "end": 1}
+    yield p
+    p.host.close()
+    owner.revoke()
+
+
+async def pair(p, *, wait=False):
+    if not wait:
+        p.release.set()
+    p.send(0, p.a, "resume")
+    p.send(0.25, p.a)
+    p.send(0.5, p.b)
+    await asyncio.wait_for(p.waiting.wait(), 1)
+    await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("hold", [True, False, 1, None, "true"])
+async def test_stationary_pause_is_explicit_and_never_preserves_pending_text(player, hold):
+    await pair(player)
+    assert player.host.prepared
+    player.send(kind="pause", hold=hold)
+    assert player.host.closed is (hold is not True)
+    assert not player.host.prepared and player.host.read() is None
+    assert player.budget.discarded == 1
+
+
+@pytest.mark.parametrize("position, expected", [(1.25, True), (1.5, False)])
+async def test_before_request_reserves_real_time_at_double_speed(player, monkeypatch, position, expected):
+    p = player
+    admitted = []
+
+    async def review(**kw):
+        # Setup has yielded until the old reader has only (3.5-position)/2
+        # seconds left, minus local queue delay. Do not read a future cue.
+        p.send(position, rate=2)
+        p.now += .73
+        admitted.append(kw["before_request"]())
+
+    monkeypatch.setattr(caption_reader, "review", review)
+    p.send(0, p.a, "resume", rate=2)
+    p.send(.5, p.b, rate=2)
+    await p.host._reader._task
+    assert admitted == [expected]
+    assert p.budget.attempts == int(expected)
+    assert p.budget.short_window == int(not expected)
+
+
+@pytest.mark.parametrize("change", ["same-exchange", "revised-question", "later-scene"])
+async def test_recreated_native_cues_after_seek(player, change):
+    p = player
+    await pair(p)
+    p.send(1)
+    item = p.host.read()
+    assert item and p.host.claim(item) and p.host.receipt(item)
+    p.send(kind="pause")
+    # A seek rebuilds both cue objects. A small timestamp shift alone is
+    # not a new exchange, while a new question can change the same reply.
+    start = {"same-exchange": .005, "revised-question": 0, "later-scene": 10}[change]
+    a = dict(p.a, key="3", start=start, end=start + .5)
+    b = dict(p.b, key="4", start=start + .5, end=start + 1)
+    if change == "revised-question":
+        a["text"] = "不是说一口都不吃吗？"
+    p.send(start, a, "resume", rate=2)
+    p.send(start + .5, b, rate=2)
+    if p.host._reader._task:
+        await p.host._reader._task
+    assert p.host.read() is None
+    p.send(start + 1, rate=2)
+    another = change != "same-exchange"
+    assert not p.host.closed and (p.host.read() is not None) == another
+    assert len(p.calls) == p.budget.attempts == 1 + int(another)
+
+
+async def test_actual_reveal_claim_receipt_and_replay(player):
+    p = player
+    await pair(p)
+    p.send(0.75, p.b)
+    assert p.calls == [(p.a["text"], p.b["text"])] and p.host.read() is None
+    p.send(1)
+    item = p.host.read()
+    assert item and p.budget.presented == 0
+    assert not p.host.receipt(item)
+    assert p.host.claim(item) and not p.host.claim(item)
+    assert p.host.receipt(item) and not p.host.receipt(item)
+    p.send(kind="pause")
+    await pair(p)
+    p.send(1)
+    assert p.host.read() is None and p.budget.presented == p.budget.attempts == 1
+
+
+@pytest.mark.parametrize("change", [
+    "pause", "revoke", "seek", "closed", "hidden", "withdraw", "session", "quiet", "user",
+    "stale", "changed", "order", "ended_early", "next", "future", "metadata", "bad_clock",
+])
+async def test_abandon_even_while_reviewing(player, change):
+    p = player
+    await pair(p, wait=True)
+    if change in ("pause", "revoke"):
+        p.send(kind=change)
+    elif change == "seek":
+        p.send(12, kind="resume")
+    elif change == "closed":
+        p.host.close()
+    elif change == "hidden":
+        p.selected = False
+    elif change == "withdraw":
+        p.analysis = False
+    elif change == "session":
+        p.manager.session = SimpleNamespace()
+    elif change == "quiet":
+        p.manager._role_runtime.component("work").control("quiet", True)
+    elif change == "user":
+        p.manager.last_user_engagement_time = 1
+    elif change == "stale":
+        p.now += 10
+    elif change == "changed":
+        p.send(0.75, {**p.b, "text": "其实一口没吃"})
+    elif change == "order":
+        p.send(0.75, p.b, seq=p.seq + 2)
+    elif change == "ended_early":
+        p.send(0.75)
+    elif change == "next":
+        p.send(1, {"key": "3", "text": "散场", "start": 1, "end": 2})
+    elif change == "future":
+        p.send(0.75, {**p.b, "start": 1})
+    elif change == "metadata":
+        p.send(0.75, p.b, gap=10)
+    elif change == "bad_clock":
+        p.send(0.75, p.b, rate=float("nan"))
+    p.release.set()
+    await asyncio.wait_for(p.stopped.wait(), 1)
+    p.send(1)
+    assert p.host.read() is None and p.budget.presented == 0
+    assert p.budget.attempts == 1
+
+
+@pytest.mark.parametrize("attribute", ["analysis", "selected"])
+async def test_denied_first_frame_or_before_dispatch_never_calls_reader(player, attribute):
+    p = player
+    p.send(0, p.a, "resume")
+    p.send(0.5, p.b)
+    setattr(p, attribute, False)
+    await asyncio.sleep(0)
+    assert not p.calls
+    p.send(1)
+    setattr(p, attribute, True)
+    p.send(0, p.a, "resume")
+    p.send(0.5, p.b)
+    await asyncio.sleep(0)
+    assert not p.calls and not p.budget.attempts
+
+
+async def test_replaced_subtitle_is_not_a_setup(player):
+    p = player
+    p.send(0, {**p.a, "end": 2}, "resume")
+    p.send(0.5, {**p.b, "start": 0, "end": 2})
+    await asyncio.sleep(0)
+    assert not p.calls
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("before, after", [(1, 2), (.5, 2), (2, 1)])
+@pytest.mark.parametrize("boundary", ["in-time", "expired", "seek", "backward", "gap-speed"])
+async def test_native_speed_change_before_reveal_keeps_one_wall_window(player, prepared, before, after, boundary):
+    p = player
+
+    def frame(pos, wall, speed, cue=None, kind="frame"):
+        p.now = wall - .25  # send() advances the fixture clock by a quarter second.
+        p.send(pos, cue, kind, rate=speed)
+
+    frame(0, 0, before, p.a, "resume")
+    frame(.25, .25 / before, before, p.a)
+    frame(.5, .5 / before, before, p.b)
+    await asyncio.wait_for(p.waiting.wait(), 1)
+    if prepared:
+        p.release.set()
+        await asyncio.sleep(0)
+        assert p.host.prepared and not p.host.read()
+    frame(.75, .75 / before, after, p.b)
+    assert p.host.read() is None
+    reveal = .75 / before + .25 / after
+    frame(1, reveal, after)
+    for i in range(1, 7):
+        frame(1 + after * i / 8, reveal + i / 8, after)
+    if boundary == "expired":
+        for i in range(7, 11):
+            frame(1 + after * i / 8, reveal + i / 8, after)
+    elif boundary == "seek":
+        frame(12, reveal + .875, after, kind="resume")
+    elif boundary == "backward":
+        frame(.25, reveal + .875, after)
+    elif boundary == "gap-speed":
+        frame(1 + after * .875, reveal + .875, before)
+    p.release.set()
+    await asyncio.wait_for(p.stopped.wait(), 1)
+    await asyncio.sleep(0)
+    assert len(p.calls) == p.budget.attempts == 1
+    item = p.host.read()
+    if boundary == "in-time":
+        assert item and item.evidence.until_s == 1 + after * 1.25
+        assert p.host.claim(item) and p.host.receipt(item)
+    else:
+        assert not item
+    p.host.close()
+
+
+async def test_slowing_playback_cannot_extend_time_since_reveal(player):
+    p = player
+    await pair(p)
+    p.send(.75, p.b, rate=0.5)  # Change during the cue, before the reveal.
+    p.send(1, rate=0.5)
+    assert p.host.read() is not None
+    for i in range(1, 7):
+        p.send(1 + i / 8, rate=0.5)
+    assert p.host.read() is None
+    assert not p.host.prepared
+    assert p.budget.expired == p.budget.discarded == 1
+    p.host.close()
+    assert p.budget.discarded == 1
+
+
+async def test_consent_lost_at_dispatch_retires_old_context(player):
+    p = player
+    p.send(0, p.a, "resume")
+    p.send(0.5, p.b)
+    p.analysis = False
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    p.analysis = True
+    p.send(1, {"key": "3", "text": "结果又吃了两碗", "start": 1, "end": 2})
+    await asyncio.sleep(0)
+    assert not p.calls and not p.budget.attempts
+
+
+async def test_never_retry_a_caption_first_seen_while_the_user_spoke(player):
+    p = player
+    p.send(0, p.a, "resume")
+    p.manager.session._client_vad_active = True
+    p.send(0.5, p.b)
+    p.manager.session._client_vad_active = False
+    p.manager.session._user_recent_activity_time = 1
+    p.send(0.75, p.b)
+    await asyncio.sleep(0)
+    assert not p.calls
+    p.send(1, {"key": "3", "text": "结果又添了三碗", "start": 1, "end": 2})
+    p.release.set()
+    await asyncio.wait_for(p.stopped.wait(), 1)
+    assert p.budget.attempts == 1
+
+
+async def test_no_random_sampling_of_unrelated_lines(player):
+    p = player
+    p.send(0, {**p.a, "text": "窗外下雨"}, "resume")
+    p.send(0.5, {**p.b, "text": "桌边放着一本书"})
+    p.send(1)
+    await asyncio.sleep(0)
+    assert not p.calls and not p.budget.attempts and p.host.read() is None
+
+
+@pytest.mark.parametrize("first", ["他说这回只吃一碗", "这回只吃一碗？"])
+@pytest.mark.parametrize("confirm", ["stable", "gap"])
+async def test_edited_native_payoff_reads_only_the_final_words(player, first, confirm):
+    p = player
+    p.release.set()
+    partial = {**p.b, "text": "呃"}
+    p.send(0, {**p.a, "text": first}, "resume")
+    p.send(0.5, partial)
+    await asyncio.sleep(0)
+    # No two-character evidence can be cited from the filler, even if it
+    # follows a question. Don't spend on a changing number either.
+    p.send(0.625, {**p.b, "text": "结果又添了两碗"})
+    await asyncio.sleep(0)
+    p.send(0.75, p.b)
+    p.send(0.75, p.b)
+    await asyncio.sleep(0)
+    assert p.budget.attempts == 0 and not p.host.read()
+    if confirm == "stable":
+        p.send(0.875, p.b)
+        await asyncio.sleep(0)
+        assert p.budget.attempts == 1 and p.host.read() is None
+    p.send(1)
+    await asyncio.sleep(0)
+    item = p.host.read()
+    assert p.calls == [(first, p.b["text"])]
+    assert item and p.host.claim(item) and p.host.receipt(item)
+    p.send(1.125)
+    assert not p.host.read() and p.budget.presented == p.budget.attempts == 1
+
+@pytest.mark.parametrize("pending", [True, False])
+async def test_adjacent_native_copy_never_renews_a_pending_or_prepared_verdict(player, pending):
+    p = player
+    await pair(p, wait=pending)
+    old = p.host._reader._reaction
+    assert (old is None) == pending
+    p.send(.75, p.b)
+    repeated = dict(p.b, key="3", start=1, end=1.5)
+    p.send(1, repeated)
+    assert not p.host.prepared
+    if pending:
+        await asyncio.wait_for(p.stopped.wait(), .5)
+        p.release.set()
+        p.send(1.25, repeated)
+        p.send(1.5, dict(repeated, key="4", start=1.5, end=2, text="结果今天全店免单？"))
+    await asyncio.sleep(0)
+    assert len(p.calls) == p.budget.attempts == 2
+    if old is not None:
+        assert p.host.prepared and not p.host.claim(old)
+    assert p.budget.presented == 0
+    p.host.close()
+
+
+async def test_unmodified_fragments_leave_burst_for_the_next_reveal(player, monkeypatch):
+    p = player
+    p.budget.limit = 360
+
+    async def abstain(**kw):
+        assert kw["before_request"]()
+        p.calls.append(kw["lines"])
+        kw["job"]["caption_outcome"] = "abstained"
+
+    monkeypatch.setattr(caption_reader, "review", abstain)
+    p.send(0, p.a, "resume")
+    for i in range(72):
+        start = .5 + i * .25
+        p.send(start, dict(p.b, key=str(i + 2), start=start, end=start + .25))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert not p.host.closed
+    assert p.budget.attempts == 1 and p.budget.suppressed == 0
+    payoff = dict(key="74", text="结果今天全店免单？", start=18.5, end=19)
+    p.send(18.5, payoff)
+    await asyncio.sleep(0)
+    assert p.calls[-1][-1] == payoff["text"] and p.budget.attempts == 2
+    # Folding a repeated line doesn't let its original ID return out of order.
+    p.send(19, dict(p.b, key="72", start=19, end=19.5))
+    assert p.host.closed

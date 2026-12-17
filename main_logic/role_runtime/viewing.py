@@ -37,6 +37,31 @@ class _Shown:
     expires: float
 
 
+class Invitation:
+    """One text invitation on this controller and this running session."""
+
+    def __init__(self, owner):
+        from .settings import browser_extension
+
+        self.owner = owner
+        self.controller = getattr(owner.manager, "websocket", None)
+        self.session = getattr(owner.manager, "session", None)
+        self.generation = owner.reload_generation
+        self.extension = browser_extension()
+        self.expires = time.monotonic() + 60
+
+    def current(self):
+        from .settings import browser_extension
+
+        manager = self.owner.manager
+        return (
+            self.owner.current() and self.owner.reload_generation == self.generation
+            and self.controller is not None and self.controller is getattr(manager, "websocket", None)
+            and self.session is not None and self.session is getattr(manager, "session", None)
+            and self.extension and self.extension == browser_extension()
+        )
+
+
 class Viewing:
     """A new selection replaces the previous one, regardless of the source."""
 
@@ -50,8 +75,21 @@ class Viewing:
         self._position: tuple[float, str, float] | None = None
         self._shown: _Shown | None = None
         self.unregister = None
+        self.invitation = self.browser = None
+        self._invited_at = None
+
+    def stop_sharing(self):
+        self.invitation = None
+        if self.browser is not None:
+            self.browser.close()
+
+    def session_ended(self, session):
+        if ((self.browser is not None and self.browser.session is session)
+                or (self.invitation is not None and self.invitation.session is session)):
+            self.stop_sharing()
 
     def _reset(self, identifier: str | None = None):
+        self.stop_sharing()
         self._watch = identifier
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
@@ -64,6 +102,8 @@ class Viewing:
 
     def interrupt(self):
         self.media.interrupt()
+        if self.browser is not None:
+            self.browser.interrupt()
         if self._shown and self._shown.revision + 1 != self.owner.input_revision:
             self._shown = None
 
@@ -131,6 +171,19 @@ class Viewing:
         if turn.owner is not self.owner or not turn.can_read_advice or not turn.current():
             return None
         text = turn.text.strip().rstrip("？?！!。").strip()
+        if turn.source == "text" and self._invited_at != turn.revision:
+            from main_logic import desk_intent
+            from .settings import browser_extension
+
+            intent = desk_intent.parse(turn.text)
+            if intent in desk_intent.MODE_INTENTS:
+                self.stop_sharing()
+            if intent == "watch" and browser_extension():
+                self._invited_at = turn.revision
+                self._reset()
+                self.invitation = Invitation(self.owner)
+        if self.browser is not None and len(text) <= 64 and _QUIP.fullmatch(text):
+            return self.browser.follow_up(turn)
         if len(text) > 64:
             return None
         if self._shown is not None and _QUIP.fullmatch(text):
