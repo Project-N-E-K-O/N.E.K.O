@@ -1,6 +1,45 @@
-/* Pure collision squash/stretch calculation shared by cat gravity renderers. */
-(function installNekoCollisionDeformation(global) {
-    'use strict';
+/**
+ * frontend/app-shell/src/avatar/home-extras/collision-deformation.ts
+ * Pure collision squash/stretch calculation shared by cat gravity renderers.
+ *
+ * Strictly zero top-level side effects: runtime state and `window.NekoCollisionDeformation`
+ * are initialized only when `initCollisionDeformation()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-home-extras')`.
+ */
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare global {
+    interface Window {
+        NekoCollisionDeformation?: CollisionDeformationApi;
+    }
+}
+
+export interface CollisionDeformationSample {
+    readonly active: boolean;
+    readonly scaleX: number;
+    readonly scaleY: number;
+    readonly originX: number;
+    readonly originY: number;
+}
+
+export interface CollisionDeformationApi {
+    readonly computeCollisionDeformation: (input?: Record<string, any>) => CollisionDeformationSample;
+    readonly beginCollisionDeformation: (button: any, input?: Record<string, any>) => boolean;
+    readonly renderCollisionDeformation: (
+        button: any,
+        timestamp: number,
+        reducedMotion?: boolean,
+        visibleInsetRatios?: Record<string, any> | null,
+    ) => boolean;
+    readonly clearCollisionDeformation: (button: any, owner?: string | null) => boolean;
+    readonly isCollisionDeformationActive: (button: any) => boolean;
+}
+
+export function createCollisionDeformationApi(globalTarget?: any): CollisionDeformationApi {
+    const global: any = globalTarget !== undefined
+        ? globalTarget
+        : (typeof window !== 'undefined' ? window : globalThis);
 
     const REST_SPEED_PX_PER_SECOND = 38;
     const IMPACT_SPEED_SCALE_PX_PER_SECOND = 720;
@@ -12,39 +51,39 @@
     const HOLD_MS = 70;
     const DURATION_MS = 160;
     const ACTIVE_CLASS = 'is-neko-collision-deforming';
-    const activeDeformations = new WeakMap();
-    const IDENTITY = Object.freeze({
+    const activeDeformations = new WeakMap<object, any>();
+    const IDENTITY: CollisionDeformationSample = Object.freeze({
         active: false,
         scaleX: 1,
         scaleY: 1,
         originX: 50,
         originY: 50,
     });
-    const ORIGINS = Object.freeze({
+    const ORIGINS: Record<string, Readonly<{ x: number; y: number }>> = Object.freeze({
         up: Object.freeze({ x: 50, y: 0 }),
         right: Object.freeze({ x: 100, y: 50 }),
         down: Object.freeze({ x: 50, y: 100 }),
         left: Object.freeze({ x: 0, y: 50 }),
     });
 
-    function clamp01(value) {
+    function clamp01(value: number): number {
         return Math.max(0, Math.min(1, value));
     }
 
-    function normalizeStrength(value) {
+    function normalizeStrength(value: any): number {
         if (value === undefined || value === null) return 1;
         const strength = Number(value);
         return Number.isFinite(strength) ? clamp01(strength) : 0;
     }
 
-    function recoveryFactor(elapsedMs) {
+    function recoveryFactor(elapsedMs: number): number {
         if (elapsedMs <= HOLD_MS) return 1;
         const progress = clamp01((elapsedMs - HOLD_MS) / (DURATION_MS - HOLD_MS));
         const smoothProgress = progress * progress * (3 - 2 * progress);
         return 1 - smoothProgress;
     }
 
-    function resolveOrigin(direction, visibleInsetRatios) {
+    function resolveOrigin(direction: any, visibleInsetRatios: any): { x: number; y: number } | undefined {
         const fallback = ORIGINS[direction];
         if (!fallback || !visibleInsetRatios) return fallback;
         const keys = ['left', 'top', 'right', 'bottom'];
@@ -67,7 +106,7 @@
      * Direction means the contact side: a floor impact is "down", for example.
      * Origins are percentages so a renderer can apply `${originX}% ${originY}%`.
      */
-    function computeCollisionDeformation(input = {}) {
+    function computeCollisionDeformation(input: Record<string, any> = {}): CollisionDeformationSample {
         const { direction, impactVelocityChange, elapsedMs, reducedMotion = false, strength = 1,
             visibleInsetRatios = null } = input;
         const origin = resolveOrigin(direction, visibleInsetRatios);
@@ -99,7 +138,7 @@
         });
     }
 
-    function transformOriginAxisPercent(token, size, fallback) {
+    function transformOriginAxisPercent(token: any, size: number, fallback: number): number {
         const value = String(token || '').trim().toLowerCase();
         if (value === 'left' || value === 'top') return 0;
         if (value === 'center') return 50;
@@ -110,13 +149,13 @@
         return size > 0 ? number / size * 100 : fallback;
     }
 
-    function readTransformPivot(button) {
+    function readTransformPivot(button: any): { x: number; y: number; art: any; tier: any } {
         const art = button && typeof button.querySelector === 'function'
             ? button.querySelector('.neko-idle-return-art') : null;
         const tier = button && typeof button.getAttribute === 'function'
             ? button.getAttribute('data-neko-idle-tier') : null;
         const fallback = { x: 50, y: 50, art, tier };
-        if (!art || typeof global.getComputedStyle !== 'function') return fallback;
+        if (!art || !global || typeof global.getComputedStyle !== 'function') return fallback;
         try {
             const style = global.getComputedStyle(art);
             const tokens = String(style && style.transformOrigin || '').trim().split(/\s+/);
@@ -136,7 +175,7 @@
         }
     }
 
-    function transformPivotChanged(button, pivot) {
+    function transformPivotChanged(button: any, pivot: any): boolean {
         if (!pivot) return true;
         const art = button && typeof button.querySelector === 'function'
             ? button.querySelector('.neko-idle-return-art') : null;
@@ -145,7 +184,11 @@
         return art !== pivot.art || tier !== pivot.tier;
     }
 
-    function applyCollisionDeformation(button, sample, pivot = { x: 50, y: 50 }) {
+    function applyCollisionDeformation(
+        button: any,
+        sample: CollisionDeformationSample,
+        pivot: { x: number; y: number } = { x: 50, y: 50 },
+    ): boolean {
         if (!button || !button.style || !button.classList) return false;
         const shiftX = (1 - sample.scaleX) * (sample.originX - pivot.x);
         const shiftY = (1 - sample.scaleY) * (sample.originY - pivot.y);
@@ -159,13 +202,13 @@
         return true;
     }
 
-    function cancelDeformationExpiry(state) {
+    function cancelDeformationExpiry(state: any): void {
         if (!state || state.expiryTimer === null || state.expiryTimer === undefined) return;
-        if (typeof global.clearTimeout === 'function') global.clearTimeout(state.expiryTimer);
+        if (global && typeof global.clearTimeout === 'function') global.clearTimeout(state.expiryTimer);
         state.expiryTimer = null;
     }
 
-    function clearCollisionDeformation(button, owner = null) {
+    function clearCollisionDeformation(button: any, owner: string | null = null): boolean {
         if (!button) return false;
         const state = activeDeformations.get(button);
         if (owner !== null && (!state || state.owner !== owner)) return false;
@@ -183,7 +226,7 @@
         return existed;
     }
 
-    function beginCollisionDeformation(button, input = {}) {
+    function beginCollisionDeformation(button: any, input: Record<string, any> = {}): boolean {
         const { direction, impactVelocityChange, startedAt, reducedMotion = false, owner = null,
             strength = 1,
             visibleInsetRatios = null } = input;
@@ -201,7 +244,7 @@
         if (!button || !sample.active || !Number.isFinite(startedAt)) return false;
         const pivot = readTransformPivot(button);
         cancelDeformationExpiry(activeDeformations.get(button));
-        const state = {
+        const state: any = {
             owner,
             direction,
             impactVelocityChange,
@@ -216,7 +259,7 @@
             activeDeformations.delete(button);
             return false;
         }
-        if (typeof global.setTimeout === 'function') {
+        if (global && typeof global.setTimeout === 'function') {
             state.expiryTimer = global.setTimeout(() => {
                 if (activeDeformations.get(button) === state) clearCollisionDeformation(button, owner);
             }, DURATION_MS);
@@ -227,8 +270,12 @@
         return true;
     }
 
-    function renderCollisionDeformation(button, timestamp, reducedMotion = false,
-        visibleInsetRatios = null) {
+    function renderCollisionDeformation(
+        button: any,
+        timestamp: number,
+        reducedMotion = false,
+        visibleInsetRatios: Record<string, any> | null = null,
+    ): boolean {
         const state = button && activeDeformations.get(button);
         if (!state) return false;
         if (reducedMotion || !Number.isFinite(timestamp)) {
@@ -251,17 +298,26 @@
         return applyCollisionDeformation(button, sample, state.pivot);
     }
 
-    function isCollisionDeformationActive(button) {
+    function isCollisionDeformationActive(button: any): boolean {
         return !!button && activeDeformations.has(button);
     }
 
-    const api = Object.freeze({
+    return Object.freeze({
         computeCollisionDeformation,
         beginCollisionDeformation,
         renderCollisionDeformation,
         clearCollisionDeformation,
         isCollisionDeformationActive,
     });
-    if (typeof module !== 'undefined' && module.exports) module.exports = api;
-    if (global) global.NekoCollisionDeformation = api;
-})(typeof window !== 'undefined' ? window : globalThis);
+}
+
+export function initCollisionDeformation(globalTarget?: any): CollisionDeformationApi {
+    const global: any = globalTarget !== undefined
+        ? globalTarget
+        : (typeof window !== 'undefined' ? window : globalThis);
+    const api = createCollisionDeformationApi(global);
+    if (global) {
+        global.NekoCollisionDeformation = api;
+    }
+    return api;
+}

@@ -6,10 +6,7 @@ const vm = require('node:vm');
 const { runtime } = require('./cat_playground_small_move.test.cjs');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const deformationSource = fs.readFileSync(
-  path.join(root, 'static/avatar/avatar-ui-buttons/collision-deformation.js'),
-  'utf8',
-);
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 
 // Clipping-only regression tests for the CAT1 Playground drag fix.
 //
@@ -521,7 +518,11 @@ test('non-sweep RAF contact against a held dragged body uses the 1px separation 
 
 test('first drag impact from settled state stamps deformation with current time so next RAF keeps it active', async () => {
   const r = runtime();
-  vm.runInContext(deformationSource, r.context, { filename: 'collision-deformation.js' });
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/collision-deformation.js',
+    r.context,
+    { repoRoot: root },
+  ).initCollisionDeformation();
   settleCat(r, 300);
   const yarn = settleYarn(r, 410);
   r.body.mass = 2; r.body.inverseMass = 0.5;

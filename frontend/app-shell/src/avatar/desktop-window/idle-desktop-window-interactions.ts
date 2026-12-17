@@ -1,11 +1,43 @@
 /**
+ * frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-interactions.ts
+ * Selects at most one CAT1 desktop-window presentation for each sensing fact,
+ * and registers the desktop-window door-walk decorator for CAT1 walks towards
+ * the minimized yarn.
+ *
+ * Strictly zero top-level side effects: initialized only when
+ * `initIdleDesktopWindowInteractions()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-desktop-window')`.
+ */
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare global {
+    var _normalizeNekoIdleReturnTier: any;
+    var _NEKO_IDLE_TIER_CAT1: any;
+    var _isNekoIdleReturnDragActionBlocking: any;
+    var _isAnyNekoIdleReturnDragActionBlocking: any;
+    var _isNekoIdleReturnPending: any;
+    var _isAnyNekoIdleReturnPending: any;
+    var _isNekoIdlePresentationTransitionActive: any;
+    var _isNekoIdleCompactSurfaceDragging: any;
+    var _isNekoIdleCat1EdgePeekActive: any;
+    var _isAnyNekoIdleCat1IndependentActionActive: any;
+    var _isNekoIdleCat1PositionPresentationBusy: any;
+    var _setNekoIdleCat1ContainerPosition: any;
+
+    interface Window {
+        NekoDesktopWindowInteractions?: any;
+        NekoDesktopWindowDoorWalk?: any;
+        __NEKO_DESKTOP_WINDOW_INTERACTIONS_DEBUG__?: boolean;
+    }
+}
+
+/**
  * Selects at most one CAT1 desktop-window presentation for each sensing fact.
  * Runners keep their own lifecycle; this layer only removes listener-order
  * races when more than one presentation can reach the same native window.
  */
-(function () {
-    'use strict';
-
+export function initDesktopWindowInteractionsCoordinator(): void {
     const sensingContext = window.nekoDesktopWindowSensingContext;
     if (!sensingContext
         || typeof sensingContext.getCurrent !== 'function'
@@ -19,15 +51,15 @@
     ]);
     const MANUAL_MOVE_EVENT = 'neko:return-ball-manual-move';
     const MANUAL_MOVE_COOLDOWN_MS = 30000;
-    const runners = new Map();
+    const runners = new Map<string, any>();
     let disposed = false;
     let replayTimer = 0;
     let presentationCooldownUntil = 0;
     let rearmOnNextFact = false;
     let manualMoveStartedFromPresentation = false;
-    let lastRunnerFailure = null;
+    let lastRunnerFailure: any = null;
 
-    function canStart(button) {
+    function canStart(button: any): boolean {
         if (!button
             || _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) !== _NEKO_IDLE_TIER_CAT1) {
             return false;
@@ -44,7 +76,7 @@
         return true;
     }
 
-    function reportRunnerFailure(stage, runner, error) {
+    function reportRunnerFailure(stage: any, runner: any, error: any): void {
         lastRunnerFailure = Object.freeze({
             stage: String(stage || ''),
             runnerKind: runner && typeof runner.kind === 'string' ? runner.kind : '',
@@ -64,8 +96,8 @@
         } catch (_) {}
     }
 
-    function getActiveRunner(button) {
-        let active = null;
+    function getActiveRunner(button: any): any {
+        let active: any = null;
         runners.forEach((runner) => {
             if (active || typeof runner.isActive !== 'function') return;
             try {
@@ -77,11 +109,11 @@
         return active;
     }
 
-    function processSensingResult(result) {
+    function processSensingResult(result: any): boolean {
         if (disposed) return false;
         if (!REQUIRED_RUNNER_KINDS.every((kind) => runners.has(kind))) return false;
         const activeBefore = getActiveRunner(null);
-        const eligibleRunners = [];
+        const eligibleRunners: any[] = [];
         let runnerFailed = false;
         runners.forEach((runner) => {
             if (typeof runner.handleSensingResult !== 'function') return;
@@ -117,11 +149,11 @@
             rearmOnNextFact = false;
         }
 
-        const candidates = [];
+        const candidates: { runner: any; candidate: any }[] = [];
         let candidateFailed = false;
         eligibleRunners.forEach((runner) => {
             if (typeof runner.getCandidate !== 'function') return;
-            let candidate = null;
+            let candidate: any = null;
             try {
                 candidate = runner.getCandidate();
             } catch (error) {
@@ -161,7 +193,7 @@
         return true;
     }
 
-    function scheduleCurrentReplay() {
+    function scheduleCurrentReplay(): void {
         if (disposed || replayTimer) return;
         replayTimer = window.setTimeout(() => {
             replayTimer = 0;
@@ -170,7 +202,7 @@
         }, 0);
     }
 
-    function register(runner) {
+    function register(runner: any): () => void {
         if (disposed
             || !runner
             || typeof runner.kind !== 'string'
@@ -185,7 +217,7 @@
         };
     }
 
-    function cancel(button, options) {
+    function cancel(button?: any, options?: any): boolean {
         manualMoveStartedFromPresentation = false;
         let cancelled = false;
         runners.forEach((runner) => {
@@ -199,7 +231,7 @@
         return cancelled;
     }
 
-    function completePresentation(cooldownMs) {
+    function completePresentation(cooldownMs: any): void {
         const durationMs = Math.max(0, Number(cooldownMs) || 0);
         presentationCooldownUntil = Math.max(
             presentationCooldownUntil,
@@ -208,13 +240,13 @@
         rearmOnNextFact = true;
     }
 
-    function releaseCat(button) {
+    function releaseCat(button: any): void {
         if (cancel(button, { reason: 'return-ball-edge-pull', restoreArt: false })) {
             completePresentation(MANUAL_MOVE_COOLDOWN_MS);
         }
     }
 
-    function handleManualMove(event) {
+    function handleManualMove(event: any): void {
         const detail = event && event.detail;
         if (!detail) return;
         if (detail.reason === 'return-ball-drag-start') {
@@ -238,7 +270,7 @@
         }
     }
 
-    function getState() {
+    function getState(): any {
         const active = getActiveRunner(null);
         return Object.freeze({
             activeKind: active ? active.kind : '',
@@ -251,7 +283,7 @@
 
     const unsubscribe = sensingContext.subscribe(processSensingResult);
 
-    function dispose() {
+    function dispose(): void {
         if (disposed) return;
         disposed = true;
         if (replayTimer) {
@@ -282,7 +314,7 @@
         canStart: canStart,
         completePresentation: completePresentation,
         releaseCat: releaseCat,
-        isActive(button) {
+        isActive(button?: any) {
             return !!getActiveRunner(button);
         },
         getState: getState,
@@ -290,15 +322,13 @@
     window.addEventListener(MANUAL_MOVE_EVENT, handleManualMove);
     window.addEventListener('pagehide', dispose);
     window.addEventListener('beforeunload', dispose);
-})();
+}
 
 /**
  * Door walk decorates the existing CAT1 walk towards the minimized yarn. It is
  * not a sensing candidate: the current walk decides when to offer its route.
  */
-(function () {
-    'use strict';
-
+export function initDesktopWindowDoorWalk(): void {
     const sensingContext = window.nekoDesktopWindowSensingContext;
     if (!sensingContext
         || typeof sensingContext.getCurrent !== 'function'
@@ -320,11 +350,11 @@
     const PLAYGROUND_EVENT = 'neko:idle-cat1-playground-state';
 
     let disposed = false;
-    let currentAction = null;
-    let pendingDragResume = null;
-    let removalObserver = null;
+    let currentAction: any = null;
+    let pendingDragResume: any = null;
+    let removalObserver: MutationObserver | null = null;
 
-    function schedulePacedFrame(callback) {
+    function schedulePacedFrame(callback: FrameRequestCallback): any {
         const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
         if (pacing && typeof pacing.requestPacedFrame === 'function') {
             return pacing.requestPacedFrame(callback);
@@ -332,7 +362,7 @@
         return window.requestAnimationFrame(callback);
     }
 
-    function cancelPacedFrame(handle) {
+    function cancelPacedFrame(handle: any): void {
         if (!handle) return;
         if (typeof handle === 'function') {
             try { handle(); } catch (_) {}
@@ -341,7 +371,7 @@
         window.cancelAnimationFrame(handle);
     }
 
-    function normalizeRect(value) {
+    function normalizeRect(value: any): { left: number; top: number; right: number; bottom: number; width: number; height: number } | null {
         if (!value || typeof value !== 'object') return null;
         const left = Number(value.left === undefined ? value.x : value.left);
         const top = Number(value.top === undefined ? value.y : value.top);
@@ -351,7 +381,7 @@
         return { left, top, right: left + width, bottom: top + height, width, height };
     }
 
-    function sameRect(left, right) {
+    function sameRect(left: any, right: any): boolean {
         return !!(left && right
             && left.left === right.left
             && left.top === right.top
@@ -359,12 +389,12 @@
             && left.height === right.height);
     }
 
-    function localWindowRect(value) {
+    function localWindowRect(value: any): { left: number; top: number; right: number; bottom: number; width: number; height: number } | null {
         const desktop = normalizeRect(value);
         if (!desktop) return null;
         const origin = {
-            x: Number.isFinite(Number(window.screenX)) ? Number(window.screenX) : Number(window.screenLeft) || 0,
-            y: Number.isFinite(Number(window.screenY)) ? Number(window.screenY) : Number(window.screenTop) || 0,
+            x: Number.isFinite(Number(window.screenX)) ? Number(window.screenX) : Number((window as any).screenLeft) || 0,
+            y: Number.isFinite(Number(window.screenY)) ? Number(window.screenY) : Number((window as any).screenTop) || 0,
         };
         return normalizeRect({
             left: desktop.left - origin.x,
@@ -374,11 +404,11 @@
         });
     }
 
-    function clamp(value, minimum, maximum) {
+    function clamp(value: number, minimum: number, maximum: number): number {
         return Math.max(minimum, Math.min(value, maximum));
     }
 
-    function centerFits(point, catRect) {
+    function centerFits(point: { x: number; y: number }, catRect: { width: number; height: number }): boolean {
         const viewport = { width: window.innerWidth, height: window.innerHeight };
         return point.x >= catRect.width / 2
             && point.x <= viewport.width - catRect.width / 2
@@ -386,12 +416,16 @@
             && point.y <= viewport.height - catRect.height / 2;
     }
 
-    function getRectCrossing(start, end, rect) {
+    function getRectCrossing(
+        start: { x: number; y: number },
+        end: { x: number; y: number },
+        rect: { left: number; right: number; top: number; bottom: number },
+    ): { enterAt: number; exitAt: number; entrySide: string; exitSide: string } | null {
         let enterAt = 0;
         let exitAt = 1;
         let entrySide = '';
         let exitSide = '';
-        const axes = [
+        const axes: [number, number, number, number, string, string][] = [
             [start.x, end.x - start.x, rect.left, rect.right, 'left', 'right'],
             [start.y, end.y - start.y, rect.top, rect.bottom, 'top', 'bottom'],
         ];
@@ -423,7 +457,12 @@
         return { enterAt, exitAt, entrySide, exitSide };
     }
 
-    function makeDoorSide(side, crossingPoint, catRect, windowRect) {
+    function makeDoorSide(
+        side: string,
+        crossingPoint: { x: number; y: number },
+        catRect: { width: number; height: number },
+        windowRect: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+    ): any {
         const halfWidth = catRect.width / 2;
         const halfHeight = catRect.height / 2;
         const horizontalEdge = side === 'left' || side === 'right';
@@ -478,7 +517,11 @@
         };
     }
 
-    function makePlan(catRect, target, windowRect) {
+    function makePlan(
+        catRect: { left: number; top: number; width: number; height: number },
+        target: any,
+        windowRect: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+    ): any {
         const halfWidth = catRect.width / 2;
         const halfHeight = catRect.height / 2;
         const start = { x: catRect.left + halfWidth, y: catRect.top + halfHeight };
@@ -519,7 +562,7 @@
         };
     }
 
-    function readFact(result) {
+    function readFact(result: any): { sessionId: string; revision: number; windowRect: any } | null {
         if (!result || typeof result !== 'object') return null;
         const sessionId = typeof result.sessionId === 'string' ? result.sessionId : '';
         const revision = Number(result.revision);
@@ -533,14 +576,14 @@
         return { sessionId, revision, windowRect };
     }
 
-    function isCat(button) {
+    function isCat(button: any): boolean {
         if (!button || button.getAttribute('data-neko-idle-tier') !== 'cat1') return false;
         return typeof _getNekoGoodbyeIdleAppearance !== 'function'
             || typeof _NEKO_GOODBYE_IDLE_APPEARANCE_CAT === 'undefined'
             || _getNekoGoodbyeIdleAppearance() === _NEKO_GOODBYE_IDLE_APPEARANCE_CAT;
     }
 
-    function buildWalkState(button, target, continuation) {
+    function buildWalkState(button: any, target: any, continuation: any): any {
         const fact = readFact(sensingContext.getCurrent());
         if (disposed || currentAction || !fact || !isCat(button)) return null;
         if (window.NekoDesktopWindowGravity?.isActive(button)) return null;
@@ -571,7 +614,7 @@
         };
     }
 
-    function setCenter(state, point, options) {
+    function setCenter(state: any, point: { x: number; y: number }, options?: { rebase?: boolean }): void {
         const left = point.x - state.catRect.width / 2;
         const top = point.y - state.catRect.height / 2;
         try {
@@ -593,12 +636,12 @@
         }
     }
 
-    function getCenter(state) {
+    function getCenter(state: any): { x: number; y: number } | null {
         const value = normalizeRect(state.container.getBoundingClientRect());
         return value && { x: value.left + value.width / 2, y: value.top + value.height / 2 };
     }
 
-    function setVisibleRatio(state, side, ratio) {
+    function setVisibleRatio(state: any, side: string, ratio: number): void {
         const hidden = `${(1 - clamp(ratio, 0, 1)) * 100}%`;
         let clip = 'inset(0)';
         if (side === 'left') clip = `inset(0 ${hidden} 0 0)`;
@@ -609,19 +652,19 @@
         state.button.classList.add(CLIPPED_CLASS);
     }
 
-    function clearClip(state) {
+    function clearClip(state: any): void {
         state.button.classList.remove(CLIPPED_CLASS);
         state.button.style.removeProperty('--neko-desktop-window-door-clip');
     }
 
-    function removeDoor(state) {
+    function removeDoor(state: any): void {
         try {
             if (state.door && typeof state.door.remove === 'function') state.door.remove();
         } catch (_) {}
         state.door = null;
     }
 
-    function showDoor(state, side, placement) {
+    function showDoor(state: any, side: string, placement: any): void {
         removeDoor(state);
         const layer = document.createElement('div');
         layer.className = `neko-desktop-window-door-layer neko-desktop-window-door is-${side}`;
@@ -646,13 +689,13 @@
         }
     }
 
-    function recoveryPoint(state) {
+    function recoveryPoint(state: any): { x: number; y: number } | null {
         if (state.relocated) return state.route.exitOutside;
         if (state.phase === 'entering' || state.phase === 'hidden-relocation') return state.route.entryOutside;
         return null;
     }
 
-    function finish(state, options) {
+    function finish(state: any, options?: any): boolean {
         if (!state || currentAction !== state) return false;
         const settings = options || {};
         if (state.frame) cancelPacedFrame(state.frame);
@@ -677,13 +720,13 @@
         return true;
     }
 
-    function cancel(button, options) {
+    function cancel(button?: any, options?: any): boolean {
         pendingDragResume = null;
         if (!currentAction || (button && currentAction.button !== button)) return false;
         return finish(currentAction, options);
     }
 
-    function moveToward(state, target, timestamp) {
+    function moveToward(state: any, target: { x: number; y: number }, timestamp: number): any {
         const from = getCenter(state);
         if (!from) return { invalid: true };
         const dx = target.x - from.x;
@@ -701,7 +744,7 @@
         return { done: ratio >= 1, point: next };
     }
 
-    function schedule(state) {
+    function schedule(state: any): void {
         state.frame = schedulePacedFrame((timestamp) => {
             state.frame = 0;
             try {
@@ -712,11 +755,11 @@
         });
     }
 
-    function ownerIsCurrent(state) {
+    function ownerIsCurrent(state: any): boolean {
         try { return state.continuation.isCurrent() === true; } catch (_) { return false; }
     }
 
-    function lockedWindowIsCurrent(state) {
+    function lockedWindowIsCurrent(state: any): boolean {
         const current = sensingContext.getCurrent();
         const sameWindow = !!(current && current.sessionId === state.sessionId
             && (current.status === 'current' || current.status === 'changed')
@@ -727,7 +770,7 @@
         return sameWindow;
     }
 
-    function step(state, timestamp) {
+    function step(state: any, timestamp: number): any {
         if (!state || currentAction !== state) return;
         if (window.NekoDesktopWindowGravity?.isActive(state.button)) {
             // Once inside, the window is a physical container. Continue the
@@ -798,7 +841,7 @@
         }
     }
 
-    function startState(state) {
+    function startState(state: any): boolean {
         if (!state || currentAction) return false;
         currentAction = state;
         try {
@@ -820,7 +863,7 @@
         }
     }
 
-    function tryStartWalk(button, target, continuation) {
+    function tryStartWalk(button: any, target: any, continuation: any): boolean {
         if (!target || target.kind !== WALK_TARGET_KIND
             || !continuation
             || typeof continuation.isCurrent !== 'function'
@@ -831,7 +874,7 @@
         return startState(buildWalkState(button, target, continuation));
     }
 
-    function handleSensingResult(result) {
+    function handleSensingResult(result: any): boolean {
         if (!result) {
             pendingDragResume = null;
             if (currentAction) finish(currentAction, { recover: false });
@@ -856,7 +899,7 @@
         return false;
     }
 
-    function handleManualMove(event) {
+    function handleManualMove(event: any): void {
         const detail = event && event.detail;
         if (!detail) return;
         if (currentAction && detail.container === currentAction.container
@@ -881,14 +924,14 @@
         }
     }
 
-    function handlePlayground(event) {
+    function handlePlayground(event: any): void {
         if (event && event.detail && event.detail.active === true) {
             pendingDragResume = null;
             cancel(null, { recover: false });
         }
     }
 
-    function getState() {
+    function getState(): any {
         if (!currentAction) return Object.freeze({ phase: 'idle', targetKind: KIND });
         return Object.freeze({
             phase: currentAction.phase,
@@ -902,7 +945,7 @@
 
     const unsubscribe = sensingContext.subscribe(handleSensingResult);
 
-    function disposeDoorWalk() {
+    function disposeDoorWalk(): void {
         disposed = true;
         pendingDragResume = null;
         cancel(null, { recover: false });
@@ -922,7 +965,7 @@
         tryStartWalk,
         cancel,
         getState,
-        isActive(button) {
+        isActive(button?: any) {
             return !!(currentAction && (!button || currentAction.button === button));
         },
     });
@@ -930,4 +973,9 @@
     window.addEventListener(PLAYGROUND_EVENT, handlePlayground);
     window.addEventListener('pagehide', disposeDoorWalk);
     window.addEventListener('beforeunload', disposeDoorWalk);
-})();
+}
+
+export function initIdleDesktopWindowInteractions(): void {
+    initDesktopWindowInteractionsCoordinator();
+    initDesktopWindowDoorWalk();
+}

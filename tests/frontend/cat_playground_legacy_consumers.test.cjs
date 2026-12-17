@@ -5,11 +5,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const { readMigratedPartSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const {
+  loadDomainSourcesManifest,
+  readMigratedPartSource,
+} = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const migratedFiles = loadDomainSourcesManifest({ repoRoot: root }).files;
 const reasons = ['start', 'active', 'motion', 'end', 'cancel'];
 
 function sourceBetween(file, start, end) {
-  const source = file.startsWith('static/app/app-ui/')
+  const source = Object.prototype.hasOwnProperty.call(migratedFiles, file)
     ? readMigratedPartSource(file, { repoRoot: root, transpile: true })
     : fs.readFileSync(path.join(root, file), 'utf8');
   let first = -1;
@@ -62,8 +66,8 @@ function createGravityConsumer(hasOwner = true) {
   });
   vm.runInContext(sourceBetween(
     'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
-    '    function handleManualMove(event) {',
-    '    function handlePlayground(event) {',
+    /function\s+handleManualMove\s*\(\s*event\s*\)\s*\{/,
+    /function\s+handlePlayground\s*\(\s*event\s*\)\s*\{/,
   ), context);
   return {
     calls, owner, container, drags,

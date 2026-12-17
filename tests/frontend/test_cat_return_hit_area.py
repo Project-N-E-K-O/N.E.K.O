@@ -7,13 +7,12 @@ import pytest
 from PIL import Image, ImageDraw
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 
 ROOT = Path(__file__).resolve().parents[2]
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
 THEME_CSS = INDEX_CSS.with_name("neko-ui.css")
-HIT_AREA_JS = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-art-input.js"
-EDGE_CONTROLLER_JS = HIT_AREA_JS.with_name("edge-peek-controller.js")
-LIFT_JS = HIT_AREA_JS.with_name("cat-edge-lift.js")
 HAND_ASSET = ROOT / "static/assets/neko-idle/cat-grab-hand.png"
 EXPRESSION_ASSET = ROOT / "static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp"
 
@@ -54,8 +53,7 @@ def _mount(page: Page, url: str, *, dwell: bool = False, wait_for_mask: bool = T
     """)
     css = "\n".join(line for line in INDEX_CSS.read_text(encoding="utf8").splitlines() if not line.startswith("@import "))
     page.add_style_tag(content=css)
-    page.add_script_tag(path=str(LIFT_JS))
-    page.add_script_tag(path=str(HIT_AREA_JS))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""(dwell) => {
         const button = document.querySelector('.neko-idle-return-btn');
         const layer = button.querySelector('.neko-idle-return-hit-area');
@@ -205,7 +203,6 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
     _mount(page, _image_url([image], "PNG"), dwell=True)
     if mode == "drag-edge" and edge == "left":
         page.evaluate("localStorage.setItem('nekoCatLiftStyle', 'nape-outline')")
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     page.evaluate("""async ({mode, edge, left, top}) => {
         const container = document.querySelector('#cat');
         const button = container.querySelector('.neko-idle-return-btn');
@@ -423,7 +420,6 @@ def test_window_edge_cat_accepts_a_press_without_hover(
     image = Image.new("RGBA", (100, 100))
     ImageDraw.Draw(image).rectangle((20, 20, 80, 80), fill="red")
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     point = page.evaluate("""async ({mode, edge, visualClass}) => {
         const container = document.querySelector('#cat');
         const button = container.querySelector('.neko-idle-return-btn');
@@ -476,7 +472,6 @@ def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: 
     image = Image.new("RGBA", (20, 20))
     ImageDraw.Draw(image).rectangle((1, 2, 8, 17), fill="red")
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     page.evaluate("""() => {
         let now = 0;
         const container = document.querySelector('#cat');
@@ -515,7 +510,6 @@ def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: s
     ImageDraw.Draw(after).rectangle((left, 10, 80, 80), fill="blue")
     page.clock.install()
     _mount(page, _image_url([before], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     after_url = _image_url([after], "PNG")
     delayed = replacement in ("loading", "failure")
     pending = []

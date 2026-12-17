@@ -1,16 +1,36 @@
-(function () {
-    'use strict';
+/**
+ * frontend/app-shell/src/avatar/home-extras/cat-edge-lift.ts
+ * Cat edge-lift canvas animation migrated from
+ * static/avatar/avatar-ui-buttons/cat-edge-lift.js.
+ *
+ * Strictly zero top-level side effects: `window.NekoCatEdgeLift` is exposed
+ * only when `initCatEdgeLift()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-home-extras')`.
+ */
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare global {
+    interface Window {
+        NekoCatEdgeLift?: any;
+        nekoFramePacing?: any;
+    }
+}
+
+export function initCatEdgeLift(): any {
+    if (typeof window === 'undefined') return null;
+    if (window.NekoCatEdgeLift) return window.NekoCatEdgeLift;
 
     const lifting = 'data-neko-cat-lifting';
     const openHand = { pinchX: 0.29, pinchY: 0.8, cuffX: 0.805, cuffY: 0.285 };
     const closedHand = { pinchX: 0.338, pinchY: 0.827, cuffX: 0.805, cuffY: 0.294 };
-    let hand;
-    let preparation;
-    let heldExpression;
-    let expressionPreparation;
+    let hand: HTMLImageElement | undefined;
+    let preparation: Promise<any> | undefined;
+    let heldExpression: HTMLCanvasElement | null | undefined;
+    let expressionPreparation: Promise<any> | undefined;
     let retryHandAt = 0;
 
-    function schedulePacedFrame(callback) {
+    function schedulePacedFrame(callback: (time: number) => void): any {
         const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
         if (pacing && typeof pacing.requestPacedFrame === 'function') {
             return pacing.requestPacedFrame(callback);
@@ -18,7 +38,7 @@
         return requestAnimationFrame(callback);
     }
 
-    function cancelPacedFrame(handle) {
+    function cancelPacedFrame(handle: any): void {
         if (!handle) return;
         if (typeof handle === 'function') {
             try { handle(); } catch (_) {}
@@ -27,21 +47,22 @@
         cancelAnimationFrame(handle);
     }
 
-    async function loadHeldExpression() {
-        if (!window.ImageDecoder) return null;
-        let decoder;
-        let image;
+    async function loadHeldExpression(): Promise<HTMLCanvasElement | null> {
+        const ImageDecoderCtor = (window as any).ImageDecoder;
+        if (!ImageDecoderCtor) return null;
+        let decoder: any;
+        let image: any;
         try {
             const response = await fetch('/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp');
             if (!response.ok) return null;
-            decoder = new ImageDecoder({ type: 'image/webp', data: await response.arrayBuffer() });
+            decoder = new ImageDecoderCtor({ type: 'image/webp', data: await response.arrayBuffer() });
             await decoder.tracks.ready;
             ({ image } = await decoder.decode({ frameIndex: 38 }));
             const { displayWidth: width, displayHeight: height } = image;
             const canvas = document.createElement('canvas');
             canvas.width = width;
             canvas.height = height;
-            const context = canvas.getContext('2d');
+            const context = canvas.getContext('2d')!;
             const sourceNape = Math.round(height * 0.47);
             const targetNape = Math.round(height * 0.58);
             const offsetX = width * 0.018;
@@ -58,7 +79,7 @@
         }
     }
 
-    function prepare() {
+    function prepare(): Promise<any> | undefined {
         if (!preparation && Date.now() >= retryHandAt) {
             const image = new Image();
             image.src = '/static/assets/neko-idle/cat-grab-hand.png';
@@ -74,28 +95,28 @@
         return preparation;
     }
 
-    function inwardDirection(edge) {
+    function inwardDirection(edge: string): { x: number; y: number } {
         return {
             x: Number(edge.includes('left')) - Number(edge.includes('right')),
             y: Number(edge.includes('top')) - Number(edge.includes('bottom')),
         };
     }
 
-    function between(value, min, max) {
+    function between(value: number, min: number, max: number): number {
         return Math.max(min, Math.min(value, Math.max(min, max)));
     }
 
-    function smooth(value) {
+    function smooth(value: number): number {
         const progress = between(value, 0, 1);
         return progress * progress * (3 - 2 * progress);
     }
 
-    function turnToward(from, to, progress) {
+    function turnToward(from: number, to: number, progress: number): number {
         const delta = to - from;
         return from + Math.atan2(Math.sin(delta), Math.cos(delta)) * progress;
     }
 
-    function visibleGrip(raster, target) {
+    function visibleGrip(raster: any, target: { x: number; y: number }): { x: number; y: number } {
         const { left, top, width, height, rgba } = raster;
         const x = Math.floor(target.x) - left;
         const y = Math.floor(target.y) - top;
@@ -117,7 +138,12 @@
         return nearest;
     }
 
-    function handEntrance(grip, direction, viewport, padding) {
+    function handEntrance(
+        grip: { x: number; y: number },
+        direction: { x: number; y: number },
+        viewport: { clientWidth: number; clientHeight: number },
+        padding: number,
+    ): { x: number; y: number } {
         const length = Math.hypot(direction.x, direction.y) || 1;
         const x = direction.x / length;
         const y = x === 0 && direction.y === 0 ? 1 : direction.y / length;
@@ -127,7 +153,14 @@
         return { x: grip.x - x * distance, y: grip.y - y * distance };
     }
 
-    function drawSleeve(context, wrist, root, angle, size, throughTop) {
+    function drawSleeve(
+        context: CanvasRenderingContext2D,
+        wrist: { x: number; y: number },
+        root: { x: number; y: number },
+        angle: number,
+        size: number,
+        throughTop: boolean,
+    ): void {
         const dx = root.x - wrist.x;
         const dy = root.y - wrist.y;
         const length = Math.hypot(dx, dy);
@@ -183,12 +216,17 @@
         context.stroke();
     }
 
-    function play({ container, raster, mode, edge, reachMs }, onFinish, onStop) {
+    function play(
+        { container, raster, mode, edge, reachMs }: any,
+        onFinish: (end: { x: number; y: number }, crown: { x: number; y: number }) => void,
+        onStop: () => void,
+    ): any {
         if (!container.isConnected) return null;
         if (!hand) {
             prepare();
             return null;
         }
+        const loadedHand = hand;
         const { frame: liveFrame, matrix, clip } = raster;
         const sprite = liveFrame.canvas;
         const crown = { x: sprite.width * 0.5, y: sprite.height * 0.22 };
@@ -239,7 +277,7 @@
         }
         const topEntryAngle = Math.atan2(-0.61, mirror * 0.77);
         const topGripAngle = Math.atan2(0.22, mirror);
-        let screenWristAngle;
+        let screenWristAngle: number | undefined;
         if (atScreenSide) screenWristAngle = Math.atan2(wristLift, -direction.x * 0.43);
         if (atScreenEnd) screenWristAngle = Math.atan2(direction.y * 0.26, mirror);
         const handFacing = direction.x === 0 ? mirror : direction.x > 0 ? -1 : 1;
@@ -251,8 +289,9 @@
         if (width <= 0 || height <= 0) return null;
 
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
-        if (!context) return null;
+        const maybeContext = canvas.getContext('2d');
+        if (!maybeContext) return null;
+        const context = maybeContext;
         const bounds = container.getBoundingClientRect();
         const density = Math.min(devicePixelRatio || 1, 2);
         canvas.width = Math.ceil(width * density);
@@ -264,9 +303,9 @@
             width: `${width}px`, height: `${height}px`,
         });
         const occlusion = new Path2D();
-        clip?.forEach(({ x, y }, index) => {
-            if (index) occlusion.lineTo(x, y);
-            else occlusion.moveTo(x, y);
+        clip?.forEach(({ x: px, y: py }: { x: number; y: number }, index: number) => {
+            if (index) occlusion.lineTo(px, py);
+            else occlusion.moveTo(px, py);
         });
         occlusion.closePath();
         const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -275,58 +314,58 @@
         const turnStart = pullMs;
         const releaseStart = turnStart + turnMs + 65;
         const retreatMs = reduced ? 85 : 160;
-        const stageDurations = { approaching: reachMs, retreating: retreatMs, lifting: releaseStart + retreatMs };
+        const stageDurations: Record<string, number> = { approaching: reachMs, retreating: retreatMs, lifting: releaseStart + retreatMs };
         const expression = heldExpression;
         const expressionBlendMs = reduced ? 42 : 68;
-        const cell = hand.naturalWidth / 2;
-        let frame;
+        const cell = loadedHand.naturalWidth / 2;
+        let frame: any;
         let elapsed = 0;
-        let lastTime;
-        let mixedPose;
-        let snapshot;
+        let lastTime: number | undefined;
+        let mixedPose: HTMLCanvasElement | undefined;
+        let snapshot: HTMLCanvasElement | undefined;
         let stage = 'approaching';
         let reach = 0;
         let reachFrom = 0;
 
-        function catPose(amount) {
-            if (!expression || amount <= 0) return snapshot;
+        function catPose(amount: number): HTMLCanvasElement {
+            if (!expression || amount <= 0) return snapshot!;
             if (amount >= 1) return expression;
             if (!mixedPose) {
                 mixedPose = document.createElement('canvas');
                 mixedPose.width = sprite.width;
                 mixedPose.height = sprite.height;
             }
-            const mix = mixedPose.getContext('2d');
+            const mix = mixedPose.getContext('2d')!;
             mix.globalCompositeOperation = 'copy';
             mix.globalAlpha = 1 - amount;
-            mix.drawImage(snapshot, 0, 0);
+            mix.drawImage(snapshot!, 0, 0);
             mix.globalCompositeOperation = 'lighter';
             mix.globalAlpha = amount;
             mix.drawImage(expression, 0, 0, sprite.width, sprite.height);
             return mixedPose;
         }
 
-        function draw() {
+        function draw(): void {
             const liftingCat = stage === 'lifting';
             const pull = liftingCat ? smooth(elapsed / pullMs) : 0;
             const turn = liftingCat ? smooth((elapsed - turnStart) / turnMs) : 0;
             const retreat = liftingCat ? smooth((elapsed - releaseStart) / retreatMs) : 0;
-            const gripX = grab.x + 0.82 * (end.x - start.x) * (pull - turn) + (settledGrip.x - grab.x) * turn;
-            const gripY = grab.y + 0.82 * (end.y - start.y) * (pull - turn) + (settledGrip.y - grab.y) * turn;
+            const gripPosX = grab.x + 0.82 * (end.x - start.x) * (pull - turn) + (settledGrip.x - grab.x) * turn;
+            const gripPosY = grab.y + 0.82 * (end.y - start.y) * (pull - turn) + (settledGrip.y - grab.y) * turn;
             const closed = liftingCat && elapsed < releaseStart;
             const handPose = closed ? closedHand : openHand;
             const arrival = liftingCat ? 1 - retreat : reach;
             // The fingers curve briefly into view before reaching the top of the head.
             const arc = liftingCat ? 0 : Math.sin(Math.PI * reach) ** 2 * handSize * 0.18;
             const across = hangingFromTop && !liftingCat ? smooth((reach - 0.48) / 0.49) : arrival;
-            const handX = entry.x + (gripX - entry.x) * across + (atScreenSide ? direction.x * arc : 0);
-            const handY = entry.y + (gripY - entry.y) * arrival + (atScreenEnd ? direction.y * arc : 0);
+            const handX = entry.x + (gripPosX - entry.x) * across + (atScreenSide ? direction.x * arc : 0);
+            const handY = entry.y + (gripPosY - entry.y) * arrival + (atScreenEnd ? direction.y * arc : 0);
             const rootAngle = Math.atan2(sleeveRoot.y - handY, sleeveRoot.x - handX);
             let sleeveAngle = screenWristAngle ?? rootAngle;
             if (hangingFromTop) {
                 // Reach down alongside the head, curl toward the grip, then withdraw upward.
                 if (!liftingCat) sleeveAngle = turnToward(topEntryAngle, topGripAngle, smooth((reach - 0.70) / 0.27));
-                else if (closed) sleeveAngle = turnToward(topGripAngle, rootAngle, smooth((gripY - grab.y) / (handSize * 0.5)));
+                else if (closed) sleeveAngle = turnToward(topGripAngle, rootAngle, smooth((gripPosY - grab.y) / (handSize * 0.5)));
                 else sleeveAngle = rootAngle;
             } else if (atScreenEnd && liftingCat) {
                 sleeveAngle = turnToward(sleeveAngle, rootAngle, (0.25 * pull + 0.75 * turn) * (1 - retreat));
@@ -354,14 +393,14 @@
             context.translate(handX, handY);
             context.rotate(wristAngle);
             context.scale(handFacing, 1);
-            context.drawImage(hand, closed ? cell : 0, 0, cell, hand.naturalHeight,
+            context.drawImage(loadedHand, closed ? cell : 0, 0, cell, loadedHand.naturalHeight,
                 -handSize * handPose.pinchX, -handSize * handPose.pinchY, handSize, handSize);
             context.restore();
 
             if (!liftingCat) return;
             context.save();
             if (clip && elapsed < turnStart) context.clip(occlusion);
-            context.translate(gripX, gripY);
+            context.translate(gripPosX, gripPosY);
             context.rotate(angle * (1 - turn));
             context.scale(facing * scale, scale);
             const expressionAmount = smooth(elapsed / expressionBlendMs)
@@ -371,7 +410,7 @@
             context.restore();
         }
 
-        function stop() {
+        function stop(): void {
             if (stage === 'stopped') return;
             const liftingCat = stage === 'lifting';
             stage = 'stopped';
@@ -382,7 +421,7 @@
             onStop();
         }
 
-        function startStage(next) {
+        function startStage(next: string): void {
             stage = next;
             reachFrom = reach;
             elapsed = 0;
@@ -390,35 +429,35 @@
             if (!frame) frame = schedulePacedFrame(step);
         }
 
-        function resume() {
+        function resume(): void {
             if (stage === 'approaching' || stage === 'retreating') startStage('approaching');
         }
 
-        function retreat() {
+        function retreat(): void {
             if (stage !== 'approaching') return;
             if (reach > 0) startStage('retreating');
             else stop();
         }
 
-        function grabCat(currentSprite) {
+        function grabCat(currentSprite: any): boolean {
             if (stage !== 'approaching' || !container.isConnected) return false;
             snapshot = document.createElement('canvas');
             snapshot.width = sprite.width;
             snapshot.height = sprite.height;
             // Fit a replacement pose into the existing grip without stretching it.
             const fit = Math.min(snapshot.width / currentSprite.width, snapshot.height / currentSprite.height);
-            const width = currentSprite.width * fit;
-            const height = currentSprite.height * fit;
-            const left = (snapshot.width - width) * crown.x / snapshot.width;
-            const top = (snapshot.height - height) * crown.y / snapshot.height;
-            snapshot.getContext('2d').drawImage(currentSprite, left, top, width, height);
+            const fittedWidth = currentSprite.width * fit;
+            const fittedHeight = currentSprite.height * fit;
+            const fittedLeft = (snapshot.width - fittedWidth) * crown.x / snapshot.width;
+            const fittedTop = (snapshot.height - fittedHeight) * crown.y / snapshot.height;
+            snapshot.getContext('2d')!.drawImage(currentSprite, fittedLeft, fittedTop, fittedWidth, fittedHeight);
             startStage('lifting');
             container.setAttribute(lifting, '');
             draw();
             return true;
         }
 
-        function step(time) {
+        function step(time: number): void {
             frame = 0;
             if (!container.isConnected) {
                 stop();
@@ -458,4 +497,5 @@
     }
 
     window.NekoCatEdgeLift = Object.freeze({ prepare, play });
-})();
+    return window.NekoCatEdgeLift;
+}

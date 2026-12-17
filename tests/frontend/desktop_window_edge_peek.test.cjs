@@ -5,18 +5,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const runnerPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js'
-);
-const coordinatorPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js'
-);
-const topEdgeRunnerPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js'
-);
+const {
+  readMigratedPartSource,
+  runMigratedPartInContext,
+} = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const runnerLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js';
+const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
+const topEdgeRunnerLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js';
+const desktopWindowIndexPath = path.join(projectRoot, 'frontend/app-shell/src/avatar/desktop-window/index.ts');
 const templatePath = path.join(projectRoot, 'templates/index.html');
 const cssPath = path.join(projectRoot, 'static/css/index.css');
 
@@ -177,9 +173,17 @@ function createRuntime(options = {}) {
     },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(coordinatorPath, 'utf8'), context);
+  runMigratedPartInContext(
+    coordinatorLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowInteractions();
   if (options.withTopEdge === true) {
-    vm.runInContext(fs.readFileSync(topEdgeRunnerPath, 'utf8'), context);
+    runMigratedPartInContext(
+      topEdgeRunnerLegacyPath,
+      context,
+      { repoRoot: projectRoot }
+    ).initIdleDesktopWindowTopEdge();
   } else if (window.NekoDesktopWindowInteractions) {
     window.NekoDesktopWindowInteractions.register({
       kind: 'desktop-window-top-edge',
@@ -193,7 +197,11 @@ function createRuntime(options = {}) {
       cancel: () => false,
     });
   }
-  vm.runInContext(fs.readFileSync(runnerPath, 'utf8'), context);
+  runMigratedPartInContext(
+    runnerLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowEdgePeek();
   const startupCallbacks = Array.from(timers.values()).map((entry) => entry.callback);
   timers.clear();
   startupCallbacks.forEach((callback) => callback());
@@ -260,15 +268,18 @@ function sensingResult(revision, rect, extra = {}) {
 
 test('edge-peek runner loads after the selector and stays independent from screen-edge state', () => {
   const template = fs.readFileSync(templatePath, 'utf8');
-  const source = fs.readFileSync(runnerPath, 'utf8');
+  const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
+  const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');
   const ownerIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
-  const selectorIndex = template.indexOf('/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js');
-  const runnerIndex = template.indexOf('/static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js');
+  const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
+  const selectorCallIndex = domainEntry.indexOf('initIdleDesktopWindowInteractions();');
+  const runnerCallIndex = domainEntry.indexOf('initIdleDesktopWindowEdgePeek();');
 
-  assert.ok(ownerIndex >= 0 && selectorIndex > ownerIndex && runnerIndex > selectorIndex);
+  assert.ok(ownerIndex >= 0 && domainIndex > ownerIndex);
+  assert.ok(selectorCallIndex >= 0 && runnerCallIndex > selectorCallIndex);
   assert.match(source, /TRIGGER_DISTANCE_PX\s*=\s*200/);
-  assert.match(source, /EDGES\s*=\s*Object\.freeze\(\['left', 'right', 'bottom'\]\)/);
+  assert.match(source, /EDGES\s*=\s*Object\.freeze\(\[\s*['"]left['"]\s*,\s*['"]right['"]\s*,\s*['"]bottom['"]\s*\]\)/);
   assert.doesNotMatch(source, /_applyNekoIdleCat1EdgePeek|_clearNekoIdleCat1EdgePeek|is-cat1-edge-peek-/);
   assert.doesNotMatch(source, /nekoDesktopWindowSensing\.(?:start|stop|activeWindow|openWindows)/);
   assert.doesNotMatch(source, /subscribe\(handleSensingResult\)|desktop-window-edge-peek:terminal/);
@@ -277,8 +288,8 @@ test('edge-peek runner loads after the selector and stays independent from scree
   assert.doesNotMatch(source, /_scheduleNekoIdleCat1JourneySync|compact-surface-layout-change/);
   assert.match(source, /SIDE_VISIBLE_RATIO\s*=\s*0\.5/);
   assert.match(source, /BOTTOM_HIDDEN_RATIO\s*=\s*0\.56/);
-  assert.match(source, /PEEK_CYCLE_DELAY_MIN_MS\s*=\s*6000/);
-  assert.match(source, /PEEK_CYCLE_DELAY_MAX_MS\s*=\s*12000/);
+  assert.match(source, /PEEK_CYCLE_DELAY_MIN_MS\s*=\s*(?:6000|6e3)\b/);
+  assert.match(source, /PEEK_CYCLE_DELAY_MAX_MS\s*=\s*(?:12000|12e3)\b/);
   assert.doesNotMatch(source, /setInterval/);
   assert.match(css, /edge-peek-left[\s\S]*polygon\([^)]*50%/);
   assert.match(css, /edge-peek-right[\s\S]*polygon\(50%/);

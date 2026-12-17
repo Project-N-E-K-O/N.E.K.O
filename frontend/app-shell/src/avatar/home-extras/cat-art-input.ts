@@ -1,7 +1,30 @@
-(function () {
-    'use strict';
+/**
+ * frontend/app-shell/src/avatar/home-extras/cat-art-input.ts
+ * Pixel-accurate cat art input mask, edge-entry grace, and desktop hover dwell
+ * migrated from static/avatar/avatar-ui-buttons/cat-art-input.js.
+ *
+ * Strictly zero top-level side effects: `window.NekoCatArtInput` is exposed
+ * only when `initCatArtInput()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-home-extras')`.
+ */
 
-    const overlays = new WeakMap();
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare global {
+    interface Window {
+        NekoCatArtInput?: any;
+        NekoCatEdgeLift?: any;
+        NekoEdgePeekController?: any;
+        NekoCatResourceRegistry?: any;
+        nekoFramePacing?: any;
+    }
+}
+
+export function initCatArtInput(): any {
+    if (typeof window === 'undefined') return null;
+    if (window.NekoCatArtInput) return window.NekoCatArtInput;
+
+    const overlays = new WeakMap<object, any>();
     const svgNamespace = 'http://www.w3.org/2000/svg';
     const hoverDelayMs = 500;
     const edgeEntryGraceMs = 2000;
@@ -11,11 +34,11 @@
     const hoverReady = 'data-neko-cat-hover-ready';
     const edgeEntryReady = 'data-neko-cat-edge-entry-ready';
     const maskReady = 'data-neko-cat-art-mask';
-    const changed = () => window.dispatchEvent(new Event('neko:cat-hit-area-change'));
-    let hover = null;
-    let previousPointer = null;
+    const changed = (): boolean => window.dispatchEvent(new Event('neko:cat-hit-area-change'));
+    let hover: any = null;
+    let previousPointer: any = null;
 
-    function schedulePacedFrame(callback) {
+    function schedulePacedFrame(callback: () => void): any {
         const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
         if (pacing && typeof pacing.requestPacedFrame === 'function') {
             return pacing.requestPacedFrame(callback);
@@ -23,7 +46,7 @@
         return requestAnimationFrame(callback);
     }
 
-    function endHover() {
+    function endHover(): void {
         if (!hover) return;
         const { layer, edgeEntryTimer, sampleTimer } = hover;
         hover = null;
@@ -37,7 +60,7 @@
         }
     }
 
-    function allowsPointerInput(target) {
+    function allowsPointerInput(target: any): boolean {
         const layer = target?.closest?.('[data-neko-goodbye-idle-appearance="cat"]')
             ?.querySelector('.neko-idle-return-hit-area');
         if (overlays.get(layer)?.cancelLift) return false;
@@ -45,12 +68,12 @@
         return !hasMask(layer) || !layer.hasAttribute(hoverRequired) || layer.hasAttribute(hoverReady);
     }
 
-    function isLifting(button) {
+    function isLifting(button: any): boolean {
         const layer = button?.querySelector?.('.neko-idle-return-hit-area');
         return !!overlays.get(layer)?.cancelLift;
     }
 
-    function cancelLift(overlay) {
+    function cancelLift(overlay: any): void {
         const cancel = overlay.cancelLift;
         const reach = overlay.reach;
         overlay.cancelLift = null;
@@ -59,7 +82,7 @@
         cancel?.();
     }
 
-    function reachCat(layer) {
+    function reachCat(layer: any): any {
         const overlay = overlays.get(layer);
         if (overlay.reach) return overlay.reach;
         const lift = window.NekoCatEdgeLift;
@@ -73,7 +96,7 @@
         const { frame } = raster;
         const reach = lift.play({
             container, raster, edge, reachMs: hoverDelayMs, mode: controller.getActiveMode(button),
-        }, (grip, crown) => {
+        }, (grip: { x: number; y: number }, crown: { x: number; y: number }) => {
             overlay.cancelLift = null;
             if (controller.releaseCat(button)) {
                 window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
@@ -109,16 +132,16 @@
         return reach;
     }
 
-    function isCatDragActive(layer) {
+    function isCatDragActive(layer: any): boolean {
         return !!layer.closest('[data-dragging="pending"], [data-dragging="true"]');
     }
 
-    function beginEdgeEntryGrace(layer, overlay) {
+    function beginEdgeEntryGrace(layer: any, overlay: any): void {
         if (!overlay.edgeEntryPending || !layer.getClientRects().length
             || getComputedStyle(layer).visibility !== 'visible') return;
         overlay.edgeEntryPending = false;
         endHover();
-        const entry = { layer, edgeEntry: true, readyUntil: performance.now() + edgeEntryGraceMs };
+        const entry: any = { layer, edgeEntry: true, readyUntil: performance.now() + edgeEntryGraceMs };
         hover = entry;
         entry.edgeEntryTimer = setTimeout(() => {
             if (hover === entry && !isCatDragActive(layer)) endHover();
@@ -128,7 +151,7 @@
         changed();
     }
 
-    function canRedragDuringEdgeEntry(target) {
+    function canRedragDuringEdgeEntry(target: any): boolean {
         if (!hover?.edgeEntry || performance.now() >= hover.readyUntil) return false;
         const { layer } = hover;
         return layer.hasAttribute(hoverReady)
@@ -136,7 +159,7 @@
                 === layer.closest('.neko-idle-return-button-container');
     }
 
-    function setScreenEdgeAttached(button, attached) {
+    function setScreenEdgeAttached(button: any, attached: boolean): void {
         const layer = button.querySelector('.neko-idle-return-hit-area');
         const overlay = overlays.get(layer);
         if (!overlay?.dwellSupported || layer.hasAttribute(hoverRequired) === attached) return;
@@ -148,7 +171,7 @@
         changed();
     }
 
-    function sampleDesktopPointer(point) {
+    function sampleDesktopPointer(point: any): void {
         if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
             previousPointer = null;
             if (!hover?.edgeEntry) endHover();
@@ -229,11 +252,16 @@
         }
     }
 
-    function opaqueRects(rgba, width, height, step = 1) {
-        const rects = [];
-        let previous = new Map();
+    function opaqueRects(
+        rgba: Uint8ClampedArray,
+        width: number,
+        height: number,
+        step = 1,
+    ): Array<{ x: number; y: number; width: number; height: number }> {
+        const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+        let previous = new Map<string, { x: number; y: number; width: number; height: number }>();
         for (let y = 0; y < height; y += step) {
-            const row = new Map();
+            const row = new Map<string, { x: number; y: number; width: number; height: number }>();
             let start = -1;
             for (let x = 0; x < width + step; x += step) {
                 let opaque = x < width;
@@ -259,11 +287,11 @@
         return rects;
     }
 
-    function createFrame(art, layer, onFrameChange) {
+    function createFrame(art: any, layer: any, onFrameChange: (frame: any) => void): any {
         const surface = document.createElement('div');
         surface.className = 'neko-cat-art-frame';
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d', { willReadFrequently: true });
+        const context = canvas.getContext('2d', { willReadFrequently: true })!;
         const svg = document.createElementNS(svgNamespace, 'svg');
         const shape = document.createElementNS(svgNamespace, 'path');
         const anchors = Array.from({ length: 3 }, () => {
@@ -277,15 +305,15 @@
         surface.append(canvas, svg);
         layer.appendChild(surface);
         const abort = new AbortController();
-        const frame = { art, canvas, svg, surface, anchors, revision: 0, url: art.src };
+        const frame: any = { art, canvas, svg, surface, anchors, revision: 0, url: art.src };
         const frameBottom = window.NekoCatResourceRegistry?.getAppearanceFrameBottom?.(frame.url);
-        let decoder;
-        let timer;
+        let decoder: any;
+        let timer: any;
         let touchActive = false;
         let disposed = false;
 
         shape.addEventListener('touchstart', () => { touchActive = true; }, { passive: true });
-        const finishTouch = event => {
+        const finishTouch = (event: any): void => {
             if (event.targetTouches.length) return;
             touchActive = false;
             if (disposed) schedulePacedFrame(() => surface.remove());
@@ -293,26 +321,26 @@
         shape.addEventListener('touchend', finishTouch, { passive: true });
         shape.addEventListener('touchcancel', finishTouch, { passive: true });
 
-        function clearFrame() {
+        function clearFrame(): void {
             canvas.style.visibility = 'hidden';
             shape.removeAttribute('d');
             frame.revision = 0;
             art.removeAttribute('data-neko-cat-frame-rendered');
         }
 
-        function restoreImage() {
+        function restoreImage(): void {
             clearFrame();
             onFrameChange(frame);
         }
 
-        function paint(source, width, height) {
+        function paint(source: any, width: number, height: number): void {
             if (canvas.width !== width || canvas.height !== height || !frame.revision) {
                 canvas.width = width;
                 canvas.height = height;
                 svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-                [[0, 0], [width, 0], [0, height]].forEach(([x, y], index) => {
-                    anchors[index].setAttribute('x', x - 0.5);
-                    anchors[index].setAttribute('y', y - 0.5);
+                [[0, 0], [width, 0], [0, height]].forEach(([px, py], index) => {
+                    anchors[index].setAttribute('x', String(px - 0.5));
+                    anchors[index].setAttribute('y', String(py - 0.5));
                 });
             }
             context.clearRect(0, 0, width, height);
@@ -337,7 +365,8 @@
             try {
                 // The HTML image supplies an immediate frame while the animated decoder starts.
                 paint(art, art.naturalWidth, art.naturalHeight);
-                if (!window.ImageDecoder) {
+                const ImageDecoderCtor = (window as any).ImageDecoder;
+                if (!ImageDecoderCtor) {
                     restoreImage();
                     return;
                 }
@@ -352,14 +381,14 @@
                 const mediaType = response.headers.get('content-type')?.split(';')[0];
                 const type = mediaType === 'application/octet-stream' && /\.webp(?:[?#]|$)/i.test(frame.url)
                     ? 'image/webp' : mediaType;
-                if (!type || !await ImageDecoder.isTypeSupported(type)) {
+                if (!type || !await ImageDecoderCtor.isTypeSupported(type)) {
                     if (abort.signal.aborted) return;
                     restoreImage();
                     return;
                 }
                 const data = await response.arrayBuffer();
                 if (abort.signal.aborted) return;
-                decoder = new ImageDecoder({ data, type });
+                decoder = new ImageDecoderCtor({ data, type });
                 await decoder.tracks.ready;
                 if (abort.signal.aborted) return;
                 const track = decoder.tracks.selectedTrack;
@@ -371,8 +400,8 @@
                 let index = 0;
                 let repetitions = 0;
                 let nextFrameAt = 0;
-                const advance = async () => {
-                    let image;
+                const advance = async (): Promise<void> => {
+                    let image: any;
                     try {
                         if (!art.isConnected) {
                             frame.dispose();
@@ -424,7 +453,7 @@
         return frame;
     }
 
-    function syncPlacement(frame) {
+    function syncPlacement(frame: any): void {
         const { art, surface, canvas, svg } = frame;
         const style = getComputedStyle(art);
         const width = art.offsetWidth;
@@ -455,23 +484,23 @@
         }
     }
 
-    function hasMask(layer) {
+    function hasMask(layer: any): boolean {
         return overlays.get(layer)?.hasMask === true;
     }
 
-    function attach(button, layer) {
+    function attach(button: any, layer: any): void {
         const container = button.parentElement;
         if (!container) return;
-        const frames = new Map();
-        const dwellSupported = window.__NEKO_DESKTOP_RUNTIME__?.catArtPointerDwell
+        const frames = new Map<any, any>();
+        const dwellSupported = (window as any).__NEKO_DESKTOP_RUNTIME__?.catArtPointerDwell
             && matchMedia('(any-pointer: fine)').matches;
-        const overlay = { frames, raster: null, dwellSupported };
-        let images = [];
-        function onFrameChange(frame) {
+        const overlay: any = { frames, raster: null, dwellSupported };
+        let images: any[] = [];
+        function onFrameChange(frame: any): void {
             if (frames.get(frame.art) === frame) syncMask(true);
         }
 
-        function syncMask(geometryChanged = false) {
+        function syncMask(geometryChanged = false): void {
             const usable = images.length > 0 && images.every(art => {
                 const frame = frames.get(art);
                 // A retained frame can fail independently of the replacement request.
@@ -498,7 +527,7 @@
         container.setAttribute('data-neko-cat-art-input', '');
         if (dwellSupported) {
             window.NekoCatEdgeLift?.prepare();
-            const guard = event => {
+            const guard = (event: any): void => {
                 if ((event.type === 'click' && event.detail === 0) || allowsPointerInput(event.target)) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -507,18 +536,18 @@
                 container.addEventListener(type, guard, { capture: true, passive: false });
             }
         }
-        let animation;
+        let animation: any;
         const observer = new MutationObserver(records => {
             if (records.some(({ target, attributeName }) => target === container || target === button
-                || (attributeName !== 'data-neko-cat-frame-rendered' && target.matches?.('img.neko-idle-return-art')))) {
+                || (attributeName !== 'data-neko-cat-frame-rendered' && (target as any).matches?.('img.neko-idle-return-art')))) {
                 schedule();
             }
         });
         const resize = new ResizeObserver(schedule);
-        function schedule() {
+        function schedule(): void {
             if (!animation) animation = schedulePacedFrame(update);
         }
-        function update() {
+        function update(): void {
             animation = 0;
             const active = button.isConnected && getComputedStyle(layer).display !== 'none'
                 && getComputedStyle(container).visibility === 'visible';
@@ -553,7 +582,7 @@
             if (!button.isConnected) {
                 observer.disconnect();
                 resize.disconnect();
-            } else if (images.some(art => art.getAnimations().some(effect => effect.playState === 'running'))) {
+            } else if (images.some(art => art.getAnimations().some((effect: any) => effect.playState === 'running'))) {
                 schedule();
             }
         }
@@ -568,8 +597,8 @@
         schedule();
     }
 
-    function measureFrame(frame) {
-        const [origin, xAxis, yAxis] = frame.anchors.map(anchor => {
+    function measureFrame(frame: any): number[] {
+        const [origin, xAxis, yAxis] = frame.anchors.map((anchor: any) => {
             const rect = anchor.getBoundingClientRect();
             return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
         });
@@ -577,18 +606,18 @@
             (yAxis.x - origin.x) / frame.canvas.height, (yAxis.y - origin.y) / frame.canvas.height, origin.x, origin.y];
     }
 
-    function clipPoints(clip, bounds) {
+    function clipPoints(clip: string, bounds: DOMRect): Array<{ x: number; y: number }> | null {
         if (!clip.startsWith('polygon(')) return null;
         const points = clip.slice(8, -1).split(',').map(point => point.trim().split(/\s+/));
         if (!points.every(point => point.length === 2)) return null;
-        const pixels = (value, size) => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1);
-        return points.map(([x, y]) => ({
-            x: bounds.left + pixels(x, bounds.width),
-            y: bounds.top + pixels(y, bounds.height),
+        const pixels = (value: string, size: number): number => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1);
+        return points.map(([px, py]) => ({
+            x: bounds.left + pixels(px, bounds.width),
+            y: bounds.top + pixels(py, bounds.height),
         }));
     }
 
-    function pixelRaster(layer, point) {
+    function pixelRaster(layer: any, point?: any): any {
         const overlay = overlays.get(layer);
         if (!overlay?.hasMask || !layer.isConnected || getComputedStyle(layer).display === 'none') return null;
         const frames = [...overlay.frames.values()].filter(frame =>
@@ -612,7 +641,7 @@
         const mask = document.createElement('canvas');
         mask.width = right - left;
         mask.height = bottom - top;
-        const context = mask.getContext('2d', { willReadFrequently: true });
+        const context = mask.getContext('2d', { willReadFrequently: true })!;
         if (clip) {
             context.beginPath();
             clip.forEach(({ x, y }, index) => {
@@ -632,7 +661,7 @@
         return overlay.raster;
     }
 
-    function containsPaintedPixel(layer, point) {
+    function containsPaintedPixel(layer: any, point: any): boolean {
         const raster = pixelRaster(layer, point);
         if (!raster) return false;
         const x = Math.floor(point.x) - raster.left;
@@ -640,7 +669,7 @@
         return raster.rgba[(y * raster.width + x) * 4 + 3] !== 0;
     }
 
-    function nativeRects(layer, budget = 96) {
+    function nativeRects(layer: any, budget = 96): Array<{ x: number; y: number; width: number; height: number }> {
         if (budget < 1 || overlays.get(layer)?.cancelLift
             || (layer.hasAttribute(hoverRequired) && !layer.hasAttribute(hoverReady))) return [];
         const raster = pixelRaster(layer);
@@ -660,4 +689,5 @@
     window.NekoCatArtInput = Object.freeze({
         attach, hasMask, nativeRects, sampleDesktopPointer, allowsPointerInput, canRedragDuringEdgeEntry, setScreenEdgeAttached, isLifting,
     });
-})();
+    return window.NekoCatArtInput;
+}

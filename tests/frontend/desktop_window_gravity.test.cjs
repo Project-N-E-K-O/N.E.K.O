@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 
 class Classes {
   constructor() { this.values = new Set(); }
@@ -473,11 +474,31 @@ function runtime(options = {}) {
       if (window.NekoDesktopWindowGravity.isMoving(button)) context._startNekoIdleCat1PlaygroundPhysics();
     });
   };
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'collision-deformation.js'), 'utf8'), context);
-  for (const file of ['idle-desktop-window-gravity.js', 'idle-desktop-window-interactions.js',
-    'idle-desktop-window-top-edge.js', 'idle-desktop-window-edge-peek.js']) {
-    vm.runInContext(fs.readFileSync(path.join(avatar, file), 'utf8'), context);
-  }
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/collision-deformation.js',
+    context,
+    { repoRoot: root },
+  ).initCollisionDeformation();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowGravity();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowInteractions();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowTopEdge();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowEdgePeek();
   // The gravity runner is now owned by the CAT1 Playground lifecycle. These
   // tests exercise that lifecycle unless a test explicitly uses the web path.
   if (!options.web) window.dispatchEvent({
@@ -3088,7 +3109,11 @@ test('a cat on a window edge can start a direct mouse or touch drag with edge lo
           if (force) r.container.setAttribute(name, '');
           else r.container.removeAttribute(name);
         };
-        vm.runInContext(fs.readFileSync(path.join(avatar, 'edge-peek-controller.js'), 'utf8'), r.context);
+        runMigratedPartInContext(
+          'static/avatar/avatar-ui-buttons/edge-peek-controller.js',
+          r.context,
+          { repoRoot: root },
+        ).initEdgePeekController();
         r.window.NekoEdgePeekController.begin({
           button: r.button, container: r.container, mode, edge, phase: 'peeking',
         });

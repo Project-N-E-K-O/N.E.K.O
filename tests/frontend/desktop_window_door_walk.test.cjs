@@ -5,10 +5,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const coordinatorPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js'
-);
+const {
+  readMigratedPartSource,
+  runMigratedPartInContext,
+} = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
 const templatePath = path.join(projectRoot, 'templates/index.html');
 const cssPath = path.join(projectRoot, 'static/css/index.css');
 const journeyPath = path.join(
@@ -237,7 +238,11 @@ function createRuntime(options = {}) {
     },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(coordinatorPath, 'utf8'), context);
+  runMigratedPartInContext(
+    coordinatorLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowInteractions();
   if (window.NekoDesktopWindowInteractions) {
     ['desktop-window-top-edge', 'desktop-window-edge-peek'].forEach((kind) => {
       window.NekoDesktopWindowInteractions.register({
@@ -338,13 +343,14 @@ const horizontalWindow = Object.freeze({ x: 400, y: 200, width: 300, height: 300
 
 test('door walk is desktop-only and stays inside the desktop interaction module', () => {
   const template = fs.readFileSync(templatePath, 'utf8');
-  const source = fs.readFileSync(coordinatorPath, 'utf8');
+  const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
   const css = fs.readFileSync(cssPath, 'utf8');
-  const coordinatorIndex = template.indexOf('/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js');
+  const sensingIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
+  const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
 
-  assert.ok(coordinatorIndex >= 0);
+  assert.ok(sensingIndex >= 0 && domainIndex > sensingIndex);
   assert.doesNotMatch(template, /idle-desktop-window-door-walk\.js/);
-  assert.match(source, /(?:TARGET_KIND|KIND)\s*=\s*'desktop-window-door-walk'/);
+  assert.match(source, /(?:TARGET_KIND|KIND)\s*=\s*['"]desktop-window-door-walk['"]/);
   assert.doesNotMatch(source, /NekoCatMind/);
   const journeySource = fs.readFileSync(
     path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'),
@@ -712,8 +718,10 @@ test('door walk only accepts a complete existing-walk continuation', () => {
   ), false);
   assert.equal(runtime.doorCount(), 0);
   assert.equal(runtime.activeRafs(), 0);
-  const source = fs.readFileSync(coordinatorPath, 'utf8');
-  const doorSource = source.slice(source.indexOf('/**\n * Door walk'));
+  const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
+  const doorMatch = /function\s+initDesktopWindowDoorWalk\s*\(/.exec(source);
+  assert.ok(doorMatch && doorMatch.index >= 0, 'initDesktopWindowDoorWalk not found');
+  const doorSource = source.slice(doorMatch.index);
   assert.doesNotMatch(doorSource, /__nekoIdleReturnSubactionState|__nekoIdleCat1Journey/);
 });
 
