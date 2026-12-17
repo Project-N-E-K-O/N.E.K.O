@@ -88,15 +88,17 @@ async def test_explicit_host_factory_remains_authoritative(dedicated, decline):
         await owner.aclose()
 
 
-@pytest.mark.parametrize(("url", "override", "expected"), [
-    ("https://api.anthropic.com/v1", None, "https://api.anthropic.com"),
-    ("https://api.anthropic.com/v1", "custom", "https://api.anthropic.com/v1"),
-    ("https://example.invalid/v1", None, "https://example.invalid/v1"),
+@pytest.mark.parametrize(("provider", "url", "override", "protocol", "expected_url"), [
+    ("anthropic", "https://api.anthropic.com/v1", None, "anthropic", "https://api.anthropic.com"),
+    ("anthropic", "https://example.invalid/v1", None, "anthropic", "https://example.invalid"),
+    ("anthropic", "https://example.invalid/v1", "custom", "custom", "https://example.invalid/v1"),
+    (None, "https://api.anthropic.com/v1", None, None, "https://api.anthropic.com/v1"),
 ])
-async def test_only_default_anthropic_dialect_normalizes_the_official_api(
-    dedicated, monkeypatch, url, override, expected,
+async def test_dedicated_protocol_follows_configuration(
+    dedicated, monkeypatch, provider, url, override, protocol, expected_url,
 ):
-    monkeypatch.setenv("NEKO_DELIBERATION_PROVIDER", "anthropic")
+    if provider is not None:
+        monkeypatch.setenv("NEKO_DELIBERATION_PROVIDER", provider)
     monkeypatch.setenv("NEKO_DELIBERATION_BASE_URL", url)
     if override:
         monkeypatch.setenv("NEKO_DELIBERATION_PROTOCOL", override)
@@ -105,10 +107,9 @@ async def test_only_default_anthropic_dialect_normalizes_the_official_api(
         say(owner, QUESTION)
         await collect(owner.component("reviews"))
         options = dedicated[0].await_args.kwargs
-        protocol = options["api_protocol"]
-        if override:
-            assert protocol == override
-        assert llm_client._normalize_anthropic_sdk_base_url(options["base_url"], protocol) == expected
+        assert options["provider_type"] == provider
+        assert options["api_protocol"] == protocol
+        assert llm_client._normalize_anthropic_sdk_base_url(options["base_url"], options["api_protocol"]) == expected_url
     finally:
         await owner.aclose()
 

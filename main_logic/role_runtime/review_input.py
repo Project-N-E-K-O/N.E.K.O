@@ -7,7 +7,8 @@ import json
 import os
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
+
+from config.providers import API_PROTOCOL_ANTHROPIC
 
 from . import settings
 from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
@@ -131,12 +132,8 @@ def _dedicated_config():
     elif not url or not key:
         return None
     protocol = os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None
-    if provider == "anthropic" and not protocol:
-        try:
-            if urlsplit(url).hostname == "api.anthropic.com":
-                protocol = "anthropic"  # The shared client handles the SDK's /v1 prefix.
-        except ValueError:
-            return None
+    if provider == "anthropic" and protocol is None:
+        protocol = API_PROTOCOL_ANTHROPIC
     return dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
 
 
