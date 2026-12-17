@@ -37,7 +37,8 @@ from pathlib import Path
 import re
 import stat
 import sys
-from collections.abc import Iterable, Sequence
+import time
+from collections.abc import Iterable, Mapping, Sequence
 
 #: Required non-empty outputs for ``frontend/app-shell``.
 APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
@@ -114,6 +115,19 @@ _IGNORED_SOURCE_FILENAMES: frozenset[str] = frozenset({
     "playwright.config.ts",
     "playwright.boot.config.ts",
     "tsconfig.tsbuildinfo",
+    ".eslintcache",
+    ".stylelintcache",
+    ".prettiercache",
+})
+
+#: Environment files loaded by Vite production builds (``vite build``).
+#: Other ``.env*`` files (e.g. ``.env.example``, ``.env.development``, ``.env.test``)
+#: do not affect production dist bundles and remain ignored.
+_PRODUCTION_ENV_FILENAMES: frozenset[str] = frozenset({
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.production.local",
 })
 
 #: Test/doc file suffixes excluded from source mtime freshness checks.
@@ -329,19 +343,29 @@ def parse_dev_bundles_env(raw: str | None) -> tuple[str, ...]:
     return tuple(parsed)
 
 
-def _file_size_or_error(path: Path) -> tuple[int | None, OSError | None]:
-    """Return ``(st_size, None)`` for a regular readable file, or ``(None, exc)`` on error."""
+def _file_size_or_error(
+    path: Path,
+    *,
+    check_readable: bool = False,
+) -> tuple[int | None, OSError | None]:
+    """Return ``(st_size, None)`` for a regular file, optionally verifying openability."""
     try:
         st = path.stat()
     except OSError as exc:
         return None, exc
     if not stat.S_ISREG(st.st_mode):
         return None, None
+    if check_readable:
+        try:
+            with path.open("rb"):
+                pass
+        except OSError as exc:
+            return None, exc
     return st.st_size, None
 
 
 def _safe_is_file(path: Path) -> bool:
-    """Return True when ``path`` is a readable regular file, swallowing ``OSError``."""
+    """Return True when ``path`` is a regular file, swallowing ``OSError``."""
     size, _ = _file_size_or_error(path)
     return size is not None
 
@@ -363,14 +387,19 @@ def _has_template_expression(text: str) -> bool:
 
 
 def _safe_resolve_under(base: Path, relative_posix: str) -> Path | None:
-    """Resolve ``relative_posix`` under ``base``; return None if it escapes ``base``."""
+    """Resolve ``relative_posix`` under ``base``; return None if invalid or escaping ``base``."""
     cleaned = relative_posix.replace("\\", "/").strip()
-    if not cleaned or cleaned.startswith("/") or re.match(r"^[A-Za-z]:", cleaned):
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith("/")
+        or re.match(r"^[A-Za-z]:", cleaned)
+    ):
         return None
     try:
         base_resolved = base.resolve()
         candidate = (base_resolved / cleaned).resolve()
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         return None
     if not candidate.is_relative_to(base_resolved):
         return None
@@ -380,7 +409,7 @@ def _safe_resolve_under(base: Path, relative_posix: str) -> Path | None:
 def _rel_posix(root: Path, target: Path) -> str:
     try:
         return target.resolve().relative_to(root.resolve()).as_posix()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return target.as_posix()
 
 
@@ -389,7 +418,7 @@ def _is_ignored_source_file(filename: str) -> bool:
     if lowered in _IGNORED_SOURCE_FILENAMES:
         return True
     if lowered.startswith(".env"):
-        return True
+        return lowered not in _PRODUCTION_ENV_FILENAMES
     return lowered.endswith(_IGNORED_SOURCE_SUFFIXES)
 
 
@@ -399,7 +428,10 @@ def _iter_bundle_source_files(
     extra_manifest_sources: Sequence[str] = (),
 ) -> Iterable[Path]:
     """Yield build-affecting source files for ``spec``."""
-    output_resolved = (root / spec.output_dir).resolve()
+    try:
+        output_resolved: Path | None = (root / spec.output_dir).resolve()
+    except (OSError, ValueError, RuntimeError):
+        output_resolved = None
     seen: set[Path] = set()
 
     for rel_dir in (spec.source_dir, *spec.extra_source_dirs):
@@ -410,13 +442,14 @@ def _iter_bundle_source_files(
             current_path = Path(current_root)
             kept_dirs: list[str] = []
             for dirname in dirnames:
-                if dirname.lower() in _IGNORED_SOURCE_DIRS:
+                lowered_dir = dirname.lower()
+                if lowered_dir in _IGNORED_SOURCE_DIRS or lowered_dir.endswith(".cache"):
                     continue
                 child = current_path / dirname
                 try:
-                    if child.resolve() == output_resolved:
+                    if output_resolved is not None and child.resolve() == output_resolved:
                         continue
-                except OSError:
+                except (OSError, ValueError, RuntimeError):
                     continue
                 kept_dirs.append(dirname)
             dirnames[:] = kept_dirs
@@ -426,7 +459,7 @@ def _iter_bundle_source_files(
                 file_path = current_path / filename
                 try:
                     resolved = file_path.resolve()
-                except OSError:
+                except (OSError, ValueError, RuntimeError):
                     continue
                 if resolved in seen:
                     continue
@@ -447,7 +480,7 @@ def _iter_bundle_source_files(
                 continue
             try:
                 resolved = matched.resolve()
-            except OSError:
+            except (OSError, ValueError, RuntimeError):
                 continue
             if resolved not in seen:
                 seen.add(resolved)
@@ -493,14 +526,23 @@ def _check_html_entrypoint_assets(
         seen_rel.add(rel_asset)
         target = _safe_resolve_under(output_dir, rel_asset)
         asset_rel_display = f"{spec.output_dir}/{rel_asset}"
-        size, stat_err = _file_size_or_error(target) if target is not None else (None, None)
+        size, stat_err = (
+            _file_size_or_error(target, check_readable=True)
+            if target is not None
+            else (None, None)
+        )
         if size is None:
+            is_unreadable = stat_err is not None and not isinstance(stat_err, FileNotFoundError)
             issues.append(
                 BundleIssue(
                     bundle=spec.name,
                     code="missing_output",
                     path=asset_rel_display,
-                    summary=f"{spec.name} entrypoint references missing dist asset: {asset_rel_display}",
+                    summary=(
+                        f"{spec.name} entrypoint references unreadable dist asset: {asset_rel_display}"
+                        if is_unreadable
+                        else f"{spec.name} entrypoint references missing dist asset: {asset_rel_display}"
+                    ),
                     detail=(
                         f"Referenced by {spec.output_dir}/{spec.html_entrypoint} ({stat_err})"
                         if stat_err is not None
@@ -529,7 +571,7 @@ def _check_spec_required_outputs(root: Path, spec: FrontendBundleSpec) -> list[B
     for filename in spec.required_files:
         rel_path = f"{spec.output_dir}/{filename}"
         target = output_dir / filename
-        size, stat_err = _file_size_or_error(target)
+        size, stat_err = _file_size_or_error(target, check_readable=True)
         if size is None:
             issues.append(
                 BundleIssue(
@@ -660,12 +702,15 @@ def _bundle_registers_domain(bundle_text: str, domain: str) -> bool:
 
 
 def _read_text_cached(path: Path, cache: dict[Path, str]) -> str | None:
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
     if resolved in cache:
         return cache[resolved]
     try:
         text = resolved.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         return None
     cache[resolved] = text
     return text
@@ -731,16 +776,49 @@ def _load_and_validate_app_shell_manifest(
             )
         ]
 
-    domains = raw.get("domains")
-    if not isinstance(domains, dict):
+    version = raw.get("version")
+    if type(version) is not int or version != 1:
         return None, [], [
             BundleIssue(
                 bundle=spec.name,
                 code="manifest_invalid",
                 path=spec.domain_manifest,
-                summary=f"{spec.name} domain manifest missing 'domains' object: {spec.domain_manifest}",
+                summary=(
+                    f"{spec.name} domain manifest has unsupported 'version' "
+                    f"(expected 1): {spec.domain_manifest}"
+                ),
             )
         ]
+
+    directories = raw.get("directories")
+    files = raw.get("files")
+    if not isinstance(directories, dict) or not isinstance(files, dict):
+        return None, [], [
+            BundleIssue(
+                bundle=spec.name,
+                code="manifest_invalid",
+                path=spec.domain_manifest,
+                summary=(
+                    f"{spec.name} domain manifest requires object mappings for "
+                    f"'directories' and 'files': {spec.domain_manifest}"
+                ),
+            )
+        ]
+
+    if "domains" not in raw:
+        domains: dict[str, object] = {}
+    else:
+        raw_domains = raw["domains"]
+        if not isinstance(raw_domains, dict):
+            return None, [], [
+                BundleIssue(
+                    bundle=spec.name,
+                    code="manifest_invalid",
+                    path=spec.domain_manifest,
+                    summary=f"{spec.name} domain manifest 'domains' must be an object: {spec.domain_manifest}",
+                )
+            ]
+        domains = raw_domains
 
     issues: list[BundleIssue] = []
     extra_sources: list[str] = []
@@ -787,18 +865,23 @@ def _load_and_validate_app_shell_manifest(
                             bundle=spec.name,
                             code="manifest_invalid",
                             path=init_script,
-                            summary=f"{spec.name} manifest initScript path escapes repo for domain '{domain_name}': {init_script}",
+                            summary=f"{spec.name} manifest initScript path is invalid or escapes repo for domain '{domain_name}': {init_script}",
                         )
                     )
                 else:
-                    init_size, init_err = _file_size_or_error(init_target)
+                    init_size, init_err = _file_size_or_error(init_target, check_readable=True)
                     if init_size is None or init_size == 0:
+                        is_unreadable = init_err is not None and not isinstance(init_err, FileNotFoundError)
                         issues.append(
                             BundleIssue(
                                 bundle=spec.name,
                                 code="manifest_bundle_missing",
                                 path=init_script,
-                                summary=f"{spec.name} manifest initScript missing or empty for domain '{domain_name}': {init_script}",
+                                summary=(
+                                    f"{spec.name} manifest initScript unreadable for domain '{domain_name}': {init_script}"
+                                    if is_unreadable
+                                    else f"{spec.name} manifest initScript missing or empty for domain '{domain_name}': {init_script}"
+                                ),
                                 detail=str(init_err) if init_err is not None else "",
                             )
                         )
@@ -811,18 +894,23 @@ def _load_and_validate_app_shell_manifest(
                         bundle=spec.name,
                         code="manifest_invalid",
                         path=bundle_rel,
-                        summary=f"{spec.name} manifest bundle path escapes repo for domain '{domain_name}': {bundle_rel}",
+                        summary=f"{spec.name} manifest bundle path is invalid or escapes repo for domain '{domain_name}': {bundle_rel}",
                     )
                 )
                 continue
-            bundle_size, bundle_err = _file_size_or_error(bundle_target)
+            bundle_size, bundle_err = _file_size_or_error(bundle_target, check_readable=True)
             if bundle_size is None or bundle_size == 0:
+                is_unreadable = bundle_err is not None and not isinstance(bundle_err, FileNotFoundError)
                 issues.append(
                     BundleIssue(
                         bundle=spec.name,
                         code="manifest_bundle_missing",
                         path=bundle_rel,
-                        summary=f"{spec.name} manifest bundle missing or empty for domain '{domain_name}': {bundle_rel}",
+                        summary=(
+                            f"{spec.name} manifest bundle unreadable for domain '{domain_name}': {bundle_rel}"
+                            if is_unreadable
+                            else f"{spec.name} manifest bundle missing or empty for domain '{domain_name}': {bundle_rel}"
+                        ),
                         detail=str(bundle_err) if bundle_err is not None else "",
                     )
                 )
@@ -855,46 +943,34 @@ def _load_and_validate_app_shell_manifest(
             continue
         _validate_declared_domain(domain_name.strip(), entry, f"domains.{domain_name}")
 
-    directories = raw.get("directories")
-    if directories is not None:
-        if not isinstance(directories, dict):
+    for dir_key, dir_entry in sorted(directories.items()):
+        if not isinstance(dir_entry, dict):
             issues.append(
                 BundleIssue(
                     bundle=spec.name,
                     code="manifest_invalid",
                     path=spec.domain_manifest,
-                    summary=f"{spec.name} domain manifest 'directories' must be an object",
+                    summary=f"{spec.name} manifest directories entry '{dir_key}' must be an object",
                 )
             )
-        else:
-            for dir_key, dir_entry in sorted(directories.items()):
-                if not isinstance(dir_entry, dict):
-                    issues.append(
-                        BundleIssue(
-                            bundle=spec.name,
-                            code="manifest_invalid",
-                            path=spec.domain_manifest,
-                            summary=f"{spec.name} manifest directories entry '{dir_key}' must be an object",
-                        )
-                    )
-                    continue
-                sources = dir_entry.get("sources")
-                if isinstance(sources, list):
-                    extra_sources.extend(
-                        s.strip() for s in sources if isinstance(s, str) and s.strip()
-                    )
-                dir_domains: list[str] = []
-                single = dir_entry.get("domain")
-                if isinstance(single, str) and single.strip():
-                    dir_domains.append(single.strip())
-                multi = dir_entry.get("domains")
-                if isinstance(multi, list):
-                    dir_domains.extend(
-                        item.strip() for item in multi if isinstance(item, str) and item.strip()
-                    )
-                for domain_name in dict.fromkeys(dir_domains):
-                    if domain_name not in domains:
-                        _validate_declared_domain(domain_name, dir_entry, f"directories.{dir_key}")
+            continue
+        sources = dir_entry.get("sources")
+        if isinstance(sources, list):
+            extra_sources.extend(
+                s.strip() for s in sources if isinstance(s, str) and s.strip()
+            )
+        dir_domains: list[str] = []
+        single = dir_entry.get("domain")
+        if isinstance(single, str) and single.strip():
+            dir_domains.append(single.strip())
+        multi = dir_entry.get("domains")
+        if isinstance(multi, list):
+            dir_domains.extend(
+                item.strip() for item in multi if isinstance(item, str) and item.strip()
+            )
+        for domain_name in dict.fromkeys(dir_domains):
+            if domain_name not in domains:
+                _validate_declared_domain(domain_name, dir_entry, f"directories.{dir_key}")
 
     return domains, extra_sources, issues
 
@@ -955,21 +1031,32 @@ def _validate_templates(
                 asset_display = f"{matched_spec.output_dir}/{matched_rel_asset}"
                 output_root = root / matched_spec.output_dir
                 target = _safe_resolve_under(output_root, matched_rel_asset)
-                target_size, _ = _file_size_or_error(target) if target is not None else (None, None)
+                target_size, target_err = (
+                    _file_size_or_error(target, check_readable=True)
+                    if target is not None
+                    else (None, None)
+                )
                 exists_nonempty = bool(target_size and target_size > 0)
                 if not exists_nonempty:
                     key = (template_rel, asset_display)
                     if key not in reported_missing_assets:
                         reported_missing_assets.add(key)
+                        is_unreadable = target_err is not None and not isinstance(
+                            target_err, FileNotFoundError
+                        )
                         issues.append(
                             BundleIssue(
                                 bundle=matched_spec.name,
                                 code="template_asset_missing",
                                 path=asset_display,
                                 summary=(
-                                    f"Template {template_rel} references missing or empty "
+                                    f"Template {template_rel} references unreadable "
+                                    f"{matched_spec.name} dist asset: {asset_display}"
+                                    if is_unreadable
+                                    else f"Template {template_rel} references missing or empty "
                                     f"{matched_spec.name} dist asset: {asset_display}"
                                 ),
+                                detail=str(target_err) if is_unreadable else "",
                             )
                         )
                 if (
@@ -1159,6 +1246,102 @@ def validate_frontend_bundles(
         checked_bundles=checked,
         skipped=False,
     )
+
+
+def bundle_output_mtimes(root: Path) -> dict[str, int | None]:
+    """Snapshot the oldest required dist output ``mtime_ns`` for each frontend bundle."""
+    return {
+        spec.name: (oldest[0] if (oldest := _oldest_required_output_mtime_ns(root, spec)) is not None else None)
+        for spec in FRONTEND_BUNDLE_SPECS
+    }
+
+
+def _manifest_extra_source_paths(root: Path, spec: FrontendBundleSpec) -> list[str]:
+    """Read ``directories[*].sources`` from ``spec.domain_manifest`` if valid."""
+    if not spec.domain_manifest:
+        return []
+    manifest_path = root / spec.domain_manifest
+    if not _safe_is_file(manifest_path):
+        return []
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, dict):
+        return []
+    directories = raw.get("directories")
+    if not isinstance(directories, dict):
+        return []
+    extra: list[str] = []
+    for dir_entry in directories.values():
+        if not isinstance(dir_entry, dict):
+            continue
+        sources = dir_entry.get("sources")
+        if isinstance(sources, list):
+            extra.extend(s.strip() for s in sources if isinstance(s, str) and s.strip())
+    return extra
+
+
+def find_unrefreshed_stale_bundles(
+    root: Path,
+    *,
+    before_output_mtimes: Mapping[str, int | None],
+    now_ns: int | None = None,
+) -> tuple[list[BundleIssue], list[str]]:
+    """Distinguish silent-exit-0 unrefreshed bundles from future-mtime/mid-build staleness.
+
+    Returns ``(blocking_issues, warnings)`` across all frontend bundles.
+    A bundle whose source mtime is in the future (``newest_source_ns > clock_now_ns``)
+    or whose dist output timestamp actually advanced during the build
+    (``pre_oldest is None or post_oldest > pre_oldest``) emits a warning instead of
+    a blocking failure so clock skew cannot trap the launcher in an infinite rebuild loop.
+    Conversely, a bundle with a normal non-future source edit whose dist output was
+    never updated by the build script returns a blocking ``stale_bundle`` issue.
+    """
+    clock_now_ns = time.time_ns() if now_ns is None else now_ns
+    issues: list[BundleIssue] = []
+    warnings: list[str] = []
+
+    for spec in FRONTEND_BUNDLE_SPECS:
+        oldest_output = _oldest_required_output_mtime_ns(root, spec)
+        if oldest_output is None:
+            continue
+        extra_sources = _manifest_extra_source_paths(root, spec) if spec.name == "app-shell" else ()
+        newest_source = _newest_source_mtime_ns(root, spec, extra_manifest_sources=extra_sources)
+        if newest_source is None or newest_source[0] <= oldest_output[0]:
+            continue
+
+        pre_oldest = before_output_mtimes.get(spec.name)
+        is_future_source = newest_source[0] > clock_now_ns
+        output_refreshed = pre_oldest is None or oldest_output[0] > pre_oldest
+        if is_future_source:
+            warnings.append(
+                f"{spec.name} source {newest_source[1]} has a future mtime ahead of the system clock; "
+                "accepting exit-0 build result without blocking"
+            )
+            continue
+        if output_refreshed:
+            warnings.append(
+                f"{spec.name} dist {oldest_output[1]} was updated during build, "
+                f"but source {newest_source[1]} is still newer (mid-build edit or clock skew); "
+                "accepting exit-0 build result"
+            )
+            continue
+
+        issues.append(
+            BundleIssue(
+                bundle=spec.name,
+                code="stale_bundle",
+                path=oldest_output[1],
+                summary=(
+                    f"{spec.name} dist bundle was not refreshed by build script: "
+                    f"source {newest_source[1]} is newer than dist {oldest_output[1]}"
+                ),
+                detail=f"Rebuild frontend dist with {rebuild_command_hint()}.",
+            )
+        )
+
+    return issues, warnings
 
 
 def format_bundle_issues(report: BundleValidationReport, *, max_issues: int = 12) -> tuple[str, ...]:

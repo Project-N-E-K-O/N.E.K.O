@@ -256,11 +256,19 @@ class Pipeline:
         """Bundle names currently served live by Vite dev servers in dev mode."""
         return frontend_mod.excluded_dev_bundles(self.config)
 
-    def _validate_served_bundles(self) -> frontend_mod.BundleValidationReport:
+    def _validate_served_bundles(
+        self,
+        *,
+        exclude_freshness_bundles: Sequence[str] | None = None,
+    ) -> frontend_mod.BundleValidationReport:
         """Validate dist presence, freshness, and template contracts for served bundles."""
         repo = self.config.repo.path
         outputs_missing = frontend_mod.frontend_outputs_missing(repo)
-        excluded_freshness = self._excluded_dev_bundles()
+        excluded_freshness = (
+            self._excluded_dev_bundles()
+            if exclude_freshness_bundles is None
+            else tuple(exclude_freshness_bundles)
+        )
         validation = frontend_mod.validate_frontend_bundles(
             repo,
             check_missing=outputs_missing,
@@ -271,6 +279,68 @@ class Pipeline:
         if outputs_missing and validation.ok:
             return frontend_mod.synthetic_missing_outputs_report(repo)
         return validation
+
+    def _enforce_unserved_dev_bundles(
+        self,
+        config: LauncherConfig,
+        report: RunReport,
+        *,
+        started_dev_bundles: Sequence[str],
+        reason_prefix: str,
+    ) -> PipelineResult | None:
+        """Re-validate dev bundles that ended up without a running Vite dev server."""
+        if config.frontend.mode != "dev":
+            return None
+        expected_dev_bundles = self._excluded_dev_bundles()
+        started_set = set(started_dev_bundles)
+        unserved = tuple(bundle for bundle in expected_dev_bundles if bundle not in started_set)
+        if not unserved:
+            return None
+        unserved_set = set(unserved)
+        validation = self._validate_served_bundles(exclude_freshness_bundles=tuple(started_set))
+        unserved_issues = tuple(issue for issue in validation.issues if issue.bundle in unserved_set)
+        if not unserved_issues:
+            return None
+        unserved_report = frontend_mod.BundleValidationReport(
+            root=validation.root,
+            issues=unserved_issues,
+            checked_bundles=unserved,
+            skipped=False,
+        )
+        issue_lines = frontend_mod.format_bundle_issues(unserved_report)
+        report.frontend_degraded = True
+        combined_issues = list(report.frontend_issues)
+        for line in issue_lines:
+            if line not in combined_issues:
+                combined_issues.append(line)
+        report.frontend_issues = tuple(combined_issues)
+        hint = frontend_mod.rebuild_command_hint()
+        unserved_label = ", ".join(unserved)
+        self.bus.write(
+            f"{reason_prefix}（未由 Vite 热服：{unserved_label}），且对应静态产物未通过校验："
+        )
+        for line in issue_lines:
+            self.bus.write(f"  - {line}")
+        if config.frontend.on_build_failure == "fail":
+            report.ready = False
+            self.stop_all()
+            self.bus.write(
+                f"已中止启动。请修复 dev server 启动问题或运行 {hint} 重新构建静态产物，"
+                "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
+            )
+            detail = (
+                f"{reason_prefix}（frontend bundle validation failed，未热服：{unserved_label}，"
+                f"共 {len(unserved_issues)} 项）：\n"
+                + "\n".join(f"- {line}" for line in issue_lines)
+                + f"\n请修复 dev server 启动问题或运行 {hint} 重新构建；若需降级继续，请设置 "
+                "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
+            )
+            return self._fail(report, detail, kind=KIND_FRONTEND)
+        self.bus.write(
+            f"警告：{reason_prefix}，已按 on_build_failure='warn' 降级继续，未热服页面可能加载旧产物"
+            f"（手动运行 {hint} 可更新静态产物）"
+        )
+        return None
 
     def _prepare_frontend(
         self,
@@ -350,7 +420,11 @@ class Pipeline:
             report.frontend_issues = ()
             return None
 
-        post_validation = self._validate_served_bundles()
+        # When launch is disabled (--no-launch), no Vite dev server will run,
+        # so do not exempt Vite bundles from post-build freshness enforcement.
+        post_validation = self._validate_served_bundles(
+            exclude_freshness_bundles=() if not config.launch.enabled else None
+        )
         if post_validation.ok:
             report.frontend_degraded = False
             report.frontend_issues = ()
@@ -587,7 +661,16 @@ class Pipeline:
             report.instance_id = snapshot.instance_id
             report.ports = dict(backend.ports)
             if snapshot.ready:
+                backend.attached = True
                 self.bus.write("复用已在运行的后端，本次不启动前端 dev server")
+                unserved_failure = self._enforce_unserved_dev_bundles(
+                    launch_config,
+                    report,
+                    started_dev_bundles=(),
+                    reason_prefix="复用已有后端，未启动前端 dev server",
+                )
+                if unserved_failure is not None:
+                    return unserved_failure
                 self.state("已就绪", f"复用实例 {snapshot.instance_id[:8]}")
                 return PipelineResult(
                     ok=True, report=report, backend=backend, dev_servers=[]
@@ -602,11 +685,38 @@ class Pipeline:
         """Spawn a fresh backend generation after a storage-migration restart.
 
         Skips git update, dependency sync, and frontend build: the checkout did not
-        change, only the data directory did.
+        change, only the data directory did. Re-checks served bundle admission so
+        bundles that became missing or stale before migration cannot bypass
+        ``on_build_failure``.
         """
         config = self._launch_config
         report = RunReport(repo=str(config.repo.path))
         self.stop_dev_servers()
+        validation = self._validate_served_bundles()
+        if not validation.ok:
+            issue_lines = frontend_mod.format_bundle_issues(validation)
+            report.frontend_degraded = True
+            report.frontend_issues = issue_lines
+            hint = frontend_mod.rebuild_command_hint()
+            self.bus.write("存储迁移重启前前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
+            for line in issue_lines:
+                self.bus.write(f"  - {line}")
+            if config.frontend.on_build_failure == "fail":
+                self.bus.write(
+                    f"已中止重启。请运行 {hint} 重新构建静态产物，"
+                    "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
+                )
+                detail = (
+                    f"存储迁移重启前前端产物校验未通过（frontend bundle validation failed，共 {len(validation.issues)} 项）：\n"
+                    + "\n".join(f"- {line}" for line in issue_lines)
+                    + f"\n请运行 {hint} 重新构建；若需降级继续，请设置 "
+                    "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
+                )
+                return self._fail(report, detail, kind=KIND_FRONTEND)
+            self.bus.write(
+                "警告：存储迁移重启前前端产物未通过校验，已按 on_build_failure='warn' 降级继续"
+                f"（手动运行 {hint} 可更新静态产物）"
+            )
         backend = backend_mod.Backend(config, self.bus)
         self.backend = backend
         self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
@@ -681,6 +791,14 @@ class Pipeline:
             backend.instance_id = result.instance_id
             backend.ports = dict(result.ports)
             self.bus.write("已有 N.E.K.O 实例就绪，复用该实例（本次不启动前端 dev server）")
+            unserved_failure = self._enforce_unserved_dev_bundles(
+                config,
+                report,
+                started_dev_bundles=(),
+                reason_prefix="复用已有后端，未启动前端 dev server",
+            )
+            if unserved_failure is not None:
+                return unserved_failure
             self.state("已就绪", f"复用实例 {report.instance_id[:8]}")
             return PipelineResult(
                 ok=True, report=report, backend=backend, dev_servers=[]
@@ -761,6 +879,17 @@ class Pipeline:
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"
+            started_dev_bundles = frontend_mod.bundle_names_for_projects(
+                tuple(server.name for server in self.dev_servers)
+            )
+            unserved_failure = self._enforce_unserved_dev_bundles(
+                config,
+                report,
+                started_dev_bundles=started_dev_bundles,
+                reason_prefix="前端 dev server 未能启动",
+            )
+            if unserved_failure is not None:
+                return unserved_failure
 
         self.state("已就绪", f"实例 {report.instance_id[:8]}")
         self.bus.write(f"启动成功（实例 {report.instance_id[:8] or '?'}）")

@@ -185,10 +185,10 @@ def load_config(path: Path) -> LauncherConfig:
 
     frontend_raw = _table(raw, "frontend")
     mode = frontend_raw.get("mode", "build")
-    if mode not in {"build", "dev"}:
+    if not isinstance(mode, str) or mode not in {"build", "dev"}:
         raise ConfigError("'frontend.mode' must be 'build' or 'dev'")
     on_build_failure = frontend_raw.get("on_build_failure", "fail")
-    if on_build_failure not in {"fail", "warn"}:
+    if not isinstance(on_build_failure, str) or on_build_failure not in {"fail", "warn"}:
         raise ConfigError("'frontend.on_build_failure' must be 'fail' or 'warn'")
     frontend = FrontendConfig(
         mode=str(mode),

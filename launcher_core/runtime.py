@@ -1315,6 +1315,7 @@ def main():
     exit_code = 0
     try:
         if not _preflight_frontend_bundles():
+            exit_code = 1
             return 1
         port_result = apply_port_strategy()
         if port_result == "attach":

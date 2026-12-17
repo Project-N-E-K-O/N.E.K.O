@@ -19,7 +19,9 @@ from launcher_core.frontend_bundles import (
     BundleIssue,
     BundleValidationReport,
     bundle_names_for_projects,
+    bundle_output_mtimes,
     bundle_outputs_missing,
+    find_unrefreshed_stale_bundles,
     format_bundle_issues,
     rebuild_command_hint,
     validate_frontend_bundles,
@@ -171,6 +173,7 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         bus.write(f"（模拟）将执行 {script.name}")
         return True
     bus.write(f"前端源码有变化，执行 {script.name} …")
+    before_output_mtimes = bundle_output_mtimes(repo)
     command = [str(script)] if sys.platform != "win32" else ["cmd", "/c", str(script)]
     process_options = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -194,17 +197,31 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
     if exit_code != 0:
         bus.write(f"前端构建失败（exit {exit_code}），将校验现有前端产物状态")
         return False
-    excluded_freshness = excluded_dev_bundles(config)
+    # Verify required dist outputs and template/manifest contracts across every
+    # bundle (without Vite dev-server exemption) before declaring a full build
+    # complete and clearing pending build flags.
     validation = validate_frontend_bundles(
         repo,
         check_missing=True,
-        check_freshness=True,
+        check_freshness=False,
         check_templates=True,
-        exclude_freshness_bundles=excluded_freshness,
     )
-    if not validation.ok:
+    unrefreshed_issues, freshness_warnings = find_unrefreshed_stale_bundles(
+        repo,
+        before_output_mtimes=before_output_mtimes,
+    )
+    for warning in freshness_warnings:
+        bus.write(f"提示：{warning}")
+    combined_issues = (*validation.issues, *unrefreshed_issues)
+    if combined_issues:
+        combined_report = BundleValidationReport(
+            root=validation.root,
+            issues=combined_issues,
+            checked_bundles=validation.checked_bundles,
+            skipped=False,
+        )
         bus.write("前端构建脚本已退出，但产物校验未通过：")
-        for line in format_bundle_issues(validation):
+        for line in format_bundle_issues(combined_report):
             bus.write(f"  - {line}")
         return False
     bus.write("前端构建完成")
