@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from contextlib import closing, suppress
+from contextlib import AsyncExitStack, closing, suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -39,33 +39,41 @@ async def _append_turn(sandbox, monkeypatch, config, role, previous_content, que
     from main_logic import cross_server
     from memory import recent, timeindex
 
+    original_stores = {
+        name: getattr(runtime, name)
+        for name in ("_config_manager", "recent_history_manager", "time_manager")
+    }
     # Retain the main chat connector, ASGI app and ordinary cache route.
     # Replace the lane fixture's disposable histories with real, reopened stores.
-    with monkeypatch.context() as local:
-        async with _memory_routes(sandbox, local):
-            local.setattr(recent, "get_config_manager", lambda: config)
-            local.setattr(timeindex, "get_config_manager", lambda: config)
-            local.setattr(runtime, "_config_manager", config)
-            history = recent.CompressedRecentHistoryManager()
-            index = timeindex.TimeIndexedMemory(history)
-            local.setattr(runtime, "recent_history_manager", history)
-            local.setattr(runtime, "time_manager", index)
-            local.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
-            saved = await history.aget_recent_history(role)
-            assert [item.content for item in saved] == previous_content
-            queue = asyncio.Queue()
-            task = asyncio.create_task(
-                cross_server.run_sync_connector(queue, role, config={"bullet": False})
-            )
-            try:
-                for event in _turn(question, answer):
-                    queue.put_nowait(event)
-                assert await _flush_memory(queue)
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
-                index.dispose_engine(role)
+    async with AsyncExitStack() as stack:
+        routes = stack.enter_context(monkeypatch.context())
+        await stack.enter_async_context(_memory_routes(sandbox, routes))
+        # Restore the route's temporary stores before the route restores the originals.
+        local = stack.enter_context(monkeypatch.context())
+        local.setattr(recent, "get_config_manager", lambda: config)
+        local.setattr(timeindex, "get_config_manager", lambda: config)
+        local.setattr(runtime, "_config_manager", config)
+        history = recent.CompressedRecentHistoryManager()
+        index = timeindex.TimeIndexedMemory(history)
+        stack.callback(index.dispose_engine, role)
+        local.setattr(runtime, "recent_history_manager", history)
+        local.setattr(runtime, "time_manager", index)
+        local.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+        saved = await history.aget_recent_history(role)
+        assert [item.content for item in saved] == previous_content
+        queue = asyncio.Queue()
+        task = asyncio.create_task(
+            cross_server.run_sync_connector(queue, role, config={"bullet": False})
+        )
+        try:
+            for event in _turn(question, answer):
+                queue.put_nowait(event)
+            assert await _flush_memory(queue)
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+    assert not [name for name, original in original_stores.items() if getattr(runtime, name) is not original]
 
 
 async def test_role_runtime_off_on_off_preserves_chat_and_prompt(tmp_path, monkeypatch):
