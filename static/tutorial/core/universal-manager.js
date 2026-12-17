@@ -2587,7 +2587,7 @@ class UniversalTutorialManager {
                 live2dCanvas.style.removeProperty('pointer-events');
             } else {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
         }
     }

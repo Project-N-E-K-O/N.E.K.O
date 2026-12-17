@@ -2328,7 +2328,7 @@
             await I.settleReturnedModelBounds(returnModelWasMoved, { isCurrentSettlement: isCurrentReturn });
             if (!isCurrentReturn()) return;
 
-            // 恢复 VRM / MMD / PNGTuber / Live2D 容器与 canvas 的交互令牌与可见性
+            // 恢复 VRM canvas 的可见性
             const vrmContainerReturn = document.getElementById('vrm-container');
             if (vrmContainerReturn) I.setGoodbyePointerBlocked(vrmContainerReturn, false, { clearLegacyInlineNone: true });
             const mmdContainerReturn = document.getElementById('mmd-container');
@@ -2499,6 +2499,15 @@
                     I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
                 });
                 console.log('[App] 已恢复所有MMD弹窗的交互能力，数量:', allMmdPopups.length);
+            }
+
+            if (window.vrmManager && window.vrmManager._uiAnchorController &&
+                typeof window.vrmManager._uiAnchorController.markDirty === 'function') {
+                window.vrmManager._uiAnchorController.markDirty('all');
+            }
+            if (window.mmdManager && window.mmdManager._uiAnchorController &&
+                typeof window.mmdManager._uiAnchorController.markDirty === 'function') {
+                window.mmdManager._uiAnchorController.markDirty('all');
             }
 
             // 恢复 PNGTuber 浮动按钮

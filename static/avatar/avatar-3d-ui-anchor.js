@@ -207,8 +207,22 @@
             }
         }
 
+        function downgradeImportantInlineAuto(el) {
+            if (!el || !el.style) return;
+            if (typeof el.style.getPropertyValue !== 'function' ||
+                typeof el.style.getPropertyPriority !== 'function' ||
+                typeof el.style.setProperty !== 'function') {
+                return;
+            }
+            const inlineValue = String(el.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+            if (inlineValue === 'auto' && el.style.getPropertyPriority('pointer-events') === 'important') {
+                el.style.setProperty('pointer-events', 'auto', '');
+            }
+        }
+
         function blockElement(el, reason) {
             if (!el || typeof el.setAttribute !== 'function') return false;
+            downgradeImportantInlineAuto(el);
             const token = normalizeToken(reason, 'default');
             const reasons = readElementReasons(el);
             reasons.add(token);
@@ -589,11 +603,13 @@
                     overlayDirty = true;
                     stateDirty = true;
                     cachedCanvasRect = null;
+                    cachedLockRect = null;
                 } else if (kind === 'pose') {
                     poseDirty = true;
                     extendSettleWindow(POST_INTERACTION_SETTLE_MS);
                 } else if (kind === 'mouse') {
                     mouseDirty = true;
+                    scheduleMouseStaleWake();
                 } else if (kind === 'overlay') {
                     overlayDirty = true;
                     stateDirty = true;
@@ -606,6 +622,8 @@
                     overlayDirty = true;
                     stateDirty = true;
                     cachedCanvasRect = null;
+                    cachedLockRect = null;
+                    scheduleMouseStaleWake();
                 }
                 scheduleNextFrame();
             }
@@ -832,7 +850,7 @@
                 }
             }
 
-            function runTick(isSyncFlush) {
+            function runTick(isSyncFlush, snapImmediate) {
                 if (stopped) return;
                 if (manager._uiUpdateLoopId === null || manager._uiUpdateLoopId === undefined) {
                     stop();
@@ -872,6 +890,7 @@
                     poseDirty = true;
                     overlayDirty = true;
                     cachedCanvasRect = null;
+                    cachedLockRect = null;
                 }
                 if (diff.poseChanged) {
                     poseDirty = true;
@@ -981,6 +1000,9 @@
                     const mouse = getMousePos();
                     const mouseTs = getMousePosTs();
                     const mouseStale = !mouseTs || (Date.now() - mouseTs > MOUSE_STALE_MS);
+                    if (!mouseStale && mouseTs > 0 && mouseStaleTimer === null) {
+                        scheduleMouseStaleWake();
+                    }
                     const mouseDist = (mouse && !mouseStale)
                         ? Math.hypot(mouse.x - modelCenterX, mouse.y - modelCenterY)
                         : Infinity;
@@ -1028,7 +1050,15 @@
 
                     // 4. Layout & anchor math (recomputed only when bounds/layout/state/lerp require it)
                     const toolbarUi = window.AvatarPopupUI || null;
-                    const needsLayoutPass = layoutDirty || boundsChangedSignificantly || stateDirty || lerpActive || !cachedToolbarRect;
+                    const desktopCoordsMissing = !sig.isMobile && !!buttonsContainer && (
+                        !Number.isFinite(parseFloat(buttonsContainer.style.left)) ||
+                        !Number.isFinite(parseFloat(buttonsContainer.style.top))
+                    );
+                    const desktopLockCoordsMissing = !sig.isMobile && !!lockIcon && (
+                        !Number.isFinite(parseFloat(lockIcon.style.left)) ||
+                        !Number.isFinite(parseFloat(lockIcon.style.top))
+                    );
+                    const needsLayoutPass = layoutDirty || boundsChangedSignificantly || stateDirty || lerpActive || !cachedToolbarRect || desktopCoordsMissing;
                     let nextLerpActive = false;
                     let remeasureToolbarNextFrame = false;
 
@@ -1052,6 +1082,9 @@
                         const baseToolbarHeight = cachedToolbarHeight || (BASE_BUTTON_SIZE * 4 + BASE_BUTTON_GAP * 3);
 
                         if (sig.isMobile) {
+                            if (needsLayoutPass) {
+                                cachedLockRect = null;
+                            }
                             setStyleIfChanged(buttonsContainer, 'transformOrigin', 'right bottom');
                             const suppressed = sig.suppressed;
                             setStyleIfChanged(buttonsContainer, 'visibility', suppressed ? 'hidden' : 'visible');
@@ -1087,7 +1120,7 @@
                                 const rawLeft = parseFloat(buttonsContainer.style.left);
                                 let committedLeft = boundedX;
                                 let committedTop = boundedY;
-                                if (manager._snapUIPosition || Number.isNaN(rawLeft)) {
+                                if (manager._snapUIPosition || snapImmediate || Number.isNaN(rawLeft)) {
                                     setStyleIfChanged(buttonsContainer, 'left', `${boundedX}px`);
                                     setStyleIfChanged(buttonsContainer, 'top', `${boundedY}px`);
                                     manager._snapUIPosition = false;
@@ -1137,7 +1170,7 @@
                             }
 
                             if (lockIcon && !manager._isInReturnState) {
-                                if (needsLayoutPass || !cachedLockRect) {
+                                if (needsLayoutPass || !cachedLockRect || desktopLockCoordsMissing) {
                                     const screenWidth = window.innerWidth;
                                     const screenHeight = window.innerHeight;
                                     const actualLockIconSize = BASE_LOCK_ICON_SIZE * scale;
@@ -1162,7 +1195,7 @@
                                     const rawLockLeft = parseFloat(lockIcon.style.left);
                                     let committedLockLeft = boundedLockX;
                                     let committedLockTop = boundedLockY;
-                                    if (Number.isNaN(rawLockLeft)) {
+                                    if (snapImmediate || Number.isNaN(rawLockLeft)) {
                                         setStyleIfChanged(lockIcon, 'left', `${boundedLockX}px`);
                                         setStyleIfChanged(lockIcon, 'top', `${boundedLockY}px`);
                                     } else {
@@ -1306,6 +1339,15 @@
                 poseDirty = true;
                 scheduleNextFrame();
             };
+            const onPointerInteractInterrupt = () => {
+                if (!pointerInteracting) return;
+                onPointerEnd();
+            };
+            const onDocumentVisibilityChange = () => {
+                if (typeof document !== 'undefined' && document.hidden) {
+                    onPointerInteractInterrupt();
+                }
+            };
             const onWheel = () => {
                 extendSettleWindow(POST_INTERACTION_SETTLE_MS);
                 markDirty('pose');
@@ -1331,7 +1373,8 @@
                 'neko:yui-guide-floating-toolbar-suppression-change',
                 'live2d-goodbye-click',
                 `${prefix}-return-click`,
-                'live2d-return-click'
+                'live2d-return-click',
+                `${prefix}-model-loaded`
             ].forEach((evt) => addTrackedListener(window, evt, onStateEvent));
 
             addTrackedListener(window, 'pointerdown', onPointerStart, passiveCapture);
@@ -1341,9 +1384,14 @@
             addTrackedListener(window, 'mousemove', onPointerMove, passiveCapture);
             addTrackedListener(window, 'touchmove', onPointerMove, passiveCapture);
             addTrackedListener(window, 'pointerup', onPointerEnd, passiveCapture);
+            addTrackedListener(window, 'pointercancel', onPointerEnd, passiveCapture);
             addTrackedListener(window, 'mouseup', onPointerEnd, passiveCapture);
             addTrackedListener(window, 'touchend', onPointerEnd, passiveCapture);
             addTrackedListener(window, 'touchcancel', onPointerEnd, passiveCapture);
+            addTrackedListener(window, 'blur', onPointerInteractInterrupt);
+            if (typeof document !== 'undefined') {
+                addTrackedListener(document, 'visibilitychange', onDocumentVisibilityChange);
+            }
             addTrackedListener(window, 'wheel', onWheel, passiveCapture);
 
             if (enableHoverFade) {
@@ -1370,12 +1418,15 @@
                     }
                 };
                 const onBlur = () => {
+                    const hadActiveFadeState = isCtrlPressed || ctrlFadeActive ||
+                        stationaryFadeActive || stationaryFadeTimer !== null || hasEnteredHoverRange;
                     isCtrlPressed = false;
                     ctrlFadeActive = false;
                     if (isLockedFn()) {
-                        applyHoverFade();
+                        if (hadActiveFadeState) applyHoverFade();
                         return;
                     }
+                    if (!hadActiveFadeState) return;
                     clearStationaryFadeTimer();
                     stationaryFadeActive = false;
                     applyHoverFade();
@@ -1422,8 +1473,14 @@
                 if (stopped) return;
                 if (manager._uiUpdateLoopId === null || manager._uiUpdateLoopId === undefined) return;
                 clearPendingFrame();
+                layoutDirty = true;
+                poseDirty = true;
+                overlayDirty = true;
+                stateDirty = true;
+                cachedCanvasRect = null;
+                cachedLockRect = null;
                 manager._uiUpdateLoopId = manager._uiUpdateLoopId || 1;
-                runTick(true);
+                runTick(true, true);
                 if (!stopped && (lerpActive || pointerInteracting || nowMs() < settleUntilTs)) {
                     scheduleNextFrame();
                 }
@@ -1432,7 +1489,7 @@
             const controller = {
                 markDirty,
                 flushNow,
-                tick() { runTick(true); },
+                tick() { runTick(true, false); },
                 stop,
                 isStopped() { return stopped; },
                 isFrameScheduled() { return frameScheduled; },

@@ -80,6 +80,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
             buttonsContainer.style.left = '';
             buttonsContainer.style.top = '';
         }
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('layout');
     };
     applyResponsiveFloatingLayout();
 
@@ -485,11 +486,35 @@ MMDManager.prototype.setupFloatingButtons = function() {
     // 启动 UI 更新循环
     this._startUIUpdateLoop();
 
-    // 初始化后显示按钮
-    setTimeout(() => {
+    // 初始化后显示按钮（追踪 timer ID 以便 cleanupFloatingButtons 取消滞后回调）
+    if (this._initialLayoutTimerId) {
+        clearTimeout(this._initialLayoutTimerId);
+        this._initialLayoutTimerId = null;
+    }
+    this._initialLayoutTimerId = setTimeout(() => {
+        this._initialLayoutTimerId = null;
+        if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
+        if (buttonsContainer && buttonsContainer.isConnected === false) return;
         applyResponsiveFloatingLayout();
-        if (this._mmdLockIcon) this._mmdLockIcon.style.display = shouldShowLockIcon() ? 'block' : 'none';
+        if (this._uiAnchorController) {
+            this._uiAnchorController.markDirty('all');
+        } else if (this._mmdLockIcon) {
+            this._mmdLockIcon.style.display = shouldShowLockIcon() ? 'block' : 'none';
+        }
     }, 100);
+    this._uiWindowHandlers = this._uiWindowHandlers || [];
+    this._uiWindowHandlers.push({
+        event: 'neko-mmd-initial-layout-timer',
+        handler: () => {},
+        target: {
+            removeEventListener: () => {
+                if (this._initialLayoutTimerId) {
+                    clearTimeout(this._initialLayoutTimerId);
+                    this._initialLayoutTimerId = null;
+                }
+            }
+        }
+    });
 
     this._syncButtonStatesWithGlobalState();
 

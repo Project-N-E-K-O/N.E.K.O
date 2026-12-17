@@ -100,7 +100,8 @@ def test_character_switch_does_not_restore_full_container_pointer_events():
 
     assert "live2dContainer2.style.setProperty('pointer-events', 'none', 'important');" in interpage_source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" not in app_ui_source
 
 
 def test_character_model_switch_repeated_paths_keep_only_model_entities_interactive():

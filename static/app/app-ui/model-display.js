@@ -224,7 +224,7 @@
                 live2dCanvas.style.removeProperty('pointer-events');
             } else if (!preserveAvatarCornerPeekOpacity) {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
             live2dCanvas.style.setProperty('visibility', 'visible', 'important');
         }
@@ -451,7 +451,7 @@
 
         if (live2dCanvas) {
             live2dCanvas.style.setProperty('visibility', 'visible', 'important');
-            live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+            live2dCanvas.style.setProperty('pointer-events', 'auto');
         }
 
         // 强制浏览器刷新布局
@@ -852,7 +852,7 @@
 
                     if (vrmCanvasInner) {
                         vrmCanvasInner.style.setProperty('visibility', 'visible', 'important');
-                        vrmCanvasInner.style.setProperty('pointer-events', 'auto', 'important');
+                        vrmCanvasInner.style.setProperty('pointer-events', 'auto');
 
                         if (!isVrmAlreadyVisible) {
                             void vrmCanvasInner.offsetWidth;
@@ -885,7 +885,7 @@
                 console.log('[showCurrentModel] vrmCanvas存在:', !!vrmCanvas);
                 if (vrmCanvas) {
                     vrmCanvas.style.setProperty('visibility', 'visible', 'important');
-                    vrmCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                    vrmCanvas.style.setProperty('pointer-events', 'auto');
                     console.log('[showCurrentModel] 已设置vrmCanvas可见');
                 }
 
@@ -994,7 +994,7 @@
                 const mmdCanvas = document.getElementById('mmd-canvas');
                 if (mmdCanvas) {
                     mmdCanvas.style.setProperty('visibility', 'visible', 'important');
-                    mmdCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                    mmdCanvas.style.setProperty('pointer-events', 'auto');
                     // 渐入动画
                     if (!isMmdAlreadyVisible) {
                         mmdCanvas.style.transition = 'none';
@@ -1119,7 +1119,7 @@
                         pngtuberImage.style.removeProperty('transition');
                         pngtuberImage.style.removeProperty('opacity');
                         pngtuberImage.style.setProperty('visibility', 'visible', 'important');
-                        pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');
+                        pngtuberImage.style.setProperty('pointer-events', 'auto');
                     });
                 }
 

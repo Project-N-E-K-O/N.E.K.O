@@ -609,6 +609,56 @@ test('NekoPointerGate: scope idempotency and legacy inline none self-heal only a
     assert.equal(computePointerEvents(sidePanel, rules), 'auto');
 });
 
+test('NekoPointerGate: CSS cascade overrides inline auto and downgrades residual auto !important without losing auto on release', () => {
+    const { window: win, body, getRules } = createGateSandbox({ loadDrag: true });
+    const gate = win.NekoPointerGate;
+    const rules = getRules();
+
+    // Case A: normal inline pointer-events: auto (canvases/containers)
+    const vrmCanvas = createFakeElement('canvas', { id: 'vrm-canvas' });
+    body.appendChild(vrmCanvas);
+    vrmCanvas.style.setProperty('pointer-events', 'auto');
+    assert.equal(computePointerEvents(vrmCanvas, rules), 'auto');
+
+    gate.blockElement(vrmCanvas, 'goodbye');
+    assert.equal(computePointerEvents(vrmCanvas, rules), 'none');
+    gate.unblockElement(vrmCanvas, 'goodbye', { clearLegacyInlineNone: true });
+    assert.equal(vrmCanvas.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(computePointerEvents(vrmCanvas, rules), 'auto');
+
+    // Case B: defensive downgrade of residual inline pointer-events: auto !important
+    const legacyCanvas = createFakeElement('canvas', { id: 'mmd-canvas' });
+    body.appendChild(legacyCanvas);
+    legacyCanvas.style.setProperty('pointer-events', 'auto', 'important');
+    assert.equal(legacyCanvas.style.getPropertyPriority('pointer-events'), 'important');
+
+    gate.blockElement(legacyCanvas, 'goodbye');
+    assert.equal(legacyCanvas.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(legacyCanvas.style.getPropertyPriority('pointer-events'), '');
+    assert.equal(computePointerEvents(legacyCanvas, rules), 'none');
+
+    gate.unblockElement(legacyCanvas, 'goodbye', { clearLegacyInlineNone: true });
+    assert.equal(legacyCanvas.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(computePointerEvents(legacyCanvas, rules), 'auto');
+
+    // Static guard: migrated avatar/tutorial callers must not pin inline auto !important
+    const checkedFiles = [
+        'static/app/app-ui/model-display.js',
+        'static/vrm/vrm-core.js',
+        'static/mmd/mmd-core.js',
+        'static/tutorial/core/universal-manager.js',
+        'static/tutorial/yui-guide/director/avatar-rounds.js'
+    ];
+    for (const rel of checkedFiles) {
+        const src = fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf8');
+        assert.equal(
+            /\.style\.setProperty\(\s*['"]pointer-events['"]\s*,\s*['"]auto['"]\s*,\s*['"]important['"]\s*\)/.test(src),
+            false,
+            `${rel} must not pin inline pointer-events: auto !important`
+        );
+    }
+});
+
 // ===========================================================================
 // Suite 2: NekoAvatar3DUIAnchor (VRM & MMD Symmetric Dirty-Flag Controller)
 // ===========================================================================
@@ -636,6 +686,7 @@ function createAnchorHarness({
     };
 
     const windowListeners = new Map();
+    const documentListeners = new Map();
     const vvListeners = new Map();
     let rafIdSeq = 10;
     const pendingRaf = new Map();
@@ -660,12 +711,26 @@ function createAnchorHarness({
         id: `${prefix}-container`,
         onStyleWrite: () => { counts.styleWrites++; }
     });
+    const state = {
+        bounds: { ...initialBounds },
+        overlayVisible,
+        lockOverlapped,
+        locked: true,
+        isMobile: false,
+        lockRect: { left: 520, top: 380, right: 552, bottom: 412, width: 32, height: 32 },
+        mousePos: { x: 500, y: 300 },
+        mouseTs: Date.now(),
+        hovered: false,
+        nearModel: false,
+        suppressed: false,
+        metrics: null
+    };
     const lockIcon = createFakeElement('div', {
         id: `${prefix}-lock-icon`,
         onStyleWrite: () => { counts.styleWrites++; },
         rect: () => {
             counts.lockBcr++;
-            return { left: 520, top: 380, right: 552, bottom: 412, width: 32, height: 32 };
+            return { ...state.lockRect };
         }
     });
     body.appendChild(buttonsContainer);
@@ -692,19 +757,6 @@ function createAnchorHarness({
         for (const fn of Array.from(s)) fn(payload);
     };
 
-    const state = {
-        bounds: { ...initialBounds },
-        overlayVisible,
-        lockOverlapped,
-        locked: true,
-        mousePos: { x: 500, y: 300 },
-        mouseTs: Date.now(),
-        hovered: false,
-        nearModel: false,
-        suppressed: false,
-        metrics: null
-    };
-
     const visualViewport = {
         addEventListener: (e, fn) => addListenerTo(vvListeners, e, fn),
         removeEventListener: (e, fn) => removeListenerFrom(vvListeners, e, fn)
@@ -714,7 +766,7 @@ function createAnchorHarness({
         innerWidth: 1280,
         innerHeight: 720,
         visualViewport,
-        isMobileWidth: () => false,
+        isMobileWidth: () => state.isMobile,
         isNekoYuiGuideFloatingToolbarSuppressed: () => state.suppressed,
         AvatarPopupUI: {
             hasVisibleOverlay: () => state.overlayVisible,
@@ -750,8 +802,11 @@ function createAnchorHarness({
 
     const document = {
         body,
+        hidden: false,
         getElementById: (id) => byId.get(id) || null,
-        querySelectorAll: () => []
+        querySelectorAll: () => [],
+        addEventListener: (e, fn) => addListenerTo(documentListeners, e, fn),
+        removeEventListener: (e, fn) => removeListenerFrom(documentListeners, e, fn)
     };
     windowObj.document = document;
 
@@ -867,6 +922,7 @@ function createAnchorHarness({
 
     return {
         window: windowObj,
+        document,
         manager,
         controller,
         buttonsContainer,
@@ -881,6 +937,7 @@ function createAnchorHarness({
         resetCounts,
         advanceTime,
         emitWindow: (evt, payload) => emitTo(windowListeners, evt, payload),
+        emitDocument: (evt, payload) => emitTo(documentListeners, evt, payload),
         emitVisualViewport: (evt, payload) => emitTo(vvListeners, evt, payload)
     };
 }
@@ -1021,4 +1078,104 @@ test('NekoAvatar3DUIAnchor: MMD hover-fade mirrors opacity to lockIcon and null 
     h.controller.markDirty('layout');
     assert.equal(h.controller.isStopped(), true);
     assert.equal(h.controller.isFrameScheduled(), false);
+});
+
+test('NekoAvatar3DUIAnchor: self-heals cleared desktop left/top, releases pointerInteracting on cancel/blur/hide, and preserves dormancy', () => {
+    const h = createAnchorHarness({ prefix: 'vrm', enableHoverFade: false });
+    h.state.locked = false;
+    h.runOneScheduledFrame();
+    assert.equal(h.controller.isFrameScheduled(), false);
+    assert.ok(Number.isFinite(parseFloat(h.buttonsContainer.style.left)));
+
+    // 1. Clearing left/top (as 100ms responsive reset does) must self-heal on next hover wake
+    h.buttonsContainer.style.left = '';
+    h.buttonsContainer.style.top = '';
+    h.lockIcon.style.left = '';
+    h.lockIcon.style.top = '';
+    h.state.mousePos = { x: 500, y: 300 };
+    h.state.mouseTs = Date.now();
+    h.controller.markDirty('mouse');
+    assert.equal(h.runOneScheduledFrame(), 'paced');
+    assert.ok(Number.isFinite(parseFloat(h.buttonsContainer.style.left)), 'desktop left must self-heal');
+    assert.ok(Number.isFinite(parseFloat(h.buttonsContainer.style.top)), 'desktop top must self-heal');
+    assert.equal(h.buttonsContainer.style.display, 'flex');
+
+    // 2. pointerdown -> pointercancel / blur / visibilitychange(hidden) must clear pointerInteracting
+    for (const release of [
+        () => h.emitWindow('pointercancel', {}),
+        () => h.emitWindow('blur', {}),
+        () => { h.document.hidden = true; h.emitDocument('visibilitychange', {}); h.document.hidden = false; }
+    ]) {
+        h.emitWindow('pointerdown', {});
+        assert.equal(h.runOneScheduledFrame(), 'paced');
+        assert.equal(h.controller.isFrameScheduled(), true, 'active pointerdown keeps controller awake');
+        release();
+        h.advanceTime(1200); // past POST_INTERACTION_SETTLE_MS
+        assert.equal(h.runOneScheduledFrame(), 'paced');
+        assert.equal(h.controller.isFrameScheduled(), false, 'release must restore dormancy');
+    }
+
+    // 3. Dormant blur / visibilitychange(hidden) must NOT spuriously wake the loop
+    h.resetCounts();
+    h.emitWindow('blur', {});
+    h.document.hidden = true;
+    h.emitDocument('visibilitychange', {});
+    h.document.hidden = false;
+    assert.equal(h.controller.isFrameScheduled(), false, 'dormant blur/hide must not wake controller');
+    assert.equal(h.counts.pacedFrames, 0);
+});
+
+test('NekoAvatar3DUIAnchor: schedules mouseStaleTimer across pointermove->mousemove ordering, flushes when dormant, wakes on model-loaded, and invalidates cachedLockRect on mobile resize', () => {
+    const h = createAnchorHarness({ prefix: 'vrm', enableHoverFade: false });
+    h.state.locked = false;
+    h.state.mousePos = null;
+    h.state.mouseTs = 0;
+    h.runOneScheduledFrame();
+    assert.equal(h.controller.isFrameScheduled(), false);
+    assert.equal(h.pendingTimers.size, 0);
+
+    // 1. Real Chromium/Electron order: pointermove arrives before mousemove sets mouseTs
+    h.emitWindow('pointermove', { clientX: 500, clientY: 300 });
+    assert.equal(h.pendingTimers.size, 0);
+    h.state.mousePos = { x: 500, y: 300 };
+    h.state.mouseTs = Date.now();
+    h.controller.markDirty('mouse');
+    h.emitWindow('mousemove', { clientX: 500, clientY: 300 });
+    assert.ok(h.pendingTimers.size >= 1, 'markDirty("mouse") must schedule mouseStaleTimer');
+    assert.equal(h.runOneScheduledFrame(), 'paced');
+    assert.equal(h.buttonsContainer.style.display, 'flex');
+
+    // Firing the mouseStaleTimer after mouse expires hides desktop toolbar and returns to dormant
+    h.state.mouseTs = Date.now() - 2000;
+    const staleEntry = Array.from(h.pendingTimers.values())[0];
+    h.pendingTimers.clear();
+    staleEntry.fn();
+    assert.equal(h.controller.isFrameScheduled(), true);
+    assert.equal(h.runOneScheduledFrame(), 'paced');
+    assert.equal(h.buttonsContainer.style.display, 'none');
+    assert.equal(h.controller.isFrameScheduled(), false);
+
+    // 2. flushNow() while dormant must immediately recompute Day 4 lock icon safe-area clamp
+    h.state.locked = true;
+    h.window.getNekoYuiGuideLockIconMaxTop = () => 120;
+    h.manager._updateFloatingButtonsPositionNow();
+    assert.ok(parseFloat(h.lockIcon.style.top) <= 120, `flushNow must clamp lock top <= 120 (got ${h.lockIcon.style.top})`);
+
+    // 3. vrm-model-loaded wakes dormant anchor
+    assert.equal(h.controller.isFrameScheduled(), false);
+    h.emitWindow('vrm-model-loaded', {});
+    assert.equal(h.controller.isFrameScheduled(), true);
+    h.runOneScheduledFrame();
+
+    // 4. Desktop -> Mobile resize invalidates desktop cachedLockRect and measures real mobile lock rect
+    assert.ok(h.controller.getCachedLockRect() && h.controller.getCachedLockRect().left > 500);
+    h.resetCounts();
+    h.state.isMobile = true;
+    h.window.innerWidth = 390;
+    h.window.innerHeight = 844;
+    h.state.lockRect = { left: 320, top: 640, right: 352, bottom: 672, width: 32, height: 32 };
+    h.emitWindow('resize', {});
+    assert.equal(h.runOneScheduledFrame(), 'paced');
+    assert.equal(h.counts.lockBcr, 1, 'mobile resize must re-measure lockIcon.getBoundingClientRect()');
+    assert.equal(h.controller.getCachedLockRect().left, 320, 'mobile cachedLockRect must reflect mobile rect, not stale desktop left');
 });

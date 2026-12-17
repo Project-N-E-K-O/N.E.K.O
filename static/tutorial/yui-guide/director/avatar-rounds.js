@@ -95,7 +95,7 @@
             toolbar.style.setProperty('display', 'flex', 'important');
             toolbar.style.setProperty('visibility', 'visible', 'important');
             toolbar.style.setProperty('opacity', '1', 'important');
-            toolbar.style.setProperty('pointer-events', 'auto', 'important');
+            toolbar.style.setProperty('pointer-events', 'auto');
             return true;
         },
 
