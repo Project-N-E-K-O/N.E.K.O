@@ -1004,8 +1004,8 @@
                 && _switchOldSocket.readyState !== wsClosed
                 && _switchOldSocket.readyState !== wsClosing
             );
-            const socketStillBelongsToOldSession = oldSocketStillUsable
-                && (!S.socket || S.socket === _switchOldSocket);
+            const noNewSocketTookOver = !S.socket || S.socket === _switchOldSocket;
+            const socketStillBelongsToOldSession = oldSocketStillUsable && noNewSocketTookOver;
             if (!chatUiClearedForSwitch) {
                 // Early failure before chat UI clear: emitAssistantSpeechCancel already
                 // cleared S.assistantTurnId / pending server ID / awaiting flag at try entry.
@@ -1110,11 +1110,22 @@
                         });
                     }
                 }
+                const hasCompletedCaptionSnapshot = !!(
+                    previousChatTurnState
+                    && (previousChatTurnState.endSealed === true
+                        || (previousChatTurnState.compactCaption
+                            && previousChatTurnState.compactCaption.isTurnEnded === true))
+                );
                 if (previousChatTurnState
-                        && canRestoreActiveTurn
+                        && !hasNewTurnState
+                        && noNewSocketTookOver
                         && pipeline
                         && typeof pipeline.restoreSwitchSnapshot === 'function') {
-                    pipeline.restoreSwitchSnapshot(previousChatTurnState);
+                    if (canRestoreActiveTurn) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState);
+                    } else if (hasCompletedCaptionSnapshot) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState, { captionOnly: true });
+                    }
                 }
             } catch (chatRestoreErr) {
                 console.warn('[猫娘切换] 恢复聊天 UI 失败:', chatRestoreErr);

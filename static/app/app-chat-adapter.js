@@ -1195,14 +1195,20 @@
         _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText });
     }
 
-    function emitCompactCaptionUpdate(text, options) {
-        var opts = options || {};
-        var cleanText = String(text || '')
+    function _cleanCompactCaptionText(text) {
+        return String(text || '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
             .replace(/\s+/g, ' ')
             .trim();
+    }
+
+    function emitCompactCaptionUpdate(text, options) {
+        var opts = options || {};
+        var cleanText = _cleanCompactCaptionText(text);
         var turnId = _state.turnId ? String(_state.turnId) : '';
-        if (!turnId || !cleanText) return;
+        var normalizedTurnId = turnId.trim();
+        if (!normalizedTurnId || !cleanText) return;
+        if (_revokedGameCaptionTurnIds[normalizedTurnId] === true) return;
         var segmentId = _state.captionSegmentId || '';
         _recordCaptionSegment(turnId, segmentId, cleanText);
         var isEnded = opts.isEnded === true;
@@ -2936,10 +2942,22 @@
                     capturedCaption = hostCap;
                 }
             } catch (_) {}
+        } else if (!currentTurnId && host && typeof host.getCompactCaption === 'function') {
+            try {
+                var detachedCap = _cloneCompactCaptionSlice(host.getCompactCaption());
+                if (detachedCap && detachedCap.isTurnEnded === true) {
+                    var detachedTurnId = String(detachedCap.turnId || '').trim();
+                    if (detachedTurnId && _revokedGameCaptionTurnIds[detachedTurnId] === true) {
+                        captionRevokedByGameClose = true;
+                    } else if (detachedTurnId) {
+                        capturedCaption = detachedCap;
+                    }
+                }
+            } catch (_) {}
         }
         if (currentTurnId && _activeTurnGameSessionTurnId === currentTurnId && _activeTurnGameSessionId) {
             captionGameSessionId = _activeTurnGameSessionId;
-        } else if (currentTurnId && host && typeof host.getCompactCaptionGameSessionId === 'function') {
+        } else if ((currentTurnId || capturedCaption) && host && typeof host.getCompactCaptionGameSessionId === 'function') {
             try {
                 captionGameSessionId = String(host.getCompactCaptionGameSessionId() || '').trim();
             } catch (_) {}
@@ -2994,7 +3012,9 @@
         if (snapshot && snapshot.captionRevokedByGameClose === true) return true;
         var snapshotTurnId = (snapshot && snapshot.turnId)
             ? String(snapshot.turnId).trim()
-            : '';
+            : ((snapshot && snapshot.compactCaption && snapshot.compactCaption.turnId)
+                ? String(snapshot.compactCaption.turnId).trim()
+                : '');
         if (snapshotTurnId && _revokedGameCaptionTurnIds[snapshotTurnId] === true) return true;
         var gameSessionId = (snapshot && snapshot.captionGameSessionId)
             ? String(snapshot.captionGameSessionId).trim()
@@ -3014,15 +3034,128 @@
         return false;
     }
 
-    function restoreSwitchSnapshot(snapshot) {
+    function _publishRestoredCompactCaption(
+        snapshot,
+        targetTurnId,
+        fallbackText,
+        fallbackEnded,
+        fallbackSegmentId,
+        updateLocalSegments,
+        forceCompletedEndFlags
+    ) {
+        if (!targetTurnId || _isSnapshotCaptionRevokedByGameClose(snapshot)) {
+            return false;
+        }
+        var restoredSlice = _cloneCompactCaptionSlice(snapshot.compactCaption);
+        if (restoredSlice && restoredSlice.turnId === targetTurnId) {
+            if (forceCompletedEndFlags) {
+                restoredSlice.isEnded = true;
+                restoredSlice.isTurnEnded = true;
+            }
+            if (updateLocalSegments && Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
+                _state.captionSegmentsTurnId = targetTurnId;
+                _state.captionSegments = restoredSlice.segments.map(function (seg) {
+                    return { segmentId: seg.segmentId, text: seg.text };
+                });
+            }
+            var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
+            var replaySegments = (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0)
+                ? restoredSlice.segments
+                : [{ segmentId: restoredSlice.segmentId || fallbackSegmentId || '', text: restoredSlice.text }];
+            for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
+                var isLastReplaySeg = segIdx === replaySegments.length - 1;
+                var replayDetail = {
+                    turnId: restoredSlice.turnId,
+                    segmentId: replaySegments[segIdx].segmentId || '',
+                    text: replaySegments[segIdx].text,
+                    __syncedToStore: syncedToStore,
+                    __replay: true
+                };
+                if (isLastReplaySeg) {
+                    replayDetail.isEnded = Boolean(restoredSlice.isEnded);
+                    replayDetail.isTurnEnded = Boolean(restoredSlice.isTurnEnded);
+                }
+                window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+                    detail: replayDetail
+                }));
+            }
+            return true;
+        }
+        var cleanFallbackText = _cleanCompactCaptionText(fallbackText);
+        if (!cleanFallbackText) {
+            return false;
+        }
+        if (updateLocalSegments) {
+            emitCompactCaptionUpdate(cleanFallbackText, {
+                isEnded: Boolean(fallbackEnded),
+                isTurnEnded: Boolean(fallbackEnded),
+                replay: true
+            });
+            return true;
+        }
+        var segId = fallbackSegmentId || (targetTurnId + ':s1');
+        var fallbackSlice = {
+            turnId: targetTurnId,
+            segmentId: segId,
+            text: cleanFallbackText,
+            lastSegmentText: cleanFallbackText,
+            segments: [{ segmentId: segId, text: cleanFallbackText }],
+            isEnded: Boolean(fallbackEnded),
+            isTurnEnded: Boolean(fallbackEnded)
+        };
+        var syncedFallback = _syncCompactCaptionToHost(fallbackSlice);
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+            detail: {
+                turnId: targetTurnId,
+                segmentId: segId,
+                text: cleanFallbackText,
+                isEnded: Boolean(fallbackEnded),
+                isTurnEnded: Boolean(fallbackEnded),
+                __syncedToStore: syncedFallback,
+                __replay: true
+            }
+        }));
+        return true;
+    }
+
+    function restoreSwitchSnapshot(snapshot, options) {
         if (!snapshot || typeof snapshot !== 'object') return false;
         if (hasActiveTurnState()) return false;
+        var opts = options && typeof options === 'object' ? options : null;
+        var captionOnly = Boolean(opts && opts.captionOnly === true);
         var appState = window.appState;
         var activeAppTurnId = (appState && appState.assistantTurnId)
             ? String(appState.assistantTurnId).trim()
             : '';
         if (activeAppTurnId && snapshot.turnId && activeAppTurnId !== snapshot.turnId) {
             return false;
+        }
+        if (captionOnly) {
+            if (activeAppTurnId) return false;
+            var hasCompletedCaption = snapshot.endSealed === true
+                || Boolean(snapshot.compactCaption && snapshot.compactCaption.isTurnEnded === true);
+            if (!hasCompletedCaption) return false;
+            var completedTurnId = (snapshot.turnId ? String(snapshot.turnId).trim() : '')
+                || (snapshot.compactCaption && snapshot.compactCaption.turnId
+                    ? String(snapshot.compactCaption.turnId).trim()
+                    : '');
+            if (!completedTurnId) return false;
+            var completedFallbackText = (typeof snapshot.spokenText === 'string' && snapshot.spokenText)
+                ? snapshot.spokenText
+                : (!snapshot.spokenSplit && typeof snapshot.fullText === 'string' ? snapshot.fullText : '');
+            var completedSegmentId = typeof snapshot.captionSegmentId === 'string' ? snapshot.captionSegmentId : '';
+            var captionRestored = _publishRestoredCompactCaption(
+                snapshot,
+                completedTurnId,
+                completedFallbackText,
+                true,
+                completedSegmentId,
+                false,
+                true
+            );
+            if (!captionRestored) return false;
+            _suspendedSwitchSnapshot = null;
+            return true;
         }
         _suspendedSwitchSnapshot = null;
         _state.turnId = snapshot.turnId ? String(snapshot.turnId) : null;
@@ -3083,47 +3216,22 @@
         // when captured, falling back to current-segment text for minimal snapshots.
         // Skip caption re-publication if the snapshot came from a mirrored minigame
         // whose window closed between snapshot capture and rollback.
-        if (!_isSnapshotCaptionRevokedByGameClose(snapshot)) {
-            var restoredSlice = _cloneCompactCaptionSlice(snapshot.compactCaption);
-            if (_state.turnId && restoredSlice && restoredSlice.turnId === _state.turnId) {
-                if (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
-                    _state.captionSegmentsTurnId = _state.turnId;
-                    _state.captionSegments = restoredSlice.segments.map(function (seg) {
-                        return { segmentId: seg.segmentId, text: seg.text };
-                    });
-                }
-                var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
-                var replaySegments = (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0)
-                    ? restoredSlice.segments
-                    : [{ segmentId: restoredSlice.segmentId || _state.captionSegmentId || '', text: restoredSlice.text }];
-                for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
-                    var isLastReplaySeg = segIdx === replaySegments.length - 1;
-                    var replayDetail = {
-                        turnId: restoredSlice.turnId,
-                        segmentId: replaySegments[segIdx].segmentId || '',
-                        text: replaySegments[segIdx].text,
-                        __syncedToStore: syncedToStore,
-                        __replay: true
-                    };
-                    if (isLastReplaySeg) {
-                        replayDetail.isEnded = Boolean(restoredSlice.isEnded);
-                        replayDetail.isTurnEnded = Boolean(restoredSlice.isTurnEnded);
-                    }
-                    window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-                        detail: replayDetail
-                    }));
-                }
-            } else {
-                var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
-                if (_state.turnId && restoredCaptionText) {
-                    emitCompactCaptionUpdate(restoredCaptionText, {
-                        isEnded: _state.endSealed,
-                        isTurnEnded: _state.endSealed,
-                        replay: true
-                    });
-                }
-            }
-        }
+        var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
+        var hasDetachedCompletedCaption = Boolean(
+            !_state.turnId
+            && snapshot.compactCaption
+            && snapshot.compactCaption.isTurnEnded === true
+            && snapshot.compactCaption.turnId
+        );
+        _publishRestoredCompactCaption(
+            snapshot,
+            _state.turnId || (hasDetachedCompletedCaption ? String(snapshot.compactCaption.turnId).trim() : ''),
+            hasDetachedCompletedCaption ? '' : restoredCaptionText,
+            hasDetachedCompletedCaption ? true : _state.endSealed,
+            _state.captionSegmentId || '',
+            !hasDetachedCompletedCaption,
+            hasDetachedCompletedCaption
+        );
         _notifySubscribers({
             type: 'switch-rollback-restored',
             turnId: _state.turnId

@@ -2962,3 +2962,293 @@ test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its ca
     assert.ok(hostCaption && hostCaption.turnId === 'turn-other-game', 'other open game caption must still restore');
     assert.equal(replayEvents.length, 1);
 });
+
+test('Greptile P2 pc=4959369315: closed old WS still restores completed spoken-only compact caption without resurrecting active turn', () => {
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const replayEvents = [];
+    const hostRestoreCalls = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+        restoreSwitchSnapshot: (snap, opts) => {
+            hostRestoreCalls.push({ snap, opts });
+        },
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail && ev.detail.__replay === true) {
+            replayEvents.push(ev.detail);
+        }
+    });
+
+    function runRestore(state) {
+        return vm.runInNewContext(
+            `(function () {
+                var switchHasCommitted = false;
+                var _switchOldSocket = state._switchOldSocket;
+                var chatUiClearedForSwitch = true;
+                var previousDocumentTitle = 'Old Title';
+                var previousReactSwitchSnapshot = state.previousReactSwitchSnapshot;
+                var previousReactMessages = null;
+                var previousChatTurnState = state.previousChatTurnState;
+                var previousAssistantTurnLifecycle = state.previousAssistantTurnLifecycle || null;
+                ${restoreFnSlice}
+                restorePreviousChatUi();
+            })()`,
+            {
+                window: h.window,
+                document: { title: 'New Title' },
+                console: { warn() {} },
+                S,
+                WebSocket: WebSocketMock,
+                String,
+                Array,
+                Set,
+                state,
+            },
+        );
+    }
+
+    // 1) Completed spoken-only turn (no message rows, endSealed=true), old WS CLOSED during failed switch
+    pipeline.beginTurn({ turnId: 'turn-spoken-done' });
+    h.window.appendMessage('这是一段纯口播的完整回复。', 'gemini', true, {
+        turn_id: 'turn-spoken-done',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    pipeline.sealTurnEnd('turn-spoken-done');
+    const completedSpokenSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(completedSpokenSnap.endSealed, true);
+    assert.ok(completedSpokenSnap.compactCaption && completedSpokenSnap.compactCaption.turnId === 'turn-spoken-done');
+
+    // Switch clears state and retires socket; old WS closes before rollback
+    pipeline.reset('character-switch');
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    hostRestoreCalls.length = 0;
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+
+    runRestore({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: completedSpokenSnap,
+    });
+
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    });
+    assert.equal(pipeline.hasActiveTurnState(), false, 'captionOnly restore must NOT resurrect pipeline active turn state');
+    assert.equal(S.assistantTurnId, null, 'captionOnly restore must NOT resurrect S.assistantTurnId');
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-done', 'completed spoken-only caption must be restored');
+    assert.equal(hostCaption.text, '这是一段纯口播的完整回复。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, true);
+    assert.equal(replayEvents.length, 1);
+    assert.equal(replayEvents[0].isEnded, true);
+    assert.equal(replayEvents[0].isTurnEnded, true);
+
+    // 1b) Consecutive second failed switch after captionOnly restore STILL captures & restores the detached completed caption
+    const secondSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(secondSnap.turnId, null, 'pipeline remains idle after captionOnly restore');
+    assert.ok(
+        secondSnap.compactCaption
+        && secondSnap.compactCaption.turnId === 'turn-spoken-done'
+        && secondSnap.compactCaption.isTurnEnded === true,
+        'captureSwitchSnapshot must preserve detached completed host caption across consecutive failed switches',
+    );
+    pipeline.reset('character-switch');
+    hostCaption = null;
+    replayEvents.length = 0;
+    runRestore({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: secondSnap,
+    });
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-done' && hostCaption.isTurnEnded === true);
+    assert.equal(replayEvents.length, 1);
+
+    // 2) Minimal completed snapshot without compactCaption falls back to spokenText without mutating pipeline state
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    const minimalSnap = {
+        turnId: 'turn-spoken-minimal',
+        endSealed: true,
+        spokenText: '兜底口播完成句。',
+        spokenSplit: true,
+        fullText: '',
+        compactCaption: null,
+    };
+    assert.equal(pipeline.restoreSwitchSnapshot(minimalSnap, { captionOnly: true }), true);
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-minimal' && hostCaption.text === '兜底口播完成句。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, true);
+
+    // 3) Unsealed turn refuses captionOnly restore even if called directly
+    hostCaption = null;
+    replayEvents.length = 0;
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            Object.assign({}, completedSpokenSnap, { endSealed: false }),
+            { captionOnly: true },
+        ),
+        false,
+        'captionOnly must refuse unsealed turns',
+    );
+    assert.equal(hostCaption, null);
+
+    // 4) Revoked game caption stays suppressed under captionOnly
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            Object.assign({}, completedSpokenSnap, { captionRevokedByGameClose: true }),
+            { captionOnly: true },
+        ),
+        false,
+        'captionOnly must respect game-close caption revocation',
+    );
+    assert.equal(hostCaption, null);
+
+    // 5) When a new WebSocket has already taken over S.socket, old completed caption must NOT be written back
+    hostCaption = null;
+    replayEvents.length = 0;
+    const oldSock = { readyState: WebSocketMock.CLOSED };
+    const newSock = { readyState: WebSocketMock.OPEN };
+    S.socket = newSock;
+    runRestore({
+        _switchOldSocket: oldSock,
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: completedSpokenSnap,
+    });
+    assert.equal(hostCaption, null, 'must NOT restore old completed caption after a new socket has taken over');
+    assert.equal(replayEvents.length, 0);
+
+    // 6) Fallback text strips [play_music:...] directives under captionOnly
+    hostCaption = null;
+    replayEvents.length = 0;
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            {
+                turnId: 'turn-spoken-music-tag',
+                endSealed: true,
+                spokenText: '来听歌吧[play_music:night-song] ',
+                spokenSplit: true,
+                fullText: '',
+                compactCaption: null,
+            },
+            { captionOnly: true },
+        ),
+        true,
+    );
+    assert.ok(hostCaption && hostCaption.text === '来听歌吧' && hostCaption.lastSegmentText === '来听歌吧');
+});
+
+test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are blocked by _revokedGameCaptionTurnIds while new turns recover', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const captionEvents = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail) captionEvents.push(ev.detail);
+    });
+
+    // 1) Game mirror turn starts and publishes live compact caption
+    h.window.appState.assistantTurnId = 'turn-game-late-frame';
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-late-frame', gameType: 'soccer' },
+    });
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-game-late-frame',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-late-frame' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-game-late-frame' });
+    h.window.appendMessage('开局第一句。', 'gemini', true, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-game-late-frame');
+    assert.equal(captionEvents.length, 1);
+
+    // 2) User closes the game window (host clears caption, adapter records turn in _revokedGameCaptionTurnIds)
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'closed', sessionId: 'sess-late-frame', gameType: 'soccer' },
+    });
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    captionEvents.length = 0;
+
+    // 3) Late isNewMessage=false continuation frames (spoken-only and visible-text) MUST NOT write back to host
+    h.window.appendMessage('迟到的口播续帧。', 'gemini', false, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    h.window.appendMessage('迟到的正文续帧。', 'gemini', false, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: true,
+        tts_enabled: true,
+    });
+    assert.equal(hostCaption, null, 'late continuation frame after game close must NOT repopulate host caption');
+    assert.equal(hostCaptionWrites.length, 0, 'late continuation frame must NOT call host.setCompactCaption');
+    assert.equal(captionEvents.length, 0, 'late continuation frame must NOT dispatch neko-compact-caption-update');
+    const postCloseSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(postCloseSnap.captionRevokedByGameClose, true);
+    assert.equal(postCloseSnap.compactCaption, null);
+
+    // 4) Subsequent new turn clears revocation cleanly and publishes captions normally
+    h.window.appState.assistantTurnId = 'turn-normal-after-late-frame';
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-normal-after-late-frame',
+            meta: { source: 'chat' },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-normal-after-late-frame' });
+    h.window.appendMessage('正常新轮次字幕。', 'gemini', true, {
+        turn_id: 'turn-normal-after-late-frame',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-normal-after-late-frame');
+    assert.equal(hostCaption.text, '正常新轮次字幕。');
+    assert.equal(captionEvents.length, 1);
+});
