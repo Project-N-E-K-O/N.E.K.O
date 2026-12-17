@@ -146,11 +146,15 @@ _AUTHOR = r"""async ({video, lines}) => {
 async def test_invited_movie_shares_only_played_cues(desk, webm, tmp_path, monkeypatch, action):
     alice, _, host = desk
     model = client(monkeypatch)
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def judge(*args, **kwargs):
         entered.set()
-        await release.wait()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return model.ainvoke.return_value
 
     model.ainvoke.side_effect = judge
@@ -200,7 +204,13 @@ async def test_invited_movie_shares_only_played_cues(desk, webm, tmp_path, monke
             elif action == "switch-video":
                 await video.evaluate("v => { v.src = v.src; }")
             elif action == "seek":
+                # A seek alone makes the old bubble ineligible in Chromium.
+                # Require the pending host request to stop before we unblock it.
+                assert not cancelled.is_set()
                 await video.evaluate("v => { v.currentTime = 5.5; }")
+                await asyncio.wait_for(cancelled.wait(), timeout=1)
+                await until(lambda: not host.budget._busy)
+                assert host.budget.timed_out == 0
             else:
                 await video.evaluate("v => v.pause()")
             if action in ("switch-tab", "stop", "switch-video"):
