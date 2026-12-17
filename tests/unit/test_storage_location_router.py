@@ -903,6 +903,19 @@ def test_unavailable_retained_hobby_notice_does_not_block_original_root(
         result = api.post("/api/storage/location/select", json=selection)
         assert result.status_code == 200 and result.json()["result"] == "continue_current_session"
         assert api.get("/api/storage/location/status").json()["ready"]
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        for endpoint in ("bootstrap", "status"):
+            response = api.get(f"/api/storage/location/{endpoint}").json()
+            assert not response["blocking_reason"]
+            assert saved in response["migration"]["retained_hobby_paths"]
+        parked = kept.with_name("archived")
+        kept.rename(parked)
+        kept.mkdir()
+        assert saved not in api.get("/api/storage/location/status").json()["migration"]["retained_hobby_paths"]
+        kept.rmdir()
+        parked.rename(kept)
     assert (kept / _BOOK.name).read_bytes() == (source / _BOOK).read_bytes() == original
     assert (target / _BOOK).read_bytes() == previous
 

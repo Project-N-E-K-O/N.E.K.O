@@ -56,6 +56,7 @@
         completionNoticeDeferredKey: '',
         completionCard: null,
         completionTitle: null,
+        completionPaths: null,
         completionTarget: null,
         completionRetained: null,
         completionRetainedLabel: null,
@@ -165,7 +166,7 @@
         var paths = retainedHobbyPaths(migration);
         if (!paths.length) return message;
         return [message, translate('storage.retainedHobbyPaths',
-            '继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。'), ...paths].filter(Boolean).join('\n');
+            '请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。'), ...paths].filter(Boolean).join('\n');
     }
 
     function buildCompletionNoticeDismissKey(notice) {
@@ -201,7 +202,7 @@
     }
 
     function dismissCompletionNotice() {
-        if (state.completionNotice && state.completionNotice.completed === true) {
+        if (state.completionNotice && (state.completionNotice.completed || state.completionNotice.copiesOnly)) {
             writeStorageItem(
                 STORAGE_COMPLETION_NOTICE_DISMISSED_KEY,
                 buildCompletionNoticeDismissKey(state.completionNotice)
@@ -1384,6 +1385,7 @@
 
         state.completionCard = card;
         state.completionTitle = title;
+        state.completionPaths = pathList;
         state.completionRetainedLabel = retainedItem.children[0];
         state.completionOpenTargetButton = openTargetButton;
         state.completionOpenRetainedButton = openRetainedButton;
@@ -1466,7 +1468,8 @@
     function applyCompletionNotice(notice) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
-        if (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)) {
+        var copiesOnly = state.completionNotice && state.completionNotice.copiesOnly;
+        if (!copiesOnly && (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists))) {
             if (state.completionCard) {
                 state.completionCard.hidden = true;
             }
@@ -1492,6 +1495,15 @@
         }
 
         var card = buildCompletionNoticeCard();
+        state.completionPaths.hidden = !!copiesOnly;
+        if (copiesOnly) {
+            state.completionTitle.textContent = translate('storage.retainedHobbyTitle', '另存的作品副本');
+            state.completionSkipped.textContent = withRetainedHobbyPaths('', state.completionNotice);
+            state.completionSkipped.hidden = false;
+            state.completionCleanupButton.hidden = true;
+            card.hidden = false;
+            return;
+        }
         state.completionTitle.textContent = targetAccepted
             ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
             : translate('storage.completionTitle', '存储迁移已完成');
@@ -1556,6 +1568,13 @@
                     notice = Object.assign({}, notice, {
                         retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
                     });
+                }
+                // The user returned to the original root after a failed migration.
+                // Report the retained work without offering to clean either root.
+                var copies = retainedHobbyPaths(statusPayload.migration);
+                if (copies.length && !statusPayload.migration.status) {
+                    applyCompletionNotice({ copiesOnly: true, retained_hobby_paths: copies });
+                    return true;
                 }
                 applyCompletionNotice(notice);
                 return !!(
@@ -2558,6 +2577,7 @@
         }
         state.completionCard = null;
         state.completionTitle = null;
+        state.completionPaths = null;
         state.completionTarget = null;
         state.completionRetained = null;
         state.completionRetainedLabel = null;

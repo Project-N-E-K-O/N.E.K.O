@@ -2331,6 +2331,16 @@ async def _post_storage_location_select_locked(
                     }
 
                 def _recover_from_failed_migration() -> dict[str, Any]:
+                    # Preserve the last confirmed handoff before the normal selection
+                    # transaction drops its checkpoint, even if the target is offline.
+                    if migration_payload.get("retained_hobby_paths"):
+                        state = config_manager.load_root_state()
+                        state["last_hobby_handoff"] = {
+                            key: migration_payload[key] for key in (
+                                "target_root", "retained_hobby_paths", "retained_hobby_receipts",
+                            ) if key in migration_payload
+                        }
+                        config_manager.save_root_state(state)
                     delete_storage_migration(config_manager, anchor_root=anchor_root)
                     recovered_policy = save_storage_policy(
                         config_manager,

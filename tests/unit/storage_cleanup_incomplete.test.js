@@ -224,6 +224,22 @@ test('a completed migration shows retained works on the existing card alongside 
   assert.ok(!env.requests.some((url) => url.endsWith('/cleanup')));
 });
 
+test('recovered copies can be located without claiming the failed migration succeeded', async () => {
+  const copy = '/other/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, effective_root: '/original',
+      completion_notice: { completed: false }, migration: { status: '', retained_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await env.window.appStorageLocation.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.retainedHobbyPaths, copy].join('\n'));
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.completionTitle));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+  assert.deepStrictEqual(env.requests, ['/api/storage/location/status']);
+});
+
 for (const fromStatus of [false, true]) {
   test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
     const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',

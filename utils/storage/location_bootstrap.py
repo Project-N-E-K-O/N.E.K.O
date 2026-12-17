@@ -29,6 +29,7 @@ from .migration import (
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
     load_storage_migration,
+    matches_retained_hobby,
     migration_transaction_root,
     root_has_user_content,
 )
@@ -122,6 +123,7 @@ def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> list[str]:
     if not isinstance(paths, list):
         return []
     parent = Path(str(checkpoint.get("target_root") or "")) / "companion"
+    receipts = checkpoint.get("retained_hobby_receipts")
     visible = []
     for value in paths:
         if not isinstance(value, str):
@@ -130,7 +132,10 @@ def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> list[str]:
         if path.parent != parent or not path.name.startswith("hobbies.neko-kept-"):
             continue
         try:
-            if path.is_dir():
+            if path.is_dir() and (
+                not isinstance(receipts, dict) or value not in receipts
+                or isinstance(receipts[value], dict) and matches_retained_hobby(path, receipts[value])
+            ):
                 visible.append(value)
         except OSError:
             # Keep the confirmed receipt. The next status poll can try again.
@@ -337,6 +342,9 @@ def build_storage_location_bootstrap_payload(
         migration_checkpoint,
         last_migration_result,
     )
+    previous = root_state.get("last_hobby_handoff")
+    if not migration_checkpoint and isinstance(previous, dict):
+        migration_payload["retained_hobby_paths"] = _visible_retained_hobbies(previous)
     last_error_summary = migration_payload.get("last_error", "")
     legacy_cleanup_pending = _derive_legacy_cleanup_pending(
         root_state=root_state,

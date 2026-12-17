@@ -415,6 +415,9 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
                 assert (withdrawn / _BOOK.name).read_bytes() == changed
                 assert (withdrawn / extra).read_bytes() == b"other role"
 
+    if window == "after_keep":
+        # The ordinary slots are empty, but the backup is not yet safe to rotate.
+        assert (transaction / "hobby-handoff.pending").exists()
     if window != "cleanup_interrupted":
         assert changed not in (None, a, b)
     expected = changed if changed is not None else a
@@ -430,6 +433,44 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
         assert (kept.parent / extra).read_bytes() == b"other role"
         assert list((target / "companion").glob("hobbies.neko-kept-*")) == [kept.parent]
         assert not transaction.exists()
+
+
+@pytest.mark.unit
+def test_hobby_handoff_does_not_confirm_a_replacement(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    saved = tmp_path / "moved-by-sync"
+    publish = migration._publish_without_overwrite
+
+    def swap(original, destination, **kwargs):
+        publish(original, destination, **kwargs)
+        if destination.name.startswith("hobbies.neko-kept-"):
+            destination.rename(saved)
+            destination.mkdir()
+            (destination / _BOOK.name).write_bytes((saved / _BOOK.name).read_bytes())
+
+    with monkeypatch.context() as sync:
+        sync.setattr(migration, "_publish_without_overwrite", swap)
+        first = migration.run_pending_storage_migration(manager)
+    assert first["error_code"] == "migration_hobby_keep_failed"
+    replacement, = (target / "companion").glob("hobbies.neko-kept-*")
+    for _ in range(2):
+        retry = migration.run_pending_storage_migration(manager)
+        assert retry["error_code"] == "migration_hobby_keep_failed"
+        assert not retry["payload"].get("retained_hobby_paths")
+        assert retry["payload"]["retaining_hobby"]["slot"] == "trash"
+        assert (transaction / "hobby-handoff.pending").exists()
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert (replacement / _BOOK.name).read_bytes() == (saved / _BOOK.name).read_bytes() == a
+    replacement.rename(tmp_path / "replacement")
+    saved.rename(replacement)
+    assert migration.run_pending_storage_migration(manager)["error_code"] == "migration_requires_newer_version"
+    assert _kept_book(manager, target).parent == replacement
+    assert not transaction.exists()
 
 
 @pytest.mark.unit

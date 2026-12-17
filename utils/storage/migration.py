@@ -768,6 +768,7 @@ def _move_entry_keeping_mode(
     *,
     overwrite: bool = True,
     reserved: Callable[[os.stat_result], None] | None = None,
+    verify_moved: Callable[[], object] | None = None,
 ) -> None:
     """Move an entry to another parent directory, keeping its mode.
 
@@ -791,6 +792,8 @@ def _move_entry_keeping_mode(
             with suppress(OSError):
                 os.chmod(source, mode)
         raise
+    if verify_moved is not None:
+        verify_moved()
     if borrowed:
         os.chmod(destination, mode)
 
@@ -1404,6 +1407,40 @@ def _same_hobby_directory(info: os.stat_result, receipt: Any) -> bool:
     )
 
 
+def _hobby_file_witness(directory: Path) -> dict[str, Any] | None:
+    """An optional second identity for a live rename on volumes that renumber directories."""
+    with suppress(OSError), os.scandir(directory) as entries:
+        item = next(entries, None)
+        if item is not None:
+            info = (directory / item.name).lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_ino and info.st_nlink == 1:
+                return {"name": item.name, **_hobby_identity(info)}
+    return None
+
+
+def _same_hobby_file(directory: Path, witness: Any) -> bool:
+    if not isinstance(witness, dict):
+        return False
+    name = witness.get("name")
+    if not isinstance(name, str) or not name or Path(name).name != name or name in {".", ".."}:
+        return False
+    with suppress(OSError):
+        info = (directory / name).lstat()
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and _same_hobby_directory(info, witness)
+    return False
+
+
+def matches_retained_hobby(path: Path, receipt: dict[str, Any]) -> bool:
+    """Do not advertise a replacement as the user's retained work."""
+    try:
+        info = _hobby_directory_info(path)
+        if receipt.get("ino"):
+            return _same_hobby_directory(info, receipt)
+        return _same_hobby_file(path, receipt.get("file"))
+    except (OSError, StorageMigrationError):
+        return False
+
+
 def _move_hobby_directory(
     source: Path,
     destination: Path,
@@ -1412,7 +1449,7 @@ def _move_hobby_directory(
     slot: str,
     token: str = "",
     **updates: Any,
-) -> None:
+) -> dict[str, Any]:
     """Only a returned rename can establish a new directory number.
 
     An interrupted rename must be resolved from its original identity.
@@ -1422,6 +1459,7 @@ def _move_hobby_directory(
     before = _hobby_identity(info)
     borrowed = not info.st_mode & stat.S_IWUSR
     retaining = slot in ("stage", "trash")
+    witness = _hobby_file_witness(source) if retaining else None
     pending = retaining or (slot == "withdraw" and borrowed)
     if pending:
         receipt = {**before, "slot": slot, "token": token}
@@ -1433,10 +1471,21 @@ def _move_hobby_directory(
         # The fallback mkdir belongs to this restore, not the earlier publish.
         checkpoint(restoring_hobby={**before, "reservation": _hobby_identity(directory)})
 
+    def verify_retained() -> dict[str, Any]:
+        # Check the moved object before restoring a borrowed mode or accepting a path.
+        # Only a live rename may fall back to the same single-link file object.
+        current = _hobby_directory_info(destination)
+        if _same_hobby_directory(current, before):
+            return before
+        if not _same_hobby_file(destination, witness):
+            raise OSError("Cannot identify the moved work directory")
+        return _hobby_identity(current) if current.st_ino else {"file": witness}
+
     try:
         _move_entry_keeping_mode(
             source, destination, overwrite=slot == "withdraw",
             reserved=record_reservation if slot == "restore" else None,
+            verify_moved=verify_retained if borrowed and retaining else None,
         )
     except OSError as exc:
         if slot == "restore" and isinstance(exc, FileExistsError):
@@ -1453,11 +1502,14 @@ def _move_hobby_directory(
         raise
     if not _path_is_absent(source):
         raise OSError("Work directory still present after rename")
+    if retaining:
+        return verify_retained()
     after = _hobby_identity(_hobby_directory_info(destination))
     if slot == "restore" and before != after:
         checkpoint(restoring_hobby=after)
     elif slot == "withdraw" and pending:
         checkpoint(retaining_hobby={})
+    return after
 
 
 def _keep_hobby_copy(
@@ -1476,9 +1528,22 @@ def _keep_hobby_copy(
     entry = "companion/hobbies"
     parent = target_root / "companion"
 
-    def confirm(path: Path) -> None:
+    # The backup host sees the transaction, not necessarily the checkpoint
+    # on the anchor volume. Fence both inventories before the rename begins.
+    barrier = transaction_root / "hobby-handoff.pending"
+
+    def confirm(path: Path, receipt: dict[str, Any]) -> None:
+        if not matches_retained_hobby(path, receipt):
+            raise OSError("Cannot confirm the retained work directory")
         kept = list(payload.get("retained_hobby_paths") or [])
-        checkpoint(retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])))
+        receipts = dict(payload.get("retained_hobby_receipts") or {})
+        receipts[str(path)] = receipt
+        checkpoint(
+            retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])),
+            retained_hobby_receipts=receipts,
+        )
+        with suppress(FileNotFoundError):
+            barrier.rmdir()
 
     try:
         pending = payload.get("retaining_hobby")
@@ -1519,7 +1584,7 @@ def _keep_hobby_copy(
             if still_at_source or slot == "withdraw":
                 checkpoint(retaining_hobby={})
             else:
-                confirm(destination)
+                confirm(destination, {"dev": pending["dev"], "ino": pending["ino"]})
             return
 
         original = transaction_root / slot / entry
@@ -1539,12 +1604,14 @@ def _keep_hobby_copy(
             if not _path_is_absent(destination):
                 continue
             try:
-                _move_hobby_directory(
+                _require_recovery_directory(barrier)
+                barrier.mkdir(exist_ok=True)
+                receipt = _move_hobby_directory(
                     original, destination, checkpoint=checkpoint, slot=slot, token=token, **updates,
                 )
             except FileExistsError:
                 continue
-            confirm(destination)
+            confirm(destination, receipt)
             return
         raise FileExistsError("No available work retention destination")
     except (OSError, StorageMigrationError, KeyError, ValueError, TypeError) as exc:
