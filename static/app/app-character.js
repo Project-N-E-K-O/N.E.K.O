@@ -1707,6 +1707,11 @@
                     }
                 }
             }
+            // Phase 1 终态标记已由上面的回填守卫消费完毕；此处紧接 S.socket = null 同步复位，
+            // 避免配置等待期间旧回合的终态标记泄漏至 Phase 2 回滚并误杀快照边界前已启动/结案的新回合。
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+            }
             chatUiClearedForSwitch = true;
 
             // 清空聊天记录和相关全局状态（流式状态统一走 AssistantTurnPipeline）

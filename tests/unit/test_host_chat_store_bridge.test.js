@@ -3265,3 +3265,326 @@ test('CodeRabbit Minor pc=4960427582: failed local user bubble during switch rol
   assert.equal(msgsAfterLive[0].status, 'sent', 'live post-clear user message must settle snapshot streaming bubble');
   assert.equal(store.getSnapshot().turnLifecycle, null, 'live post-clear user message must keep turnLifecycle cleared');
 });
+
+test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so Phase 2 rollback restores live/completed turn-2 while still blocking dropped Phase 2 terminals', async () => {
+  const APP_CHAR_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-character.js'),
+    'utf8',
+  );
+  const MINIMIZE_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
+    'utf8',
+  );
+  const WEBSOCKET_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-websocket.js'),
+    'utf8',
+  );
+
+  const backfillAnchor = "            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {";
+  const backfillEndAnchor = '            chatUiClearedForSwitch = true;';
+  const backfillStart = APP_CHAR_SRC.indexOf(backfillAnchor);
+  const backfillEnd = APP_CHAR_SRC.indexOf(backfillEndAnchor, backfillStart);
+  assert.ok(backfillStart >= 0 && backfillEnd > backfillStart, 'failed to slice Phase 1->2 backfill & reset boundary');
+  const backfillAndResetSlice = APP_CHAR_SRC.slice(backfillStart, backfillEnd + backfillEndAnchor.length);
+
+  const restoreAnchor = '        const restorePreviousChatUi = () => {';
+  const restoreEndAnchor = '        // try 体里 line 486';
+  const restoreStart = APP_CHAR_SRC.indexOf(restoreAnchor);
+  const restoreEnd = APP_CHAR_SRC.indexOf(restoreEndAnchor, restoreStart);
+  assert.ok(restoreStart >= 0 && restoreEnd > restoreStart, 'failed to slice restorePreviousChatUi');
+  const restoreFnSlice = APP_CHAR_SRC.slice(restoreStart, restoreEnd);
+
+  const discardAnchor = '                    if (!response.will_retry) {';
+  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
+  const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
+  assert.ok(discardStart >= 0 && discardEnd > discardStart);
+  const discardSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd + discardEndAnchor.length);
+
+  const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
+  const onMsgEndAnchor = '            // Binary audio data';
+  const onMsgStart = WEBSOCKET_SRC.indexOf(onMsgStartAnchor);
+  const onMsgEnd = WEBSOCKET_SRC.indexOf(onMsgEndAnchor, onMsgStart);
+  assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
+  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart, onMsgEnd);
+
+  const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+  function setupHarness() {
+    const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+    assert.equal(h.I.mountWindow(), true);
+    const store = h.createdStores[0];
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Wire real turn/cancel listeners from resize-drag-and-api.js
+    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+    const endAnchor = '        // Refresh option list whenever an ordinary assistant turn finishes streaming.';
+    const sliceStart = RESIZE_SRC.indexOf(startAnchor);
+    const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
+    assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
+    vm.runInNewContext(
+      `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+      { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
+    );
+
+    // Track GalGame reschedule calls
+    const refetchAnchor = '    function refetchGalgameOptionsAfterOpen() {';
+    const refetchEndAnchor = '    I.refetchGalgameOptionsAfterOpen = refetchGalgameOptionsAfterOpen;';
+    const refetchStart = MINIMIZE_SRC.indexOf(refetchAnchor);
+    const refetchEnd = MINIMIZE_SRC.indexOf(refetchEndAnchor, refetchStart);
+    assert.ok(refetchStart >= 0 && refetchEnd > refetchStart);
+    let galgameFetches = 0;
+    h.I.state.galgameModeEnabled = true;
+    h.I.getOverlay = () => ({ hidden: false });
+    h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
+      galgameFetches += 1;
+    };
+    h.I.fetchGalgameOptionsForLatestTurn = () => {
+      galgameFetches += 1;
+    };
+    vm.runInNewContext(
+      `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+      { I: h.I, window: h.window },
+    );
+
+    return { h, store, pipeline, getGalgameFetches: () => galgameFetches, resetGalgameFetches: () => { galgameFetches = 0; } };
+  }
+
+  function triggerLiveDiscard(h, S, sock, response) {
+    vm.runInNewContext(
+      `(function () {
+          var _thisSocket = sock;
+          function resolveAssistantRequestId(reqId) { return reqId || ''; }
+          function emitAssistantSpeechCancel() { S.assistantSpeechActiveTurnId = null; }
+          function clearPendingAssistantTurnStart() {
+              S.assistantPendingTurnServerId = null;
+              S.assistantTurnAwaitingBubble = false;
+              S.pendingTextTurnSubmitAt = 0;
+          }
+          function clearPendingPartialPolicyStatus() {}
+          ${discardSlice}
+      })()`,
+      {
+        S,
+        sock,
+        response,
+        window: h.window,
+        console: { log() {}, warn() {} },
+        Date,
+        String,
+        CustomEvent: function CustomEvent(type, init) {
+          return { type, detail: init ? init.detail : null };
+        },
+      },
+    );
+  }
+
+  function runBackfillAndRollback(h, S, oldSock, previousAssistantTurnLifecycle, { dropPhase2TurnEnd } = {}) {
+    // Attach retired-socket onmessage guard so Phase 2 dropped frames are handled by real production code
+    S.socket = oldSock;
+    vm.runInNewContext(
+      `(function () {
+          var _thisSocket = S.socket;
+          ${onMsgGuardSlice}
+          };
+      })()`,
+      {
+        window: h.window,
+        S,
+        Blob: class FakeBlob {},
+        JSON,
+        Number,
+        Object,
+        String,
+        console: { log() {}, warn() {} },
+      },
+    );
+
+    // Retire old socket and capture snapshots (matching app-character.js L1659-1710)
+    S.socket = null;
+    const previousReactSwitchSnapshot = h.host.captureSwitchSnapshot();
+    const previousChatTurnState = h.window.AssistantTurnPipeline.captureSwitchSnapshot();
+    vm.runInNewContext(
+      `(function () {
+          var _switchOldSocket = oldSock;
+          var chatUiClearedForSwitch = false;
+          ${backfillAndResetSlice}
+      })()`,
+      {
+        S,
+        oldSock,
+        previousChatTurnState,
+        previousAssistantTurnLifecycle,
+        String,
+        Boolean,
+      },
+    );
+
+    h.host.clearMessages();
+    h.I.setTurnLifecycle(null);
+    h.window.AssistantTurnPipeline.reset('character-switch');
+
+    if (dropPhase2TurnEnd) {
+      oldSock.onmessage({ data: JSON.stringify({ type: 'system', data: 'turn end' }) });
+    }
+
+    vm.runInNewContext(
+      `(function () {
+          var switchHasCommitted = false;
+          var _switchOldSocket = oldSock;
+          var chatUiClearedForSwitch = true;
+          var previousDocumentTitle = 'Old Title';
+          var previousReactMessages = null;
+          ${restoreFnSlice}
+          restorePreviousChatUi();
+      })()`,
+      {
+        window: h.window,
+        document: { title: 'New Title' },
+        console: { warn() {} },
+        S,
+        WebSocket: WebSocketMock,
+        Object,
+        String,
+        Boolean,
+        Array,
+        Set,
+        oldSock,
+        previousReactSwitchSnapshot,
+        previousChatTurnState,
+        previousAssistantTurnLifecycle,
+      },
+    );
+  }
+
+  // Subcase A: Phase 1 live response_discarded(!will_retry) cancels turn-1, then turn-2 starts streaming on live socket
+  // before L1659 retire; Phase 2 fails without dropping frames -> turn-2 must restore streaming + lifecycle + pipeline.
+  {
+    const { h, store, pipeline } = setupHarness();
+    const oldSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: false };
+    const S = {
+      socket: oldSock,
+      isSwitchingCatgirl: true,
+      assistantTurnId: 'turn-1',
+      assistantPendingTurnServerId: 'srv-1',
+      assistantSpeechActiveTurnId: 'turn-1',
+      assistantTurnAwaitingBubble: false,
+      assistantTurnRequestId: 'req-1',
+      assistantTurnCompletedId: null,
+      assistantTurnSettledId: null,
+      incomingAudioEpoch: 0,
+      incomingAudioBlobQueue: [],
+      pendingAudioChunkMetaQueue: [],
+    };
+    h.window.appState = S;
+    const prevLifecycle = {
+      assistantTurnId: 'turn-1',
+      assistantPendingTurnServerId: 'srv-1',
+      assistantTurnAwaitingBubble: false,
+      assistantTurnRequestId: 'req-1',
+    };
+    pipeline.beginTurn({ turnId: 'turn-1' });
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantSpeechActiveTurnId = null;
+
+    // Phase 1: turn-1 discarded terminally -> sets _nekoDroppedTurnTerminal = true
+    triggerLiveDiscard(h, S, oldSock, {
+      type: 'response_discarded',
+      reason: 'RESPONSE_LENGTH_TRUNCATED',
+      will_retry: false,
+      request_id: 'req-1',
+    });
+    assert.equal(oldSock._nekoDroppedTurnTerminal, true);
+
+    // Phase 1: new turn-2 starts streaming on the still-live socket before retirement
+    S.assistantTurnId = 'turn-2';
+    h.window.dispatchEvent({
+      type: 'neko-assistant-turn-start',
+      detail: { turnId: 'turn-2', meta: { source: 'chat' } },
+    });
+    pipeline.beginTurn({ turnId: 'turn-2' });
+    h.window.appendMessage('## 新回合正在流式输出\n- 第一段', 'gemini', true, { turn_id: 'turn-2' });
+    await flushMicrotasks();
+    assert.equal(h.host.getState().messages[0].status, 'streaming');
+
+    runBackfillAndRollback(h, S, oldSock, prevLifecycle, { dropPhase2TurnEnd: false });
+    assert.equal(oldSock._nekoDroppedTurnTerminal, false, 'Phase 1 terminal flag must reset at snapshot boundary');
+    assert.equal(h.host.getState().messages[0].status, 'streaming', 'live turn-2 bubble must remain streaming after clean Phase 2 rollback');
+    assert.equal(store.getSnapshot().turnLifecycle.turnId, 'turn-2', 'live turn-2 lifecycle must be restored');
+    assert.equal(pipeline.getSnapshot().turnId, 'turn-2', 'live turn-2 pipeline state must be restored');
+    assert.equal(S.assistantTurnId, 'turn-2');
+  }
+
+  // Subcase B: Phase 1 terminal event followed by completed turn-b2 -> clean Phase 2 rollback must reschedule GalGame
+  {
+    const { h, pipeline, getGalgameFetches, resetGalgameFetches } = setupHarness();
+    const oldSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: true };
+    const S = {
+      socket: oldSock,
+      isSwitchingCatgirl: true,
+      assistantTurnId: null,
+      assistantPendingTurnServerId: null,
+      assistantSpeechActiveTurnId: null,
+      assistantTurnAwaitingBubble: false,
+      assistantTurnRequestId: null,
+      assistantTurnCompletedId: 'turn-b2',
+      assistantTurnSettledId: null,
+    };
+    h.window.appState = S;
+    const prevLifecycle = {
+      assistantTurnId: 'turn-b1',
+      assistantPendingTurnServerId: null,
+      assistantTurnAwaitingBubble: false,
+      assistantTurnRequestId: null,
+    };
+
+    h.window.dispatchEvent({
+      type: 'neko-assistant-turn-start',
+      detail: { turnId: 'turn-b2', meta: { source: 'chat' } },
+    });
+    pipeline.beginTurn({ turnId: 'turn-b2' });
+    h.window.appendMessage('完整的新回合回复。', 'gemini', true, { turn_id: 'turn-b2' });
+    pipeline.flushAndSealTurnEnd('turn-b2');
+    h.I.setTurnLifecycle({ turnId: 'turn-b2', acceptStreaming: false, turnEnded: true });
+    await flushMicrotasks();
+    // Simulate interrupted GalGame fetch right before switch clears messages
+    h.I.state.galgameOptionsLoading = true;
+    resetGalgameFetches();
+
+    runBackfillAndRollback(h, S, oldSock, prevLifecycle, { dropPhase2TurnEnd: false });
+    await flushMicrotasks();
+    assert.equal(getGalgameFetches(), 1, 'completed turn-b2 rollback must reschedule GalGame when Phase 2 dropped no terminal frames');
+  }
+
+  // Subcase C (Control): If Phase 2 retired socket DOES drop turn end for turn-2, rollback must STILL settle turn-2
+  {
+    const { h, store, pipeline } = setupHarness();
+    const oldSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: true };
+    const S = {
+      socket: oldSock,
+      isSwitchingCatgirl: true,
+      assistantTurnId: 'turn-2-dropped',
+      assistantPendingTurnServerId: null,
+      assistantSpeechActiveTurnId: 'turn-2-dropped',
+      assistantTurnAwaitingBubble: false,
+      assistantTurnRequestId: null,
+      assistantTurnCompletedId: null,
+      assistantTurnSettledId: null,
+    };
+    h.window.appState = S;
+    h.window.dispatchEvent({
+      type: 'neko-assistant-turn-start',
+      detail: { turnId: 'turn-2-dropped', meta: { source: 'chat' } },
+    });
+    pipeline.beginTurn({ turnId: 'turn-2-dropped' });
+    h.window.appendMessage('## 退役期间结束的新回合\n- 段落', 'gemini', true, { turn_id: 'turn-2-dropped' });
+    await flushMicrotasks();
+
+    runBackfillAndRollback(h, S, oldSock, { assistantTurnId: 'turn-1' }, { dropPhase2TurnEnd: true });
+    assert.equal(oldSock._nekoDroppedTurnTerminal, true, 'Phase 2 dropped turn end must re-arm _nekoDroppedTurnTerminal');
+    assert.equal(h.host.getState().messages[0].status, 'sent', 'Phase 2 dropped turn end must settle turn-2 bubble to sent');
+    assert.equal(store.getSnapshot().turnLifecycle, null);
+    assert.equal(pipeline.getSnapshot().turnId, null);
+  }
+});
