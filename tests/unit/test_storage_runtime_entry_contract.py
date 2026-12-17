@@ -463,6 +463,32 @@ def test_conditional_runtime_root_alias_is_still_scanned(expression):
 
 
 @pytest.mark.unit
+def test_recovery_reads_only_the_hobby_checkpoint_without_granting_cleanup(tmp_path):
+    from utils.storage import migration
+
+    hobby = "companion/hobbies"
+    sibling = "companion/other"
+    proof = {name: {} for name in ("config", hobby, sibling, "companion")}
+    assert set(migration.copy_evidence_entries(proof, recovery=True)) == {"config", hobby}
+
+    # A reader can restore the entry before a later writer starts moving it.
+    migrated = set(migration.migrated_runtime_entry_names(tmp_path))
+    assert not {"companion", sibling} & migrated
+    assert set(migration.copy_evidence_entries(proof)) == migrated & set(proof)
+    if hobby not in migrated:
+        assert hobby not in migration._V1_CATCH_UP_ENTRIES
+        private = migration.private_cleanup_name(hobby, "a" * 12)
+        assert migration.private_cleanup_entry_name(private) is None
+
+    (tmp_path / sibling).mkdir(parents=True)
+    (tmp_path / sibling / "keep").write_bytes(b"other")
+    (tmp_path / hobby).mkdir()
+    assert not migration._has_recovery_only_content(tmp_path)
+    (tmp_path / hobby / "work.sqlite3").write_bytes(b"draft")
+    assert migration._has_recovery_only_content(tmp_path) == (hobby not in migrated)
+
+
+@pytest.mark.unit
 def test_the_plain_files_of_nekopower_move_one_by_one():
     """nekopower does not move as a directory (the links below it would stop a
     whole migration), so every file the host and the browser tools keep
