@@ -1629,6 +1629,41 @@ def test_file_publish_without_hard_links_refuses_an_existing_target(tmp_path, mo
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("confirmation", [None, False, True], ids=["absent", "unconfirmed", "confirmed"])
+def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypatch, confirmation):
+    """Only an explicit confirmation on this request covers the target's own work."""
+    from utils import storage_migration as migration
+
+    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    manager, target = _start_migration_into_empty_target(tmp_path, memory_as_file=True)
+    source = manager.app_docs_dir
+    pending = load_storage_migration(manager)
+    pending.update(version=1, status="copying")
+    if confirmation is None:
+        pending.pop("confirmed_existing_target_content", None)
+    else:
+        pending["confirmed_existing_target_content"] = confirmation
+    save_storage_migration(manager, pending)
+
+    # v1 left its own partial copy. The work arrived during downtime.
+    book = target / "companion/hobbies/book.sqlite3"
+    book.parent.mkdir(parents=True)
+    book.write_bytes(b"target work")
+    (target / "memory").write_bytes(b"partial")
+
+    result = run_pending_storage_migration(manager)
+    assert (source / "memory").read_bytes() == b"memory file"
+    assert book.read_bytes() == b"target work"
+    if confirmation:
+        assert result["completed"]
+        assert (target / "memory").read_bytes() == b"memory file"
+    else:
+        assert not result["completed"] and result["error_code"] == "target_confirmation_required"
+        assert (target / "memory").read_bytes() == b"partial"
+
+
+@pytest.mark.unit
 def test_interrupted_v1_copy_is_overwritten_not_reused(tmp_path):
     """A v1 run stopped in COPYING left a partial copy in the target; with a
     legacy selection that partial copy must not become the new data."""
