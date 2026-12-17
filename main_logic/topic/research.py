@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from main_logic.research.session import Brief, Budget, Executor, ResearchSession, fit_material
+from main_logic.research.session import Brief, Budget, Executor, ResearchBusy, ResearchSession, fit_material
 from main_logic.research.store import ResearchStore
+from main_logic.role_runtime import resources
 from main_logic.role_runtime.partitions import Partition
 from main_logic.role_runtime.runtime import RoleRuntime
 from main_logic.topic.materials import Fetcher, enrich_topic_materials_online
@@ -29,7 +30,7 @@ class ResearchBinding:
     local_media: Mapping[str, Fetcher] | None = None
 
 
-ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout"]
+ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
 Resolver = Callable[[str], ResearchBinding | None]
 _resolve: Resolver | None = None
 
@@ -148,6 +149,8 @@ class TopicResearch:
                         binding, name, brief, live, unchanged,
                         deadline_reached=deadline_reached,
                     )
+                except ResearchBusy:
+                    status, result = "busy", None
                 except Exception as exc:
                     _LOG.debug("Local topic research incomplete (%s)", type(exc).__name__)
                     status, result = "fallback", None
@@ -155,6 +158,9 @@ class TopicResearch:
                     return "interrupted"
                 if deadline_reached():
                     return "timeout"
+                if status == "busy":
+                    # Preserve the floor. A fallback would bypass the shared slot.
+                    return status
                 if result is None:
                     if binding.execute is None:
                         return "missing_executor"
@@ -191,7 +197,11 @@ class TopicResearch:
                     return saved, True
             if binding.execute is None or deadline_reached():
                 return None, False
-            finding = await ResearchSession(binding.budget).run(brief, binding.execute)
+            session = ResearchSession(
+                binding.budget,
+                attempt=lambda: resources.inference_budget.attempt(role_id, "research"),
+            )
+            finding = await session.run(brief, binding.execute)
             return finding, False
 
         with _PARTITION.work(owner, preemptible=True) as branch:

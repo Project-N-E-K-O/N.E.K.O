@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from main_logic.role_runtime import settings
+from main_logic.role_runtime import resources, settings
 from main_logic.role_runtime.runtime import get_runtime
 from main_logic.topic.research import ResearchBinding, register_research_resolver
 
@@ -17,7 +17,17 @@ def install_local_research(manager, *, provider, model, system, documents) -> bo
         return False
     from nekopower.host.local_research import local_research
 
-    execute = local_research(provider=provider, model=model, system=system, documents=documents)
+    role_id = owner.kernel.role_id
+
+    def record(turn):
+        resources.inference_budget.record_usage(
+            role_id, "research", input_tokens=turn.input_tokens, output_tokens=turn.output_tokens,
+            cached_tokens=turn.cached_tokens, cache_write_tokens=turn.cache_write_tokens,
+        )
+
+    execute = local_research(
+        provider=provider, model=model, system=system, documents=documents, on_turn=record,
+    )
     if execute is None:
         return False
     binding = ResearchBinding(owner, execute, local_media=_local_media(documents[:128]))

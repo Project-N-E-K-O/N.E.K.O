@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -89,11 +89,20 @@ class Budget:
             raise ValueError("invalid research budget")
 
 
+class ResearchBusy(RuntimeError):
+    """No shared inference slot. Do not start an alternate model call."""
+
+
 class ResearchSession:
     """One invocation of a supplied executor. No second task or planning loop."""
 
-    def __init__(self, budget: Budget = Budget()) -> None:
+    def __init__(
+        self, budget: Budget = Budget(), *,
+        attempt: Callable[[], AbstractContextManager[bool]] | None = None,
+    ) -> None:
         self.budget = budget
+        self._attempt = attempt
+        self._busy = False
         self._requests = 0
         self._sources: dict[str, Source] = {}
         self._report: Finding | None = None
@@ -109,9 +118,15 @@ class ResearchSession:
         now = asyncio.get_running_loop().time()
         if self.remaining <= 0 or self._deadline is None or now >= self._deadline:
             raise TimeoutError("research budget exhausted")
-        self._requests += 1
-        async with asyncio.timeout_at(min(now + self.budget.per_call, self._deadline)):
-            yield
+        if self._busy:
+            raise ResearchBusy
+        with self._attempt() if self._attempt else nullcontext(True) as admitted:
+            if not admitted:
+                self._busy = True
+                raise ResearchBusy
+            self._requests += 1
+            async with asyncio.timeout_at(min(now + self.budget.per_call, self._deadline)):
+                yield
 
     async def request(self, start: Callable[[], Awaitable[T]]) -> T:
         async with self.turn():
@@ -157,6 +172,10 @@ class ResearchSession:
         try:
             async with asyncio.timeout_at(self._deadline):
                 result = await execute(brief, self)
+                # An executor may convert a rejected model request into an
+                # ordinary error result. Do not fall back to another call.
+                if self._busy:
+                    raise ResearchBusy
                 if self._requests and result is self._report and loop.time() < self._deadline:
                     return result
                 return None
