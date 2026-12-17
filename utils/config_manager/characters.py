@@ -29,6 +29,7 @@ from copy import deepcopy
 from utils.file_utils import atomic_write_json
 
 from ._shared import logger
+from .mutation_service import get_mutation_service, run_async_mutation
 from .persona_payload import (
     _append_persona_guidance_to_prompt,
     _build_effective_character_payload,
@@ -387,47 +388,18 @@ class CharactersMixin:
         self, data, character_json_path=None, *, bypass_write_fence: bool = False, seed_cache: bool = True,
     ):
         """Save character configs (sync version, blocks the event loop; use asave_characters on async paths)"""
-        if character_json_path is None:
-            character_json_path = str(self.get_runtime_config_path('characters.json'))
-
-        if not bypass_write_fence:
-            from utils.cloudsave_runtime import assert_cloudsave_writable
-
-            assert_cloudsave_writable(self, operation="save", target="characters.json")
-
-        with self._characters_reload_lock:
-            # Ensure the config directory exists.
-            self.ensure_config_directory()
-
-            atomic_write_json(character_json_path, data, ensure_ascii=False, indent=2)
-            try:
-                new_mtime = _characters_file_signature(character_json_path)
-            except OSError:
-                new_mtime = None
-            with self._characters_cache_lock:
-                if seed_cache:
-                    self._characters_cache = deepcopy(data)
-                    self._characters_cache_mtime = new_mtime
-                    self._characters_cache_path = character_json_path
-                    self._characters_dirty = False
-                    self._clear_characters_persist_backoff_locked()
-                elif self._characters_cache is not None and self._characters_cache_path == character_json_path:
-                    # The pointer changed, but other cards still need the normal
-                    # full validation. Preserve pending dirty identities on reload.
-                    self._characters_cache['当前猫娘'] = data['当前猫娘']
-                    self._characters_cache_mtime = None
-
-        # A new voice or a switch of current character may now reach the CosyVoice
-        # worker; import dashscope in the background before its first sentence.
-        # Never raises or blocks, and is a no-op outside main_server or once
-        # every gated SDK is loaded.
-        from utils.module_warmup import request_config_rewarm
-        request_config_rewarm("characters", only={"cosyvoice_clone"})
+        get_mutation_service(self).save_characters(
+            data,
+            character_json_path=character_json_path,
+            bypass_write_fence=bypass_write_fence,
+            seed_cache=seed_cache,
+            writer=atomic_write_json,
+            signature_fn=_characters_file_signature,
+        )
 
     async def asave_characters(self, data, character_json_path=None, *, bypass_write_fence: bool = False):
         """Async wrapper: the sync version must not run directly on the event loop (atomic_write_json blocks)."""
-        return await asyncio.to_thread(
-            self.save_characters,
+        return await get_mutation_service(self).asave_characters(
             data,
             character_json_path,
             bypass_write_fence=bypass_write_fence,
@@ -484,7 +456,7 @@ class CharactersMixin:
 
     async def abackfill_character_uids(self) -> bool:
         """Async wrapper for ``backfill_character_uids`` (file IO off the event loop)."""
-        return await asyncio.to_thread(self.backfill_character_uids)
+        return await run_async_mutation(self.backfill_character_uids)
 
     # --- Character metadata helpers ---
 
@@ -544,7 +516,7 @@ class CharactersMixin:
 
     async def arepair_invalid_page_current(self):
         """The caller holds the character lifecycle lock across this write."""
-        repaired = await asyncio.to_thread(self._load_page_character_registry, '', repair_current=True)
+        repaired = await run_async_mutation(self._load_page_character_registry, '', repair_current=True)
         return repaired['当前猫娘'] if repaired is not None else ''
 
     def get_character_data(self, *, lang: str | None = None, require_authoritative=False, page_target_name=None):

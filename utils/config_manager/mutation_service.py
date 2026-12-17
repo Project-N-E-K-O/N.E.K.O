@@ -1,0 +1,727 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unified configuration mutation service for ``utils.config_manager``.
+
+Centralizes atomic JSON writes, concurrency serialization, explicit lock
+ordering, cloud-save write-fence enforcement, read-cache invalidation,
+rollback-on-error semantics, retried startup migrations, and cancellation-safe
+``save_*`` / ``asave_*`` async duals (offloaded via ``asyncio.to_thread``).
+
+Lock hierarchy (acquire strictly top-down; never nest across domains):
+
+1. Async request-level locks (e.g. ``character_config_mutation_lock`` in
+   ``utils.character_memory``) -- coroutine-level only, never hold a sync
+   persistence lock across an ``await``; async writes shield the worker thread
+   so cancellation never drops the request lock before persistence settles.
+2. Per-domain persistence locks (acquired inside worker threads for async
+   callers or directly on sync startup paths):
+   - ``json_file:<filename>``: non-reentrant ``threading.Lock`` per filename,
+     paired with thread-local reentrancy detection that raises ``RuntimeError``
+     immediately on nested updates or snapshot reads inside a mutator.
+   - ``characters``: ``_characters_reload_lock`` (``RLock``, outer) ->
+     ``_characters_cache_lock`` (``Lock``, inner).
+   - ``voice_storage``: ``VOICE_STORAGE_LOCK`` (``RLock``).
+   - ``workshop``: ``_workshop_config_lock`` (``RLock``, outer) ->
+     ``_last_good_workshop_config_lock`` (``Lock``, inner).
+   - ``root_state``: ``root_state_transaction()`` (``utils.root_state_lock``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import threading
+import time
+from contextlib import AbstractContextManager, contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterator, TypeVar
+
+from utils.file_utils import atomic_write_json
+from utils.root_state_lock import root_state_transaction
+
+from ._shared import logger
+
+T = TypeVar("T")
+
+LOCK_ORDER: tuple[str, ...] = (
+    "async_request_lock",
+    "json_file",
+    "characters_reload -> characters_cache",
+    "voice_storage",
+    "workshop_config -> last_good_workshop_config",
+    "root_state",
+)
+
+# Per-filename non-reentrant locks shared with json_update.py.
+_JSON_FILE_LOCKS: dict[str, threading.Lock] = {}
+_JSON_FILE_LOCKS_GUARD = threading.Lock()
+# Track filenames actively mutated by the current thread so nested update or
+# snapshot-read calls fail loudly instead of deadlocking or losing updates.
+_HELD_JSON_FILES = threading.local()
+
+# Guards lazy service attachment and lazy per-manager lock initialization on
+# bare __new__ instances that bypass ConfigManager.__init__.
+_SERVICE_INIT_GUARD = threading.Lock()
+
+# Single process-wide lock serializing voice_storage.json read-modify-write
+# operations (re-exported by imported_voices.py as VOICE_STORAGE_LOCK).
+VOICE_STORAGE_LOCK = threading.RLock()
+
+
+def _reset_mutation_locks_after_fork() -> None:
+    """Recreate module-level mutation locks in a POSIX forked child."""
+    global _JSON_FILE_LOCKS_GUARD, _HELD_JSON_FILES, _SERVICE_INIT_GUARD, VOICE_STORAGE_LOCK
+    _JSON_FILE_LOCKS.clear()
+    _JSON_FILE_LOCKS_GUARD = threading.Lock()
+    _HELD_JSON_FILES = threading.local()
+    _SERVICE_INIT_GUARD = threading.Lock()
+    VOICE_STORAGE_LOCK = threading.RLock()
+    json_update_mod = sys.modules.get("utils.config_manager.json_update")
+    if json_update_mod is not None:
+        json_update_mod._LOCKS_GUARD = _JSON_FILE_LOCKS_GUARD
+        json_update_mod._held = _HELD_JSON_FILES
+    imported_voices_mod = sys.modules.get("utils.config_manager.imported_voices")
+    if imported_voices_mod is not None:
+        imported_voices_mod.VOICE_STORAGE_LOCK = VOICE_STORAGE_LOCK
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_mutation_locks_after_fork)
+
+
+@dataclass(frozen=True)
+class RetryMutationOutcome:
+    """Outcome of a retried locked JSON mutation."""
+
+    succeeded: bool
+    result: Any = None
+
+
+def get_voice_storage_lock() -> threading.RLock:
+    """Return the process-wide reentrant lock guarding ``voice_storage.json`` RMW."""
+    return VOICE_STORAGE_LOCK
+
+
+def json_config_lock(filename: str) -> threading.Lock:
+    """Return the process-wide lock that serializes updates of ``filename``."""
+    with _JSON_FILE_LOCKS_GUARD:
+        lock = _JSON_FILE_LOCKS.get(filename)
+        if lock is None:
+            lock = _JSON_FILE_LOCKS[filename] = threading.Lock()
+        return lock
+
+
+def json_values_equal(a: Any, b: Any) -> bool:
+    """Compare as serialized JSON, so ``1`` / ``True`` / ``1.0`` stay distinct.
+
+    Plain ``==`` treats ``True == 1``; repairing a legacy ``1`` to ``True``
+    would then look like a no-op and never reach the disk.
+    """
+    try:
+        return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(
+            b, sort_keys=True, ensure_ascii=False
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def validate_json_object(filename: str, data: Any) -> dict:
+    """Validate that a parsed JSON configuration document has an object root."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{filename} top-level value is not a JSON object")
+    return data
+
+
+def load_json_config_for_update(manager: Any, filename: str) -> dict:
+    """Read ``filename`` for a write: only a missing file defaults to ``{}``.
+
+    ``default_value`` is deliberately not passed: the loader would turn a parse
+    or permission error into the default, and the caller would then overwrite
+    the damaged file with a near-empty document.
+    """
+    try:
+        data = manager.load_json_config(filename)
+    except FileNotFoundError:
+        return {}
+    return validate_json_object(filename, data)
+
+
+def loaded_from_fallback(manager: Any, filename: str) -> bool:
+    """Whether the document came from the bundled project copy, not the runtime root.
+
+    ``load_json_config`` falls back to ``project_config_dir`` while the runtime
+    file is missing; ``save_json_config`` always writes the runtime copy. An
+    explicit update must materialize that user-owned copy even when nothing
+    changed, or a later app update to the bundled file would silently change
+    what the user just saved.
+    """
+    get_source = getattr(manager, "get_config_path", None)
+    get_runtime = getattr(manager, "get_runtime_config_path", None)
+    if get_source is None or get_runtime is None:
+        return False
+    if Path(get_runtime(filename)).exists():
+        return False
+    return Path(get_source(filename)).exists()
+
+
+@contextmanager
+def json_config_read_lock(filename: str) -> Iterator[None]:
+    """Hold ``filename``'s update lock around a read that decides on it.
+
+    The lock is not reentrant, so taking it from inside the file's own mutator
+    raises immediately instead of deadlocking.
+    """
+    held: set[str] = _HELD_JSON_FILES.__dict__.setdefault("filenames", set())
+    if filename in held:
+        raise RuntimeError(f"snapshot read of {filename} from inside its own mutator")
+    with json_config_lock(filename):
+        yield
+
+
+def load_json_config_snapshot(manager: Any, filename: str) -> dict:
+    """Run :func:`load_json_config_for_update` under the file's update lock."""
+    with json_config_read_lock(filename):
+        return load_json_config_for_update(manager, filename)
+
+
+async def run_async_mutation(
+    func: Callable[..., T],
+    *args: Any,
+    shield_cancel: bool = True,
+    **kwargs: Any,
+) -> T:
+    """Execute a synchronous config mutation in a worker thread without blocking the loop.
+
+    When ``shield_cancel`` is True (the default), caller cancellation waits for
+    the in-flight worker thread to finish before re-raising ``CancelledError``.
+    This prevents callers holding coroutine-level request locks (``async with``)
+    from releasing those locks while the disk write is still in progress.
+    """
+    if not shield_cancel:
+        return await asyncio.to_thread(func, *args, **kwargs)
+
+    worker = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.wait({worker})
+            except asyncio.CancelledError:
+                continue
+        if not worker.cancelled():
+            # Retrieve any worker exception so the event loop does not emit an
+            # unretrieved-exception warning after cancellation propagates.
+            worker.exception()
+        raise
+
+
+def _file_signature(path: str | os.PathLike[str]) -> tuple[int, int]:
+    """Return ``(st_mtime_ns, st_size)`` for cache invalidation checks."""
+    stat_result = os.stat(path)
+    return (stat_result.st_mtime_ns, stat_result.st_size)
+
+
+class ConfigMutationService:
+    """Cohesive mutation coordinator for a single ``ConfigManager`` instance."""
+
+    def __init__(self, manager: Any) -> None:
+        """Bind the mutation service to ``manager``."""
+        self._manager = manager
+
+    @property
+    def manager(self) -> Any:
+        """Return the underlying config manager bound to this service."""
+        return self._manager
+
+    # ------------------------------------------------------------------
+    # Write fence, validation, and lock helpers
+    # ------------------------------------------------------------------
+
+    def assert_writable(
+        self,
+        target: str,
+        *,
+        operation: str = "save",
+        bypass_write_fence: bool = False,
+    ) -> None:
+        """Enforce the cloud-save write fence without queuing behind a restore.
+
+        Uses ``assert_cloudsave_writable`` (a plain mode check) rather than
+        ``cloudsave_writable_transaction`` so a concurrent in-process restore
+        rejects mutations immediately instead of letting stale snapshots queue.
+        """
+        if bypass_write_fence:
+            return
+        from utils.cloudsave_runtime import assert_cloudsave_writable
+
+        assert_cloudsave_writable(self._manager, operation=operation, target=target)
+
+    @staticmethod
+    def validate_json_object(filename: str, data: Any) -> dict:
+        """Ensure ``data`` is a JSON object root (``dict``)."""
+        return validate_json_object(filename, data)
+
+    def _get_or_create_manager_lock(self, attr_name: str, factory: Callable[[], Any]) -> Any:
+        """Return ``manager.<attr_name>``, lazily creating it once on bare ``__new__`` instances."""
+        lock = getattr(self._manager, attr_name, None)
+        if lock is not None:
+            return lock
+        with _SERVICE_INIT_GUARD:
+            lock = getattr(self._manager, attr_name, None)
+            if lock is None:
+                lock = factory()
+                try:
+                    setattr(self._manager, attr_name, lock)
+                except (AttributeError, TypeError):
+                    pass
+        return lock
+
+    def json_file_lock(self, filename: str) -> threading.Lock:
+        """Return the process-wide lock serializing mutations for ``filename``."""
+        return json_config_lock(filename)
+
+    def json_read_lock(self, filename: str) -> AbstractContextManager[None]:
+        """Return a context manager holding ``filename``'s update lock for reads."""
+        return json_config_read_lock(filename)
+
+    def voice_storage_lock(self) -> threading.RLock:
+        """Return the process-wide reentrant lock for ``voice_storage.json``."""
+        return get_voice_storage_lock()
+
+    def characters_reload_lock(self) -> threading.RLock:
+        """Return the manager's outer ``_characters_reload_lock`` (lazy-safe)."""
+        return self._get_or_create_manager_lock("_characters_reload_lock", threading.RLock)
+
+    def characters_cache_lock(self) -> threading.Lock:
+        """Return the manager's inner ``_characters_cache_lock`` (lazy-safe)."""
+        return self._get_or_create_manager_lock("_characters_cache_lock", threading.Lock)
+
+    def workshop_config_lock(self) -> threading.RLock:
+        """Return the manager's outer ``_workshop_config_lock`` (lazy-safe)."""
+        accessor = getattr(self._manager, "workshop_config_lock", None)
+        if callable(accessor):
+            try:
+                lock = accessor()
+                if lock is not None:
+                    return lock
+            except AttributeError:
+                pass
+        return self._get_or_create_manager_lock("_workshop_config_lock", threading.RLock)
+
+    def workshop_last_good_lock(self) -> threading.Lock:
+        """Return the manager's inner ``_last_good_workshop_config_lock`` (lazy-safe)."""
+        return self._get_or_create_manager_lock("_last_good_workshop_config_lock", threading.Lock)
+
+    # ------------------------------------------------------------------
+    # Atomic JSON writes and locked read-modify-write
+    # ------------------------------------------------------------------
+
+    def write_json_atomic(
+        self,
+        path: str | os.PathLike[str],
+        data: Any,
+        *,
+        target: str | None = None,
+        indent: int = 2,
+        ensure_ascii: bool = False,
+        bypass_write_fence: bool = False,
+        ensure_dir: bool = True,
+        invalidate_cache: bool = True,
+        writer: Callable[..., Any] | None = None,
+    ) -> None:
+        """Check write fence, ensure config dir, write JSON atomically, and invalidate cache."""
+        if target is not None:
+            self.assert_writable(
+                target,
+                operation="save",
+                bypass_write_fence=bypass_write_fence,
+            )
+        if ensure_dir:
+            ensure_config_directory = getattr(self._manager, "ensure_config_directory", None)
+            if callable(ensure_config_directory):
+                ensure_config_directory()
+
+        write_fn = writer if writer is not None else atomic_write_json
+        try:
+            write_fn(path, data, ensure_ascii=ensure_ascii, indent=indent)
+        finally:
+            if invalidate_cache:
+                from utils.config_manager import read_cache
+
+                read_cache.invalidate(path)
+
+    def save_json_config(
+        self,
+        filename: str,
+        data: Any,
+        *,
+        bypass_write_fence: bool = False,
+        writer: Callable[..., Any] | None = None,
+    ) -> None:
+        """Atomically save a JSON config under ``config_dir`` and invalidate ``read_cache``."""
+        self.assert_writable(
+            filename,
+            operation="save",
+            bypass_write_fence=bypass_write_fence,
+        )
+        self._manager.ensure_config_directory()
+        config_path = Path(self._manager.config_dir) / filename
+        try:
+            self.write_json_atomic(
+                config_path,
+                data,
+                target=None,
+                indent=2,
+                ensure_ascii=False,
+                bypass_write_fence=True,
+                ensure_dir=False,
+                invalidate_cache=True,
+                writer=writer,
+            )
+        except Exception as exc:
+            print(f"Error saving {filename}: {exc}", file=sys.stderr)
+            raise
+
+    async def asave_json_config(
+        self,
+        filename: str,
+        data: Any,
+        *,
+        bypass_write_fence: bool = False,
+    ) -> None:
+        """Async dual of :meth:`save_json_config` executed off the event loop."""
+        save_fn = getattr(self._manager, "save_json_config", None)
+        if not callable(save_fn):
+            save_fn = self.save_json_config
+        kwargs: dict[str, Any] = {}
+        if bypass_write_fence:
+            kwargs["bypass_write_fence"] = True
+        await run_async_mutation(save_fn, filename, data, **kwargs)
+
+    def read_json_snapshot(self, filename: str) -> dict:
+        """Read ``filename`` under its update lock so it never races ``os.replace``."""
+        return load_json_config_snapshot(self._manager, filename)
+
+    def update_json(self, filename: str, mutator: Callable[[dict], T]) -> T:
+        """Atomically read ``filename``, let ``mutator`` edit it in place, then save.
+
+        If ``mutator`` raises, nothing is written to disk and the file lock is
+        released cleanly. No-op updates still run ``assert_json_config_writable``
+        so maintenance mode is never masked as a false success.
+        """
+        held: set[str] = _HELD_JSON_FILES.__dict__.setdefault("filenames", set())
+        if filename in held:
+            raise RuntimeError(f"nested update of {filename} from inside its own mutator")
+        with json_config_lock(filename):
+            held.add(filename)
+            try:
+                data = load_json_config_for_update(self._manager, filename)
+                before = deepcopy(data)
+                result = mutator(data)
+                if not json_values_equal(data, before) or loaded_from_fallback(self._manager, filename):
+                    self._manager.save_json_config(filename, data)
+                else:
+                    assert_writable = getattr(self._manager, "assert_json_config_writable", None)
+                    if callable(assert_writable):
+                        assert_writable(filename)
+                return result
+            finally:
+                held.discard(filename)
+
+    async def aupdate_json(self, filename: str, mutator: Callable[[dict], T]) -> T:
+        """Async dual of :meth:`update_json` with cancellation shielding."""
+        return await run_async_mutation(self.update_json, filename, mutator, shield_cancel=True)
+
+    def update_json_with_retry(
+        self,
+        filename: str,
+        mutator: Callable[[dict], T],
+        *,
+        attempts: int = 3,
+        retry_delay_s: float = 0.1,
+        updater: Callable[[Any, str, Callable[[dict], T]], T] | None = None,
+        sleep_fn: Callable[[float], Any] | None = None,
+        on_os_error: Callable[[int, int, OSError], None] | None = None,
+        on_maintenance: Callable[[Exception], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> RetryMutationOutcome:
+        """Run a locked JSON update with bounded retry on transient ``OSError``.
+
+        Used by startup migrations that may encounter brief Windows antivirus
+        or Explorer sharing locks during ``os.replace``. Non-``OSError``
+        failures (corrupt JSON, non-dict root, cloud-save maintenance mode) are
+        never retried so files remain untouched.
+        """
+        if attempts < 1:
+            raise ValueError("attempts must be >= 1")
+        sleeper = sleep_fn if sleep_fn is not None else time.sleep
+        for attempt in range(attempts):
+            try:
+                if updater is not None:
+                    result = updater(self._manager, filename, mutator)
+                else:
+                    result = self.update_json(filename, mutator)
+            except OSError as exc:
+                if on_os_error is not None:
+                    on_os_error(attempt + 1, attempts, exc)
+                if attempt == attempts - 1:
+                    return RetryMutationOutcome(False)
+                sleeper(retry_delay_s * (attempt + 1))
+                continue
+            except Exception as exc:
+                from utils.cloudsave_runtime import MaintenanceModeError
+
+                if isinstance(exc, MaintenanceModeError):
+                    if on_maintenance is not None:
+                        on_maintenance(exc)
+                    return RetryMutationOutcome(False)
+                if on_error is not None:
+                    on_error(exc)
+                return RetryMutationOutcome(False)
+            return RetryMutationOutcome(True, result)
+        return RetryMutationOutcome(False)
+
+    # ------------------------------------------------------------------
+    # Local state file writes (root_state / cloudsave_local_state / tombstones)
+    # ------------------------------------------------------------------
+
+    def save_local_state(
+        self,
+        path: str | os.PathLike[str],
+        data: Any,
+        operation: str,
+        *,
+        use_root_state_lock: bool = False,
+        lock_factory: Callable[[], AbstractContextManager[Any]] | None = None,
+    ) -> None:
+        """Persist a local anchor-root state file with directory validation."""
+        def _write() -> None:
+            if not self._manager.ensure_local_state_directory():
+                self._manager._raise_local_state_directory_error(operation)
+            self._manager._save_local_state_json_file(path, data, operation)
+
+        if use_root_state_lock:
+            txn_factory = lock_factory if lock_factory is not None else root_state_transaction
+            with txn_factory():
+                _write()
+        else:
+            _write()
+
+    async def asave_root_state(self, data: Any) -> None:
+        """Async dual of ``save_root_state``."""
+        await run_async_mutation(self._manager.save_root_state, data)
+
+    async def asave_cloudsave_local_state(self, data: Any) -> None:
+        """Async dual of ``save_cloudsave_local_state``."""
+        await run_async_mutation(self._manager.save_cloudsave_local_state, data)
+
+    async def asave_character_tombstones_state(self, data: Any) -> None:
+        """Async dual of ``save_character_tombstones_state``."""
+        await run_async_mutation(self._manager.save_character_tombstones_state, data)
+
+    # ------------------------------------------------------------------
+    # Character config writes (reload lock -> cache lock ordering)
+    # ------------------------------------------------------------------
+
+    def save_characters(
+        self,
+        data: Any,
+        character_json_path: str | os.PathLike[str] | None = None,
+        *,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+        writer: Callable[..., Any] | None = None,
+        signature_fn: Callable[[Any], tuple[int, int]] | None = None,
+    ) -> None:
+        """Atomically persist ``characters.json`` and refresh its in-memory cache.
+
+        Strictly acquires ``_characters_reload_lock`` before
+        ``_characters_cache_lock``. If the atomic write raises, the in-memory
+        cache and dirty flags remain completely unchanged.
+        """
+        if character_json_path is None:
+            character_json_path = str(self._manager.get_runtime_config_path("characters.json"))
+
+        self.assert_writable(
+            "characters.json",
+            operation="save",
+            bypass_write_fence=bypass_write_fence,
+        )
+
+        write_fn = writer if writer is not None else atomic_write_json
+        sig_fn = signature_fn if signature_fn is not None else _file_signature
+
+        with self.characters_reload_lock():
+            self._manager.ensure_config_directory()
+            write_fn(character_json_path, data, ensure_ascii=False, indent=2)
+            try:
+                new_mtime = sig_fn(character_json_path)
+            except OSError:
+                new_mtime = None
+            with self.characters_cache_lock():
+                if seed_cache:
+                    self._manager._characters_cache = deepcopy(data)
+                    self._manager._characters_cache_mtime = new_mtime
+                    self._manager._characters_cache_path = character_json_path
+                    self._manager._characters_dirty = False
+                    clear_backoff = getattr(
+                        self._manager,
+                        "_clear_characters_persist_backoff_locked",
+                        None,
+                    )
+                    if callable(clear_backoff):
+                        clear_backoff()
+                elif (
+                    getattr(self._manager, "_characters_cache", None) is not None
+                    and getattr(self._manager, "_characters_cache_path", None) == character_json_path
+                ):
+                    self._manager._characters_cache["当前猫娘"] = data["当前猫娘"]
+                    self._manager._characters_cache_mtime = None
+
+        # Run background SDK warmup strictly outside both locks.
+        from utils.module_warmup import request_config_rewarm
+
+        request_config_rewarm("characters", only={"cosyvoice_clone"})
+
+    async def asave_characters(
+        self,
+        data: Any,
+        character_json_path: str | os.PathLike[str] | None = None,
+        *,
+        bypass_write_fence: bool = False,
+        seed_cache: bool = True,
+    ) -> None:
+        """Async dual of :meth:`save_characters` executed off the event loop."""
+        save_fn = getattr(self._manager, "save_characters", None)
+        if not callable(save_fn):
+            save_fn = self.save_characters
+        kwargs: dict[str, Any] = {"bypass_write_fence": bypass_write_fence}
+        if seed_cache is not True:
+            kwargs["seed_cache"] = seed_cache
+        await run_async_mutation(save_fn, data, character_json_path, **kwargs)
+
+    # ------------------------------------------------------------------
+    # Voice storage writes (serialized under VOICE_STORAGE_LOCK)
+    # ------------------------------------------------------------------
+
+    def save_voice_storage(self, data: Any, *, log: Any = None) -> None:
+        """Save ``voice_storage.json`` through ``manager.save_json_config``."""
+        active_logger = log if log is not None else logger
+        try:
+            self._manager.save_json_config("voice_storage.json", data)
+        except Exception as exc:
+            active_logger.error("保存音色配置失败: %s", exc)
+            raise
+
+    async def asave_voice_storage(self, data: Any) -> None:
+        """Async dual of :meth:`save_voice_storage`."""
+        save_fn = getattr(self._manager, "save_voice_storage", None)
+        if not callable(save_fn):
+            save_fn = self.save_voice_storage
+        await run_async_mutation(save_fn, data)
+
+    def mutate_voice_storage(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+    ) -> T:
+        """Execute a serialized read-modify-write against ``voice_storage.json``.
+
+        ``mutator`` receives the validated storage dict and returns
+        ``(should_persist, result)``. If ``mutator`` raises, nothing is
+        written and ``VOICE_STORAGE_LOCK`` is released cleanly.
+        """
+        with self.voice_storage_lock():
+            storage = self._manager._load_voice_storage_for_write()
+            should_persist, result = mutator(storage)
+            if should_persist:
+                self._manager.save_voice_storage(storage)
+            return result
+
+    async def amutate_voice_storage(
+        self,
+        mutator: Callable[[dict], tuple[bool, T]],
+    ) -> T:
+        """Async dual of :meth:`mutate_voice_storage`."""
+        return await run_async_mutation(self.mutate_voice_storage, mutator)
+
+    # ------------------------------------------------------------------
+    # Workshop config writes (workshop lock -> last-good cache lock)
+    # ------------------------------------------------------------------
+
+    def save_workshop_config(
+        self,
+        config_data: Any,
+        *,
+        writer: Callable[..., Any] | None = None,
+        log: Any = None,
+    ) -> None:
+        """Atomically save ``workshop_config.json`` and refresh last-known-good cache."""
+        active_logger = log if log is not None else logger
+        config_path = str(self._manager.get_runtime_config_path("workshop_config.json"))
+        write_fn = writer if writer is not None else atomic_write_json
+        try:
+            self.assert_writable("workshop_config.json", operation="save")
+            self._manager.ensure_config_directory()
+            write_fn(config_path, config_data, indent=4, ensure_ascii=False)
+
+            if isinstance(config_data, dict):
+                snapshot = dict(config_data)
+                with self.workshop_last_good_lock():
+                    self._manager._workshop_config_generation = (
+                        getattr(self._manager, "_workshop_config_generation", 0) + 1
+                    )
+                    self._manager._last_good_workshop_config = snapshot
+
+            active_logger.info(f"成功保存workshop配置: {config_data}")
+        except Exception as exc:
+            error_msg = f"保存workshop配置失败: {exc}"
+            active_logger.error(error_msg)
+            print(error_msg)
+            raise
+
+    async def asave_workshop_config(self, config_data: Any) -> None:
+        """Async dual of :meth:`save_workshop_config`, serialized under ``workshop_config_lock``."""
+        save_fn = getattr(self._manager, "save_workshop_config", None)
+        if not callable(save_fn):
+            save_fn = self.save_workshop_config
+
+        def _save_locked() -> None:
+            with self.workshop_config_lock():
+                save_fn(config_data)
+
+        await run_async_mutation(_save_locked)
+
+
+def get_mutation_service(manager: Any) -> ConfigMutationService:
+    """Return the ``ConfigMutationService`` attached to ``manager`` (lazy, thread-safe)."""
+    service = getattr(manager, "_config_mutation_service", None)
+    if isinstance(service, ConfigMutationService) and service.manager is manager:
+        return service
+    with _SERVICE_INIT_GUARD:
+        service = getattr(manager, "_config_mutation_service", None)
+        if isinstance(service, ConfigMutationService) and service.manager is manager:
+            return service
+        service = ConfigMutationService(manager)
+        try:
+            setattr(manager, "_config_mutation_service", service)
+        except (AttributeError, TypeError):
+            pass
+    return service

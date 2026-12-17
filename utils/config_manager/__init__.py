@@ -18,6 +18,9 @@ Manages config file storage locations and migration. Formerly the monolithic
 ``utils/config_manager.py`` (5.3k lines); now split by domain:
 
 - ``_shared``: package logger, ``LocalStateDirectoryError``, ``_as_bool``
+- ``mutation_service``: unified ``ConfigMutationService`` for atomic JSON
+  writes, lock ordering, write-fence checks, cache invalidation, and
+  cancellation-safe ``save_*`` / ``asave_*`` async duals
 - ``reserved_schema``: pure ``_reserved`` field helpers (get/set/delete,
   validate, migrate, flatten)
 - ``persona_payload``: persona synthesis + YUI/live2d legacy helpers
@@ -142,6 +145,12 @@ from .persona_payload import (  # noqa: F401
 from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
+from .mutation_service import (  # noqa: F401
+    ConfigMutationService,
+    RetryMutationOutcome,
+    get_mutation_service,
+    run_async_mutation,
+)
 from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
 from .storage_roots import StorageRootsMixin, reset_announced_app_data_dirs
 from .voice_storage import VoiceStorageMixin
@@ -515,6 +524,12 @@ def save_json_config(filename, data):
     """Save JSON config"""
     return get_config_manager().save_json_config(filename, data)
 
+
+async def asave_json_config(filename, data):
+    """Save JSON config off the event loop (async dual of ``save_json_config``)."""
+    return await get_config_manager().asave_json_config(filename, data)
+
+
 def update_json_config(filename, mutator):
     """Locked read-modify-write of a JSON config (sync / startup paths)."""
     return get_config_manager().update_json_config(filename, mutator)
@@ -532,6 +547,11 @@ def load_workshop_config():
 def save_workshop_config(config_data):
     """Save workshop config"""
     return get_config_manager().save_workshop_config(config_data)
+
+
+async def asave_workshop_config(config_data):
+    """Save workshop config off the event loop (async dual of ``save_workshop_config``)."""
+    return await get_config_manager().asave_workshop_config(config_data)
 
 def save_workshop_path(workshop_path):
     """Set the Steam Workshop root directory path (runtime)"""

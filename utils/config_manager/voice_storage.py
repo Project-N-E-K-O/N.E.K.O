@@ -18,7 +18,6 @@
 voice_storage.json access, per-provider storage-key resolution, voice_id
 validation/normalization and the invalid voice_id cleanup pass.
 """
-import asyncio
 from copy import deepcopy
 
 from config import DEFAULT_CONFIG_DATA
@@ -37,6 +36,7 @@ from utils.tts.native_voice_registry import (
 from utils.voice_config import read_legacy_voice_id
 
 from ._shared import _as_bool, logger
+from .mutation_service import get_mutation_service, run_async_mutation
 from .persona_payload import _DEPRECATED_FREE_YUI_VOICE_IDS
 from .reserved_schema import get_reserved, set_reserved
 from .imported_voices import (
@@ -61,11 +61,11 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
 
     def save_voice_storage(self, data):
         """Save the voice config storage"""
-        try:
-            self.save_json_config('voice_storage.json', data)
-        except Exception as e:
-            logger.error("保存音色配置失败: %s", e)
-            raise
+        get_mutation_service(self).save_voice_storage(data, log=logger)
+
+    async def asave_voice_storage(self, data):
+        """Async dual of ``save_voice_storage`` executed off the event loop."""
+        await get_mutation_service(self).asave_voice_storage(data)
 
     @staticmethod
     def is_legacy_cosyvoice_id(voice_id: str) -> bool:
@@ -710,12 +710,17 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         if not storage_key:
             raise ValueError("未配置 AUDIO_API_KEY")
 
-        voice_storage = self._load_voice_storage_for_write()
-        if storage_key not in voice_storage:
-            voice_storage[storage_key] = {}
+        def _mutate(voice_storage: dict):
+            if storage_key not in voice_storage:
+                voice_storage[storage_key] = {}
+            voice_storage[storage_key][voice_id] = voice_data
+            return True, None
 
-        voice_storage[storage_key][voice_id] = voice_data
-        self.save_voice_storage(voice_storage)
+        get_mutation_service(self).mutate_voice_storage(_mutate)
+
+    async def asave_voice_for_current_api(self, voice_id, voice_data):
+        """Async dual of ``save_voice_for_current_api`` executed off the event loop."""
+        return await run_async_mutation(self.save_voice_for_current_api, voice_id, voice_data)
 
     @voice_storage_transaction
     def save_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
@@ -723,16 +728,17 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         if not api_key:
             raise ValueError("API Key 不能为空")
 
-        voice_storage = self._load_voice_storage_for_write()
-        if api_key not in voice_storage:
-            voice_storage[api_key] = {}
+        def _mutate(voice_storage: dict):
+            if api_key not in voice_storage:
+                voice_storage[api_key] = {}
+            voice_storage[api_key][voice_id] = voice_data
+            return True, None
 
-        voice_storage[api_key][voice_id] = voice_data
-        self.save_voice_storage(voice_storage)
+        get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def asave_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
         """Persist a registered voice without blocking an async request handler."""
-        return await asyncio.to_thread(
+        return await run_async_mutation(
             self.save_voice_for_api_key,
             api_key,
             voice_id,
@@ -816,46 +822,49 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         """Delete the given voice under the current TTS config (including standalone-provider voices)"""
         if is_imported_voice_ref(voice_id) and self.delete_imported_voice(voice_id):
             return True
-        voice_storage = self._load_voice_storage_for_write()
 
-        # First check prefixed independent-provider storage (including vLLM-Omni's fixed __VLLM_OMNI__ bucket).
-        for storage_key in list(voice_storage.keys()):
-            if (
-                storage_key.startswith('__MINIMAX__')
-                or storage_key.startswith('__MINIMAX_INTL__')
-                or storage_key.startswith('__ELEVENLABS__')
-                or storage_key.startswith('__MIMO__')
-                or storage_key.startswith(DOUBAO_VOICE_STORAGE_KEY)
-                or storage_key.startswith(GLM_VOICE_STORAGE_KEY)
-                or storage_key.startswith('__COSYVOICE_INTL__')
-                or storage_key.startswith('__VLLM_OMNI__')
-            ) and voice_id in voice_storage.get(storage_key, {}):
-                # Clone identity (including MiMo sample base64) lives in voice_data; deleting the entry removes it,
-                # without auxiliary local files to clean (symmetric with MiniMax/ElevenLabs).
-                del voice_storage[storage_key][voice_id]
-                self.save_voice_storage(voice_storage)
-                return True
+        def _mutate(voice_storage: dict):
+            # First check prefixed independent-provider storage (including vLLM-Omni's fixed __VLLM_OMNI__ bucket).
+            for storage_key in list(voice_storage.keys()):
+                if (
+                    storage_key.startswith('__MINIMAX__')
+                    or storage_key.startswith('__MINIMAX_INTL__')
+                    or storage_key.startswith('__ELEVENLABS__')
+                    or storage_key.startswith('__MIMO__')
+                    or storage_key.startswith(DOUBAO_VOICE_STORAGE_KEY)
+                    or storage_key.startswith(GLM_VOICE_STORAGE_KEY)
+                    or storage_key.startswith('__COSYVOICE_INTL__')
+                    or storage_key.startswith('__VLLM_OMNI__')
+                ) and voice_id in voice_storage.get(storage_key, {}):
+                    # Clone identity (including MiMo sample base64) lives in voice_data; deleting the entry removes it,
+                    # without auxiliary local files to clean (symmetric with MiniMax/ElevenLabs).
+                    del voice_storage[storage_key][voice_id]
+                    return True, True
 
-        # Then check the raw partition for current domestic/international Alibaba API keys.
-        for storage_key, _provider in self._get_cosyvoice_storage_keys():
-            if voice_id in voice_storage.get(storage_key, {}):
-                del voice_storage[storage_key][voice_id]
-                self.save_voice_storage(voice_storage)
-                return True
+            # Then check the raw partition for current domestic/international Alibaba API keys.
+            for storage_key, _provider in self._get_cosyvoice_storage_keys():
+                if voice_id in voice_storage.get(storage_key, {}):
+                    del voice_storage[storage_key][voice_id]
+                    return True, True
 
-        api_key = self._current_voice_storage_key()
+            api_key = self._current_voice_storage_key()
 
-        if not api_key:
-            return False
+            if not api_key:
+                return False, False
 
-        if api_key not in voice_storage:
-            return False
+            if api_key not in voice_storage:
+                return False, False
 
-        if voice_id in voice_storage[api_key]:
-            del voice_storage[api_key][voice_id]
-            self.save_voice_storage(voice_storage)
-            return True
-        return False
+            if voice_id in voice_storage[api_key]:
+                del voice_storage[api_key][voice_id]
+                return True, True
+            return False, False
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
+
+    async def adelete_voice_for_current_api(self, voice_id):
+        """Async dual of ``delete_voice_for_current_api`` executed off the event loop."""
+        return await run_async_mutation(self.delete_voice_for_current_api, voice_id)
 
     def _is_selected_hosted_preset_voice(self, voice_id):
         """Whether voice_id is a built-in (preset) voice of the currently selected
