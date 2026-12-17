@@ -2201,12 +2201,16 @@ class VRMManager {
             }
         }
 
+        // 仅当本实例仍是当前共享画布与 UI 所有者时才隐藏共享 #vrm-canvas 或清理共享 UI/init 监听；
+        // 防止异步 dispose 跨越让出点后误伤已接管画布的新 VRMManager 实例。
+        const stillOwnsSharedSurface = !window.vrmManager || window.vrmManager === this;
+
         // 9. 清理渲染器（但不销毁 canvas，因为后续可能还要用）
         if (this.renderer) {
             // 清理所有纹理
             this.renderer.dispose();
-            // 重置 canvas 样式
-            if (this.renderer.domElement) {
+            // 重置 canvas 样式（仅在未被新实例接管时执行）
+            if (stillOwnsSharedSurface && this.renderer.domElement) {
                 this.renderer.domElement.style.display = 'none';
                 this.renderer.domElement.style.opacity = '0';
             }
@@ -2220,45 +2224,95 @@ class VRMManager {
             this.controls = null;
         }
 
-        // 11. 清理 UI 元素（浮动按钮、锁图标等）
-        if (typeof this.cleanupUI === 'function') {
+        // 11. 清理 UI 元素（浮动按钮、锁图标等；仅在未被新实例接管时操作共享 DOM；
+        // 被新实例接管时仍须解绑本实例自有的拖拽/快捷按钮监听与 RAF/定时器，避免泄漏旧实例）
+        if (stillOwnsSharedSurface && typeof this.cleanupUI === 'function') {
             this.cleanupUI();
+        } else if (!stillOwnsSharedSurface) {
+            if (this._returnButtonDragHandlers) {
+                if (typeof this._returnButtonDragHandlers.cleanup === 'function') {
+                    try { this._returnButtonDragHandlers.cleanup(); } catch (_) {}
+                }
+                if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                    if (this._returnButtonDragHandlers.mouseMove) document.removeEventListener('mousemove', this._returnButtonDragHandlers.mouseMove);
+                    if (this._returnButtonDragHandlers.mouseUp) document.removeEventListener('mouseup', this._returnButtonDragHandlers.mouseUp);
+                    if (this._returnButtonDragHandlers.touchMove) document.removeEventListener('touchmove', this._returnButtonDragHandlers.touchMove);
+                    if (this._returnButtonDragHandlers.touchEnd) document.removeEventListener('touchend', this._returnButtonDragHandlers.touchEnd);
+                    if (this._returnButtonDragHandlers.touchCancel) document.removeEventListener('touchcancel', this._returnButtonDragHandlers.touchCancel);
+                    if (this._returnButtonDragHandlers.visibilityChange) document.removeEventListener('visibilitychange', this._returnButtonDragHandlers.visibilityChange);
+                }
+                if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+                    if (this._returnButtonDragHandlers.windowBlur) window.removeEventListener('blur', this._returnButtonDragHandlers.windowBlur);
+                    if (this._returnButtonDragHandlers.cropStateApplied) {
+                        window.removeEventListener('neko:niri-pet-physical-crop-state-applied', this._returnButtonDragHandlers.cropStateApplied);
+                    }
+                }
+                this._returnButtonDragHandlers = null;
+            }
+            if (this._floatingButtons) {
+                Object.values(this._floatingButtons).forEach((buttonData) => {
+                    if (buttonData && typeof buttonData.cleanup === 'function') {
+                        try { buttonData.cleanup(); } catch (_) {}
+                    }
+                });
+            }
+            if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) {
+                cancelAnimationFrame(this._uiUpdateLoopId);
+                this._uiUpdateLoopId = null;
+            }
+            if (this._uiLoopIdleTimeout) {
+                clearTimeout(this._uiLoopIdleTimeout);
+                this._uiLoopIdleTimeout = null;
+            }
+            if (this._physicsRestoreTimer) {
+                clearTimeout(this._physicsRestoreTimer);
+                this._physicsRestoreTimer = null;
+            }
+            this._updateFloatingButtonsPositionNow = null;
+            this._floatingButtons = null;
+            this._floatingButtonsContainer = null;
+            this._returnButtonContainer = null;
+            this._buttonConfigs = null;
         }
 
         // 11.5. 关闭所有设置窗口并清理定时器（防止定时器泄漏）
-        if (typeof this.closeAllSettingsWindows === 'function') {
+        if (stillOwnsSharedSurface && typeof this.closeAllSettingsWindows === 'function') {
             this.closeAllSettingsWindows();
         }
 
         // 清理 vrm-init.js 中的 visibilitychange 监听器
-        if (typeof window.cleanupVRMInit === 'function') {
+        if (stillOwnsSharedSurface && typeof window.cleanupVRMInit === 'function') {
             window.cleanupVRMInit();
         }
 
-        // 清理 window 事件监听器（按模块分别清理，避免模块间冲突）
+        const detachTrackedHandlers = (list) => {
+            if (!Array.isArray(list) || list.length === 0) return;
+            list.forEach(({ event, handler, target, options: opts }) => {
+                const listenerTarget = target || window;
+                if (listenerTarget && typeof listenerTarget.removeEventListener === 'function') {
+                    listenerTarget.removeEventListener(event, handler, opts);
+                }
+            });
+        };
+
+        // 清理 window/document 事件监听器（按模块分别清理，尊重每条记录的 target 与 options）
         // 清理 Core 模块的 handlers（VRMCore.init() 中注册的 resize 监听器等）
         if (this._coreWindowHandlers && this._coreWindowHandlers.length > 0) {
-            this._coreWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._coreWindowHandlers);
             this._coreWindowHandlers = [];
         }
 
-        // 清理 UI 模块的 handlers（VRMUIButtons 中注册的 resize, live2d-goodbye-click 等）
-        // 注意：UI 模块有自己的 cleanupUI() 方法，但这里也清理以确保完整性
+        // 清理 UI 模块的 handlers（VRMUIButtons 中注册的 resize, live2d-goodbye-click, document click 等）
+        // 注意：UI 模块有自己的 cleanupUI() 方法，但这里也按 target 清理以确保被新实例接管时亦不泄漏
         if (this._uiWindowHandlers && this._uiWindowHandlers.length > 0) {
-            this._uiWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._uiWindowHandlers);
             this._uiWindowHandlers = [];
         }
 
         // 清理 Init 模块的 handlers（vrm-init.js 中的 visibilitychange 等）
         // 注意：Init 模块有自己的 cleanupVRMInit() 方法，但这里也清理以确保完整性
         if (this._initWindowHandlers && this._initWindowHandlers.length > 0) {
-            this._initWindowHandlers.forEach(({ event, handler }) => {
-                window.removeEventListener(event, handler);
-            });
+            detachTrackedHandlers(this._initWindowHandlers);
             this._initWindowHandlers = [];
         }
 
@@ -2470,6 +2524,54 @@ class VRMManager {
             centerX: (screenLeft + screenRight) / 2,
             centerY: (screenTop + screenBottom) / 2
         };
+    }
+
+    boostInteractiveFPS(durationMs) {
+        if (typeof this._boostInteractiveFPS === 'function') {
+            return this._boostInteractiveFPS(durationMs);
+        }
+    }
+
+    cleanupUI() {
+        if (typeof this.cleanupFloatingButtons === 'function') {
+            this.cleanupFloatingButtons();
+        } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container, [data-neko-sidepanel-owner^="vrm-popup-"]')
+                .forEach((el) => {
+                    if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                        window._removeNekoFloatingButtonsElement(el);
+                    } else {
+                        el.remove();
+                    }
+                });
+        }
+    }
+
+    setLocked(locked) {
+        const nextLocked = Boolean(locked);
+        if (this.core && typeof this.core.setLocked === 'function') {
+            this.core.setLocked(nextLocked);
+        } else if (this.interaction && typeof this.interaction.setLocked === 'function') {
+            this.interaction.setLocked(nextLocked);
+        } else {
+            this.isLocked = nextLocked;
+        }
+    }
+
+    getCaptureDrawable() {
+        if (!this.currentModel || !this.currentModel.vrm || this._isDisposed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('vrm-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
+        return (this.renderer && this.renderer.domElement) || this.canvas || document.getElementById('vrm-canvas') || null;
+    }
+
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        return bounds || null;
     }
 }
 

@@ -490,6 +490,11 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.clearLayeredTransientSlot('click');
             if (typeof this.lipSyncFrame === 'function') {
                 try { this.lipSyncFrame(); } catch (_) {}
@@ -2651,6 +2656,10 @@
         // 满帧余温。否则以 PNGTUBER_ANIMATION_IDLE_FPS 定时器低频驱动（避免
         // rAF 请求把 Blink 主帧调度顶到显示器刷新率——live2d round-2 同款策略）。
         _layeredAnimationNeedsFullRate(timestamp) {
+            const boostNow = Number.isFinite(timestamp)
+                ? timestamp
+                : ((typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now());
+            if (this._interactiveBoostUntil && boostNow < this._interactiveBoostUntil) return true;
             if (this.hasReviewedActions()) {
                 if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this.isDragging
                     || this._dragState || this._touchZoomState
@@ -2728,6 +2737,10 @@
         }
 
         _hasActiveInteractionForPacing() {
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
             return !!(
                 this.isSpeaking
                 || this.lipSyncFrame
@@ -6981,6 +6994,11 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.stopSpeakingMouthAnimation();
             this.clearLayeredTransientSlot('click');
             this.clearLayeredTimers();
@@ -6994,6 +7012,143 @@
                 container.style.display = 'none';
                 container.classList.add('hidden');
             }
+        }
+
+        _hasRenderActivity() {
+            if (this._renderingPaused || this._reviewedHidden) return false;
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
+            if (typeof this._hasActiveInteractionForPacing === 'function' && this._hasActiveInteractionForPacing()) {
+                return true;
+            }
+            if (typeof this._layeredAnimationNeedsFullRate === 'function') {
+                return Boolean(this._layeredAnimationNeedsFullRate(now));
+            }
+            return false;
+        }
+
+        boostInteractiveFPS(durationMs) {
+            if (this._renderingPaused || this._reviewedHidden) return;
+            const holdMs = Math.max(100, Number(durationMs) || 3000);
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            const targetUntil = Math.max(this._interactiveBoostUntil || 0, now + holdMs);
+            this._interactiveBoostUntil = targetUntil;
+            if (this.isLayeredActive() && typeof this.hasMotionLayersForCurrentState === 'function' && this.hasMotionLayersForCurrentState()) {
+                if (this.layeredAnimationFrame && this._layeredAnimationTick) {
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._enterIdleTickMode(activeTimerFps);
+                    } else {
+                        this._exitIdleTickMode(true);
+                    }
+                } else {
+                    this.startLayeredAnimationLoop({ preserveTimeline: true });
+                }
+            } else {
+                this._syncIdleTickStateFromLoops();
+            }
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
+            if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return;
+            const scheduleRestore = (delayMs) => {
+                if (this._interactiveBoostRestoreTimer) {
+                    clearTimeout(this._interactiveBoostRestoreTimer);
+                    this._interactiveBoostRestoreTimer = null;
+                }
+                this._interactiveBoostRestoreTimer = setTimeout(() => {
+                    this._interactiveBoostRestoreTimer = null;
+                    const currentNow = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                        ? performance.now()
+                        : Date.now();
+                    if (this._interactiveBoostUntil && currentNow < this._interactiveBoostUntil) {
+                        if (!this._renderingPaused && !this._reviewedHidden) {
+                            scheduleRestore(Math.max(1, Math.ceil(this._interactiveBoostUntil - currentNow)));
+                        }
+                        return;
+                    }
+                    this._interactiveBoostUntil = 0;
+                    if (this._renderingPaused || this._reviewedHidden) return;
+                    if (!this._hasRenderActivity()) {
+                        if (this.isLayeredActive() && this.layeredAnimationFrame) {
+                            this._enterIdleTickMode(this._resolveIdleFps());
+                        } else {
+                            this._syncIdleTickStateFromLoops();
+                        }
+                    }
+                }, Math.max(1, Math.ceil(delayMs)));
+            };
+            scheduleRestore(targetUntil - now);
+        }
+
+        cleanupUI() {
+            if (this._pngtuberHideButtonsTimer) {
+                clearTimeout(this._pngtuberHideButtonsTimer);
+                this._pngtuberHideButtonsTimer = null;
+            }
+            if (this._pngtuberPointerEvaluateFrame) {
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
+                this._pngtuberPointerEvaluateFrame = null;
+            }
+            if (this._outsideClickHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('click', this._outsideClickHandler);
+                this._outsideClickHandler = null;
+            }
+            if (typeof this.closeAllPopups === 'function') {
+                try { this.closeAllPopups(); } catch (_) {}
+            }
+            if (typeof this.cleanupFloatingButtons === 'function') {
+                this.cleanupFloatingButtons();
+            } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                document.querySelectorAll('#pngtuber-floating-buttons, #pngtuber-lock-icon, #pngtuber-return-button-container, [data-neko-sidepanel-owner^="pngtuber-popup-"]')
+                    .forEach((el) => {
+                        if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                            window._removeNekoFloatingButtonsElement(el);
+                        } else {
+                            el.remove();
+                        }
+                    });
+            }
+            this._lockIconElement = null;
+            this._lockIconImages = null;
+        }
+
+        getCaptureDrawable() {
+            if (this._reviewedHidden) return null;
+            const container = this.container || document.getElementById(this.containerId);
+            if (container && (container.classList?.contains('hidden') || container.style?.display === 'none')) {
+                return null;
+            }
+            if (this.isLayeredActive() && this.canvasElement) {
+                return this.canvasElement;
+            }
+            return this.image || this.imageElement || this.canvasElement || null;
+        }
+
+        getFloatingAnchor() {
+            const target = this.image || this.canvasElement || this.imageElement;
+            if (!target || typeof target.getBoundingClientRect !== 'function') return null;
+            const rect = target.getBoundingClientRect();
+            const left = Number(rect?.left);
+            const top = Number(rect?.top);
+            const width = Number(rect?.width);
+            const height = Number(rect?.height);
+            if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+                return null;
+            }
+            return {
+                left,
+                right: left + width,
+                top,
+                bottom: top + height,
+                width,
+                height,
+                centerX: left + width / 2,
+                centerY: top + height / 2
+            };
         }
 
         dispose() {
@@ -7016,19 +7171,12 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
-            if (this._pngtuberHideButtonsTimer) {
-                clearTimeout(this._pngtuberHideButtonsTimer);
-                this._pngtuberHideButtonsTimer = null;
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
             }
-            if (this._pngtuberPointerEvaluateFrame) {
-                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
-                this._pngtuberPointerEvaluateFrame = null;
-            }
-            if (typeof this.cleanupFloatingButtons === 'function') {
-                this.cleanupFloatingButtons();
-            }
-            this._lockIconElement = null;
-            this._lockIconImages = null;
+            this.cleanupUI();
             this.clearLayeredTimers();
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
@@ -7583,6 +7731,13 @@
             document.addEventListener('click', this._outsideClickHandler);
             this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
+            if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.notifyFloatingButtonsReady === 'function') {
+                window.AvatarRuntimeHost.notifyFloatingButtonsReady('pngtuber', this, { expectLegacyEvent: true });
+            } else {
+                window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                    detail: { kind: 'pngtuber', manager: this }
+                }));
+            }
             window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
             window.dispatchEvent(new CustomEvent('pngtuber-floating-buttons-ready'));
         };
@@ -7592,19 +7747,45 @@
 
     async function hideOtherAvatarRuntimesForPNGTuber(options = {}) {
         const loadToken = Number(options.loadToken) || 0;
-        // 过期判定：本次加载已被更新的序列号/取消作废，或模型管理页已切走类型。
-        // removeModel 的 await 之后必须复查——挂起期间用户可能已切到 live2d
-        // （离开块作废了本次 token、live2d 分支已显示容器并加载模型），过期调用
-        // 若继续写 DOM 会把刚显示的 Live2D 容器与画布隐藏掉。主 app 调用方不传
-        // loadToken，行为与既往一致。
+        const startedDuringCatgirlSwitch = options.startedDuringCatgirlSwitch !== undefined
+            ? Boolean(options.startedDuringCatgirlSwitch)
+            : Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = options.capturedSwitchAttemptId !== undefined
+            ? options.capturedSwitchAttemptId
+            : (startedDuringCatgirlSwitch ? window.appState?._currentSwitchAttemptId : null);
+        // 过期判定：本次加载已被更新的序列号/取消作废、原角色切换尝试已超时或被新切换取代，
+        // 或模型管理页已切走类型。removeModel / unmountOthers 的 await 之后必须复查，
+        // 防止过期调用误隐藏/退役后继形象。
         const isStaleCall = () => {
             if (typeof options.isCurrent === 'function' && !options.isCurrent()) return true;
+            if (startedDuringCatgirlSwitch) {
+                if (!window.appState?.isSwitchingCatgirl) return true;
+                if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined
+                    && window.appState?._currentSwitchAttemptId !== capturedSwitchAttemptId) {
+                    return true;
+                }
+            } else if (window.appState?.isSwitchingCatgirl) {
+                return true;
+            }
             if (loadToken && loadToken !== pngtuberLoadSequence) return true;
             return !!(document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber');
         };
         if (isStaleCall()) {
+            return;
+        }
+
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.unmountOthers === 'function') {
+            const unmountReason = (options.pendingCommit === true || startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                ? 'switch-pending-commit'
+                : 'switch';
+            await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, {
+                isStale: isStaleCall,
+                forceAllOthers: options.forceAllOthers !== false,
+                onBeforeAdapterUnmount: options.onBeforeAdapterUnmount,
+                onAfterAdapterUnmount: options.onAfterAdapterUnmount
+            });
             return;
         }
 
@@ -7632,11 +7813,6 @@
             live2dContainer.style.display = 'none';
             live2dContainer.classList.add('hidden');
         }
-        const live2dCanvas = document.getElementById('live2d-canvas');
-        if (live2dCanvas) {
-            live2dCanvas.style.visibility = 'hidden';
-            live2dCanvas.style.pointerEvents = 'none';
-        }
         const vrmContainer = document.getElementById('vrm-container');
         if (vrmContainer) {
             vrmContainer.style.display = 'none';
@@ -7659,36 +7835,511 @@
 
     async function loadPNGTuberAvatar(config, options = {}) {
         const loadToken = ++pngtuberLoadSequence;
+        const resultTarget = options && typeof options.resultTarget === 'object' ? options.resultTarget : null;
+        if (resultTarget) {
+            resultTarget.loadToken = loadToken;
+        }
+        // 双向切换优先（switch-wins）与旧 VRM 生命周期归属契约：
+        // 1) 若启动于角色切换进行中（isSwitchingCatgirl === true），一旦切换结束或尝试号变更即静默放弃，
+        //    旧 VRM 归属 app-character.js（提交/前滚时 retireAfterNonVrmCommit，失败时 _restoreDeferredVrmUi）。
+        // 2) 若非切换加载途中开启/完成了角色切换、切换了角色名、或宿主 switchToken 被后继形象推进，
+        //    本次加载立即失权停止（不降级为破坏性 switch 卸载、不 show、不 commit），旧 VRM 归属后继胜出者
+        //    （新 PNGTuber 经 window._nekoPendingHotSwitchVrm 接力、角色切换提交、或非 VRM 提交触发宿主 retirePendingCommit）。
+        const startedDuringCatgirlSwitch = Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = startedDuringCatgirlSwitch
+            ? window.appState?._currentSwitchAttemptId
+            : null;
+        const capturedSwitchAttemptCounter = window.appState?._switchAttemptCounter || 0;
+        const capturedLanlanName = window.lanlan_config?.lanlan_name || '';
+        const host = window.AvatarRuntimeHost || null;
+        const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+        const initialVrmManagerAtStart = window.vrmManager || null;
+        let initialVrmLoadTokenAtStart = initialVrmManagerAtStart ? (initialVrmManagerAtStart._activeLoadToken ?? 0) : 0;
+        let preservedVrmManagerRef = null;
+        let preservedVrmModelRef = null;
+        let expectedVrmToken = null;
+        const hasCompetingVrmLoadStarted = () => {
+            if (startedDuringCatgirlSwitch) return false;
+            const curVrm = window.vrmManager || null;
+            if (!curVrm || curVrm._isDisposed) return false;
+            if (preservedVrmManagerRef) {
+                if (curVrm !== preservedVrmManagerRef) {
+                    return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+                }
+                if ((curVrm._activeLoadToken ?? null) !== expectedVrmToken) {
+                    return Boolean(
+                        curVrm._isLoadingModel
+                        || (curVrm.currentModel?.vrm && curVrm.currentModel !== preservedVrmModelRef)
+                    );
+                }
+                return false;
+            }
+            if (curVrm !== initialVrmManagerAtStart) {
+                return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+            }
+            return Boolean(
+                (curVrm._activeLoadToken ?? 0) !== initialVrmLoadTokenAtStart
+                && (curVrm._isLoadingModel || curVrm.currentModel?.vrm)
+            );
+        };
+        const isSwitchScopeStillActive = () => {
+            if (!startedDuringCatgirlSwitch) {
+                if (window.appState?.isSwitchingCatgirl) return false;
+                if ((window.appState?._switchAttemptCounter || 0) !== capturedSwitchAttemptCounter) return false;
+                if (capturedLanlanName && (window.lanlan_config?.lanlan_name || '') !== capturedLanlanName) return false;
+                return true;
+            }
+            if (!window.appState?.isSwitchingCatgirl) return false;
+            if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined) {
+                return window.appState?._currentSwitchAttemptId === capturedSwitchAttemptId;
+            }
+            return true;
+        };
+        const isHostTokenStillCurrent = () => {
+            if (options.skipHostUnmount === true) return true;
+            if (expectedHostToken === null || !host || typeof host.getSwitchToken !== 'function') return true;
+            return host.getSwitchToken() === expectedHostToken;
+        };
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
+            && isSwitchScopeStillActive()
+            && isHostTokenStillCurrent()
+            && !hasCompetingVrmLoadStarted()
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
-        if (!isCurrentLoad()) return window.pngtuberManager || null;
+        if (!isCurrentLoad()) {
+            if (resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            return window.pngtuberManager || null;
+        }
+        const isModelManagerPage = Boolean(document.body?.classList?.contains('model-manager-page'));
+        const preserveHostPendingVrm = options.preserveHostPendingVrm === true;
+        const shouldPreserveVrmDuringLoad = !startedDuringCatgirlSwitch
+            && !window.appState?.isSwitchingCatgirl
+            && !isModelManagerPage
+            && (options.skipHostUnmount !== true || preserveHostPendingVrm);
+        const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+        const hostLatestRequestedKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+        const cfgModelType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+        const cfgLive3dSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+        const isConfigExplicitlyOtherNonVrm = Boolean(
+            cfgModelType === 'live2d'
+            || (cfgModelType === 'live3d' && cfgLive3dSub === 'mmd')
+            || cfgModelType === 'mmd'
+        );
+        const getElById = (id) => (typeof document !== 'undefined' && document && typeof document.getElementById === 'function'
+            ? document.getElementById(id)
+            : null);
+        const vrmCanvasEl = getElById('vrm-canvas');
+        const isVrmCanvasHidden = Boolean(vrmCanvasEl && vrmCanvasEl.style?.visibility === 'hidden');
+        const vrmContainerEl = getElById('vrm-container');
+        const isVrmContainerVisible = Boolean(
+            vrmContainerEl
+            && vrmContainerEl.style?.display !== 'none'
+            && !vrmContainerEl.classList?.contains('hidden')
+        );
+        const liveVrmManager = (shouldPreserveVrmDuringLoad
+            && !isVrmCanvasHidden
+            && window.vrmManager
+            && !window.vrmManager._isDisposed
+            && window.vrmManager.currentModel?.vrm)
+            ? window.vrmManager
+            : null;
+        // 先按宿主令牌、VRM 加载令牌与模型身份校验未提交的回滚接力记录，
+        // 区分“上一轮未提交 PNGTuber 已调用 show() 导致 getActiveKind() 临时推断为 pngtuber”与“真实宿主切换”。
+        const hostSwitchedToOtherNonPngtuber = Boolean(
+            (hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+            || (hostLatestRequestedKind && hostLatestRequestedKind !== 'vrm' && hostLatestRequestedKind !== 'pngtuber')
+        );
+        const existingPendingRelay = window._nekoPendingHotSwitchVrm || null;
+        const hostTokenChangedSinceRelay = Boolean(
+            existingPendingRelay
+            && existingPendingRelay.expectedHostToken !== null
+            && expectedHostToken !== null
+            && existingPendingRelay.expectedHostToken !== expectedHostToken
+        );
+        const validPendingHotSwitchRelay = (liveVrmManager
+            && existingPendingRelay
+            && existingPendingRelay.manager === liveVrmManager
+            && existingPendingRelay.model === liveVrmManager.currentModel
+            && (liveVrmManager._activeLoadToken ?? null) === existingPendingRelay.expectedVrmToken
+            && !hostTokenChangedSinceRelay
+            && !hostSwitchedToOtherNonPngtuber)
+            ? existingPendingRelay
+            : null;
+        if (!validPendingHotSwitchRelay) {
+            window._nekoPendingHotSwitchVrm = null;
+        }
+        const isOtherKindOnHost = Boolean(
+            (hostActiveKind && hostActiveKind !== 'vrm')
+            || (hostLatestRequestedKind && hostLatestRequestedKind !== 'vrm')
+        );
+        const candidateVrmManager = (liveVrmManager && (
+            validPendingHotSwitchRelay
+            || preserveHostPendingVrm
+            || !isOtherKindOnHost
+        ))
+            ? liveVrmManager
+            : null;
+        const isVrmActiveWithoutContainer = Boolean(
+            !vrmContainerEl
+            && hostActiveKind === 'vrm'
+        );
+        const vrmToPreserveDuringLoad = (candidateVrmManager && (
+            preserveHostPendingVrm
+            || validPendingHotSwitchRelay
+            || isVrmContainerVisible
+            || isVrmActiveWithoutContainer
+            || (window._modelReloadInFlight === true && !isConfigExplicitlyOtherNonVrm)
+        ))
+            ? candidateVrmManager
+            : null;
+        const preservedVrmModel = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad.currentModel : null;
+        const canRestorePreservedVrmUi = Boolean(
+            vrmToPreserveDuringLoad
+            && !vrmToPreserveDuringLoad._goodbyeClicked
+            && !vrmToPreserveDuringLoad._isInReturnState
+        );
+        const inheritedProvisionalPngtuber = Boolean(
+            validPendingHotSwitchRelay?.provisionalShown || options.inheritedProvisionalPngtuber
+        );
+        const preservedVrmConfig = options.prevVrmConfig
+            || validPendingHotSwitchRelay?.prevVrmConfig
+            || ((cfgModelType === 'live3d' && cfgLive3dSub === 'vrm')
+                ? { modelType: 'live3d', live3dSubType: 'vrm', vrmModel: preservedVrmModel?.url || '' }
+                : { modelType: 'vrm', live3dSubType: '', vrmModel: preservedVrmModel?.url || '' });
+        preservedVrmManagerRef = vrmToPreserveDuringLoad;
+        preservedVrmModelRef = preservedVrmModel;
+        expectedVrmToken = vrmToPreserveDuringLoad
+            ? (vrmToPreserveDuringLoad._activeLoadToken ?? null)
+            : null;
+        let preservedVrmRetired = false;
+        let preservedVrmRestored = false;
+        let didShowPngtuber = false;
+        const myPendingRelay = vrmToPreserveDuringLoad ? {
+            manager: vrmToPreserveDuringLoad,
+            model: preservedVrmModel,
+            expectedVrmToken,
+            expectedHostToken,
+            provisionalShown: inheritedProvisionalPngtuber,
+            prevVrmConfig: preservedVrmConfig
+        } : null;
+        if (myPendingRelay) {
+            window._nekoPendingHotSwitchVrm = myPendingRelay;
+        } else {
+            window._nekoPendingHotSwitchVrm = null;
+        }
+        const isPreservedVrmStillUntouched = () => {
+            if (!vrmToPreserveDuringLoad
+                || preservedVrmRetired
+                || window.vrmManager !== vrmToPreserveDuringLoad
+                || vrmToPreserveDuringLoad._isDisposed
+                || vrmToPreserveDuringLoad.currentModel !== preservedVrmModel) {
+                return false;
+            }
+            if (expectedHostToken !== null
+                && host
+                && typeof host.getSwitchToken === 'function'
+                && host.getSwitchToken() !== expectedHostToken) {
+                return false;
+            }
+            const currentVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
+            return currentVrmToken === expectedVrmToken;
+        };
+        const makeVrmUnmountHooks = () => {
+            let trackedUntouchedBefore = false;
+            let trackedTokenBefore = null;
+            let trackedNoCompetingBefore = false;
+            let trackedNonPreserveTokenBefore = null;
+            let trackedNonPreserveExpectedBump = false;
+            return {
+                onBeforeAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        trackedUntouchedBefore = isPreservedVrmStillUntouched();
+                        trackedTokenBefore = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : null;
+                        return;
+                    }
+                    const curVrm = window.vrmManager || null;
+                    trackedNoCompetingBefore = !hasCompetingVrmLoadStarted();
+                    trackedNonPreserveTokenBefore = curVrm ? (curVrm._activeLoadToken ?? 0) : null;
+                    trackedNonPreserveExpectedBump = Boolean(
+                        curVrm
+                        && !curVrm._isDisposed
+                        && (
+                            typeof curVrm.retireAfterNonVrmCommit !== 'function'
+                            || curVrm._isLoadingModel
+                            || curVrm.currentModel?.vrm
+                        )
+                    );
+                },
+                onAfterAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        const expectedAfter = (trackedTokenBefore || 0) + 1;
+                        if (trackedUntouchedBefore
+                            && vrmToPreserveDuringLoad
+                            && window.vrmManager === vrmToPreserveDuringLoad
+                            && !vrmToPreserveDuringLoad._isDisposed
+                            && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
+                            && vrmToPreserveDuringLoad._activeLoadToken === expectedAfter) {
+                            expectedVrmToken = expectedAfter;
+                            if (myPendingRelay) {
+                                myPendingRelay.expectedVrmToken = expectedAfter;
+                            }
+                        }
+                        trackedUntouchedBefore = false;
+                        trackedTokenBefore = null;
+                        return;
+                    }
+                    const curVrm = window.vrmManager || null;
+                    const expectedAfter = (trackedNonPreserveTokenBefore || 0) + 1;
+                    if (trackedNoCompetingBefore
+                        && trackedNonPreserveExpectedBump
+                        && !preservedVrmManagerRef
+                        && curVrm
+                        && curVrm === initialVrmManagerAtStart
+                        && !curVrm._isDisposed
+                        && (curVrm._activeLoadToken ?? 0) === expectedAfter
+                        && !curVrm.currentModel?.vrm
+                        && (!curVrm._loadState || curVrm._loadState === 'idle')) {
+                        initialVrmLoadTokenAtStart = expectedAfter;
+                    }
+                    trackedNoCompetingBefore = false;
+                    trackedNonPreserveTokenBefore = null;
+                    trackedNonPreserveExpectedBump = false;
+                }
+            };
+        };
+        const restorePreservedVrmOnFailure = () => {
+            if (preservedVrmRestored || !canRestorePreservedVrmUi || !isCurrentLoad() || !isPreservedVrmStillUntouched()) {
+                return false;
+            }
+            if (vrmToPreserveDuringLoad._goodbyeClicked || vrmToPreserveDuringLoad._isInReturnState) {
+                return false;
+            }
+            if (window.lanlan_config && !isConfigExplicitlyOtherNonVrm) {
+                const curCfgType = String(window.lanlan_config.model_type || '').trim().toLowerCase();
+                const curCfgSub = String(window.lanlan_config.live3d_sub_type || '').trim().toLowerCase();
+                const isCurOtherNonVrm = Boolean(
+                    curCfgType === 'live2d'
+                    || (curCfgType === 'live3d' && curCfgSub === 'mmd')
+                    || curCfgType === 'mmd'
+                );
+                if (isCurOtherNonVrm) {
+                    return false;
+                }
+            }
+            preservedVrmRestored = true;
+            if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
+            // 先恢复 VRM 配置与路径，再调用 setupFloatingButtons()，确保真实类型守卫放行重建工具栏与锁图标。
+            if (window.lanlan_config) {
+                const curCfgType = String(window.lanlan_config.model_type || '').trim().toLowerCase();
+                if (curCfgType === 'pngtuber') {
+                    window.lanlan_config.model_type = preservedVrmConfig.modelType || 'vrm';
+                    window.lanlan_config.live3d_sub_type = preservedVrmConfig.live3dSubType || '';
+                }
+            }
+            const restoredVrmUrl = preservedVrmConfig.vrmModel || preservedVrmModel?.url || '';
+            if (!window.vrmModel && restoredVrmUrl) {
+                window.vrmModel = restoredVrmUrl;
+            }
+            if ((didShowPngtuber || inheritedProvisionalPngtuber)
+                && window.pngtuberManager
+                && typeof window.pngtuberManager.hide === 'function') {
+                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+            }
+            const vrmContainer = getElById('vrm-container');
+            if (vrmContainer) {
+                vrmContainer.classList.remove('hidden');
+                vrmContainer.style.display = 'block';
+            }
+            const domEl = vrmToPreserveDuringLoad.renderer?.domElement;
+            if (domEl && domEl.style && domEl.style.display === 'none') {
+                domEl.style.display = 'block';
+            }
+            if (typeof vrmToPreserveDuringLoad.resumeRendering === 'function') {
+                try { vrmToPreserveDuringLoad.resumeRendering(); } catch (_) { /* ignore */ }
+            }
+            if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                try { window._restorePausedVrmIdleRotation(vrmToPreserveDuringLoad); } catch (_) { /* ignore */ }
+            }
+            if (!getElById('vrm-floating-buttons')
+                && !window.nekoYuiGuideSuppressFloatingToolbar
+                && typeof vrmToPreserveDuringLoad.setupFloatingButtons === 'function') {
+                try { vrmToPreserveDuringLoad.setupFloatingButtons(); } catch (_) { /* ignore */ }
+            }
+            if (options.skipMarkActive !== true) {
+                host?.markActive?.('vrm', { source: 'pngtuber-load-rollback' });
+            }
+            return true;
+        };
+        const unmountConcurrentOthers = async () => {
+            const preserveDuringConcurrent = Boolean(vrmToPreserveDuringLoad && isPreservedVrmStillUntouched());
+            const vrmUnmountHooks = makeVrmUnmountHooks();
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId,
+                    pendingCommit: preserveDuringConcurrent,
+                    forceAllOthers: false,
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+                return;
+            }
+            const activeHost = window.AvatarRuntimeHost;
+            if (activeHost && typeof activeHost.unmountOthers === 'function') {
+                const unmountReason = (preserveDuringConcurrent || startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                    ? 'switch-pending-commit'
+                    : 'switch';
+                await activeHost.unmountOthers('pngtuber', unmountReason, {
+                    guard: options.hostGuard || null,
+                    isStale: () => !isCurrentLoad(),
+                    forceAllOthers: false,
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+            }
+        };
         window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
             detail: { loadToken }
         }));
         try {
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager || null;
+            if (options.skipHostUnmount !== true) {
+                const vrmUnmountHooks = makeVrmUnmountHooks();
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId,
+                    pendingCommit: Boolean(vrmToPreserveDuringLoad),
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
+                });
+                if (!isCurrentLoad()) {
+                    if (resultTarget) {
+                        resultTarget.stale = true;
+                        resultTarget.mounted = false;
+                    }
+                    return window.pngtuberManager || null;
+                }
+            }
             if (!window.pngtuberManager) {
                 window.pngtuberManager = new PNGTuberManager();
             }
             const loaded = await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });
-            if (!loaded || !isCurrentLoad()) return window.pngtuberManager;
+            if (!loaded || !isCurrentLoad()) {
+                const current = isCurrentLoad();
+                if (resultTarget) {
+                    resultTarget.stale = !current;
+                    resultTarget.mounted = false;
+                    if (!loaded && current) {
+                        resultTarget.reason = 'load-failed';
+                    }
+                }
+                if (!loaded && current) {
+                    const restoredVrm = restorePreservedVrmOnFailure();
+                    if (!restoredVrm
+                        && inheritedProvisionalPngtuber
+                        && loadToken === pngtuberLoadSequence
+                        && window.pngtuberManager
+                        && typeof window.pngtuberManager.hide === 'function') {
+                        try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                    }
+                    if (restoredVrm && window._modelReloadInFlight === true && !resultTarget) {
+                        throw new Error('PNGTuber model load failed');
+                    }
+                }
+                return window.pngtuberManager;
+            }
             if (document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber') {
                 window.pngtuberManager.hide();
+                if (resultTarget) {
+                    resultTarget.aborted = true;
+                    resultTarget.mounted = false;
+                    resultTarget.reason = 'model-manager-type-mismatch';
+                }
                 return window.pngtuberManager;
             }
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
+            }
             window.pngtuberManager.show();
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            didShowPngtuber = true;
+            if (myPendingRelay) {
+                myPendingRelay.provisionalShown = true;
+            }
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (loadToken === pngtuberLoadSequence
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                }
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
+            }
+            if (!startedDuringCatgirlSwitch
+                && !window.appState?.isSwitchingCatgirl
+                && isPreservedVrmStillUntouched()) {
+                preservedVrmRetired = true;
+                if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (typeof vrmToPreserveDuringLoad.retireAfterNonVrmCommit === 'function') {
+                    try { vrmToPreserveDuringLoad.retireAfterNonVrmCommit(); } catch (err) {
+                        console.warn('[PNGTuber] 退役旧 VRM 模型失败:', err);
+                    }
+                }
+            } else if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
+            if (options.skipMarkActive !== true) {
+                window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+            }
+            if (resultTarget) {
+                resultTarget.mounted = true;
+                resultTarget.stale = false;
+                resultTarget.manager = window.pngtuberManager;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-loaded', {
                 detail: { loadToken }
             }));
             return window.pngtuberManager;
+        } catch (err) {
+            const currentAtCatch = isCurrentLoad();
+            if (!currentAtCatch && resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            const restoredVrm = restorePreservedVrmOnFailure();
+            if (!restoredVrm
+                && (didShowPngtuber || inheritedProvisionalPngtuber)
+                && loadToken === pngtuberLoadSequence
+                && window.pngtuberManager
+                && typeof window.pngtuberManager.hide === 'function') {
+                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+            }
+            throw err;
         } finally {
+            if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
+                window._nekoPendingHotSwitchVrm = null;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-load-finished', {
                 detail: { loadToken }
             }));
@@ -7711,6 +8362,7 @@
     // 配合页面层的预览世代号一起丢弃在途预览，之后才能安全释放删除防护。
     function cancelPNGTuberAvatarLoads() {
         pngtuberLoadSequence += 1;
+        window._nekoPendingHotSwitchVrm = null;
         const manager = window.pngtuberManager;
         if (manager && typeof manager.cancelInFlightLoad === 'function') {
             try { manager.cancelInFlightLoad(); } catch (_) { /* ignore */ }
@@ -7731,5 +8383,187 @@
                 try { manager.applyTargetFrameRate(); } catch (_) {}
             }
         });
+    }
+
+    function createPNGTuberAvatarAdapter() {
+        const getManager = () => window.pngtuberManager || null;
+        const hideContainer = () => {
+            const container = document.getElementById('pngtuber-container');
+            if (container) {
+                container.style.display = 'none';
+                container.classList.add('hidden');
+            }
+        };
+
+        const isPNGTuberMounted = () => {
+            const mgr = getManager();
+            if (!mgr || mgr._reviewedHidden) return false;
+            const container = mgr.container || document.getElementById('pngtuber-container');
+            if (!container || container.style?.display === 'none' || container.classList?.contains('hidden')) {
+                return false;
+            }
+            const hasLayered = Boolean(typeof mgr.isLayeredActive === 'function' && mgr.isLayeredActive());
+            const img = mgr.image || mgr.imageElement;
+            const hasImage = Boolean(img && ((typeof img.getAttribute === 'function' && img.getAttribute('src')) || img.src));
+            return hasLayered || hasImage;
+        };
+
+        return {
+            kind: 'pngtuber',
+            containerId: 'pngtuber-container',
+            prefix: 'pngtuber',
+            getManager,
+            get _idleTickMode() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr._idleTickMode);
+            },
+            get _idleTickFps() {
+                const mgr = getManager();
+                return mgr ? (mgr._idleTickFps ?? null) : null;
+            },
+            _enterIdleTickMode(fps) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                    return mgr._enterIdleTickMode(fps);
+                }
+            },
+            _exitIdleTickMode(restartRaf) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                    return mgr._exitIdleTickMode(restartRaf);
+                }
+            },
+            _hasRenderActivity() {
+                const mgr = getManager();
+                return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+            },
+            boostInteractiveFPS(durationMs) {
+                const mgr = getManager();
+                if (mgr && typeof mgr.boostInteractiveFPS === 'function') {
+                    return mgr.boostInteractiveFPS(durationMs);
+                }
+            },
+            isMounted() {
+                return isPNGTuberMounted();
+            },
+            mount(spec = {}, guard = null) {
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (spec && (spec.skipLoad === true || spec.prepareOnly === true)) {
+                    return { prepared: true, skipped: Boolean(spec.skipLoad), manager: getManager() };
+                }
+                const config = spec.config
+                    || (window.lanlan_config && window.lanlan_config.pngtuber)
+                    || (spec.modelPath ? { idle_image: spec.modelPath } : {});
+                const resultTarget = { mounted: false, stale: false, aborted: false, loadToken: null };
+                const startSeq = pngtuberLoadSequence;
+                return loadPNGTuberAvatar(config, {
+                    skipHostUnmount: true,
+                    skipMarkActive: true,
+                    hostGuard: guard,
+                    preserveHostPendingVrm: Boolean(spec && spec.preserveVrmForHostSwitch),
+                    prevVrmConfig: spec && spec.prevVrmConfig ? spec.prevVrmConfig : null,
+                    inheritedProvisionalPngtuber: Boolean(spec && spec.inheritedProvisionalPngtuber),
+                    resultTarget,
+                    isCurrent: () => !(guard && typeof guard.isStale === 'function' && guard.isStale())
+                }).then((manager) => {
+                    if ((guard && typeof guard.isStale === 'function' && guard.isStale()) || resultTarget.stale) {
+                        return { stale: true };
+                    }
+                    if (resultTarget.aborted) {
+                        return {
+                            aborted: true,
+                            reason: resultTarget.reason || 'aborted',
+                            manager: manager || getManager()
+                        };
+                    }
+                    const mounted = Boolean(resultTarget.mounted && isPNGTuberMounted());
+                    return {
+                        mounted,
+                        reason: resultTarget.reason || (mounted ? undefined : 'load-failed'),
+                        manager: manager || getManager()
+                    };
+                }, (err) => {
+                    const expectedLoadToken = resultTarget.loadToken;
+                    const supersededByDirectLoad = expectedLoadToken != null
+                        ? expectedLoadToken !== pngtuberLoadSequence
+                        : pngtuberLoadSequence > startSeq + 1;
+                    if ((guard && typeof guard.isStale === 'function' && guard.isStale())
+                        || resultTarget.stale
+                        || supersededByDirectLoad) {
+                        return { stale: true };
+                    }
+                    throw err;
+                });
+            },
+            unmount(reason = 'switch') {
+                cancelPNGTuberAvatarLoads();
+                const mgr = getManager();
+                if (mgr) {
+                    if (reason === 'dispose') {
+                        if (typeof mgr.dispose === 'function') {
+                            mgr.dispose();
+                        }
+                    } else {
+                        if (typeof mgr.hide === 'function') {
+                            mgr.hide();
+                        }
+                        if (typeof mgr.cleanupUI === 'function') {
+                            mgr.cleanupUI();
+                        }
+                    }
+                }
+                if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+                hideContainer();
+            },
+            pauseRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.pauseRendering === 'function') {
+                    mgr.pauseRendering();
+                }
+            },
+            resumeRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+            },
+            cleanupUI() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.cleanupUI === 'function') {
+                    mgr.cleanupUI();
+                } else if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+            },
+            setLocked(locked) {
+                const mgr = getManager();
+                if (!mgr) return;
+                if (typeof mgr.setLocked === 'function') {
+                    mgr.setLocked(Boolean(locked));
+                } else {
+                    mgr.isLocked = Boolean(locked);
+                }
+            },
+            isLocked() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr.isLocked);
+            },
+            getCaptureDrawable() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+            },
+            getFloatingAnchor() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getFloatingAnchor === 'function' ? mgr.getFloatingAnchor() : null;
+            }
+        };
+    }
+
+    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+        window.AvatarRuntimeHost.registerAdapter(createPNGTuberAvatarAdapter());
     }
 })();

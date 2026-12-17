@@ -490,8 +490,17 @@ MMDManager.prototype.setupFloatingButtons = function() {
     this._uiWindowHandlers = this._uiWindowHandlers || [];
     this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
-    // 通知外部浮动按钮已就绪
-    window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
+    // 通知外部浮动按钮已就绪（通过 AvatarRuntimeHost 统一派发并保留旧事件别名）
+    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
+        window.AvatarRuntimeHost.emitFloatingButtonsReady('mmd', this);
+    } else {
+        window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+            detail: { kind: 'mmd', manager: this }
+        }));
+        window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
+            detail: { kind: 'mmd', manager: this }
+        }));
+    }
 };
 
 /**

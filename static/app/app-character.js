@@ -634,6 +634,47 @@
             // 旧实例继续作为 active mmdManager；不再 commit 时 dispose。
             _mmdDeferredDispose = null;
         };
+        // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
+        // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
+        const _restoreDeferredVrmUi = (options = {}) => {
+            if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
+            if (mgr._goodbyeClicked || mgr._isInReturnState) return;
+            try {
+                const vrmContainer = document.getElementById('vrm-container');
+                if (vrmContainer) {
+                    vrmContainer.classList.remove('hidden');
+                    vrmContainer.style.display = 'block';
+                }
+                if (mgr.renderer && mgr.renderer.domElement && mgr.renderer.domElement.style?.display === 'none') {
+                    mgr.renderer.domElement.style.display = 'block';
+                }
+                if (!options.skipResume && !mgr._animationFrameId) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    } else if (typeof mgr.startAnimation === 'function') {
+                        mgr.startAnimation();
+                    }
+                }
+                if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                    window._restorePausedVrmIdleRotation(mgr);
+                }
+                if (typeof mgr.setupFloatingButtons === 'function'
+                    && !document.getElementById('vrm-floating-buttons')
+                    && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                    mgr.setupFloatingButtons();
+                }
+                if (window.AvatarRuntimeHost
+                    && typeof window.AvatarRuntimeHost.markActive === 'function'
+                    && (window.AvatarRuntimeHost.getActiveKind?.() !== 'vrm'
+                        || window.AvatarRuntimeHost.getLatestRequestedKind?.() !== 'vrm')) {
+                    window.AvatarRuntimeHost.markActive('vrm', { source: 'catgirl-switch-rollback' });
+                }
+            } catch (recoveryErr) {
+                console.warn('[猫娘切换] VRM UI 恢复出错:', recoveryErr);
+            }
+        };
         // dispose 延后保留的旧 MMD 实例，commit / finally 兜底 / watchdog 错配三个路径
         // 都用这个 helper（避免 dispose 调用 + window.mmdManager null 化 + 引用清空的
         // 三步散在多处出现数字后缀的代码重复）。
@@ -769,7 +810,48 @@
             console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件');
             return true;
         }
-        const renderer = configuredRenderer(currentConfig);
+        // 若 VRM→PNGTuber 热切换仍处于未提交暂存阶段，校验接力记录身份与令牌，
+        // 避免角色切换把临时的 pngtuber 记成切换前配置（失败回滚时导致 VRM 工具栏守卫误拦截）。
+        const pendingHotVrmRelay = (() => {
+            const relay = window._nekoPendingHotSwitchVrm || null;
+            if (!relay || !relay.prevVrmConfig) return null;
+            if (String(currentConfig?.model_type || '').trim().toLowerCase() !== 'pngtuber') return null;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return null;
+            if (relay.manager !== mgr || relay.model !== mgr.currentModel) return null;
+            if ((mgr._activeLoadToken ?? null) !== relay.expectedVrmToken) return null;
+            const host = window.AvatarRuntimeHost || null;
+            const hostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+            if (relay.expectedHostToken !== null && hostToken !== null && relay.expectedHostToken !== hostToken) {
+                return null;
+            }
+            const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+            const hostLatestKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+            if ((hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+                || (hostLatestKind && hostLatestKind !== 'vrm' && hostLatestKind !== 'pngtuber')) {
+                return null;
+            }
+            return relay;
+        })();
+        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
+        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
+        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
+        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
+        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
+        //     后续分支走偏（preload 穿透逻辑读这两个字段）
+        const previousLanlanConfig = {
+            lanlan_name: (currentConfig && currentConfig.lanlan_name) || '',
+            model_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.modelType || 'vrm')
+                : ((currentConfig && currentConfig.model_type) || ''),
+            live3d_sub_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.live3dSubType || '')
+                : ((currentConfig && currentConfig.live3d_sub_type) || ''),
+            vrm_model: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.vrmModel || pendingHotVrmRelay.model?.url || '')
+                : '',
+        };
+        const renderer = configuredRenderer(previousLanlanConfig);
         const localModelPage = ownsLocalRenderer();
         let coldTarget = null;
         let coldVrmLoad = null;
@@ -782,17 +864,6 @@
         S.isSwitchingCatgirl = true;
         _switchOldSocket = S.socket;
         _switchOldHeartbeat = S.heartbeatInterval;
-        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
-        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
-        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
-        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
-        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
-        //     后续分支走偏（preload 穿透逻辑读这两个字段）
-        const previousLanlanConfig = {
-            lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
-            model_type: (window.lanlan_config && window.lanlan_config.model_type) || '',
-            live3d_sub_type: (window.lanlan_config && window.lanlan_config.live3d_sub_type) || '',
-        };
         const restorePreviousLanlanConfig = () => {
             rolledBackRenderer = previousRenderer;
             if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
@@ -822,6 +893,17 @@
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                if (previousLanlanConfig.vrm_model && !window.vrmModel) {
+                    window.vrmModel = previousLanlanConfig.vrm_model;
+                }
+                if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (pendingHotVrmRelay?.provisionalShown
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_e) { /* ignore */ }
+                }
                 // Roll back the avatar identity, not the high-water mark of observed receipts.
                 if (isChatFollower && S._committedChatScopeRevision !== undefined) {
                     window.lanlan_config.switch_revision = S._committedChatScopeRevision;
@@ -1049,6 +1131,7 @@
                     // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
                     // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
                     if (_switchOldSocket && S.socket === _switchOldSocket) {
+                        _restoreDeferredVrmUi();
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -1561,7 +1644,9 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                await window.loadPNGTuberAvatar(pngtuberConfig);
+                await window.loadPNGTuberAvatar(pngtuberConfig, {
+                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId
+                });
                 throwIfStale();
                 // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
                 if (window.pngtuberManager) {
@@ -2594,6 +2679,10 @@
             // 还要看 attempt ownership——某些路径上 await 真实 reject（如 network error）发生
             // 在 watchdog 超时/新 attempt 接管之后，error 没 stale 标记但 attempt 已 stale，
             // 走 else 分支会弹"切换失败"toast 给已被取代的 attempt，干扰新 attempt 的 UI。
+            // 注意：刻意不把 live2dManager.loadModel() 抛出的 LoadSuperseded 当成 isStaleAttempt——
+            // 若是新角色切换接管，S._currentSwitchAttemptId !== myAttemptId 已自然命中 stale；
+            // 若是直接调用（非切换）抢占了加载令牌，当前切换仍是唯一活跃 attempt，必须进入 else 回滚
+            // lanlan_config / 延迟保留的旧 VRM / socket，绝不能静默跳过回滚留下半切换态。
             const isStaleAttempt = !!error?.isStaleSwitchAttempt
                 || S._currentSwitchAttemptId !== myAttemptId;
             if (isStaleAttempt) {
@@ -2661,7 +2750,9 @@
                     // rollback 恢复：startAnimation 在 VRMManager 上不存在（历史
                     // 遗留 no-op），切换失败后旧 VRM 会被 pauseRendering 冻住——
                     // 改用真实的 resumeRendering() 恢复渲染循环
-                    if (window.vrmManager && !window.vrmManager._animationFrameId) {
+                    if (configuredRenderer(window.lanlan_config) === 'vrm'
+                        && window.vrmManager
+                        && !window.vrmManager._animationFrameId) {
                         if (typeof window.vrmManager.resumeRendering === 'function') {
                             window.vrmManager.resumeRendering();
                         } else if (typeof window.vrmManager.startAnimation === 'function') {
@@ -2669,6 +2760,9 @@
                         }
                     }
                 } catch (_e) { /* ignore */ }
+                // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
+                // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
+                _restoreDeferredVrmUi({ skipResume: true });
                 // MMD rollback 恢复：清理阶段为防 MMD→非 MMD 切换中途失败让模型区空白，
                 // 把旧 mmdManager.dispose 延后到了 commit 之后。这里 commit 没到，旧实例
                 // 还活着；helper 恢复 mmd-container + canvas 可见性 + 浮动按钮，让用户看到
