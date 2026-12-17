@@ -1027,12 +1027,16 @@
                     const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
                         ? String(previousAssistantTurnLifecycle.assistantTurnId)
                         : '';
+                    const oldSocketTurnTerminated = Boolean(
+                        _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                    );
                     const prevTurnAlreadyCompleted = !!(
                         prevLifecycleTurnId
                         && (S.assistantTurnCompletedId === prevLifecycleTurnId
                             || S.assistantTurnSettledId === prevLifecycleTurnId)
                     );
-                    if (!pipeEndSealed
+                    if (!oldSocketTurnTerminated
+                            && !pipeEndSealed
                             && !prevTurnAlreadyCompleted
                             && (!activePipeTurnId
                                 || !prevLifecycleTurnId
@@ -1119,7 +1123,10 @@
                         seenIds.add(msgId);
                         return true;
                     });
-                    const settleFallbackStreaming = !canRestoreActiveTurn || postClearReactMessages.length > 0;
+                    const hasLivePostClearReactMessages = postClearReactMessages.some(
+                        msg => Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'))
+                    );
+                    const settleFallbackStreaming = !canRestoreActiveTurn || hasLivePostClearReactMessages;
                     const normalizedPreviousReactMessages = settleFallbackStreaming
                         ? previousReactMessages.map(msg => (
                             msg && msg.role === 'assistant' && msg.status === 'streaming'
@@ -1135,6 +1142,19 @@
                             try { window.reactChatWindowHost.appendMessage(msg); } catch (_e) { /* ignore */ }
                         });
                     }
+                }
+                const droppedClosedGameSessionIds = (noNewSocketTookOver
+                    && _switchOldSocket
+                    && _switchOldSocket._nekoDroppedClosedGameSessionIds
+                    && typeof _switchOldSocket._nekoDroppedClosedGameSessionIds === 'object')
+                    ? Object.keys(_switchOldSocket._nekoDroppedClosedGameSessionIds)
+                    : [];
+                if (droppedClosedGameSessionIds.length > 0
+                        && pipeline
+                        && typeof pipeline.markClosedGameSession === 'function') {
+                    droppedClosedGameSessionIds.forEach(sessionId => {
+                        pipeline.markClosedGameSession(sessionId);
+                    });
                 }
                 const hasCompletedCaptionSnapshot = !!(
                     previousChatTurnState
@@ -1217,6 +1237,7 @@
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             if (S.socket === null) {
                                 _switchOldSocket._nekoDroppedTurnTerminal = false;
+                                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                                 S.socket = _switchOldSocket;
                                 console.log('[猫娘切换] watchdog 触发，恢复 S.socket 引用到旧连接');
                             } else if (S.socket !== _switchOldSocket) {
@@ -1281,6 +1302,10 @@
         (async () => {
         try {
             window.appChatAvatarState?.beginCharacterSwitch(myAttemptId);
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
+            }
             previousAssistantTurnLifecycle = {
                 assistantTurnId: S.assistantTurnId || null,
                 assistantPendingTurnServerId: S.assistantPendingTurnServerId || null,
@@ -1630,8 +1655,8 @@
             showStatusToast(window.t ? window.t('app.switchingCatgirl', { name: newCatgirl }) : `正在切换到 ${newCatgirl}...`, 3000);
 
             // 先退役旧 socket，让它后续的 onmessage / onclose 在清空会话期间直接走 stale guard。
+            // 保留 _nekoDroppedTurnTerminal / _nekoDroppedClosedGameSessionIds，避免丢失配置等待期间已收到的终态事件。
             if (_switchOldSocket && S.socket === _switchOldSocket) {
-                _switchOldSocket._nekoDroppedTurnTerminal = false;
                 S.socket = null;
             }
 
@@ -1656,12 +1681,16 @@
                 const snapTurnId = previousChatTurnState.turnId
                     ? String(previousChatTurnState.turnId)
                     : '';
+                const oldSocketTurnTerminated = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
                 const prevTurnAlreadyCompleted = !!(
                     prevLifecycleTurnId
                     && (S.assistantTurnCompletedId === prevLifecycleTurnId
                         || S.assistantTurnSettledId === prevLifecycleTurnId)
                 );
-                if (!previousChatTurnState.endSealed
+                if (!oldSocketTurnTerminated
+                        && !previousChatTurnState.endSealed
                         && !prevTurnAlreadyCompleted
                         && (!snapTurnId || !prevLifecycleTurnId || snapTurnId === prevLifecycleTurnId)) {
                     if (!previousChatTurnState.assistantTurnId && prevLifecycleTurnId) {
@@ -2849,6 +2878,7 @@
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             _switchOldSocket._nekoDroppedTurnTerminal = false;
+                            _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                             S.socket = _switchOldSocket;
                             console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
                         }
@@ -2866,6 +2896,8 @@
             // 注：上面 restorePreviousLanlanConfig 那段也会把 S.socket 从 null 恢复成
             // _switchOldSocket，所以这里的 === _switchOldSocket 检查能命中。
             if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                 try {
                     const ticker = window.live2dManager?.pixi_app?.ticker;
                     if (ticker && !ticker.started) ticker.start();

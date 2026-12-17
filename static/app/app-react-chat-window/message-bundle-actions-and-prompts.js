@@ -4114,9 +4114,12 @@
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
+        var hasLivePostClearMessages = postClearMessages.some(function (msg) {
+            return Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'));
+        });
         var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
             || Boolean(liveTurnLifecycle)
-            || postClearMessages.length > 0;
+            || hasLivePostClearMessages;
         if (settleStreamingSnapshotMessages) {
             // When the active turn pipeline is not being restored (e.g. old WS closed
             // or dropped a terminal turn_end while retired, or a newer turn took over),
@@ -4133,7 +4136,7 @@
             if (liveTurnLifecycle) {
                 I.setTurnLifecycle(liveTurnLifecycle);
             } else if (opts.restoreTurnLifecycle !== false
-                    && postClearMessages.length === 0
+                    && !hasLivePostClearMessages
                     && snapshot.turnLifecycle
                     && typeof snapshot.turnLifecycle === 'object') {
                 I.setTurnLifecycle(Object.assign({}, snapshot.turnLifecycle));

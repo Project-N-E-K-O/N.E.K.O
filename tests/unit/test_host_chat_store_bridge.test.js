@@ -2559,32 +2559,41 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     { I: h.I, window: h.window },
   );
 
-  // Extract real response_discarded dispatch block from app-websocket.js
+  // Extract real response_discarded handler through production discardCurrentTurn() cleanup
   const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = "                    emitAssistantSpeechCancel('response_discarded');";
+  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
-  assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cancel block');
-  const discardDispatchSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd);
+  assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cleanup block');
+  const discardDispatchSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd + discardEndAnchor.length);
 
   function runRealResponseDiscarded(wsState, response) {
     vm.runInNewContext(
       `(function () {
+          var _thisSocket = S.socket || null;
           function normalizeAssistantTurnId(v) { return (v === undefined || v === null) ? '' : String(v).trim(); }
           function resolveAssistantRequestId(reqId) { return reqId || ''; }
+          function emitAssistantSpeechCancel(src) {
+              var turnId = S.assistantTurnId || S.assistantPendingTurnServerId || S.assistantSpeechActiveTurnId || S.assistantTurnCompletedId || null;
+              S.assistantSpeechActiveTurnId = null;
+              window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', {
+                  detail: { turnId: turnId, source: src }
+              }));
+          }
+          function clearPendingAssistantTurnStart() {
+              S.assistantPendingTurnServerId = null;
+              S.assistantTurnAwaitingBubble = false;
+              S.pendingTextTurnSubmitAt = 0;
+          }
+          function clearPendingPartialPolicyStatus() {}
           ${discardDispatchSlice}
-          window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', {
-              detail: { turnId: S.assistantTurnId || S.assistantTurnCompletedId || null, source: 'response_discarded' }
-          }));
-          S.assistantTurnId = null;
-          S.assistantPendingTurnServerId = null;
-          S.assistantSpeechActiveTurnId = null;
-          window.AssistantTurnPipeline.discardCurrentTurn();
       })()`,
       {
         S: wsState,
         response,
         window: h.window,
+        console: { log() {}, warn() {} },
+        Date,
         CustomEvent: function CustomEvent(type, init) {
           return { type, detail: init ? init.detail : null };
         },
@@ -2628,6 +2637,10 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
 
   assert.equal(h.I.state.turnLifecycle, null, 'terminal discard must clear active host turnLifecycle');
   assert.equal(store.getSnapshot().turnLifecycle, null, 'terminal discard must clear ChatStore turnLifecycle');
+  assert.equal(pipeline.getSnapshot().turnId, null, 'production discardCurrentTurn must clear pipeline turnId');
+  assert.equal(pipeline.isInFlight(), false, 'production discardCurrentTurn must leave pipeline idle');
+  assert.equal(pipeline.getActiveBubble(), null, 'production discardCurrentTurn must clear activeBubble');
+  assert.equal(wsState.assistantTurnSettledId, 'turn-discarded-1', 'terminal discard must record settled turnId');
   assert.equal(h.I.isLiveAssistantTurnInProgress(), false, 'predicate must return false once discarded turn is cleared');
 
   h.I.refetchGalgameOptionsAfterOpen();
@@ -2671,6 +2684,9 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     request_id: 'req-2',
   });
   assert.equal(h.I.state.turnLifecycle, null, 'terminal discard after retry must not bind stale assistantTurnCompletedId');
+  assert.equal(store.getSnapshot().turnLifecycle, null, 'terminal discard after retry must clear ChatStore turnLifecycle');
+  assert.equal(pipeline.getSnapshot().turnId, null, 'terminal discard after retry must leave pipeline turnId null');
+  assert.equal(pipeline.isInFlight(), false, 'terminal discard after retry must leave pipeline idle');
   assert.equal(h.I.isLiveAssistantTurnInProgress(), false);
   h.I.refetchGalgameOptionsAfterOpen();
   await flushMicrotasks();
@@ -2858,15 +2874,24 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: live bubble is streaming');
   assert.equal(h.I.isLiveAssistantTurnInProgress(), true);
 
-  // Slice real clearAssistantLifecycleOnDisconnect from app-websocket.js and run socket_close
+  // Slice real clearAssistantLifecycleOnDisconnect + S.socket.onclose from app-websocket.js
   const discAnchor = '    function clearAssistantLifecycleOnDisconnect(source) {';
   const discEndAnchor = '    function stopAssistantTextOutputOnSessionEnd(source) {';
   const discStart = WEBSOCKET_SRC.indexOf(discAnchor);
   const discEnd = WEBSOCKET_SRC.indexOf(discEndAnchor, discStart);
   assert.ok(discStart >= 0 && discEnd > discStart, 'failed to slice clearAssistantLifecycleOnDisconnect');
   const discSlice = WEBSOCKET_SRC.slice(discStart, discEnd);
+  const oncloseAnchor = '        S.socket.onclose = function () {';
+  const oncloseEndAnchor = '                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);\n            }\n        };';
+  const oncloseStart = WEBSOCKET_SRC.indexOf(oncloseAnchor);
+  const oncloseEnd = WEBSOCKET_SRC.indexOf(oncloseEndAnchor, oncloseStart);
+  assert.ok(oncloseStart >= 0 && oncloseEnd > oncloseStart, 'failed to slice S.socket.onclose');
+  const oncloseSlice = WEBSOCKET_SRC.slice(oncloseStart, oncloseEnd + oncloseEndAnchor.length);
+  wsState.socket = {};
+  if (typeof h.window.t !== 'function') h.window.t = (k) => k;
   vm.runInNewContext(
     `(function () {
+        var _thisSocket = S.socket;
         function clearPendingUserActivityCancel() {}
         function emitAssistantSpeechCancel(src) {
             window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', {
@@ -2879,12 +2904,26 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
         }
         function logAssistantLifecycle() {}
         function notifyStickerTurnState() {}
+        function removeExternalAsrPreview() {}
+        function clearLocalAsrPreparingNotice() {}
+        function patchSessionControls() {}
+        function textSendButton() { return null; }
+        function textInputBox() { return null; }
+        function screenshotButton() { return null; }
+        function connectWebSocket() {}
         ${discSlice}
-        clearAssistantLifecycleOnDisconnect('socket_close');
+        ${oncloseSlice}
+        S.socket.onclose();
     })()`,
     {
       S: wsState,
       window: h.window,
+      document: { getElementById() { return null; } },
+      console: { log() {}, warn() {} },
+      clearInterval() {},
+      clearTimeout() {},
+      setTimeout() { return 1; },
+      Object,
       CustomEvent: function CustomEvent(type, init) {
         return { type, detail: init ? init.detail : null };
       },
@@ -2896,10 +2935,333 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   assert.equal(h.I.state.turnLifecycle, null, 'P2: socket_close must clear turnLifecycle');
   assert.equal(pipeline.getSnapshot().turnId, null, 'P2: socket_close must clear pipeline turnId');
   assert.equal(pipeline.isInFlight(), false, 'P2: socket_close must clear pipeline in-flight state');
+  assert.equal(h.host.getState().messages.length, 1, 'P2: structured streaming socket_close must not duplicate _state.buffer');
   assert.equal(h.host.getState().messages[0].status, 'sent', 'P2: socket_close must finalize live streaming bubble to sent');
   assert.equal(h.I.isLiveAssistantTurnInProgress(), false, 'P2: isLiveAssistantTurnInProgress must unblock after socket_close');
   galgameFetches = 0;
   h.I.refetchGalgameOptionsAfterOpen();
   await flushMicrotasks();
   assert.equal(galgameFetches, 1, 'P2: reopening chat after mid-stream socket_close must unblock GalGame refetch');
+});
+
+test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences and trailing buffer without losing text or duplicating on worker wakeup', async () => {
+  const MINIMIZE_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
+    'utf8',
+  );
+  const WEBSOCKET_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-websocket.js'),
+    'utf8',
+  );
+
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(h.I.mountWindow(), true);
+  const pipeline = h.window.AssistantTurnPipeline;
+
+  // Wire real turn/cancel listeners from resize-drag-and-api.js
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
+  const sliceStart = RESIZE_SRC.indexOf(startAnchor);
+  const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
+  assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
+  vm.runInNewContext(
+    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
+  );
+
+  // Wire real refetchGalgameOptionsAfterOpen
+  const refetchAnchor = '    function refetchGalgameOptionsAfterOpen() {';
+  const refetchEndAnchor = '    I.refetchGalgameOptionsAfterOpen = refetchGalgameOptionsAfterOpen;';
+  const refetchStart = MINIMIZE_SRC.indexOf(refetchAnchor);
+  const refetchEnd = MINIMIZE_SRC.indexOf(refetchEndAnchor, refetchStart);
+  assert.ok(refetchStart >= 0 && refetchEnd > refetchStart);
+  let galgameFetches = 0;
+  h.I.state.galgameModeEnabled = true;
+  h.I.getOverlay = () => ({ hidden: false });
+  h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
+    galgameFetches += 1;
+  };
+  vm.runInNewContext(
+    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    { I: h.I, window: h.window },
+  );
+
+  const discAnchor = '    function clearAssistantLifecycleOnDisconnect(source) {';
+  const discEndAnchor = '    function stopAssistantTextOutputOnSessionEnd(source) {';
+  const discStart = WEBSOCKET_SRC.indexOf(discAnchor);
+  const discEnd = WEBSOCKET_SRC.indexOf(discEndAnchor, discStart);
+  assert.ok(discStart >= 0 && discEnd > discStart);
+  const discSlice = WEBSOCKET_SRC.slice(discStart, discEnd);
+  const oncloseAnchor = '        S.socket.onclose = function () {';
+  const oncloseEndAnchor = '                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);\n            }\n        };';
+  const oncloseStart = WEBSOCKET_SRC.indexOf(oncloseAnchor);
+  const oncloseEnd = WEBSOCKET_SRC.indexOf(oncloseEndAnchor, oncloseStart);
+  assert.ok(oncloseStart >= 0 && oncloseEnd > oncloseStart);
+  const oncloseSlice = WEBSOCKET_SRC.slice(oncloseStart, oncloseEnd + oncloseEndAnchor.length);
+
+  const runDisconnect = (wsState) => {
+    wsState.socket = {};
+    if (typeof h.window.t !== 'function') h.window.t = (k) => k;
+    vm.runInNewContext(
+      `(function () {
+          var _thisSocket = S.socket;
+          function clearPendingUserActivityCancel() {}
+          function emitAssistantSpeechCancel(src) {
+              window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', {
+                  detail: { turnId: S.assistantTurnId || null, source: src }
+              }));
+          }
+          function clearPendingAssistantTurnStart() {
+              S.assistantPendingTurnServerId = null;
+              S.assistantTurnAwaitingBubble = false;
+          }
+          function logAssistantLifecycle() {}
+          function notifyStickerTurnState() {}
+          function removeExternalAsrPreview() {}
+          function clearLocalAsrPreparingNotice() {}
+          function patchSessionControls() {}
+          function textSendButton() { return null; }
+          function textInputBox() { return null; }
+          function screenshotButton() { return null; }
+          function connectWebSocket() {}
+          ${discSlice}
+          ${oncloseSlice}
+          S.socket.onclose();
+      })()`,
+      {
+        S: wsState,
+        window: h.window,
+        document: { getElementById() { return null; } },
+        console: { log() {}, warn() {} },
+        clearInterval() {},
+        clearTimeout() {},
+        setTimeout() { return 1; },
+        Object,
+        CustomEvent: function CustomEvent(type, init) {
+          return { type, detail: init ? init.detail : null };
+        },
+        String,
+      },
+    );
+  };
+
+  // --- Case 1: Post-turn_end realistic queue sleeping 2000ms between sentences ---
+  let turnStartSpuriousCalls = 0;
+  h.window.ensureAssistantTurnStarted = () => {
+    turnStartSpuriousCalls += 1;
+  };
+  const wsState1 = {
+    assistantTurnId: 'turn-realistic-post-end',
+    assistantPendingTurnServerId: null,
+    assistantSpeechActiveTurnId: 'turn-realistic-post-end',
+    assistantTurnRequestId: 'req-r1',
+    assistantTurnAwaitingBubble: false,
+    suppressAssistantStreamUntilNextSession: false,
+    incomingAudioEpoch: 0,
+    incomingAudioBlobQueue: [],
+    pendingAudioChunkMetaQueue: [],
+  };
+  h.window.appState = wsState1;
+  pipeline.beginTurn({ turnId: 'turn-realistic-post-end' });
+  h.window.appendMessage('第一句已经显示。第二句正在队列等待。第三句也在队列等待。', 'gemini', true, {
+    turn_id: 'turn-realistic-post-end',
+  });
+  pipeline.sealTurnEnd('turn-realistic-post-end');
+  await flushMicrotasks();
+
+  // First bubble rendered immediately; sentences 2 & 3 are sleeping on the 2000ms realistic timer
+  assert.equal(h.host.getState().messages.length, 1, 'precondition: only first sentence rendered while worker sleeps');
+  assert.equal(pipeline.hasPendingOutputBacklog(), true, 'precondition: queued sentences still pending');
+  assert.ok(h.timeouts.size >= 1, 'precondition: processRealisticQueue sleeping on timer');
+
+  let drainOutcome = null;
+  const drainWait = pipeline.whenDrained('turn-realistic-post-end').then((res) => {
+    drainOutcome = res;
+    return res;
+  });
+
+  // WebSocket drops during the 2000ms inter-bubble wait
+  runDisconnect(wsState1, 'socket_close');
+  await flushMicrotasks();
+  await drainWait;
+
+  const textsAfterClose = Array.from(h.host.getState().messages, (m) => m.blocks[0].text);
+  assert.deepEqual(
+    textsAfterClose,
+    ['第一句已经显示。', '第二句正在队列等待。', '第三句也在队列等待。'],
+    'socket_close must flush all received queued sentences instead of deleting them',
+  );
+  assert.ok(
+    h.host.getState().messages.every((m) => m.status === 'sent'),
+    'all flushed sentences must be settled to sent',
+  );
+  assert.deepEqual(
+    { ...drainOutcome },
+    { drained: true, cancelled: false },
+    'matching drain waiter must resolve drained:true',
+  );
+  assert.equal(pipeline.getPendingDrainWaiterCount(), 0, 'no leaked drain waiters after socket_close');
+  assert.equal(wsState1.suppressAssistantStreamUntilNextSession, false);
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), false);
+
+  // Wake up the sleeping processRealisticQueue timer — must exit cleanly with zero duplicate bubbles
+  for (const [, entry] of Array.from(h.timeouts.entries())) {
+    if (typeof entry.fn === 'function') entry.fn();
+  }
+  await flushMicrotasks();
+  assert.equal(h.host.getState().messages.length, 3, 'waking sleeping queue worker must not duplicate flushed bubbles');
+
+  // --- Case 2: Mid-stream socket_close before turn_end flushes queued sentence + trailing unpunctuated buffer ---
+  h.host.clearMessages();
+  h.timeouts.clear();
+  const wsState2 = {
+    assistantTurnId: 'turn-realistic-mid-stream',
+    assistantPendingTurnServerId: 'turn-realistic-mid-stream',
+    assistantSpeechActiveTurnId: 'turn-realistic-mid-stream',
+    assistantTurnRequestId: 'req-r2',
+    assistantTurnAwaitingBubble: false,
+    suppressAssistantStreamUntilNextSession: false,
+    incomingAudioEpoch: 0,
+    incomingAudioBlobQueue: [],
+    pendingAudioChunkMetaQueue: [],
+  };
+  h.window.appState = wsState2;
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-realistic-mid-stream', meta: { source: 'chat' } },
+  });
+  pipeline.beginTurn({ turnId: 'turn-realistic-mid-stream' });
+  h.window.appendMessage('中段第一句。中段第二句。尚未带句号的尾巴', 'gemini', true, {
+    turn_id: 'turn-realistic-mid-stream',
+  });
+  // Also inject a null-turnId queued item to verify suppressTurnStart prevents fabricating a new turn on disconnect
+  h.window._realisticGeminiQueue.push({ text: '匿名尾句。', turnId: null });
+  await flushMicrotasks();
+  assert.equal(h.host.getState().messages.length, 1);
+  assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: bubble 1 is streaming before turn_end');
+
+  turnStartSpuriousCalls = 0;
+  runDisconnect(wsState2, 'socket_close');
+  await flushMicrotasks();
+
+  const midTexts = Array.from(h.host.getState().messages, (m) => m.blocks[0].text);
+  assert.deepEqual(
+    midTexts,
+    ['中段第一句。', '中段第二句。', '匿名尾句。', '尚未带句号的尾巴'],
+    'mid-stream socket_close must flush queued sentences and trailing buffer',
+  );
+  assert.ok(h.host.getState().messages.every((m) => m.status === 'sent'));
+  assert.equal(turnStartSpuriousCalls, 0, 'disconnect flush must never fabricate a spurious turn-start');
+  assert.equal(h.I.state.turnLifecycle, null);
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), false);
+
+  galgameFetches = 0;
+  h.I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(galgameFetches, 1, 'reopening chat after mid-stream realistic socket_close must unblock GalGame refetch');
+
+  // Reconnect resumes streaming cleanly for a brand new turn
+  pipeline.beginTurn({ turnId: 'turn-after-reconnect' });
+  h.window.appendMessage('重连后的新回复。', 'gemini', false, { turn_id: 'turn-after-reconnect' });
+  pipeline.sealTurnEnd('turn-after-reconnect');
+  await flushMicrotasks();
+  assert.equal(h.host.getState().messages.length, 5);
+  assert.equal(h.host.getState().messages[4].blocks[0].text, '重连后的新回复。');
+  assert.equal(h.host.getState().messages[4].status, 'sent');
+
+  // --- Case 3: Anonymous (no turn_id) realistic queue on socket_close must NOT call ensureAssistantTurnStarted ---
+  h.host.clearMessages();
+  h.timeouts.clear();
+  pipeline.reset('test-anon-disconnect');
+  const wsState3 = {
+    assistantTurnId: null,
+    assistantPendingTurnServerId: null,
+    assistantSpeechActiveTurnId: null,
+    assistantTurnRequestId: null,
+    assistantTurnAwaitingBubble: false,
+    suppressAssistantStreamUntilNextSession: false,
+    incomingAudioEpoch: 0,
+    incomingAudioBlobQueue: [],
+    pendingAudioChunkMetaQueue: [],
+  };
+  h.window.appState = wsState3;
+  h.window._realisticGeminiQueue.push({ text: '无轮次标识的队列句。', turnId: null });
+  turnStartSpuriousCalls = 0;
+  runDisconnect(wsState3, 'socket_close');
+  await flushMicrotasks();
+  assert.equal(turnStartSpuriousCalls, 0, 'anonymous disconnect flush must never call ensureAssistantTurnStarted');
+  assert.deepEqual(
+    Array.from(h.host.getState().messages, (m) => m.blocks[0].text),
+    ['无轮次标识的队列句。'],
+  );
+  assert.equal(h.host.getState().messages[0].status, 'sent');
+});
+
+test('CodeRabbit Minor pc=4960427582: failed local user bubble during switch rollback keeps restorable assistant bubble streaming and restores turnLifecycle', () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: false });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  h.host.setMessages([
+    {
+      id: 'm-stream-1',
+      role: 'assistant',
+      turnId: 'turn-restore-live',
+      blocks: [{ type: 'text', text: '正在输出一半的回复' }],
+      status: 'streaming',
+    },
+  ]);
+  h.I.setTurnLifecycle({
+    turnId: 'turn-restore-live',
+    acceptStreaming: true,
+    turnEnded: false,
+  });
+
+  const snapshot = h.host.captureSwitchSnapshot();
+  h.host.clearMessages();
+  h.I.setTurnLifecycle(null);
+
+  // User attempted to send text while socket was retired -> local failed user bubble only
+  h.host.appendMessage({
+    id: 'm-user-failed-1',
+    role: 'user',
+    blocks: [{ type: 'text', text: '切角期间发送失败的消息' }],
+    status: 'failed',
+  });
+
+  h.host.restoreSwitchSnapshot(snapshot, {
+    rescheduleGalgame: false,
+    restoreTurnLifecycle: true,
+  });
+
+  const msgs = h.host.getState().messages;
+  assert.equal(msgs.length, 2, 'both snapshot assistant bubble and failed local user bubble must be preserved');
+  assert.equal(msgs[0].id, 'm-stream-1');
+  assert.equal(msgs[0].status, 'streaming', 'failed user bubble must NOT settle a restorable streaming assistant bubble');
+  assert.equal(msgs[1].id, 'm-user-failed-1');
+  assert.equal(msgs[1].status, 'failed', 'failed local user bubble must remain preserved');
+  assert.deepEqual(
+    { ...store.getSnapshot().turnLifecycle },
+    { turnId: 'turn-restore-live', acceptStreaming: true, turnEnded: false },
+    'failed user bubble must NOT block restoring snapshot.turnLifecycle',
+  );
+
+  // Control: a real live post-clear message (sent user or assistant message) MUST still settle streaming & block turnLifecycle restore
+  h.host.clearMessages();
+  h.I.setTurnLifecycle(null);
+  h.host.appendMessage({
+    id: 'm-user-sent-2',
+    role: 'user',
+    blocks: [{ type: 'text', text: '真正发出去的新消息' }],
+    status: 'sent',
+  });
+  h.host.restoreSwitchSnapshot(snapshot, {
+    rescheduleGalgame: false,
+    restoreTurnLifecycle: true,
+  });
+
+  const msgsAfterLive = h.host.getState().messages;
+  assert.equal(msgsAfterLive.length, 2);
+  assert.equal(msgsAfterLive[0].status, 'sent', 'live post-clear user message must settle snapshot streaming bubble');
+  assert.equal(store.getSnapshot().turnLifecycle, null, 'live post-clear user message must keep turnLifecycle cleared');
 });

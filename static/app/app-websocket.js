@@ -2397,6 +2397,9 @@
 
     function applyUserActivityCancel(interruptedSpeechId, source) {
         clearPendingUserActivityCancel();
+        if (S.socket && S.isSwitchingCatgirl) {
+            S.socket._nekoDroppedTurnTerminal = true;
+        }
         emitAssistantSpeechCancel(source || 'user_activity');
         S.assistantTurnId = null;
         S.activeAudioSpeechGenerationId = null;
@@ -2482,13 +2485,15 @@
             || S.assistantPendingTurnServerId
             || S.assistantSpeechActiveTurnId;
         var disconnectedTurnId = rawDisconnectedTurnId ? String(rawDisconnectedTurnId).trim() : '';
-        if (source !== 'session_ended_by_server'
-                && window.AssistantTurnPipeline
-                && typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
-            // Settle in-flight streaming bubbles & flush/clear pipeline queues on
-            // socket_close without latching suppressAssistantStreamUntilNextSession
-            // (unlike session_ended_by_server, reconnects resume normal streaming).
-            window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'socket_close');
+        if (source !== 'session_ended_by_server' && window.AssistantTurnPipeline) {
+            if (typeof window.AssistantTurnPipeline.flushAndSettleOnDisconnect === 'function') {
+                // Flush already-received sentences & trailing buffer to chat history
+                // before stopping any sleeping realistic queue worker on socket_close,
+                // without latching suppressAssistantStreamUntilNextSession.
+                window.AssistantTurnPipeline.flushAndSettleOnDisconnect(source || 'socket_close');
+            } else if (typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
+                window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'socket_close');
+            }
         }
         emitAssistantSpeechCancel(source || 'socket_close');
         try {
@@ -3719,6 +3724,22 @@
                                 || droppedType === 'session_ended_by_server'
                                 || droppedType === 'user_activity') {
                             _thisSocket._nekoDroppedTurnTerminal = true;
+                        } else if (droppedType === 'game_window_state_change'
+                                && preParsedResponse.session_id
+                                && preParsedResponse.game_type) {
+                            var droppedGameSid = String(preParsedResponse.session_id).trim();
+                            if (droppedGameSid) {
+                                if (preParsedResponse.action === 'closed') {
+                                    if (!_thisSocket._nekoDroppedClosedGameSessionIds
+                                            || typeof _thisSocket._nekoDroppedClosedGameSessionIds !== 'object') {
+                                        _thisSocket._nekoDroppedClosedGameSessionIds = Object.create(null);
+                                    }
+                                    _thisSocket._nekoDroppedClosedGameSessionIds[droppedGameSid] = true;
+                                } else if (preParsedResponse.action === 'opened'
+                                        && _thisSocket._nekoDroppedClosedGameSessionIds) {
+                                    delete _thisSocket._nekoDroppedClosedGameSessionIds[droppedGameSid];
+                                }
+                            }
                         }
                     }
                     console.log('[WS] stale onmessage skipped (socket already replaced)');
@@ -4066,10 +4087,21 @@
                         return;
                     }
                     if (!response.will_retry) {
+                        var pipelineTurnId = (window.AssistantTurnPipeline
+                            && typeof window.AssistantTurnPipeline.getSnapshot === 'function')
+                            ? (window.AssistantTurnPipeline.getSnapshot().turnId || null)
+                            : null;
                         var rawCancelledTurnId = S.assistantTurnId
                             || S.assistantPendingTurnServerId
-                            || S.assistantSpeechActiveTurnId;
+                            || S.assistantSpeechActiveTurnId
+                            || pipelineTurnId;
                         var cancelledTurnId = rawCancelledTurnId ? String(rawCancelledTurnId).trim() : '';
+                        if (cancelledTurnId) {
+                            S.assistantTurnSettledId = cancelledTurnId;
+                        }
+                        if (_thisSocket && S.isSwitchingCatgirl) {
+                            _thisSocket._nekoDroppedTurnTerminal = true;
+                        }
                         try {
                             window.dispatchEvent(new CustomEvent('neko:assistant-response-cancelled', {
                                 detail: {
@@ -6746,6 +6778,9 @@
                 // -------- session_ended_by_server --------
                 } else if (response.type === 'session_ended_by_server') {
                     console.log('[App] Session ended by server, input_mode:', response.input_mode);
+                    if (_thisSocket && S.isSwitchingCatgirl) {
+                        _thisSocket._nekoDroppedTurnTerminal = true;
+                    }
                     window.dispatchEvent(new CustomEvent('neko:session-ended-by-server', { detail: response }));
                     removeExternalAsrPreview();
                     // The server ended the session, so the independent-ASR route is

@@ -1711,7 +1711,7 @@
         var host = getHost();
         var cleanSentence = (sentence || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
         var explicitTurnId = options.turnId ? String(options.turnId) : '';
-        if (!explicitTurnId && typeof window.ensureAssistantTurnStarted === 'function') {
+        if (!explicitTurnId && !options.suppressTurnStart && typeof window.ensureAssistantTurnStarted === 'function') {
             window.ensureAssistantTurnStarted('create_gemini_bubble');
         }
         var msgId = nextReactMessageId('assistant');
@@ -1977,7 +1977,8 @@
         return count;
     }
 
-    function _flushPendingRealisticQueue() {
+    function _flushPendingRealisticQueue(options) {
+        var suppressTurnStart = Boolean(options && options.suppressTurnStart);
         var flushResetEpoch = _state.resetEpoch || 0;
         var hadActiveAsyncWorker = Boolean(_state.isProcessingQueue || _state.processingOwner);
         // 无论队列是否为空，都要先释放处理锁，避免 stale owner 阻塞下一轮。
@@ -2016,7 +2017,8 @@
                     try {
                         var flushedRef = createGeminiBubble(getRealisticQueueItemText(items[i]), {
                             turnId: getRealisticQueueItemTurnId(items[i]),
-                            status: _state.endSealed ? 'sent' : 'streaming'
+                            status: _state.endSealed ? 'sent' : 'streaming',
+                            suppressTurnStart: suppressTurnStart
                         });
                         if (!flushedRef || flushedRef._deliveryOutcome === 'failed') {
                             allRetained = false;
@@ -2786,6 +2788,92 @@
             turnId: resolvedTurnId || null
         });
         return true;
+    }
+
+    function flushAndSettleOnDisconnect(source) {
+        // Non-destructive settlement for transport disconnects (socket_close):
+        // flush every already-received sentence and trailing buffer to chat
+        // history with status 'sent' before stopping any sleeping realistic
+        // queue worker, while preserving queued messages for an unmounted host.
+        var startResetEpoch = _state.resetEpoch || 0;
+        _suspendedSwitchSnapshot = null;
+        _state.endSealed = true;
+        _state.turnVersionFresh = false;
+        _state.pendingMusicCommand = '';
+
+        var existingBubbles = Array.isArray(_state.turnBubbles)
+            ? _state.turnBubbles.slice()
+            : [];
+        if (_state.activeBubble && existingBubbles.indexOf(_state.activeBubble) === -1) {
+            existingBubbles.push(_state.activeBubble);
+        }
+        existingBubbles.forEach(function (bubble) {
+            if (!bubble) return;
+            try {
+                _finalizeStreamingBubble(bubble);
+            } catch (_) { /* keep disconnect settlement resilient */ }
+        });
+
+        if (_state.structuredStreaming) {
+            _state.buffer = '';
+            _state.structuredStreaming = false;
+        } else {
+            var rest = typeof _state.buffer === 'string'
+                ? _state.buffer.replace(/\[play_music:[^\]]*(\]|$)/g, '')
+                : '';
+            _state.buffer = '';
+            var trimmed = rest.replace(/^\s+/, '').replace(/\s+$/, '');
+            if (trimmed) {
+                if (!Array.isArray(_state.queue)) _state.queue = [];
+                _state.queue.push(createRealisticQueueItem(trimmed, getCurrentAssistantTurnId() || null));
+            }
+        }
+
+        // Flush BEFORE bumping _state.version so matching drain waiters resolve
+        // as `{ drained: true, cancelled: false }` once received text is rendered.
+        var flushResult = _flushPendingRealisticQueue({ suppressTurnStart: true });
+        if ((flushResult && flushResult.invalidated) || (_state.resetEpoch || 0) !== startResetEpoch) {
+            return;
+        }
+
+        var postFlushBubbles = Array.isArray(_state.turnBubbles)
+            ? _state.turnBubbles.slice()
+            : [];
+        if (_state.activeBubble && postFlushBubbles.indexOf(_state.activeBubble) === -1) {
+            postFlushBubbles.push(_state.activeBubble);
+        }
+        postFlushBubbles.forEach(function (bubble) {
+            if (!bubble) return;
+            try {
+                _finalizeStreamingBubble(bubble);
+            } catch (_) { /* keep disconnect settlement resilient */ }
+        });
+
+        // Bump version after flush so any sleeping processRealisticQueue worker
+        // exits immediately upon waking without duplicating already-flushed text.
+        _state.version += 1;
+        _state.syncFlushTokens = [];
+        _state.queue = [];
+        _state.buffer = '';
+        _state.fullText = '';
+        _state.spokenText = '';
+        _state.spokenSplit = false;
+        _state.spokenAwaitingBubble = false;
+        _state.pendingMusicCommand = '';
+        _state.structuredStreaming = false;
+        _state.isProcessingQueue = false;
+        _state.processingOwner = null;
+        _state.activeBubble = null;
+        _state.turnBubbles = [];
+        _state.endSealed = true;
+
+        _cancelDrainWaiters();
+        if (window.nekoReplyTail) window.nekoReplyTail.changed();
+        _notifySubscribers({
+            type: 'disconnect-settle',
+            source: source ? String(source) : 'socket_close',
+            version: _state.version
+        });
     }
 
     function stopOutputOnSessionEnd(source) {
@@ -4369,6 +4457,8 @@
         setTurnBubbles: setTurnBubbles,
         clearSpokenState: clearSpokenState,
         flushAndSealTurnEnd: flushAndSealTurnEnd,
+        flushAndSettleOnDisconnect: flushAndSettleOnDisconnect,
+        markClosedGameSession: markClosedGameSession,
         stopOutputOnSessionEnd: stopOutputOnSessionEnd,
         discardCurrentTurn: discardCurrentTurn,
         resetForRecordingStop: resetForRecordingStop,
@@ -4497,6 +4587,26 @@
         _activeTurnGameSessionTurnId = (mirroredSessionId && !isClosedMirroredSession) ? nextTurnId : '';
         _activeTurnGameSessionId = (mirroredSessionId && !isClosedMirroredSession) ? mirroredSessionId : '';
     });
+    function markClosedGameSession(sessionId) {
+        var sid = sessionId ? String(sessionId).trim() : '';
+        if (!sid) return;
+        _closedGameSessionIds[sid] = true;
+        if (_activeOpenGameSessionId === sid) {
+            _activeOpenGameSessionId = '';
+        }
+        if (_activeTurnGameSessionId === sid) {
+            if (_activeTurnGameSessionTurnId) {
+                _revokedGameCaptionTurnIds[_activeTurnGameSessionTurnId] = true;
+                if (_state.captionSegmentsTurnId === _activeTurnGameSessionTurnId) {
+                    _state.captionSegments = [];
+                    _state.captionSegmentsTurnId = '';
+                }
+            }
+            _activeTurnGameSessionId = '';
+            _activeTurnGameSessionTurnId = '';
+        }
+    }
+
     window.addEventListener('neko-game-window-state-change', function (event) {
         var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
@@ -4514,21 +4624,7 @@
             ? sessionId
             : (!sessionId && !gameType ? trackedSessionId : '');
         if (resolvedSessionId) {
-            _closedGameSessionIds[resolvedSessionId] = true;
-            if (_activeOpenGameSessionId === resolvedSessionId) {
-                _activeOpenGameSessionId = '';
-            }
-            if (_activeTurnGameSessionId === resolvedSessionId) {
-                if (_activeTurnGameSessionTurnId) {
-                    _revokedGameCaptionTurnIds[_activeTurnGameSessionTurnId] = true;
-                    if (_state.captionSegmentsTurnId === _activeTurnGameSessionTurnId) {
-                        _state.captionSegments = [];
-                        _state.captionSegmentsTurnId = '';
-                    }
-                }
-                _activeTurnGameSessionId = '';
-                _activeTurnGameSessionTurnId = '';
-            }
+            markClosedGameSession(resolvedSessionId);
         } else if (!sessionId && !gameType) {
             _gameCaptionRevocationEpoch += 1;
             if (_activeTurnGameSessionTurnId) {
