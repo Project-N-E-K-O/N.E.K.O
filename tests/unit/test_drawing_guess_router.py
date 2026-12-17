@@ -631,7 +631,9 @@ async def test_drawing_guess_line_uses_one_local_game_slot(monkeypatch, case):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["replaced", "retired", "reload", "setup", "closing"])
+@pytest.mark.parametrize("boundary", [
+    "replaced", "retired", "reload", "setup", "queued_reload", "queued_replace", "closing",
+])
 async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
     from main_logic.role_runtime import composition, resources, runtime
     from main_routers import shared_state
@@ -666,6 +668,10 @@ async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
         client = await factory(*args, **kwargs)
         if boundary == "setup":
             manager._reload_generation = 1
+        elif boundary == "queued_reload":
+            asyncio.get_running_loop().call_soon(setattr, manager, "_reload_generation", 1)
+        elif boundary == "queued_replace":
+            asyncio.get_running_loop().call_soon(active.update, {"YUI": SimpleNamespace(lanlan_name="YUI")})
         elif boundary == "closing":
             async def close(*_):
                 manager._reload_generation = 1
@@ -678,13 +684,13 @@ async def test_persona_line_stays_with_the_original_role(monkeypatch, boundary):
         "locale": "en", "lanlan_name": "YUI",
     }
     try:
-        if boundary in ("reload", "closing"):
+        if boundary in ("reload", "queued_reload", "closing"):
             assert await dgr._generate_persona_chat_line(**args, user_text="Hi", event="guessing_chat") is None
         else:
             assert await dgr._generate_persona_game_line(
                 **args, event="ai_drawing_ready", fallback="Local.",
             ) == ("Local.", "fallback")
-        attempts = int(boundary != "setup")
+        attempts = int(boundary not in ("setup", "queued_reload", "queued_replace"))
         assert calls == [1] * attempts
         row = pool.snapshot()["game"]
         assert row["active"] == 0

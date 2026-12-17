@@ -526,29 +526,37 @@ def _persona_scope(name: str):
 async def _invoke_persona_line(scope, llm, messages, timeout):
     role_id, current = scope
     async with llm:
-        if not current():
-            return None
-        result = await _request_persona_line(role_id, llm, messages, timeout)
+        result = await _request_persona_line(role_id, llm, messages, timeout, current=current)
     # Usage belongs to the original role, even if it changed during inference or close.
     return result if current() else None
 
 
-async def _request_persona_line(role_id, llm, messages, timeout):
+async def _request_persona_line(role_id, llm, messages, timeout, *, current=None):
     from . import drawing_guess as _dg
 
-    async def request_line_with_timeout():
+    return await _dg.asyncio.wait_for(
+        _dispatch_persona_line(role_id, llm, messages, current), timeout=timeout,
+    )
+
+
+async def _dispatch_persona_line(role_id, llm, messages, current):
+    # wait_for schedules a task. Check the role inside it, just before admission.
+    if current is not None and not current():
+        return None
+
+    async def send():
         # Both callers bound the persona excerpt, round facts and recent chat.
-        return await _dg.asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)  # noqa: LLM_INPUT_BUDGET
+        return await llm.ainvoke(messages)  # noqa: LLM_INPUT_BUDGET
 
     if role_id is None:
-        return await request_line_with_timeout()
+        return await send()
     from main_logic.role_runtime.resources import inference_budget
     from utils.token_tracker.receipts import reported_token_counts
 
     with inference_budget.attempt(role_id, "game") as admitted:
         if not admitted:
             return None  # The game already supplies a local line for this case.
-        result = await request_line_with_timeout()
+        result = await send()
         # The existing tracker owns billing. Observe at most one complete numeric
         # receipt here, even if the line is later rejected by the spoiler guard.
         try:
