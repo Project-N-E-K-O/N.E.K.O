@@ -1,9 +1,11 @@
 """Game takeover sees main-socket input before the ordinary chat handler."""
 
 import asyncio
+import json
 import threading
 import time
 from itertools import count
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -313,7 +315,90 @@ async def test_hint_preference_without_storage_reports_failure_instead_of_accept
     manager._send_turn_end_to_frontend.assert_awaited_once()
     failure = label("zh-CN", "hintNotSaved")
     assert failure
-    manager.send_status.assert_awaited_once_with(failure)
+    manager.send_status.assert_awaited_once_with(
+        failure, message_key="companionSession.gameHandbook.hintNotSaved",
+    )
+
+
+@pytest.mark.parametrize("entry,queued", [("chat", False), ("game", False), ("game", True)])
+async def test_hint_failure_uses_window_language_at_display(playing, chat, monkeypatch, entry, queued):
+    from starlette.websockets import WebSocketState
+
+    from main_logic import game_hint_preferences
+    from main_routers.websocket_router import _apply_session_language_message
+    from tests.support.websocket_source_harness import _run_settings_node_harness
+    from tests.unit.test_life_text_ingress import _input
+
+    send, model = playing
+    manager = chat.manager
+    manager._user_language_explicit = True
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    del manager.send_status  # Exercise the actual status envelope.
+    store = Mock(return_value=False)
+    monkeypatch.setattr(game_hint_preferences, "set", store)
+    lookups = []
+
+    def change_language(language, key, *args, **kwargs):
+        if key == "companionSession.gameHandbook.hintNotSaved":
+            lookups.append(language)
+            if not queued:
+                manager.set_render_language("en" if language == "zh-CN" else "ja")
+        return get_locale_text(language, key, *args, **kwargs)
+
+    monkeypatch.setattr("utils.locale_text.get_locale_text", change_language)
+    command = "这款游戏以后只陪我玩，不主动讲攻略"
+    if entry == "game":
+        await send(command)
+    else:
+        await manager._process_stream_input(_input(data=command), on_dispatch_attempted=Mock())
+    pending = chat.component("games").choice.pending
+    if pending is not None:
+        await pending
+    store.assert_called_once()
+    model.assert_not_awaited()
+    manager.session.stream_text.assert_not_awaited()
+    manager._send_turn_end_to_frontend.assert_awaited_once()
+    accepted, failure = [json.loads(call.args[0]) for call in manager.websocket.send_text.await_args_list]
+    assert accepted == {"type": "status", "message": label("zh-CN", "hintChoice")}
+    assert lookups == (["zh-CN"] if queued else ["zh-CN", "en"])
+    assert failure["type"] == "status" and failure["message"] == label(lookups[-1], "hintNotSaved")
+    if queued:
+        # The server processes the pending UI update only after writing the failure frame.
+        _apply_session_language_message(manager, {"action": "language_update", "render_language": "en"})
+    locale = manager._conversation_render_language
+    assert locale == ("en" if queued else "ja")
+
+    source = (Path(__file__).parents[2] / "static/app/app-websocket.js").read_text(encoding="utf-8")
+    start = source.index("var criticalErrorCodes = [")
+    end = source.index("if (statusCode === 'CHARACTER_DISCONNECTED')", start)
+    result = _run_settings_node_harness(
+        f"const failure = {json.dumps(failure)}, locale = {json.dumps(locale)};\n"
+        + """
+        const assert = require('node:assert/strict');
+        const strings = require(process.cwd() + '/static/locales/' + locale + '.json');
+        const toasts = [];
+        const window = {
+            t: key => key.split('.').reduce((value, part) => value[part], strings),
+            showStatusToast: message => toasts.push(message),
+        };
+        function dispatch(response, statusCode = null) {
+        """ + source[start:end] + """
+        }
+        dispatch(failure);
+        assert.deepEqual(toasts, [strings.companionSession.gameHandbook.hintNotSaved]);
+        dispatch({ ...failure, message_key: 'unknown' });
+        dispatch({ ...failure, message_key: undefined });
+        window.t = key => key;
+        dispatch(failure);
+        window.t = () => { throw new Error('translations not ready'); };
+        dispatch(failure);
+        window.translateStatusMessage = () => 'existing translation';
+        window.t = () => 'wrong status';
+        dispatch(failure, 'MEMORY_SUMMARY_CONFIG_ERROR');
+        assert.deepEqual(toasts.slice(1), [...Array(4).fill(failure.message), 'existing translation']);
+        """
+    )
+    assert result.returncode == 0, result.stderr
 
 
 async def test_handbook_survives_five_seconds_between_game_heartbeats(playing, match, chat):
