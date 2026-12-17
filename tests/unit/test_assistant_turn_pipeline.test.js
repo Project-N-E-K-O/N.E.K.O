@@ -3233,22 +3233,280 @@ test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are
     assert.equal(postCloseSnap.captionRevokedByGameClose, true);
     assert.equal(postCloseSnap.compactCaption, null);
 
-    // 4) Subsequent new turn clears revocation cleanly and publishes captions normally
-    h.window.appState.assistantTurnId = 'turn-normal-after-late-frame';
-    h.window.dispatchEvent({
-        type: 'neko-assistant-turn-start',
-        detail: {
-            turnId: 'turn-normal-after-late-frame',
-            meta: { source: 'chat' },
-        },
+    // 3b) Real WebSocket gemini_response entry path (CodeRabbit rev=6388212735 Nitpick):
+    //     closing game A and then feeding renderable frames with game A mirror metadata
+    //     through the real app-websocket.js gemini_response handler (which triggers
+    //     ensureAssistantTurnStarted -> neko-assistant-turn-start) MUST NOT clear
+    //     _revokedGameCaptionTurnIds or write back host caption.
+    const wsStartFnAnchor = '    function ensureAssistantTurnStarted(source, serverTurnId, responseMeta, requestId) {';
+    const wsStartFnEndAnchor = '    function emitAssistantSpeechCancel(source) {';
+    const wsStartFnStart = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnAnchor);
+    const wsStartFnEnd = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnEndAnchor, wsStartFnStart);
+    assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');
+    const wsStartFnSlice = APP_WEBSOCKET_SOURCE.slice(wsStartFnStart, wsStartFnEnd);
+
+    const wsGeminiStartAnchor = "                if (response.type === 'gemini_response') {";
+    const wsGeminiEndAnchor = '                // -------- response_discarded --------';
+    const wsGeminiStart = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiStartAnchor);
+    const wsGeminiEnd = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiEndAnchor, wsGeminiStart);
+    assert.ok(wsGeminiStart >= 0 && wsGeminiEnd > wsGeminiStart, 'failed to slice gemini_response handler');
+    const wsGeminiSlice = APP_WEBSOCKET_SOURCE.slice(wsGeminiStart, wsGeminiEnd);
+
+    const turnStartEvents = [];
+    h.window.addEventListener('neko-assistant-turn-start', (ev) => {
+        if (ev && ev.detail) turnStartEvents.push(ev.detail);
     });
-    pipeline.beginTurn({ turnId: 'turn-normal-after-late-frame' });
-    h.window.appendMessage('正常新轮次字幕。', 'gemini', true, {
+    let localTurnSeq = 0;
+    const wsRunner = vm.runInNewContext(
+        `(function () {
+            function normalizeAssistantTurnId(id) {
+                return id ? String(id).trim() : null;
+            }
+            function allocateAssistantTurnId(id) {
+                return normalizeAssistantTurnId(id) || ('turn-local-' + (++localTurnSeq));
+            }
+            function resolveAssistantRequestId(reqId, meta) {
+                return reqId || (meta && meta.request_id) || null;
+            }
+            function getRenderableAssistantChunkText(text) {
+                return typeof text === 'string' ? text.trim() : '';
+            }
+            function isVisitAssistantMirrorResponse() { return false; }
+            function clearPendingAssistantTurnStart() {
+                S.assistantPendingTurnServerId = null;
+                S.assistantTurnAwaitingBubble = false;
+            }
+            function logAssistantLifecycle() {}
+            function emitAssistantLifecycleEvent(name, detail) {
+                window.dispatchEvent({ type: name, detail: detail });
+            }
+            ${wsStartFnSlice}
+            function handleGeminiFrame(response) {
+                ${wsGeminiSlice}
+                }
+            }
+            return { handleGeminiFrame: handleGeminiFrame };
+        })()`,
+        {
+            window: h.window,
+            S: h.window.appState,
+            console: { log() {}, warn() {} },
+            Date,
+            Array,
+            String,
+            localTurnSeq,
+        },
+    );
+
+    // Same revoked turn_id via real WS handler (isNewMessage=true -> fires neko-assistant-turn-start)
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
+        turn_id: 'turn-game-late-frame',
+        text: '关闭后通过真实 WS 入口到达的同轮游戏帧。',
+        metadata: { source: 'game_route', mirror: { session_id: 'sess-late-frame' } },
+    });
+    // Brand-new turn_id for the same closed game A via game_route.session_id shape
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
+        turn_id: 'turn-game-late-frame-2',
+        text: '关闭后通过真实 WS 入口到达的另一轮已关游戏帧。',
+        metadata: { source: 'game_route', game_route: { session_id: 'sess-late-frame', game_type: 'soccer' } },
+    });
+    assert.equal(turnStartEvents.length, 2, 'real WS entry must dispatch neko-assistant-turn-start for both frames');
+    assert.equal(hostCaption, null, 'late closed-game frame via real WS entry must NOT write back host caption');
+    assert.equal(hostCaptionWrites.length, 0, 'late closed-game frame via real WS entry must NOT call host.setCompactCaption');
+    assert.equal(captionEvents.length, 0, 'late closed-game frame via real WS entry must NOT emit compact caption event');
+
+    // 4) Subsequent normal new turn via the SAME real WS entry clears revocation and writes host caption normally
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
         turn_id: 'turn-normal-after-late-frame',
-        ui_enabled: false,
-        tts_enabled: true,
+        text: '正常新轮次字幕。',
+        meta: { source: 'chat' },
     });
     assert.ok(hostCaption && hostCaption.turnId === 'turn-normal-after-late-frame');
     assert.equal(hostCaption.text, '正常新轮次字幕。');
     assert.equal(captionEvents.length, 1);
+});
+
+test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end prevents rollback from resurrecting unsealed active turn', () => {
+    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
+    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
+    const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
+    assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart, 'failed to slice retired-socket guard from app-websocket.js');
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    function attachRealRetiredGuard(socket) {
+        S.socket = socket;
+        vm.runInNewContext(
+            `(function () {
+                var _thisSocket = S.socket;
+                ${onMsgGuardSlice}
+                };
+            })()`,
+            {
+                window: h.window,
+                S,
+                Blob: class FakeBlob {},
+                JSON,
+                Number,
+                console: { log() {}, warn() {} },
+            },
+        );
+    }
+
+    function runPostClearRollback(oldSocket, previousChatTurnState) {
+        const hostRestoreCalls = [];
+        let pipelineRestoreCalls = 0;
+        const origRestore = h.window.AssistantTurnPipeline.restoreSwitchSnapshot;
+        h.window.AssistantTurnPipeline.restoreSwitchSnapshot = (snap, opts) => {
+            pipelineRestoreCalls += 1;
+            return origRestore(snap, opts);
+        };
+        h.window.reactChatWindowHost = {
+            restoreSwitchSnapshot(snap, opts) {
+                hostRestoreCalls.push({ snap, opts });
+            },
+        };
+        try {
+            vm.runInNewContext(
+                `(function () {
+                    var switchHasCommitted = false;
+                    var _switchOldSocket = oldSocket;
+                    var chatUiClearedForSwitch = true;
+                    var previousDocumentTitle = 'Old Title';
+                    var previousReactSwitchSnapshot = { messages: [{ id: 'm1', role: 'assistant', status: 'sent' }] };
+                    var previousReactMessages = null;
+                    var previousChatTurnState = snap;
+                    var previousAssistantTurnLifecycle = null;
+                    ${restoreFnSlice}
+                    restorePreviousChatUi();
+                })()`,
+                {
+                    window: h.window,
+                    document: { title: 'New Title' },
+                    console: { warn() {} },
+                    S,
+                    WebSocket: WebSocketMock,
+                    String,
+                    Array,
+                    Set,
+                    oldSocket,
+                    snap: previousChatTurnState,
+                },
+            );
+        } finally {
+            h.window.AssistantTurnPipeline.restoreSwitchSnapshot = origRestore;
+        }
+        return { hostRestoreCalls, pipelineRestoreCalls };
+    }
+
+    // 1) All server turn-termination frames dropped while old WS is retired (S.socket === null)
+    //    must prevent rollback from resurrecting unsealed active turn IDs or unended lifecycle.
+    const terminalPayloads = [
+        { type: 'system', data: 'turn end' },
+        { type: 'system', data: 'turn end agent_callback' },
+        { type: 'response_discarded', will_retry: false, reason: 'safety' },
+        { type: 'session_ended_by_server', input_mode: 'text' },
+        { type: 'user_activity', interrupted_speech_id: 'sp-1' },
+    ];
+    for (const payload of terminalPayloads) {
+        const oldSock = { readyState: WebSocketMock.OPEN };
+        attachRealRetiredGuard(oldSock);
+        // Simulate switch retiring old socket (app-character.js L1606)
+        oldSock._nekoDroppedTurnTerminal = false;
+        S.socket = null;
+        S.assistantTurnId = null;
+        S.assistantPendingTurnServerId = null;
+        S.assistantTurnAwaitingBubble = false;
+        S.assistantTurnCompletedId = null;
+        S.assistantTurnSettledId = null;
+        h.window.AssistantTurnPipeline.reset('character-switch');
+
+        // Server delivers terminal frame while S.socket === null
+        oldSock.onmessage({ data: JSON.stringify(payload) });
+        assert.equal(
+            oldSock._nekoDroppedTurnTerminal,
+            true,
+            `retired socket must record dropped terminal frame: ${JSON.stringify(payload)}`,
+        );
+
+        const res = runPostClearRollback(oldSock, {
+            turnId: 'turn-retired-unsealed',
+            endSealed: false,
+            assistantTurnId: 'turn-retired-unsealed',
+            assistantPendingTurnServerId: 'srv-retired',
+            assistantTurnAwaitingBubble: true,
+        });
+        assert.equal(res.hostRestoreCalls.length, 1, 'chat history messages must still restore');
+        assert.deepEqual(
+            { ...res.hostRestoreCalls[0].opts },
+            { rescheduleGalgame: false, restoreTurnLifecycle: false },
+            `dropped ${payload.type} must block unended turnLifecycle restore & GalGame reschedule`,
+        );
+        assert.equal(res.pipelineRestoreCalls, 0, `dropped ${payload.type} must not resurrect unsealed pipeline state`);
+        assert.equal(S.assistantTurnId, null, 'S.assistantTurnId must stay null after dropped terminal frame');
+        assert.equal(S.assistantTurnAwaitingBubble, false, 'S.assistantTurnAwaitingBubble must stay false');
+        assert.equal(h.window.AssistantTurnPipeline.isInFlight(), false, 'pipeline must stay idle');
+    }
+
+    // 2) Control: non-terminal frames (response_discarded with will_retry=true, pong) while retired
+    //    keep _nekoDroppedTurnTerminal=false so genuinely in-flight unsealed turns still restore.
+    const controlSock = { readyState: WebSocketMock.OPEN };
+    attachRealRetiredGuard(controlSock);
+    controlSock._nekoDroppedTurnTerminal = false;
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    controlSock.onmessage({ data: JSON.stringify({ type: 'pong' }) });
+    controlSock.onmessage({ data: JSON.stringify({ type: 'response_discarded', will_retry: true }) });
+    assert.equal(controlSock._nekoDroppedTurnTerminal, false);
+    const controlRes = runPostClearRollback(controlSock, {
+        turnId: 'turn-still-live',
+        endSealed: false,
+        assistantTurnId: 'turn-still-live',
+    });
+    assert.deepEqual({ ...controlRes.hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    });
+    assert.equal(controlRes.pipelineRestoreCalls, 1);
+    assert.equal(S.assistantTurnId, 'turn-still-live');
+
+    // 3) Post-clear rollback of an unsealed snapshot whose turn is already marked completed/settled
+    //    in appState must also refuse to resurrect active turn state.
+    const completedSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: false };
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = 'turn-already-done';
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    const completedRes = runPostClearRollback(completedSock, {
+        turnId: 'turn-already-done',
+        endSealed: false,
+        assistantTurnId: 'turn-already-done',
+    });
+    assert.deepEqual({ ...completedRes.hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    });
+    assert.equal(completedRes.pipelineRestoreCalls, 0);
+    assert.equal(S.assistantTurnId, null);
 });

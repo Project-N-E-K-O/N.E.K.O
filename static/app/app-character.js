@@ -1065,7 +1065,18 @@
                     && typeof pipeline.hasActiveTurnState === 'function'
                     && pipeline.hasActiveTurnState()
                 );
-                const canRestoreActiveTurn = socketStillBelongsToOldSession && !hasNewTurnState;
+                const oldSocketDroppedTurnTerminal = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
+                const prevSnapTurnId = (previousChatTurnState
+                    && (previousChatTurnState.turnId || previousChatTurnState.assistantTurnId))
+                    ? String(previousChatTurnState.turnId || previousChatTurnState.assistantTurnId)
+                    : '';
+                const prevSnapAlreadyCompleted = !!(
+                    prevSnapTurnId
+                    && (S.assistantTurnCompletedId === prevSnapTurnId
+                        || S.assistantTurnSettledId === prevSnapTurnId)
+                );
                 const previousTurnWasUnsealed = !!(
                     previousChatTurnState
                     && !previousChatTurnState.endSealed
@@ -1073,7 +1084,14 @@
                         || previousChatTurnState.assistantTurnId
                         || previousChatTurnState.assistantTurnAwaitingBubble)
                 );
-                const canRescheduleGalgame = canRestoreActiveTurn && !previousTurnWasUnsealed;
+                const unsealedTurnInvalidated = previousTurnWasUnsealed
+                    && (prevSnapAlreadyCompleted || oldSocketDroppedTurnTerminal);
+                const canRestoreActiveTurn = socketStillBelongsToOldSession
+                    && !hasNewTurnState
+                    && !unsealedTurnInvalidated;
+                const canRescheduleGalgame = canRestoreActiveTurn
+                    && !previousTurnWasUnsealed
+                    && !oldSocketDroppedTurnTerminal;
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
                         && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
@@ -1190,6 +1208,7 @@
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             if (S.socket === null) {
+                                _switchOldSocket._nekoDroppedTurnTerminal = false;
                                 S.socket = _switchOldSocket;
                                 console.log('[猫娘切换] watchdog 触发，恢复 S.socket 引用到旧连接');
                             } else if (S.socket !== _switchOldSocket) {
@@ -1604,6 +1623,7 @@
 
             // 先退役旧 socket，让它后续的 onmessage / onclose 在清空会话期间直接走 stale guard。
             if (_switchOldSocket && S.socket === _switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
                 S.socket = null;
             }
 
@@ -2820,6 +2840,7 @@
                         if (_switchOldSocket && S.socket === null
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
+                            _switchOldSocket._nekoDroppedTurnTerminal = false;
                             S.socket = _switchOldSocket;
                             console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
                         }

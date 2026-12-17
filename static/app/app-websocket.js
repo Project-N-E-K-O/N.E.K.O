@@ -2478,10 +2478,17 @@
 
     function clearAssistantLifecycleOnDisconnect(source) {
         clearPendingUserActivityCancel();
+        var rawDisconnectedTurnId = S.assistantTurnId
+            || S.assistantPendingTurnServerId
+            || S.assistantSpeechActiveTurnId;
+        var disconnectedTurnId = rawDisconnectedTurnId ? String(rawDisconnectedTurnId).trim() : '';
         emitAssistantSpeechCancel(source || 'socket_close');
         try {
             window.dispatchEvent(new CustomEvent('neko:websocket-disconnected', {
-                detail: { source: source || 'socket_close' }
+                detail: {
+                    source: source || 'socket_close',
+                    turnId: disconnectedTurnId || null
+                }
             }));
         } catch (_) {}
         S.assistantSpeechActiveTurnId = null;
@@ -3691,6 +3698,20 @@
                         { switchRevision: preParsedResponse.switch_revision }
                     );
                 } else {
+                    // Record dropped turn-termination frames on a temporarily retired socket
+                    // so character-switch rollback never resurrects an active turn whose
+                    // server completion/cancellation arrived while S.socket was null.
+                    if (preParsedResponse && _thisSocket) {
+                        var droppedType = preParsedResponse.type;
+                        if ((droppedType === 'system'
+                                && (preParsedResponse.data === 'turn end'
+                                    || preParsedResponse.data === 'turn end agent_callback'))
+                                || (droppedType === 'response_discarded' && !preParsedResponse.will_retry)
+                                || droppedType === 'session_ended_by_server'
+                                || droppedType === 'user_activity') {
+                            _thisSocket._nekoDroppedTurnTerminal = true;
+                        }
+                    }
                     console.log('[WS] stale onmessage skipped (socket already replaced)');
                 }
                 return;
@@ -4036,11 +4057,16 @@
                         return;
                     }
                     if (!response.will_retry) {
+                        var rawCancelledTurnId = S.assistantTurnId
+                            || S.assistantPendingTurnServerId
+                            || S.assistantSpeechActiveTurnId;
+                        var cancelledTurnId = rawCancelledTurnId ? String(rawCancelledTurnId).trim() : '';
                         try {
                             window.dispatchEvent(new CustomEvent('neko:assistant-response-cancelled', {
                                 detail: {
                                     reason: response.reason || 'response-discarded',
-                                    requestId: resolveAssistantRequestId(response.request_id, response.meta)
+                                    requestId: resolveAssistantRequestId(response.request_id, response.meta),
+                                    turnId: cancelledTurnId || null
                                 }
                             }));
                         } catch (_) {}

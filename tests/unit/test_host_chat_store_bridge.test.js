@@ -2507,3 +2507,234 @@ test('R4 Arch Finding & pc=4958882766: host restoreSwitchSnapshot blocks GalGame
   await flushMicrotasks();
   assert.equal(refetchCalls, 1, 'completed assistant turn must reschedule GalGame cleanly');
 });
+
+test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifecycle so refetchGalgameOptionsAfterOpen unblocks while will_retry preserves in-flight state', async () => {
+  const MINIMIZE_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
+    'utf8',
+  );
+  const WEBSOCKET_SRC = fs.readFileSync(
+    path.join(ROOT, 'static/app/app-websocket.js'),
+    'utf8',
+  );
+
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+  const pipeline = h.window.AssistantTurnPipeline;
+
+  // Wire real turn/cancel listeners from resize-drag-and-api.js
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
+  const sliceStart = RESIZE_SRC.indexOf(startAnchor);
+  const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
+  assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn listeners');
+  vm.runInNewContext(
+    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    {
+      window: h.window,
+      I: h.I,
+      Date,
+      Object,
+      String,
+      Boolean,
+      Array,
+    },
+  );
+
+  // Wire real refetchGalgameOptionsAfterOpen from minimize-and-idle-dock.js
+  const refetchAnchor = '    function refetchGalgameOptionsAfterOpen() {';
+  const refetchEndAnchor = '    I.refetchGalgameOptionsAfterOpen = refetchGalgameOptionsAfterOpen;';
+  const refetchStart = MINIMIZE_SRC.indexOf(refetchAnchor);
+  const refetchEnd = MINIMIZE_SRC.indexOf(refetchEndAnchor, refetchStart);
+  assert.ok(refetchStart >= 0 && refetchEnd > refetchStart, 'failed to slice refetchGalgameOptionsAfterOpen');
+  let galgameFetches = 0;
+  h.I.state.galgameModeEnabled = true;
+  h.I.getOverlay = () => ({ hidden: false });
+  h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
+    galgameFetches += 1;
+  };
+  vm.runInNewContext(
+    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    { I: h.I, window: h.window },
+  );
+
+  // Extract real response_discarded dispatch block from app-websocket.js
+  const discardAnchor = '                    if (!response.will_retry) {';
+  const discardEndAnchor = "                    emitAssistantSpeechCancel('response_discarded');";
+  const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
+  const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
+  assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cancel block');
+  const discardDispatchSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd);
+
+  function runRealResponseDiscarded(wsState, response) {
+    vm.runInNewContext(
+      `(function () {
+          function normalizeAssistantTurnId(v) { return (v === undefined || v === null) ? '' : String(v).trim(); }
+          function resolveAssistantRequestId(reqId) { return reqId || ''; }
+          ${discardDispatchSlice}
+          window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', {
+              detail: { turnId: S.assistantTurnId || S.assistantTurnCompletedId || null, source: 'response_discarded' }
+          }));
+          S.assistantTurnId = null;
+          S.assistantPendingTurnServerId = null;
+          S.assistantSpeechActiveTurnId = null;
+          window.AssistantTurnPipeline.discardCurrentTurn();
+      })()`,
+      {
+        S: wsState,
+        response,
+        window: h.window,
+        CustomEvent: function CustomEvent(type, init) {
+          return { type, detail: init ? init.detail : null };
+        },
+        String,
+      },
+    );
+  }
+
+  // Seed a prior completed assistant turn so reopening chat can refetch GalGame options once idle
+  h.host.appendMessage({
+    id: 'msg-prev-done',
+    role: 'assistant',
+    turnId: 'turn-prev-done',
+    blocks: [{ type: 'text', text: '上一轮完整回复。' }],
+    status: 'sent',
+  });
+
+  // 1) Terminal response_discarded (will_retry=false) after first visible chunk
+  const wsState = {
+    assistantTurnId: 'turn-discarded-1',
+    assistantPendingTurnServerId: null,
+    assistantSpeechActiveTurnId: null,
+    assistantTurnCompletedId: 'turn-prev-done',
+  };
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-discarded-1', meta: { source: 'chat' } },
+  });
+  pipeline.beginTurn({ turnId: 'turn-discarded-1' });
+  h.window.appendMessage('部分输出被安全策略拦截', 'gemini', true, { turn_id: 'turn-discarded-1' });
+  pipeline.flushNow();
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), true);
+  assert.equal(store.getSnapshot().turnLifecycle.acceptStreaming, true);
+
+  runRealResponseDiscarded(wsState, {
+    type: 'response_discarded',
+    reason: 'safety_reject',
+    will_retry: false,
+    request_id: 'req-1',
+  });
+
+  assert.equal(h.I.state.turnLifecycle, null, 'terminal discard must clear active host turnLifecycle');
+  assert.equal(store.getSnapshot().turnLifecycle, null, 'terminal discard must clear ChatStore turnLifecycle');
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), false, 'predicate must return false once discarded turn is cleared');
+
+  h.I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(galgameFetches, 1, 'reopening chat after terminal discard must refetch GalGame options');
+
+  // 2) Retryable response_discarded (will_retry=true) MUST preserve in-flight turnLifecycle and keep GalGame blocked
+  wsState.assistantTurnId = 'turn-retry-1';
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-retry-1', meta: { source: 'chat' } },
+  });
+  pipeline.beginTurn({ turnId: 'turn-retry-1' });
+  h.window.appendMessage('重试前输出', 'gemini', true, { turn_id: 'turn-retry-1' });
+  pipeline.flushNow();
+
+  runRealResponseDiscarded(wsState, {
+    type: 'response_discarded',
+    reason: 'length_retry',
+    will_retry: true,
+    request_id: 'req-2',
+  });
+
+  assert.deepEqual(
+    { ...h.I.state.turnLifecycle },
+    { turnId: 'turn-retry-1', acceptStreaming: true, turnEnded: false },
+    'will_retry=true must preserve active turnLifecycle',
+  );
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), true, 'will_retry=true must remain in-progress');
+
+  h.I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(galgameFetches, 1, 'reopening chat during retry must NOT trigger premature GalGame fetch');
+
+  // 3) Retry then fails terminally BEFORE first visible chunk (wsState.assistantTurnId is null,
+  //    while stale wsState.assistantTurnCompletedId is still 'turn-prev-done') -> MUST STILL clear turnLifecycle!
+  runRealResponseDiscarded(wsState, {
+    type: 'response_discarded',
+    reason: 'retry_exhausted',
+    will_retry: false,
+    request_id: 'req-2',
+  });
+  assert.equal(h.I.state.turnLifecycle, null, 'terminal discard after retry must not bind stale assistantTurnCompletedId');
+  assert.equal(h.I.isLiveAssistantTurnInProgress(), false);
+  h.I.refetchGalgameOptionsAfterOpen();
+  await flushMicrotasks();
+  assert.equal(galgameFetches, 2, 'reopening chat after retry exhaustion must refetch GalGame options');
+
+  // 4) Stale cancel for an older turnId must NOT clobber a newer active turn, nor disturb ended/gameClosed lifecycles
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-new-active', meta: { source: 'chat' } },
+  });
+  h.window.dispatchEvent({
+    type: 'neko:assistant-response-cancelled',
+    detail: { turnId: 'turn-old-stale', reason: 'stale' },
+  });
+  assert.equal(h.I.state.turnLifecycle.turnId, 'turn-new-active', 'mismatched cancelled turnId must not clobber newer active turn');
+
+  // character_switch speech-cancel must NOT clear active turnLifecycle (preserves early switch rollback)
+  h.window.dispatchEvent({
+    type: 'neko-assistant-speech-cancel',
+    detail: { turnId: 'turn-new-active', source: 'character_switch' },
+  });
+  assert.equal(h.I.state.turnLifecycle.turnId, 'turn-new-active', 'character_switch cancel must preserve turnLifecycle for rollback');
+
+  // user_activity speech-cancel & websocket-disconnected DO clear stuck active turnLifecycle
+  h.window.dispatchEvent({
+    type: 'neko-assistant-speech-cancel',
+    detail: { turnId: 'turn-new-active', source: 'user_activity' },
+  });
+  assert.equal(h.I.state.turnLifecycle, null, 'user_activity cancel must clear active turnLifecycle');
+
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-disconnect-1', meta: { source: 'chat' } },
+  });
+  h.window.dispatchEvent({
+    type: 'neko:websocket-disconnected',
+    detail: { turnId: 'turn-disconnect-1', source: 'socket_close' },
+  });
+  assert.equal(h.I.state.turnLifecycle, null, 'websocket disconnect must clear active turnLifecycle');
+
+  // Already-settled gameClosed turnLifecycle must remain untouched by terminal cancel events
+  // AND by late neko-assistant-turn-start frames carrying that closed game session's metadata.
+  h.window.dispatchEvent({
+    type: 'neko-game-window-state-change',
+    detail: { action: 'opened', sessionId: 'sess-1', gameType: 'soccer' },
+  });
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-game-1', meta: { source: 'game_route', mirror: { session_id: 'sess-1' } } },
+  });
+  h.window.dispatchEvent({
+    type: 'neko-game-window-state-change',
+    detail: { action: 'closed', sessionId: 'sess-1', gameType: 'soccer' },
+  });
+  assert.equal(h.I.state.turnLifecycle.gameClosed, true, 'game close must settle turnLifecycle');
+  h.window.dispatchEvent({
+    type: 'neko:assistant-response-cancelled',
+    detail: { reason: 'late' },
+  });
+  assert.equal(h.I.state.turnLifecycle.gameClosed, true, 'settled turnLifecycle must not be cleared');
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: { turnId: 'turn-game-1-late', meta: { source: 'game_route', mirror: { session_id: 'sess-1' } } },
+  });
+  assert.equal(h.I.state.turnLifecycle.gameClosed, true, 'late closed-game turn-start must not clobber gameClosed lifecycle');
+  assert.equal(h.I.state._compactCaptionGameSessionId, '', 'late closed-game turn-start must not rebind closed session');
+});
