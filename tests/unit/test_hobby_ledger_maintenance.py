@@ -73,6 +73,35 @@ def test_open_ledger_rechecks_root_state_for_writes_but_keeps_reads(storage):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("readonly", [False, True])
+async def test_open_retry_rechecks_storage_mode_before_creating_a_draft(storage, monkeypatch, readonly):
+    from utils.cloudsave_runtime import fence
+
+    owner = _role()
+    owner.manager._config_manager = storage
+    install_life.install(owner)
+    studio = owner.component("life")
+    book = HobbyLedger(*studio.identity, create=False)
+    try:
+        with monkeypatch.context() as busy:
+            busy.setattr(fence, "acquire_cloud_apply_lock", lambda *_: False)
+            _say(owner, "/neko work")
+            await asyncio.shield(studio._worker)
+            assert studio._retry is not None and not book.path.exists()
+        if readonly:
+            set_root_mode(storage, ROOT_MODE_MAINTENANCE_READONLY)
+        studio._retry._run()
+        await asyncio.shield(studio._worker)
+        assert studio._retry is None
+        if readonly:
+            assert not book.path.exists() and studio._timer is None
+        else:
+            assert studio.work == book.read() and studio._timer is not None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("after_busy", ["released", "readonly", "reselected"])
 async def test_credit_after_transient_root_contention(storage, monkeypatch, after_busy):
     from utils.cloudsave_runtime import fence

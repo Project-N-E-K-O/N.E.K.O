@@ -490,6 +490,102 @@ def _locked_book(ledger, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True])
+async def test_opening_a_busy_draft_restarts_only_confirmed_work(desk, monkeypatch, cached):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    draft = ledger.visit(day[0], choice="cover")
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.05, 0.1))
+    try:
+        if cached:
+            _say(owner, "/neko desk")
+            await studio.settle()
+            assert studio._ledger is not None
+        with _locked_book(ledger, monkeypatch):
+            _say(owner, "/neko work")
+            await asyncio.wait_for(asyncio.shield(studio._worker), 2)
+            now[0] += 20
+            assert studio.pending_seconds() == 0
+        # Do not call settle or send another command to start the retry.
+        async with asyncio.timeout(2):
+            while studio.writing:
+                await asyncio.sleep(0.01)
+        assert studio.work and studio.work.id == draft.id
+        assert studio._timer is not None and studio._since == 20
+        now[0] += 900
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert ledger.read(draft.id).seconds == 900
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["leave", "switch", "close", "expired", "off", "replacement"])
+async def test_busy_open_never_replays_an_obsolete_work_request(desk, monkeypatch, boundary):
+    open_role, options, now, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (1,))
+    try:
+        with _locked_book(ledger, monkeypatch):
+            _say(owner, "/neko focus" if boundary == "expired" else "/neko work")
+            if boundary == "expired":
+                await studio.desk._pending
+            await asyncio.shield(studio._worker)
+            assert studio._retry is not None
+        if boundary == "leave":
+            _say(owner, "/neko leisure")
+        elif boundary == "switch":
+            _say(owner, "/neko journal")
+        elif boundary == "expired":
+            now[0] = 1501
+        elif boundary == "off":
+            options["companionHobbies"] = False
+        elif boundary == "replacement":
+            owner.manager._role_runtime = object()
+        else:
+            await owner.aclose()
+        await studio.settle()
+        assert studio._retry is None
+        if boundary == "switch":
+            assert studio.work.kind == "journal" and len(ledger.shelf()) == 1
+        else:
+            assert ledger.read() is None and studio.pending_seconds() == 0
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_leaving_work_while_retry_is_reading_settings_drops_the_open(desk, monkeypatch):
+    open_role, _, _, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_settings(_):
+        reading.set()
+        await release.wait()
+        return True
+
+    try:
+        with _locked_book(ledger, monkeypatch):
+            _say(owner, "/neko work")
+            await asyncio.shield(studio._worker)
+        monkeypatch.setattr(install_work, "selected", delayed_settings)
+        studio._retry._run()
+        await asyncio.wait_for(reading.wait(), 2)
+        _say(owner, "/neko leisure")
+        release.set()
+        await studio.settle()
+        assert ledger.read() is None
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("next_step", ["read", "choose", "handoff", "closed", "reselected", "card"])
 async def test_credit_survives_a_busy_ledger_once_on_the_original_draft(desk, monkeypatch, next_step):
     open_role, _, now, _ = desk

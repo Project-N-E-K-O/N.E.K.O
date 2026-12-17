@@ -9,6 +9,7 @@ import logging
 import sqlite3
 from collections import deque
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -27,8 +28,20 @@ _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
 
 
-class _CreditBusy(Exception):
-    """The interval could not commit yet. Nothing later may pass it."""
+class _WriteBusy(Exception):
+    """An automatic opening or interval could not commit yet."""
+
+
+@contextmanager
+def _retryable_write(enabled=True):
+    """Classify only the write itself. A failed later read must not repeat it."""
+    try:
+        yield
+    except (LedgerBusy, sqlite3.OperationalError) as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        if enabled and (isinstance(exc, LedgerBusy) or code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+            raise _WriteBusy from exc
+        raise
 
 
 @dataclass(slots=True)
@@ -96,6 +109,7 @@ class Studio:
         self._queue = deque()
         self._worker = self._timer = self._retry = None
         self._working = False
+        self._visit = None
         self._since = self._deadline = None
         self._pending = 0.0
         self._ledger = None
@@ -170,11 +184,18 @@ class Studio:
         self._accrue(until)
         self._working = working
         self._deadline = deadline
-        if working:
+        if not working:
+            self._visit = None
+        else:
             self._since = self.desk.clock()
             if not was_working:
-                self._submit(_Change("visit", self.today(), disposition=self.desk.disposition()))
+                self._visit = _Change("visit", self.today(), disposition=self.desk.disposition())
+                self._submit(self._visit)
             self._arm()
+
+    def _can_open(self, change):
+        return (change is self._visit and not self._closed and self.owner.current()
+                and (self._deadline is None or self.desk.clock() < self._deadline))
 
     def _arm(self):
         if self._since is None or self._closed or self._timer is not None:
@@ -231,6 +252,7 @@ class Studio:
         elif command not in desk_intent.STUDIO_INTENTS and command != "read":
             return None
         if command in _CHOOSE:
+            self._visit = None
             self._checkpoint()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
@@ -307,7 +329,8 @@ class Studio:
             creating = command in _CHOOSE or command == "visit" or (
                 preference is not None and preference[1] is not None
             )
-            ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
+            with _retryable_write(command == "visit"):
+                ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
                 if command == "hobby_preferences" or preference is not None or feedback:
                     return None, None, {}, None, "not_applied" if feedback else "ready", None
@@ -319,22 +342,16 @@ class Studio:
             if change.edit is None or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
-            ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
+            with _retryable_write(command == "visit"):
+                ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
         elif command == "credit":
             if change.credit_for is not None:
                 work_id, selection, previous = change.credit_for
-                try:
+                with _retryable_write():
                     advanced, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, 2700), credit_day=change.day, event_id=change.event_id,
                     )
-                except LedgerBusy as exc:
-                    raise _CreditBusy from exc
-                except sqlite3.OperationalError as exc:
-                    code = getattr(exc, "sqlite_errorcode", 0) & 0xff
-                    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                        raise _CreditBusy from exc
-                    raise
                 if advanced is None:
                     return None
         elif preference is not None:
@@ -383,6 +400,9 @@ class Studio:
             # Discard the open slice, never the progress already on disk.
             self._since = None
             self._clear("off")
+            return
+        # The user can leave work or pick a different draft during the settings read.
+        if change.command == "visit" and not self._can_open(change):
             return
         if change.recent:
             # Compare actual completed editions. A visible draft, a saved preference
@@ -441,12 +461,12 @@ class Studio:
         self.work = self.result = self._skills = self._prefs = self._shown = None
         self._ledger = self._recent = None
 
-    def _defer_credit(self, writer):
+    def _defer_write(self, writer):
         # A busy writer must not keep a card or a stage confirmation waiting.
         for change in self._queue:
             if change.receipt is not None and not change.receipt.done():
                 change.receipt.set_result(_BUSY_CARD if change.command in _SHOW else False)
-        if not self._closed:
+        if not self._closed or self._queue[0].command != "credit":
             return
         # An automatic visit resumes the unfinished draft. Carry only its
         # bound time, never the visit itself or any uncommitted choice.
@@ -481,10 +501,16 @@ class Studio:
                     if change.receipt is None or not (change.receipt.done() or self._closed):
                         await self._perform(change)
                         refresh |= change.recent is None
-                except _CreditBusy:
-                    # The same head keeps its snapshot, event ID and pending
-                    # seconds. New input or retirement preempts the backoff.
-                    self._defer_credit(writer)
+                except _WriteBusy:
+                    if change.command == "visit":
+                        # No confirmed draft yet. Restart the clock only after a
+                        # successful open, never credit the wait to a later choice.
+                        self._since = None
+                        self._clear("pending")
+                        if not self._can_open(change):
+                            self._queue.popleft()
+                            continue
+                    self._defer_write(writer)
                     self._retry_writer(attempt)
                     break
                 except (OSError, sqlite3.Error, ValueError):
