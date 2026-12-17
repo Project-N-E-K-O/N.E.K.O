@@ -2,11 +2,11 @@
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic.hobby_ledger import HobbyLedger
+from main_logic.hobby_ledger import HobbyLedger, LedgerBusy
 from main_logic.role_runtime import (
     composition, expression, install_life, install_stage, install_work, resources, settings,
 )
@@ -264,6 +264,65 @@ async def test_failed_or_completed_work_cannot_take_an_edit_for_the_old_stage(pr
         assert life.work.stage == 2 and life.work.seconds == 900
         assert not life.work.goal.pending and book.saved_stage_budget() is None
         assert book.latest_stage_result().minutes == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", [ADOPT, BUDGET])
+async def test_stage_edit_after_credit_survives_a_failed_display_refresh(project, work_clock, monkeypatch, action):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    if action == BUDGET:
+        _say(owner, ADOPT)
+        await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    original = life.work
+    snapshot = HobbyLedger.snapshot
+    failed = False
+
+    def fail_first_refresh(self, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("display unavailable after credit")
+        return snapshot(self, **kwargs)
+
+    monkeypatch.setattr(HobbyLedger, "snapshot", fail_first_refresh)
+    work_clock.seconds = 60
+    read = _say(owner, action)
+    await _settle(owner)
+    assert failed and book.read(original.id).seconds == 60
+    result = json.loads(read())["role_observation"]["project_request"]
+    work_clock.seconds = 90
+    _say(owner, "/neko leisure")
+    await _settle(owner)
+    assert (result, book.read(original.id).seconds) == ("applied", 90)
+    assert book.saved_stage_goal().pending
+    if action == BUDGET:
+        saved = book.saved_stage_budget()
+        assert saved.baseline_s == 60 and saved.remaining_s == 570
+
+
+@pytest.mark.asyncio
+async def test_busy_stage_edit_does_not_stop_the_clock_or_replay_the_edit(project, work_clock, monkeypatch):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    original = life.work
+    busy = Mock(side_effect=LedgerBusy)
+    monkeypatch.setattr(HobbyLedger, "change_stage_goal", busy)
+    work_clock.seconds = 60
+    read = _say(owner, ADOPT)
+    await _settle(owner)
+    assert json.loads(read())["role_observation"]["project_request"] == "not_executed"
+
+    work_clock.seconds = 90
+    _say(owner, "/neko leisure")
+    await _settle(owner)
+    busy.assert_called_once()
+    saved = book.read(original.id)
+    assert not saved.goal.pending and saved.seconds == 90
 
 
 @pytest.mark.asyncio
