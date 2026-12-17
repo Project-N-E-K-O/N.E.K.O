@@ -79,6 +79,15 @@ from .callback_render import (
 )
 
 
+def _needs_separate_opener(callback: Any) -> bool:
+    """Only the dedicated speech-only prompt can consume a prepared report."""
+    return (
+        isinstance(callback, dict)
+        and callback.get("channel") == "topic_hook"
+        and callback.get("_speech_only") is True
+    )
+
+
 class ProactiveMixin:
     """Proactive delivery methods (see module docstring)."""
 
@@ -3273,10 +3282,7 @@ class ProactiveMixin:
             # An opener is optional. A queued follow-up may need tools to
             # finish the user's request. Keep its prompt and receipt separate,
             # handing the report back to TopicHookPool before showing a teaser.
-            reports = [
-                cb for cb in active_callbacks
-                if isinstance(cb, dict) and cb.get("channel") == "topic_hook" and cb.get("_speech_only")
-            ]
+            reports = [cb for cb in active_callbacks if _needs_separate_opener(cb)]
             speech_only = bool(reports) and len(reports) == len(active_callbacks)
             if reports and not speech_only:
                 self._retract_topic_hook_snapshots(reports)
@@ -5414,6 +5420,8 @@ class ProactiveMixin:
             callback
             for callback in self.filter_deliverable_callbacks(candidate_callbacks)
             if not callback.get(SWAP_PRIME_DELIVERY_CLAIM_KEY)
+            # Keep an unclaimed report queued for its own prompt and receipt.
+            and not _needs_separate_opener(callback)
         ]
         if not active_callbacks:
             return []

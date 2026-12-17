@@ -719,3 +719,36 @@ async def test_pending_toolkit_notice_runs_before_research_opener(research_first
     assert turn_check.grant_allows(manager, manager.current_speech_id)
     assert notice_ack.result() is True
     assert report_ack.result() is False  # TopicHookPool keeps it for another turn.
+
+
+@pytest.mark.parametrize("include_notice", [False, True])
+async def test_user_prompt_leaves_research_queued_for_a_separate_opener(include_notice):
+    from main_logic.topic.delivery import build_topic_hook_callback
+    from tests.unit.test_proactive_sm_integration import DELIVERY_ACK_FUTURE_KEY, _make_mgr
+
+    client = _seeded(_client("openai", handler=_recording_handler([])))
+    manager = _make_mgr(session=client)
+    report = build_topic_hook_callback(
+        {"hook_id": "sky", "interest": "stars", "_research_summary": "Orion is visible."},
+        lang="en",
+    )
+    report_ack = report[DELIVERY_ACK_FUTURE_KEY] = asyncio.get_running_loop().create_future()
+    manager.pending_agent_callbacks = [report]
+    if include_notice:
+        manager.pending_agent_callbacks.append({
+            "_callback_delivery_id": "ordinary", "status": "completed", "summary": "ordinary update",
+        })
+
+    claimed = manager._claim_agent_callbacks_for_llm()
+    prefix = manager.drain_agent_callbacks_for_llm(claimed)
+    assert "Orion" not in prefix and ("ordinary update" in prefix) == include_notice
+    assert manager.pending_agent_callbacks == [report] and not report_ack.done()
+    assert manager.drain_agent_callbacks_for_llm() == ""
+
+    client.script = [_text_step("openai", "Orion is visible tonight.")]
+    with patch.object(client, "prompt_ephemeral", wraps=client.prompt_ephemeral) as prompt:
+        assert await manager.trigger_agent_callbacks()
+        assert prompt.await_count == 1
+        assert prompt.await_args.kwargs["allow_tools"] is False
+        assert "Orion" in prompt.await_args.args[0]
+    assert report_ack.result() is True and not manager.pending_agent_callbacks
