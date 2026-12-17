@@ -120,3 +120,19 @@ def test_fps_popup_dispatches_before_saving():
     block = src[i:src.index("});", i)]
     # Dispatch removal of the temporary visit frame rate first; save only the user's newly selected value.
     assert block.index("neko-frame-rate-changed") < block.index("saveNEKOSettings")
+
+
+def test_parent_bridge_uses_avatar_runtime_host_without_hardcoded_pngtuber_dom_selectors():
+    code = _code(BRIDGE.read_text(encoding="utf-8"))
+    # Zero hardcoded PNGTuber DOM selectors remain in parent-bridge.js.
+    assert "pngtuber-layered-canvas" not in code
+    assert "pngtuber-image" not in code
+    assert "#pngtuber-container img" not in code
+    # Zero direct window.(live2d|vrm|mmd|pngtuber)Manager hotspot accesses remain.
+    assert re.search(r"\b(?:window|win)\.(live2d|vrm|mmd|pngtuber)Manager\b", code) is None
+    # Unified host APIs are wired for capture, active dispatch, and bounds lookup.
+    assert "AvatarRuntimeHost" in code
+    assert "getCaptureDrawable" in code
+    assert "forActive" in code
+    assert "getFloatingAnchor" in code
+    assert "getAdapter" in code

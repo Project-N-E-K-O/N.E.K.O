@@ -1171,9 +1171,12 @@ def test_model_cat_transition_contract_is_present():
         "return settle waits for model enter animation before snap/save",
         "await waitForModelReturnEnterToSettle();",
         "await rt.waitForAnimationFrames(2);",
-        "if (window.mmdManager && window.mmdManager.currentModel",
-        "if (window.vrmManager && window.vrmManager.currentModel",
-        "if (window.live2dManager && isModelContainerVisible('live2d-container')) {",
+        "const mmdManager = getAvatarManager('mmd');",
+        "if (mmdManager && mmdManager.currentModel",
+        "const vrmManager = getAvatarManager('vrm');",
+        "if (vrmManager && vrmManager.currentModel",
+        "const live2dManager = getAvatarManager('live2d');",
+        "if (live2dManager && isModelContainerVisible('live2d-container')) {",
     )
     viewport_ready_block = source[
         source.index("async function ensureModelViewportReadyBeforeShowCurrentModel(options = {})"):

@@ -2790,10 +2790,11 @@ test('tutorial skip button reuses the manager tutorial end lifecycle', () => {
     assert.match(managerSource, /snapshotAvatarFloatingModelInteractionState\(reason = 'tutorial-started'\)/);
     assert.match(managerSource, /this\.snapshotAvatarFloatingModelInteractionState\('avatar-floating-guide-start'\);/);
     assert.match(avatarInteractionRestoreBlock, /const snapshot = this\._avatarFloatingModelLockSnapshot/);
-    assert.match(avatarInteractionRestoreBlock, /window\.live2dManager\.setLocked\(!!snapshot\.live2d,\s*\{\s*updateFloatingButtons:\s*false\s*\}\);/);
-    assert.match(avatarInteractionRestoreBlock, /window\.vrmManager\.core\.setLocked\(!!snapshot\.vrm\);/);
-    assert.match(avatarInteractionRestoreBlock, /window\.mmdManager\.core\.setLocked\(!!snapshot\.mmd\);/);
-    assert.match(avatarInteractionRestoreBlock, /window\.pngtuberManager\.setLocked\(!!snapshot\.pngtuber,\s*\{\s*updateFloatingButtons:\s*false\s*\}\);/);
+    assert.match(avatarInteractionRestoreBlock, /if \(kind === 'live2d' \|\| kind === 'pngtuber'\)[\s\S]*?\.setLocked\(!!locked,\s*\{\s*updateFloatingButtons:\s*false\s*\}\);/);
+    assert.match(avatarInteractionRestoreBlock, /restoreKindLock\('live2d',\s*snapshot\.live2d,\s*'Live2D'\);/);
+    assert.match(avatarInteractionRestoreBlock, /restoreKindLock\('vrm',\s*snapshot\.vrm,\s*'VRM'\);/);
+    assert.match(avatarInteractionRestoreBlock, /restoreKindLock\('mmd',\s*snapshot\.mmd,\s*'MMD'\);/);
+    assert.match(avatarInteractionRestoreBlock, /restoreKindLock\('pngtuber',\s*snapshot\.pngtuber,\s*'PNGTuber'\);/);
     assert.match(managerSource, /pointerEvents:\s*\{/);
     assert.match(managerSource, /vrmCanvas: readPointerEvents\('vrm-canvas'\)/);
     assert.match(managerSource, /mmdCanvas: readPointerEvents\('mmd-canvas'\)/);

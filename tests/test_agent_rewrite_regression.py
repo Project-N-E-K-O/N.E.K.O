@@ -1580,10 +1580,13 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "const snapshot = this._avatarFloatingModelLockSnapshot" in avatar_interaction_restore_block
     assert "if (!snapshot) {" in avatar_interaction_restore_block
     assert "return;" in avatar_interaction_restore_block
-    assert "window.live2dManager.setLocked(!!snapshot.live2d, { updateFloatingButtons: false });" in avatar_interaction_restore_block
-    assert "window.vrmManager.core.setLocked(!!snapshot.vrm);" in avatar_interaction_restore_block
-    assert "window.mmdManager.core.setLocked(!!snapshot.mmd);" in avatar_interaction_restore_block
-    assert "window.pngtuberManager.setLocked(!!snapshot.pngtuber, { updateFloatingButtons: false });" in avatar_interaction_restore_block
+    assert "if (kind === 'live2d' || kind === 'pngtuber') {" in avatar_interaction_restore_block
+    assert "manager.setLocked(!!locked, { updateFloatingButtons: false });" in avatar_interaction_restore_block
+    assert "adapter.setLocked(!!locked, { updateFloatingButtons: false });" in avatar_interaction_restore_block
+    assert "restoreKindLock('live2d', snapshot.live2d, 'Live2D');" in avatar_interaction_restore_block
+    assert "restoreKindLock('vrm', snapshot.vrm, 'VRM');" in avatar_interaction_restore_block
+    assert "restoreKindLock('mmd', snapshot.mmd, 'MMD');" in avatar_interaction_restore_block
+    assert "restoreKindLock('pngtuber', snapshot.pngtuber, 'PNGTuber');" in avatar_interaction_restore_block
     assert "modelType === 'live3d'" in tutorial_source
     assert "live3d_sub_type" in tutorial_source
     assert "pointerEvents: {" in tutorial_source
