@@ -43,6 +43,7 @@ const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS = 50;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES = 40;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS = 2000;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_OPEN_PROMISE_TIMEOUT_MS = 30000;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_DEFERRED_OPEN_TIMEOUT_MS = 10000;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_REOPENS = 4;
 const YUI_GUIDE_AVATAR_TOOL_CLICK_DEDUP_TTL_MS = 5000;
@@ -81,6 +82,7 @@ interface AvatarToolClickWaiter {
     settled: boolean;
     buttonRetryCount: number;
     buttonWaitDeadlineAt: number;
+    openDeadlineAt: number;
     deferredDeadlineAt: number;
     reopenCount: number;
     retryTimerId: number;
@@ -1152,7 +1154,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return { kind: 'opened', deferredReason: '' };
     }
 
-    function isDeferredModelPendingAlreadyRevealed(): boolean {
+    function isChatOverlayRevealedInDom(): boolean {
         if (typeof document === 'undefined') {
             return false;
         }
@@ -1418,6 +1420,37 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return false;
     }
 
+    function armAvatarToolOpenTimeout(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        if (waiter.deferredTimeoutId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.deferredTimeoutId);
+            waiter.deferredTimeoutId = 0;
+        }
+        const now = Date.now();
+        const baseDeadline = now + YUI_GUIDE_AVATAR_TOOL_CLICK_OPEN_PROMISE_TIMEOUT_MS;
+        // Reopen probes triggered inside an active deferred wait inherit the
+        // existing deferred deadline so repeated unhide probes never extend it.
+        const effectiveDeadline = waiter.deferredDeadlineAt > 0
+            ? Math.min(baseDeadline, waiter.deferredDeadlineAt)
+            : baseDeadline;
+        waiter.openDeadlineAt = effectiveDeadline;
+        const remainingMs = effectiveDeadline - now;
+        if (remainingMs <= 0) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        waiter.deferredTimeoutId = rt.yuiGuideInterpageResources.setTimeout(function () {
+            waiter.deferredTimeoutId = 0;
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            disposeAvatarToolClickWaiter(waiter);
+        }, remainingMs);
+        return true;
+    }
+
     function armAvatarToolDeferredTimeout(waiter: AvatarToolClickWaiter): boolean {
         if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
             return false;
@@ -1518,7 +1551,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             waiter.modelManagerHiddenListener = onModelManagerHiddenChanged;
             window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', onModelManagerHiddenChanged);
         }
-        if (stage === 'waiting-for-deferred-open' && deferredReason === 'model-pending') {
+        if (
+            (stage === 'waiting-for-deferred-open' && deferredReason === 'model-pending')
+            || stage === 'waiting-for-host-open'
+        ) {
             const observeTargets: Array<{ target: Node | null | undefined; options: MutationObserverInit }> = [];
             if (typeof document !== 'undefined') {
                 if (document.body) {
@@ -1538,7 +1574,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 }
             }
             attachAvatarToolMutationObserver(waiter, observeTargets, function () {
-                if (isDeferredModelPendingAlreadyRevealed()) {
+                if (isChatOverlayRevealedInDom()) {
                     onDeferredOpenReady();
                 }
             });
@@ -1558,7 +1594,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             disposeAvatarToolClickWaiter(waiter);
             return false;
         }
-        if (waiter.deferredDeadlineAt > 0 && Date.now() >= waiter.deferredDeadlineAt) {
+        const activeOpenDeadlineAt = waiter.deferredDeadlineAt > 0
+            ? (waiter.openDeadlineAt > 0
+                ? Math.min(waiter.openDeadlineAt, waiter.deferredDeadlineAt)
+                : waiter.deferredDeadlineAt)
+            : waiter.openDeadlineAt;
+        if (activeOpenDeadlineAt > 0 && Date.now() >= activeOpenDeadlineAt) {
             disposeAvatarToolClickWaiter(waiter);
             return false;
         }
@@ -1592,7 +1633,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             waiter.reopenCount += 1;
             return startAvatarToolOpenForWaiter(waiter);
         }
-        if (outcome.deferredReason === 'model-pending' && isDeferredModelPendingAlreadyRevealed()) {
+        if (outcome.deferredReason === 'model-pending' && isChatOverlayRevealedInDom()) {
             return enterAvatarToolButtonWaitStage(waiter);
         }
         enterAvatarToolDeferredOpenWaitStage(waiter, 'waiting-for-deferred-open', outcome.deferredReason);
@@ -1605,6 +1646,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         }
         detachAvatarToolClickWaiterResources(waiter);
         waiter.stage = 'opening';
+        waiter.openDeadlineAt = 0;
         waiter.openedEventSeen = false;
         waiter.modelManagerUnhiddenEventSeen = false;
         waiter.deferredReason = '';
@@ -1634,7 +1676,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             waiter.openInvoked = true;
         }
         if (openResult.promise) {
-            if (!armAvatarToolDeferredTimeout(waiter)) {
+            if (!armAvatarToolOpenTimeout(waiter)) {
                 if (typeof openResult.promise.catch === 'function') {
                     openResult.promise.catch(function () {});
                 }
@@ -1700,6 +1742,9 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 // prior deferred listener cleanly and re-probe openWindow once.
                 disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
             } else {
+                // Intentional latest-command-wins supersede: a distinct command
+                // (different dedupKey or bypassDedup: true) replaces any older
+                // pending waiter so stale queued clicks cannot stack or double-toggle.
                 disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
             }
         }
@@ -1728,6 +1773,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             settled: false,
             buttonRetryCount: 0,
             buttonWaitDeadlineAt: 0,
+            openDeadlineAt: 0,
             deferredDeadlineAt: 0,
             reopenCount: 0,
             retryTimerId: 0,

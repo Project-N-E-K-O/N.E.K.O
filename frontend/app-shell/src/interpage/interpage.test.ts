@@ -1849,7 +1849,7 @@ describe('interpage app-shell domain contract', () => {
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
 
-    // Hung openWindow promise respects the 10s timeout without firing early or leaking listeners.
+    // Hung openWindow promise respects the 30s cold-start timeout without firing early or leaking listeners.
     let resolveHungD!: (value: unknown) => void;
     envD.win.reactChatWindowHost = {
       openWindow() {
@@ -1866,7 +1866,7 @@ describe('interpage app-shell domain contract', () => {
     });
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
-    expect(envD.advanceTimersByTime(9999)).toBe(0);
+    expect(envD.advanceTimersByTime(29999)).toBe(0);
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
     expect(envD.advanceTimersByTime(1)).toBe(1);
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
@@ -1876,7 +1876,7 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     expect(clicksD).toBe(0);
 
-    // Overdue openWindow resolution after 10s stall (before timer ran) also disposes without clicking.
+    // Overdue openWindow resolution after 30s stall (before timer ran) also disposes without clicking.
     let resolveOverdueD!: (value: unknown) => void;
     envD.win.reactChatWindowHost = {
       openWindow() {
@@ -1891,7 +1891,7 @@ describe('interpage app-shell domain contract', () => {
       reason: 'overdue-open-promise',
       timestamp: 900216,
     });
-    envD.advanceNow(10001);
+    envD.advanceNow(30001);
     resolveOverdueD({ opened: true });
     await Promise.resolve();
     await Promise.resolve();
@@ -1899,6 +1899,70 @@ describe('interpage app-shell domain contract', () => {
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
     expect(envD.activeTimerCount()).toBe(0);
+
+    // Slow cold-start bootPromise (12s, past 10s deferred cap but within 30s open cap) still succeeds and clicks once.
+    let resolveSlowBootD!: (value: unknown) => void;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          resolveSlowBootD = resolve;
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'slow-cold-start-boot',
+      timestamp: 900217,
+    });
+    expect(envD.advanceTimersByTime(12000)).toBe(0);
+    resolveSlowBootD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    // Drain the 5s dedup-TTL timer cleanly before the next subcase.
+    expect(envD.advanceTimersByTime(5000)).toBe(1);
+    expect(envD.activeTimerCount()).toBe(0);
+
+    // Cold-start 12s -> deferred (fresh 10s deferred cap) -> reopen probe at +6s strictly inherits remaining 4s cap.
+    const slowDeferredResolversD: Array<(value: unknown) => void> = [];
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          slowDeferredResolversD.push(resolve);
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'slow-boot-then-deferred-reopen',
+      timestamp: 900218,
+    });
+    expect(envD.advanceTimersByTime(12000)).toBe(0);
+    slowDeferredResolversD[0]({ opened: false, deferred: 'model-manager-hidden' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+    // 6s into the 10s deferred window, unhide triggers a hung reopen probe: must still expire at +4s (not +30s).
+    expect(envD.advanceTimersByTime(6000)).toBe(0);
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:main-ui-hidden-by-model-manager-changed',
+      detail: { hidden: false },
+    });
+    expect(slowDeferredResolversD.length).toBe(2);
+    expect(envD.advanceTimersByTime(3999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
+    slowDeferredResolversD[1]({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(1);
 
     // Case 2E: Host-authoritative delegatedToHost+accepted waits for react-chat-window:opened (coalescing duplicates),
     // catches pre-resolution opened events, and rejects accepted:false cleanly.
@@ -1978,7 +2042,7 @@ describe('interpage app-shell domain contract', () => {
     expect(clicksE).toBe(2);
     expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
 
-    // accepted:false is a hard failure: 0 clicks and zero leaked listeners.
+    // accepted:false is a hard failure: 0 clicks and zero leaked listeners/observers.
     envE.bus.emitIncoming('interpage', {
       action: 'yui_guide_click_avatar_tool_button',
       tutorialRunId: 'run-host-auth',
@@ -1990,8 +2054,37 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     expect(clicksE).toBe(2);
     expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envE.activeObserverCount()).toBe(0);
     (envE.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
     expect(clicksE).toBe(2);
+
+    // waiting-for-host-open DOM reveal fallback: when overlay.hidden was already false
+    // (so emitOpenedTransitionOnce does not emit react-chat-window:opened), adding
+    // react-chat-window-open on document.body wakes the observer, clicks once, and cleans up.
+    const overlayE = { hidden: false };
+    envE.doc.getElementById = (id: string) => (id === 'react-chat-window-overlay' ? overlayE : null);
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-host-auth',
+      reason: 'host-dom-reveal-fallback',
+      timestamp: 900208,
+    });
+    resolveOpenE({ opened: false, delegatedToHost: true, accepted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(2);
+    expect(envE.activeObserverCount()).toBe(1);
+    // Unrelated body class mutation without react-chat-window-open must not wake prematurely.
+    (envE.doc.body as { classList: { add: (token: string) => void } }).classList.add('unrelated-host-class');
+    envE.triggerMutations();
+    expect(clicksE).toBe(2);
+    expect(envE.activeObserverCount()).toBe(1);
+    // Authoritative reconcile adding react-chat-window-open completes the click cleanly.
+    (envE.doc.body as { classList: { add: (token: string) => void } }).classList.add('react-chat-window-open');
+    envE.triggerMutations();
+    expect(clicksE).toBe(3);
+    expect(envE.activeObserverCount()).toBe(0);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
 
     // Case 2F: Replay during waiting-for-deferred-open cleans up prior listener (no double click on later opened),
     // duplicate during waiting-for-button coalesces onto single observer, and newer command supersedes older pending command.
