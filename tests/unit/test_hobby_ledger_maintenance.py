@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import sqlite3
+import threading
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -59,6 +62,76 @@ async def test_maintenance_stops_studio_creation_and_retirement_credit(storage, 
         assert book.read().seconds == 0
     else:
         assert not book.path.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_withdrawn_reentry_does_not_drop_earned_time_on_the_original(storage, monkeypatch):
+    owner = _role()
+    owner.manager._config_manager = storage
+    desk = owner.component("work")
+    now = [0.0]
+    desk.clock = lambda: now[0]
+    install_life.install(owner)
+    studio = owner.component("life")
+    book = HobbyLedger(*studio.identity, create=False)
+    entering, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    visit = HobbyLedger.visit
+
+    def pause_before_selection(self, *args, authorized, **kwargs):
+        def check():
+            loop.call_soon_threadsafe(entering.set)
+            assert release.wait(5)
+            return authorized()
+
+        return visit(self, *args, authorized=check, **kwargs)
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        original = studio.work
+        monkeypatch.setattr(HobbyLedger, "visit", pause_before_selection)
+        now[0] = 30.0
+        _say(owner, "/neko leisure")
+        _say(owner, "/neko work")
+        await asyncio.wait_for(entering.wait(), 2)
+        now[0] += 15
+        _say(owner, "/neko leisure")
+        release.set()
+        await studio.settle()
+        assert book.read(original.id).seconds == 45
+        assert studio.pending_seconds() == 0
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.parametrize("layout", ["rollback", "wal"])
+def test_maintenance_snapshot_never_recovers_a_journal_or_creates_wal_files(storage, layout):
+    book = HobbyLedger(storage.app_docs_dir / "companion", "A", config_manager=storage)
+    assert book.prefer("palette", "blue")
+    with closing(sqlite3.connect(book.path)) as db:
+        if layout == "rollback":
+            # Copy a spilled, uncommitted transaction, then close the real writer.
+            db.execute("PRAGMA cache_size=1")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("INSERT INTO preferences VALUES('pending', zeroblob(262144))")
+            files = {path: path.read_bytes() for path in book.path.parent.iterdir()}
+            assert len(files) == 2
+        else:
+            assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    if layout == "rollback":
+        for path, data in files.items():
+            path.write_bytes(data)
+    before = {path: path.read_bytes() for path in book.path.parent.iterdir()}
+    set_root_mode(storage, ROOT_MODE_MAINTENANCE_READONLY)
+    with pytest.raises((sqlite3.DatabaseError, ValueError)):
+        book.snapshot(include_draft=True, include_stage_result=True)
+    assert {path: path.read_bytes() for path in book.path.parent.iterdir()} == before
+    if layout == "rollback":
+        set_root_mode(storage, ROOT_MODE_NORMAL)
+        assert book.prefer("palette", "mint")
+        assert book.preferences() == {"palette": "mint"}
 
 
 def test_open_ledger_rechecks_root_state_for_writes_but_keeps_reads(storage):

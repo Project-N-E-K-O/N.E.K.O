@@ -53,7 +53,7 @@ _CHOICES = {
     "journal_style": ("gentle", "playful"),
 }
 _STEP = 900
-_FINISH = _STEP * 3
+_FINISH = WORK_SECONDS = _STEP * 3
 _UNLOCK = 2
 FIRST_EXPANDED_EDITION = _UNLOCK + 1
 
@@ -675,6 +675,10 @@ _stage_changes: WeakValueDictionary[Path, Event] = WeakValueDictionary()
 _stage_lock = Lock()
 
 
+class VisitWithdrawn(Exception):
+    """The automatic visit ended before selection. No draft was changed."""
+
+
 class LedgerBusy(RuntimeError):
     """A normal root did not grant the write. The transaction has not started."""
 
@@ -697,10 +701,18 @@ class HobbyLedger:
                 pass
 
     @contextmanager
-    def _db(self, *, write=False, create=False, read_only=False):
-        # Only initialization may create a file. An old viewer or queued
-        # preference must never recreate a book removed by its owner.
-        mode = "ro" if read_only else ("rwc" if create else "rw")
+    def _db(self, *, write=False, create=False, timeout=5):
+        # Only guarded writers may recover a rollback journal. Even a read-only
+        # SQLite connection can create sidecars for a WAL-format database.
+        if not write:
+            try:
+                with self.path.open("rb") as source:
+                    header = source.read(20)
+            except OSError as exc:
+                raise sqlite3.OperationalError("hobby ledger unavailable") from exc
+            if header[:16] != b"SQLite format 3\0" or header[18:20] != b"\x01\x01":
+                raise ValueError("unsupported hobby ledger format")
+        mode = ("rwc" if create else "rw") if write else "ro"
         uri = self.path.absolute().as_uri() + "?mode=" + mode
         with ExitStack() as stack:
             # Bind the original root, but read its mode for each write. Keep the
@@ -725,7 +737,7 @@ class HobbyLedger:
                     raise
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-            db = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=0.25 if read_only else 5)))
+            db = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=timeout)))
             stack.enter_context(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA secure_delete=ON")
@@ -815,7 +827,7 @@ class HobbyLedger:
     def latest_stage_result(self) -> StageResult | None:
         """Read the last budgeted achievement without opening a body or changing selection."""
         try:
-            with self._db(read_only=True) as db:
+            with self._db(timeout=0.25) as db:
                 result = _result_entry(db)
                 if result is None:
                     return None
@@ -849,13 +861,13 @@ class HobbyLedger:
 
     def saved_stage_goal(self) -> StageGoal | None:
         """Only the last selected work. Never open its body or change the selection."""
-        with self._db(read_only=True) as db:
+        with self._db(timeout=0.25) as db:
             row = self._selected_stage_row(db)
             return _goal(db, row, row["selection"]) if row else None
 
     def saved_stage_budget(self) -> StageBudget | None:
         """Read the active goal, posted effort and budget in one snapshot."""
-        with self._db(read_only=True) as db:
+        with self._db(timeout=0.25) as db:
             row = self._selected_stage_row(db)
             return _budget(db, _goal(db, row, row["selection"]), row["seconds"]) if row else None
 
@@ -896,7 +908,7 @@ class HobbyLedger:
         if isinstance(active, StageGoal) and not include_reached:
             return None
         anchor = active if isinstance(active, StageGoal) else active.goal
-        with self._db(read_only=True) as db:
+        with self._db(timeout=0.25) as db:
             selected, selection = db.execute("SELECT active, selection FROM book").fetchone()
             if selected != anchor.work_id or selection != anchor.selection:
                 return None
@@ -1115,7 +1127,7 @@ class HobbyLedger:
         with self._db(write=True) as db:
             # A queued work request may expire while waiting for the writer.
             if authorized is not None and authorized() is not True:
-                raise ValueError("inactive visit")
+                raise VisitWithdrawn
             active = _active(db)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
