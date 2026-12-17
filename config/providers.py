@@ -1369,6 +1369,22 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         header_name="x-opencode-session",
         header_value=f"ses_{uuid.uuid4().hex}",
     ),
+    # Atlara (api.atlara.ai/v1): its DeepSeek ids do not think unless a top-level
+    # reasoning_effort is sent (see ATLARA_REASONING_EFFORT), so memory calls that keep
+    # thinking on send the same low effort as DeepSeek's own API; None would leave them
+    # without thinking. Atlara's API accepts max_completion_tokens, so the default
+    # token_limit_field caps output there. Caching fields stay at the defaults: the
+    # upstream provider decides caching and Atlara reports the cached count in
+    # prompt_tokens_details.cached_tokens.
+    "atlara": CacheProviderConfig(
+        provider_id="atlara",
+        memory_thinking_extra_body=EXTRA_BODY_DEEPSEEK_MEMORY_THINKING,
+        name="Atlara",
+        base_url="https://api.atlara.ai/v1",
+        base_url_pattern="api.atlara.ai",
+        cache_mode="upstream",
+        requires_header=False,
+    ),
     "anthropic": CacheProviderConfig(
         provider_id="anthropic",
         name="Anthropic Claude",
@@ -1413,6 +1429,7 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
     "doubao": "doubao",
     "ark_coding_plan": "doubao",
     "opencode_go": "opencode_go",
+    "atlara": "atlara",
     "claude": "anthropic",
     API_PROTOCOL_ANTHROPIC: "anthropic",
 }
