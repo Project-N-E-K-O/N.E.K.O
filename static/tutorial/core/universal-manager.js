@@ -2533,7 +2533,25 @@ class UniversalTutorialManager {
                 element.style.removeProperty('transition');
             }
             element.style.removeProperty('visibility');
-            element.style.removeProperty('pointer-events');
+            if (id === 'live2d-floating-buttons') {
+                const wasGuideForcedHidden = !!(element.dataset && element.dataset.yuiGuideForcedHidden === 'true');
+                if (wasGuideForcedHidden) {
+                    delete element.dataset.yuiGuideForcedHidden;
+                }
+                if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                    window.NekoPointerGate.unblockElement(element, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+                } else if (wasGuideForcedHidden && typeof element.removeAttribute === 'function') {
+                    element.removeAttribute('data-neko-pe-blocked');
+                }
+                if (
+                    typeof element.style.getPropertyValue === 'function'
+                    && String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase() === 'none'
+                ) {
+                    element.style.removeProperty('pointer-events');
+                }
+            } else {
+                element.style.removeProperty('pointer-events');
+            }
         });
     }
 

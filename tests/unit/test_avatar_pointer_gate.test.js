@@ -1572,27 +1572,44 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
 
 test('NekoAvatar3DUIAnchor: repositions lock icon on neko-community-entry-visibility-changed and ResizeObserver without steady-state polling', () => {
     const h = createAnchorHarness({ prefix: 'vrm', enableHoverFade: false });
-    h.state.locked = true;
-    h.buttonsContainer.offsetWidth = 70;
-    h.buttonsContainer.offsetHeight = 280;
+    let layoutWidth = 70;
+    let layoutHeight = 280;
+    Object.defineProperty(h.buttonsContainer, 'offsetWidth', {
+        configurable: true,
+        get: () => (h.buttonsContainer.style.display === 'none' || h.buttonsContainer.style.display === '' ? 0 : layoutWidth)
+    });
+    Object.defineProperty(h.buttonsContainer, 'offsetHeight', {
+        configurable: true,
+        get: () => (h.buttonsContainer.style.display === 'none' || h.buttonsContainer.style.display === '' ? 0 : layoutHeight)
+    });
+    h.state.locked = false;
+    h.state.nearModel = true;
+    h.state.hovered = true;
     h.buttonsContainer._nkToolbarSize = { width: 70, height: 280 };
-    h.runOneScheduledFrame();
-    assert.equal(h.controller.isFrameScheduled(), false, 'must settle dormant after initial layout');
-
-    const initialLockTop = parseFloat(h.lockIcon.style.top);
-    assert.ok(Number.isFinite(initialLockTop));
-
-    // (a) Visible toolbar shrinks when community entry is hidden from another window
-    h.buttonsContainer.offsetHeight = 220;
-    h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: true } });
-    assert.equal(h.controller.isFrameScheduled(), true, 'community entry visibility event must wake layout');
     let frames = 0;
     while (h.controller.isFrameScheduled() && frames < 100) {
         h.advanceTime(50);
         h.runOneScheduledFrame();
         frames++;
     }
+    assert.equal(h.buttonsContainer.style.display, 'flex', 'unlocked visible toolbar must render with display:flex');
+    assert.equal(h.controller.isFrameScheduled(), false, 'must settle dormant after initial layout');
+
+    const initialLockTop = parseFloat(h.lockIcon.style.top);
+    assert.ok(Number.isFinite(initialLockTop));
+
+    // (a) Visible toolbar shrinks when community entry is hidden from another window
+    layoutHeight = 220;
+    h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: true } });
+    assert.equal(h.controller.isFrameScheduled(), true, 'community entry visibility event must wake layout');
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
     const shrunkLockTop = parseFloat(h.lockIcon.style.top);
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 220, 'visible toolbar must remeasure to 220px');
     assert.ok(shrunkLockTop < initialLockTop - 20, `lock icon must move up when toolbar shrinks (${initialLockTop} -> ${shrunkLockTop})`);
     assert.equal(h.controller.isFrameScheduled(), false, 'must return to dormant after reposition settles');
 
@@ -1605,7 +1622,7 @@ test('NekoAvatar3DUIAnchor: repositions lock icon on neko-community-entry-visibi
     assert.equal(h.counts.pacedFrames, 0);
 
     // (c) ResizeObserver with actual height change wakes layout and repositions lock icon
-    h.buttonsContainer.offsetHeight = 160;
+    layoutHeight = 160;
     ro.trigger([{ contentRect: { width: 70, height: 160 } }]);
     assert.equal(h.controller.isFrameScheduled(), true, 'real toolbar resize must wake layout');
     frames = 0;
@@ -1615,17 +1632,111 @@ test('NekoAvatar3DUIAnchor: repositions lock icon on neko-community-entry-visibi
         frames++;
     }
     const smallerLockTop = parseFloat(h.lockIcon.style.top);
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 160, 'visible toolbar must remeasure to 160px on ResizeObserver');
     assert.ok(smallerLockTop < shrunkLockTop - 20, `lock icon must track ResizeObserver shrink (${shrunkLockTop} -> ${smallerLockTop})`);
     assert.equal(h.controller.isFrameScheduled(), false);
 
-    // (d) Event while toolbar is hidden (display:none, offsetHeight=0) keeps cached size intact until shown
-    h.buttonsContainer.offsetWidth = 0;
-    h.buttonsContainer.offsetHeight = 0;
+    // (d) Event while toolbar is hidden (locked -> display:none, offsetHeight=0) keeps cached size intact until shown
+    h.state.locked = true;
+    h.state.nearModel = false;
+    h.state.hovered = false;
+    h.controller.markDirty('lock');
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    assert.equal(h.buttonsContainer.style.display, 'none', 'locked non-tutorial toolbar must hide');
+    assert.equal(h.buttonsContainer.offsetHeight, 0, 'hidden toolbar reports offsetHeight === 0');
+    layoutHeight = 240;
     h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: false } });
     h.runOneScheduledFrame();
     assert.equal(h.buttonsContainer._nkToolbarSize.height, 160, 'hidden toolbar invalidation must preserve cached size so locked icon does not jump');
     h.controller.stop();
     assert.equal(ro.disconnected, true, 'stop() must disconnect ResizeObserver');
+});
+
+test('NekoAvatar3DUIAnchor: hidden toolbar invalidated by community-entry event remeasures and repositions lock icon upon next reveal', () => {
+    const h = createAnchorHarness({ prefix: 'vrm', enableHoverFade: false });
+    let layoutWidth = 70;
+    let layoutHeight = 280;
+    Object.defineProperty(h.buttonsContainer, 'offsetWidth', {
+        configurable: true,
+        get: () => (h.buttonsContainer.style.display === 'none' || h.buttonsContainer.style.display === '' ? 0 : layoutWidth)
+    });
+    Object.defineProperty(h.buttonsContainer, 'offsetHeight', {
+        configurable: true,
+        get: () => (h.buttonsContainer.style.display === 'none' || h.buttonsContainer.style.display === '' ? 0 : layoutHeight)
+    });
+    h.state.locked = false;
+    h.state.nearModel = true;
+    h.state.hovered = true;
+    h.buttonsContainer._nkToolbarSize = { width: 70, height: 280 };
+    let frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    assert.equal(h.buttonsContainer.style.display, 'flex');
+    const initialLockTop = parseFloat(h.lockIcon.style.top);
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 280);
+
+    // Hide toolbar while unlocked (mouse moves far away -> display:none, offsetHeight === 0)
+    h.state.mousePos = { x: 10, y: 10 };
+    h.state.mouseTs = Date.now();
+    h.state.nearModel = false;
+    h.state.hovered = false;
+    h.controller.markDirty('mouse');
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    assert.equal(h.buttonsContainer.style.display, 'none');
+    assert.equal(h.buttonsContainer.offsetHeight, 0);
+
+    // While hidden, community entry hides and underlying toolbar layout shrinks to 190px
+    layoutHeight = 190;
+    h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: true } });
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 280, 'cached toolbar size must stay 280 while still hidden');
+    assert.equal(h.controller.isFrameScheduled(), false);
+
+    // Mouse returns near model (dirty.mouse only -> needsLayoutPass is false on frame 1):
+    // frame 1 transitions display none->flex and toolbarSizeStale must schedule the follow-up
+    // remeasure pass (avatar-3d-ui-anchor.js:1222-1229)
+    h.state.mousePos = { x: 500, y: 300 };
+    h.state.mouseTs = Date.now();
+    h.state.nearModel = true;
+    h.controller.markDirty('mouse');
+    assert.equal(h.controller.isFrameScheduled(), true);
+    h.advanceTime(50);
+    h.runOneScheduledFrame();
+    assert.equal(h.buttonsContainer.style.display, 'flex', 'first reveal frame must display toolbar');
+    assert.equal(h.controller.isFrameScheduled(), true, 'toolbarSizeStale must schedule follow-up remeasure frame on hidden->visible transition');
+
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 190, 'follow-up pass after reveal must remeasure toolbar height to 190px');
+    const repositionedLockTop = parseFloat(h.lockIcon.style.top);
+    assert.ok(
+        repositionedLockTop < initialLockTop - 40,
+        `lock icon must move up to match newly measured 190px height (${initialLockTop} -> ${repositionedLockTop})`
+    );
+    assert.equal(h.controller.isFrameScheduled(), false, 'must settle dormant once remeasure and reposition complete');
+    h.controller.stop();
 });
 
 for (const kind of ['vrm', 'mmd']) {
@@ -1851,4 +1962,235 @@ test('Model manager loads avatar-3d-ui-anchor before VRM/MMD buttons and missing
         assert.equal(readyCalls[0].kind, kind);
         assert.equal(mgr._startUIUpdateLoop(), true, `${kind}: already-running _startUIUpdateLoop must return true`);
     }
+});
+
+test('Tutorial skip/exit clears yui-guide-preparing token on live2d-floating-buttons via both clearTutorialLive2dPreparingStyles and tutorialProtectionTimer exit', () => {
+    const sb = createGateSandbox();
+    const gate = sb.window.NekoPointerGate;
+    const rules = sb.getRules();
+    const toolbar = createFakeElement('div', { id: 'live2d-floating-buttons' });
+    sb.body.appendChild(toolbar);
+
+    // 1. Extract and execute clearTutorialLive2dPreparingStyles() from static/tutorial/core/universal-manager.js
+    const umSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'static/tutorial/core/universal-manager.js'), 'utf8');
+    const fnStart = umSrc.indexOf('    clearTutorialLive2dPreparingStyles() {');
+    const fnEnd = umSrc.indexOf('    restoreTutorialLive2dDisplayState(', fnStart);
+    assert.ok(fnStart !== -1 && fnEnd > fnStart, 'clearTutorialLive2dPreparingStyles must exist in universal-manager.js');
+    const methodSrc = umSrc.slice(fnStart, fnEnd);
+
+    const umWin = {
+        NekoPointerGate: gate,
+        nekoYuiGuideAvatarCornerPeekActive: false
+    };
+    const umDoc = {
+        body: sb.body,
+        getElementById: (id) => (id === 'live2d-floating-buttons' ? toolbar : null)
+    };
+    const umCtx = vm.createContext({ window: umWin, document: umDoc });
+    const umHelper = vm.runInContext(`({ ${methodSrc} })`, umCtx);
+
+    // Simulate user skipping tutorial while toolbar holds yui-guide-preparing + legacy inline styles
+    toolbar.dataset.yuiGuideForcedHidden = 'true';
+    toolbar.style.setProperty('display', 'none', 'important');
+    toolbar.style.setProperty('visibility', 'hidden', 'important');
+    toolbar.style.setProperty('opacity', '0', 'important');
+    toolbar.style.setProperty('pointer-events', 'none', 'important');
+    gate.blockElement(toolbar, 'yui-guide-preparing');
+    assert.equal(computePointerEvents(toolbar, rules), 'none');
+
+    umHelper.clearTutorialLive2dPreparingStyles();
+    assert.equal(toolbar.dataset.yuiGuideForcedHidden, undefined, 'skip exit must clear yuiGuideForcedHidden');
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), false, 'skip exit must release yui-guide-preparing token');
+    assert.equal(toolbar.hasAttribute('data-neko-pe-blocked'), false, 'toolbar must not remain blocked when no other token exists');
+    assert.equal(computePointerEvents(toolbar, rules), 'auto', 'toolbar must be clickable again after tutorial skip');
+
+    // Unrelated blocker token (e.g. live2d-peek) must survive skip exit, and releasing it later must yield auto
+    toolbar.dataset.yuiGuideForcedHidden = 'true';
+    toolbar.style.setProperty('pointer-events', 'none', 'important');
+    gate.blockElement(toolbar, 'yui-guide-preparing');
+    gate.blockElement(toolbar, 'live2d-peek');
+    umHelper.clearTutorialLive2dPreparingStyles();
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), false);
+    assert.equal(gate.isElementBlocked(toolbar, 'live2d-peek'), true, 'unrelated live2d-peek token must survive tutorial skip cleanup');
+    assert.equal(computePointerEvents(toolbar, rules), 'none');
+    gate.unblockElement(toolbar, 'live2d-peek');
+    assert.equal(computePointerEvents(toolbar, rules), 'auto', 'clearing legacy inline none during skip lets subsequent unrelated unblock restore auto');
+
+    // 2. Verify live2d-ui-buttons.js tutorialProtectionTimer also releases yui-guide-preparing when window.isInTutorial flips false
+    const live2dSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'static/live2d/live2d-ui-buttons.js'), 'utf8');
+    const intervals = new Map();
+    let intervalSeq = 1;
+    let clearedIntervals = 0;
+    const l2dToolbar = createFakeElement('div', { id: 'live2d-floating-buttons' });
+    const l2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
+    const l2dChatRoot = createFakeElement('div', { id: 'react-chat-window-root' });
+    sb.body.appendChild(l2dToolbar);
+    sb.body.appendChild(l2dCanvas);
+    sb.body.appendChild(l2dChatRoot);
+    const l2dWin = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        isInTutorial: true,
+        nekoYuiGuideLive2dPreparing: true,
+        isNekoYuiGuideFloatingToolbarSuppressed: () => false,
+        NekoPointerGate: gate,
+        isMobileWidth: () => false,
+        getComputedStyle: (el) => ({ display: el.style.display || 'none' }),
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {}
+    };
+    l2dWin.window = l2dWin;
+    const l2dDoc = {
+        body: sb.body,
+        getElementById: (id) => {
+            if (id === 'live2d-floating-buttons') return l2dToolbar;
+            if (id === 'live2d-canvas') return l2dCanvas;
+            if (id === 'react-chat-window-root') return l2dChatRoot;
+            return null;
+        },
+        querySelectorAll: () => [],
+        createElement: (tag) => createFakeElement(tag),
+        addEventListener() {},
+        removeEventListener() {}
+    };
+    function L2DMgr() {
+        this._uiWindowHandlers = [];
+        this._floatingButtons = {};
+        this.pixi_app = { ticker: { add() {}, remove() {} } };
+    }
+    const l2dCtx = vm.createContext({
+        window: l2dWin,
+        document: l2dDoc,
+        console: { log() {}, warn() {}, error() {} },
+        CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+        setTimeout: () => 1,
+        clearTimeout() {},
+        setInterval: (cb) => {
+            const id = intervalSeq++;
+            intervals.set(id, cb);
+            return id;
+        },
+        clearInterval: (id) => {
+            if (intervals.delete(id)) clearedIntervals++;
+        },
+        isMobileWidth: () => false,
+        getComputedStyle: l2dWin.getComputedStyle,
+        Live2DManager: L2DMgr,
+        AvatarButtonMixin: {
+            apply(proto) {
+                proto._avatarButtonOptions = { popupPrefix: 'live2d' };
+                proto.setupFloatingButtonsBase = function () {
+                    this._floatingButtonsContainer = l2dToolbar;
+                    return l2dToolbar;
+                };
+                proto.syncResponsiveButtonVisibility = function () {};
+                proto.getDefaultButtonConfigs = function () { return []; };
+                proto.createButtonElement = function () {
+                    return { btnWrapper: createFakeElement('div'), btn: createFakeElement('button'), imgOff: createFakeElement('img'), imgOn: createFakeElement('img') };
+                };
+                proto.createReturnButton = function () { return createFakeElement('div'); };
+                proto._addReturnButtonBreathingAnimation = function () {};
+                proto._syncButtonStatesWithGlobalState = function () {};
+                proto.closeAllPopups = function () {};
+            }
+        }
+    });
+    vm.runInContext(live2dSrc, l2dCtx, { filename: 'live2d-ui-buttons.js' });
+    const l2dMgr = new L2DMgr();
+    l2dMgr.setupFloatingButtons({ getBounds: () => ({ x: 0, y: 0, width: 200, height: 300 }) });
+    const protectionTick = intervals.get(l2dMgr.tutorialProtectionTimer);
+    assert.equal(typeof protectionTick, 'function', 'tutorialProtectionTimer must be scheduled');
+
+    // First tick while preparing acquires yui-guide-preparing
+    protectionTick();
+    assert.equal(gate.isElementBlocked(l2dToolbar, 'yui-guide-preparing'), true);
+
+    // Tutorial exits directly without calling clearTutorialLive2dPreparingStyles
+    l2dWin.nekoYuiGuideLive2dPreparing = false;
+    l2dWin.isInTutorial = false;
+    protectionTick();
+    assert.equal(gate.isElementBlocked(l2dToolbar, 'yui-guide-preparing'), false, 'tutorialProtectionTimer exit must release yui-guide-preparing before stopping');
+    assert.equal(l2dToolbar.hasAttribute('data-neko-pe-blocked'), false);
+    assert.equal(computePointerEvents(l2dToolbar, rules), 'auto');
+    assert.equal(clearedIntervals, 1, 'tutorialProtectionTimer must still clear itself after cleanup');
+});
+
+test('Model manager runtime-loaders isolates optional avatar-3d-ui-anchor load failures without blocking VRM/MMD preview, while required module failures still fail', async () => {
+    const loaderSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'static/js/model_manager/runtime-loaders.js'), 'utf8');
+
+    async function runLoaderScenario(shouldFailSrc) {
+        const events = [];
+        const warnings = [];
+        const errors = [];
+        const appendedScripts = [];
+        const win = {
+            THREE: {},
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent(evt) { events.push({ type: evt.type, detail: evt.detail }); }
+        };
+        win.window = win;
+        const doc = {
+            querySelector(sel) {
+                const match = /^script\[src\^="([^"]+)"\]$/.exec(sel);
+                if (!match) return null;
+                return appendedScripts.find(s => s.src.startsWith(match[1])) || null;
+            },
+            createElement() {
+                return { src: '', onload: null, onerror: null };
+            },
+            body: {
+                appendChild(script) {
+                    appendedScripts.push(script);
+                    queueMicrotask(() => {
+                        const base = script.src.split('?')[0];
+                        if (shouldFailSrc(base)) {
+                            if (typeof script.onerror === 'function') script.onerror();
+                        } else if (typeof script.onload === 'function') {
+                            script.onload();
+                        }
+                    });
+                }
+            }
+        };
+        const ctx = vm.createContext({
+            window: win,
+            document: doc,
+            console: {
+                log() {},
+                warn(...args) { warnings.push(args.join(' ')); },
+                error(...args) { errors.push(args.join(' ')); }
+            },
+            CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } }
+        });
+        vm.runInContext(loaderSrc, ctx, { filename: 'runtime-loaders.js' });
+        for (let i = 0; i < 60; i++) {
+            await new Promise(r => setImmediate(r));
+            const types = new Set(events.map(e => e.type));
+            if ((types.has('vrm-modules-ready') || types.has('vrm-modules-failed')) &&
+                (types.has('mmd-modules-ready') || types.has('mmd-modules-failed'))) {
+                break;
+            }
+        }
+        return { win, events, warnings, errors };
+    }
+
+    // (a) Optional avatar-3d-ui-anchor.js fails -> both VRM and MMD preview chains still emit ready
+    const optFail = await runLoaderScenario(base => base === '/static/avatar/avatar-3d-ui-anchor.js');
+    const optTypes = optFail.events.map(e => e.type);
+    assert.ok(optTypes.includes('vrm-modules-ready'), 'anchor script failure must not block vrm-modules-ready');
+    assert.ok(optTypes.includes('mmd-modules-ready'), 'anchor script failure must not block mmd-modules-ready');
+    assert.ok(!optTypes.includes('vrm-modules-failed'), 'anchor script failure must not emit vrm-modules-failed');
+    assert.ok(!optTypes.includes('mmd-modules-failed'), 'anchor script failure must not emit mmd-modules-failed');
+    assert.equal(optFail.win.mmdModuleLoaded, true);
+    assert.ok(optFail.warnings.some(w => w.includes('avatar-3d-ui-anchor.js')), 'optional anchor failure must still log warning');
+
+    // (b) Required core modules fail -> both chains still emit failed events with the failing module
+    const reqFail = await runLoaderScenario(base => base === '/static/vrm/vrm-core.js' || base === '/static/mmd/mmd-core.js');
+    const vrmFailEvt = reqFail.events.find(e => e.type === 'vrm-modules-failed');
+    const mmdFailEvt = reqFail.events.find(e => e.type === 'mmd-modules-failed');
+    assert.ok(vrmFailEvt && vrmFailEvt.detail.failedModules.includes('/static/vrm/vrm-core.js'), 'required VRM module failure must emit vrm-modules-failed');
+    assert.ok(mmdFailEvt && mmdFailEvt.detail.failedModules.includes('/static/mmd/mmd-core.js'), 'required MMD module failure must emit mmd-modules-failed');
+    assert.equal(reqFail.win.mmdModuleLoaded, false);
 });

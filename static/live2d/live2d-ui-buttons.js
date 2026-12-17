@@ -908,6 +908,9 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                 console.log('[Live2D] 引导中：恢复浮动按钮显示');
             }
         } else {
+            if (!isYuiGuideLive2DPreparing() && !isYuiGuideFloatingToolbarSuppressed()) {
+                restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer);
+            }
             if (this.tutorialProtectionTimer) {
                 clearInterval(this.tutorialProtectionTimer);
                 this.tutorialProtectionTimer = null;
