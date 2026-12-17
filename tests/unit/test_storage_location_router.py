@@ -5333,6 +5333,43 @@ def test_v1_catch_up_keeps_arrived_data_beside_a_retaken_name(tmp_path, monkeypa
 
 
 @pytest.mark.unit
+def test_v1_leftover_rescues_hobbies_without_enabling_catch_up(tmp_path, monkeypatch):
+    """An interrupted newer catch-up left the new root's own file in the trash."""
+    from utils import storage_migration as migration
+
+    source, target = _v1_migration_that_left_pngtuber_behind(tmp_path)
+    entry = "companion/hobbies"
+    (source / entry).mkdir(parents=True)
+    (source / entry / "old.sqlite3").write_bytes(b"retained")
+    (target / entry).mkdir(parents=True)
+    copy = migration._copy_and_verify_entry
+
+    def fill_scaffold(source_path, staged_path, **kwargs):
+        result = copy(source_path, staged_path, **kwargs)
+        if source_path == source / entry:
+            (target / entry / "new.sqlite3").write_bytes(b"arrived")
+        return result
+
+    # Simulate a writing release followed by the recovery-only release.
+    for name in ("MIGRATED_RUNTIME_ENTRY_NAMES", "_V1_CATCH_UP_ENTRIES"):
+        monkeypatch.setattr(migration, name, tuple(item for item in getattr(migration, name) if item != entry))
+    with monkeypatch.context() as writer:
+        for name in ("MIGRATED_RUNTIME_ENTRY_NAMES", "_V1_CATCH_UP_ENTRIES"):
+            writer.setattr(migration, name, (*getattr(migration, name), entry))
+        writer.setattr(migration, "_copy_and_verify_entry", fill_scaffold)
+        writer.setattr(migration, "_rescue_from_trash", lambda trashed, destination: False)
+        run_pending_storage_migration(_make_real_config_manager(tmp_path))
+
+    kept, = target.glob(".smtx/*/trash/companion/hobbies/new.sqlite3")
+    assert kept.read_bytes() == b"arrived"
+    run_pending_storage_migration(_make_real_config_manager(tmp_path))
+    assert (target / entry / "new.sqlite3").read_bytes() == b"arrived"
+    assert (source / entry / "old.sqlite3").read_bytes() == b"retained"
+    assert not (target / entry / "old.sqlite3").exists()
+    assert not kept.exists()
+
+
+@pytest.mark.unit
 def test_v1_catch_up_keeps_its_transaction_when_arrived_data_has_nowhere_else_to_go(tmp_path, monkeypatch):
     reloaded_manager, target_root = _scaffold_filled_during_copy_then_name_retaken(
         tmp_path, monkeypatch, fail_beside_too=True
