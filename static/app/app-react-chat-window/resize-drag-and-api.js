@@ -1471,6 +1471,7 @@
         cycleChatSurfaceMode: I.cycleChatSurfaceMode,
         setCompactChatState: I.setCompactChatState,
         setCompactCaption: I.setCompactCaption,
+        getCompactCaption: I.getCompactCaption,
         setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
         syncGoodbyeComposerHidden: I.syncGoodbyeComposerHidden,
         setGalgameModeEnabled: function (enabled, options) {

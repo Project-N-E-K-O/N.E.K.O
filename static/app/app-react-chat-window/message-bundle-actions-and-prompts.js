@@ -1036,6 +1036,19 @@
         return I.state.compactCaption;
     };
 
+    I.getCompactCaption = function getCompactCaption() {
+        var current = null;
+        if (I.chatStore && typeof I.chatStore.getSnapshot === 'function') {
+            var snap = I.chatStore.getSnapshot();
+            if (snap && Object.prototype.hasOwnProperty.call(snap, 'caption')) {
+                current = snap.caption || null;
+                return current ? accumulateHostCompactCaption(null, current) : null;
+            }
+        }
+        current = I.state && I.state.compactCaption ? I.state.compactCaption : null;
+        return current ? accumulateHostCompactCaption(null, current) : null;
+    };
+
     I.mountWindow = function mountWindow(renderHint) {
         var root = I.getRoot();
         if (!root) {

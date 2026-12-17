@@ -54,8 +54,8 @@ _WINDOW_WRITE_RE = re.compile(
     rf"(?:"
     rf"(?:\+\+|--)"
     rf"|(?:[+\-*/%&|^]|&&|\|\||\?\?)?=(?!=)"
-    rf"|\.(?:push|pop|shift|unshift|splice)\s*\("
-    rf"|\.length\s*="
+    rf"|\.\s*(?:push|pop|shift|unshift|splice)\s*\("
+    rf"|\.\s*length\s*="
     rf")"
     rf")"
 )
@@ -284,10 +284,11 @@ def test_no_bare_streaming_global_writes_outside_adapter() -> None:
         if js_file.resolve() == ADAPTER_PATH.resolve():
             continue
         code = _strip_js_comments_preserving_strings(js_file.read_text(encoding="utf-8"))
-        for lineno, line in enumerate(code.splitlines(), start=1):
-            for match in _WINDOW_WRITE_RE.finditer(line):
-                rel = js_file.relative_to(REPO_ROOT).as_posix()
-                violations.append(f"{rel}:{lineno}: {match.group(0).strip()}")
+        rel = js_file.relative_to(REPO_ROOT).as_posix()
+        for match in _WINDOW_WRITE_RE.finditer(code):
+            lineno = code.count("\n", 0, match.start()) + 1
+            snippet = " ".join(match.group(0).split())
+            violations.append(f"{rel}:{lineno}: {snippet}")
     assert not violations, (
         "Found bare writes to the 16 streaming globals outside app-chat-adapter.js:\n"
         + "\n".join(violations)
@@ -301,9 +302,10 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
         js_file = STATIC_APP_DIR / filename
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
         code = _strip_js_comments_preserving_strings(js_file.read_text(encoding="utf-8"))
-        for lineno, line in enumerate(code.splitlines(), start=1):
-            for match in _WINDOW_REF_RE.finditer(line):
-                violations.append(f"static/app/{filename}:{lineno}: {match.group(0)}")
+        for match in _WINDOW_REF_RE.finditer(code):
+            lineno = code.count("\n", 0, match.start()) + 1
+            snippet = " ".join(match.group(0).split())
+            violations.append(f"static/app/{filename}:{lineno}: {snippet}")
     assert not violations, (
         "Migrated peripheral modules must not reference the 16 streaming globals directly:\n"
         + "\n".join(violations)
@@ -355,6 +357,20 @@ def test_scanner_handles_regex_literals_bracket_access_and_string_parens() -> No
     bodies = _extract_set_interval_calls(_strip_js_comments_preserving_strings(interval_sample))
     assert len(bodies) == 1
     assert "isAssistantTextResponseInFlight" in bodies[0]
+
+    multiline_samples = (
+        "const a = 1;\nwindow._geminiTurnFullText\n  = 'text';",
+        "window\n  ._realisticGeminiQueue\n  .push(item);",
+        "window.\n  _nekoAssistantTurnId\n  = 'turn-1';",
+        "window\n  ['_realisticGeminiQueue']\n  .length = 0;",
+    )
+    for sample in multiline_samples:
+        clean = _strip_js_comments_preserving_strings(sample)
+        write_match = _WINDOW_WRITE_RE.search(clean)
+        ref_match = _WINDOW_REF_RE.search(clean)
+        assert write_match is not None, f"missed multiline write: {sample!r}"
+        assert ref_match is not None, f"missed multiline ref: {sample!r}"
+        assert clean.count("\n", 0, write_match.start()) + 1 >= 1
 
 
 def test_adapter_owns_pipeline_apis_and_compat_shims() -> None:

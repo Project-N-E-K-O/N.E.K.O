@@ -4084,16 +4084,13 @@
             // 就不发进新角色的会话。其他调用方不传 expectedLanlanName，不受影响
             // 下面两种拒绝都发生在已记下「回复在途」之后：这句没发出，撤掉它自己的记录
             // （只撤本次请求的，别的请求的记录不动），否则会被当成还在等回复
-            function notifyTextSubmissionTurnState() {
-                try {
-                    window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
-                } catch (_) { /* noop */ }
-            }
             function forgetRefusedSubmission() {
                 if (requestId && window._lastSubmittedRequestId === requestId) {
                     window._lastSubmittedText = '';
                     window._lastSubmittedRequestId = '';
-                    notifyTextSubmissionTurnState();
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
                 }
             }
             if (typeof options.expectedLanlanName === 'string' && options.expectedLanlanName
@@ -4109,7 +4106,13 @@
                     window.reactChatWindowHost.removeMessage(reactOptimisticMessageId);
                 }
                 // 这句没发出：撤掉它记下的「回复在途」（只撤自己的，别的请求的记录不动）并通知等待者
-                forgetRefusedSubmission();
+                if (requestId && window._lastSubmittedRequestId === requestId) {
+                    window._lastSubmittedText = '';
+                    window._lastSubmittedRequestId = '';
+                    try {
+                        window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+                    } catch (_) { /* noop */ }
+                }
                 // 这次开会话时串门已在接管：那多半只是串门路由的 ack、并没起普通会话（同 markTextSubmissionRefused）。
                 // 撤回标记，串门句会自己发开会话请求并由 visit-chat 记下、串门结束时撤掉，之后普通聊天照常显式开会话
                 if (startedTextSessionHere && S.isTextSessionActive === true) {

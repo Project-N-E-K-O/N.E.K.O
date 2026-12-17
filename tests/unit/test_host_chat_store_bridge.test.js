@@ -658,6 +658,7 @@ function createHostHarness(options = {}) {
     setMiniGameInvitePrompt: I.setMiniGameInvitePrompt,
     setCompactHistoryOpen: I.setCompactHistoryOpen,
     setCompactCaption: I.setCompactCaption,
+    getCompactCaption: I.getCompactCaption,
     deactivateAvatarTool: I.deactivateAvatarTool,
     rollbackLastDraft: I.rollbackLastDraft,
     appendMessage: I.appendMessage,
@@ -2113,8 +2114,19 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
   assert.equal(h.I.state.compactCaption.isTurnEnded, true);
   assert.equal(h.I.state.compactCaption.segments.length, 2);
 
+  // getCompactCaption exposes a cloned multi-segment slice for switch snapshot/rollback
+  const capSnap = h.host.getCompactCaption();
+  assert.equal(capSnap.turnId, 'turn-host-seg');
+  assert.equal(capSnap.text, 'PartOne PartTwo');
+  assert.equal(capSnap.isEnded, true);
+  assert.equal(capSnap.isTurnEnded, true);
+  assert.equal(capSnap.segments.length, 2);
+  capSnap.segments.push({ segmentId: 'mutated', text: 'mutated' });
+  assert.equal(h.host.getCompactCaption().segments.length, 2, 'getCompactCaption must return a detached clone');
+
   // Clearing caption resets both host state and store slice cleanly
   h.host.setCompactCaption(null);
   assert.equal(h.I.state.compactCaption, null);
+  assert.equal(h.host.getCompactCaption(), null);
   assert.equal(store.getSnapshot().caption, null);
 });

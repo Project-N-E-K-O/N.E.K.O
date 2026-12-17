@@ -1744,13 +1744,112 @@ test('#4958 #3 (incl. #4917 B3): switch rollback restores pure-spoken turnId, sp
     assert.equal(lastCaptionEvent.turnId, 'turn-pure-spoken-4917');
     assert.equal(lastCaptionEvent.segmentId, originalSegmentId);
     assert.equal(lastCaptionEvent.text, '这是纯口播总结段。');
-    assert.deepEqual({ ...syncedCaptions[syncedCaptions.length - 1] }, {
-        turnId: 'turn-pure-spoken-4917',
-        segmentId: originalSegmentId,
-        text: '这是纯口播总结段。',
-        isEnded: false,
-        isTurnEnded: false,
+    const restoredHostCaption = syncedCaptions[syncedCaptions.length - 1];
+    assert.equal(restoredHostCaption.turnId, 'turn-pure-spoken-4917');
+    assert.equal(restoredHostCaption.segmentId, originalSegmentId);
+    assert.equal(restoredHostCaption.text, '这是纯口播总结段。');
+    assert.equal(restoredHostCaption.isEnded, false);
+    assert.equal(restoredHostCaption.isTurnEnded, false);
+    assert.deepEqual(
+        Array.from(restoredHostCaption.segments, (s) => ({ segmentId: s.segmentId, text: s.text })),
+        [{ segmentId: originalSegmentId, text: '这是纯口播总结段。' }],
+    );
+});
+
+test('Greptile P2 #1: switch rollback restores multi-segment captions (A + B) and host end flags', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    h.host.setCompactCaption = (cap) => {
+        if (!cap) {
+            hostCaption = null;
+            return null;
+        }
+        if (Array.isArray(cap.segments) && cap.segments.length > 0) {
+            hostCaption = {
+                turnId: cap.turnId,
+                segmentId: cap.segmentId,
+                text: cap.text,
+                lastSegmentText: cap.lastSegmentText,
+                isEnded: cap.isEnded === true,
+                isTurnEnded: cap.isTurnEnded === true,
+                segments: Array.from(cap.segments, (s) => ({ segmentId: s.segmentId, text: s.text })),
+            };
+            return hostCaption;
+        }
+        const prevSegs = (hostCaption && hostCaption.turnId === cap.turnId && Array.isArray(hostCaption.segments))
+            ? hostCaption.segments.slice()
+            : [];
+        const segId = cap.segmentId || `seg-${prevSegs.length}`;
+        const idx = prevSegs.findIndex((s) => s.segmentId === segId);
+        if (idx >= 0) prevSegs[idx] = { segmentId: segId, text: cap.text };
+        else prevSegs.push({ segmentId: segId, text: cap.text });
+        hostCaption = {
+            turnId: cap.turnId,
+            segmentId: segId,
+            text: prevSegs.map((s) => s.text).join(' '),
+            lastSegmentText: cap.text,
+            isEnded: cap.isEnded === true,
+            isTurnEnded: cap.isTurnEnded === true,
+            segments: prevSegs,
+        };
+        return hostCaption;
+    };
+    h.host.getCompactCaption = () => (
+        hostCaption
+            ? {
+                ...hostCaption,
+                segments: hostCaption.segments.map((s) => ({ segmentId: s.segmentId, text: s.text })),
+            }
+            : null
+    );
+
+    // Segment A (pure-spoken summary) followed by Segment B (new spoken segment on same turnId)
+    pipeline.beginTurn({ turnId: 'turn-multi-seg-rollback' });
+    h.window.appendMessage('第一段纯口播。', 'gemini', true, {
+        turn_id: 'turn-multi-seg-rollback',
+        ui_enabled: false,
+        tts_enabled: true,
     });
+    const segAId = h.window._nekoCompactCaptionSegmentId;
+    h.window.appendMessage('第二段接着说。', 'gemini', true, {
+        turn_id: 'turn-multi-seg-rollback',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const segBId = h.window._nekoCompactCaptionSegmentId;
+    assert.notEqual(segAId, segBId);
+    // Simulate host having recorded turn-ending (isEnded=true, isTurnEnded=false) before switch starts
+    hostCaption.isEnded = true;
+    hostCaption.isTurnEnded = false;
+
+    const snapshot = pipeline.captureSwitchSnapshot();
+    const eventsBeforeSwitch = h.captionEvents.length;
+
+    // Switch starts -> clears pipeline + host caption
+    pipeline.reset('character-switch');
+    assert.equal(hostCaption, null);
+
+    // Switch fails -> rollback must restore BOTH segments A & B plus exact isEnded/isTurnEnded flags
+    const restored = pipeline.restoreSwitchSnapshot(snapshot);
+    assert.equal(restored, true);
+    assert.ok(hostCaption, 'host caption must be restored');
+    assert.equal(hostCaption.turnId, 'turn-multi-seg-rollback');
+    assert.equal(hostCaption.text, '第一段纯口播。 第二段接着说。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, false);
+    assert.deepEqual(hostCaption.segments, [
+        { segmentId: segAId, text: '第一段纯口播。' },
+        { segmentId: segBId, text: '第二段接着说。' },
+    ]);
+
+    // Legacy window fallback also receives both segments in order
+    const replayedEvents = h.captionEvents.slice(eventsBeforeSwitch);
+    assert.equal(replayedEvents.length, 2);
+    assert.equal(replayedEvents[0].segmentId, segAId);
+    assert.equal(replayedEvents[0].text, '第一段纯口播。');
+    assert.equal(replayedEvents[1].segmentId, segBId);
+    assert.equal(replayedEvents[1].text, '第二段接着说。');
 });
 
 test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without setInterval and honors will_retry', async () => {
@@ -1924,7 +2023,7 @@ test('zero-polling waitForAssistantTurnEnd resolves immediately on all 4 in-flig
     const buttonsCoreSlice = APP_BUTTONS_SOURCE.slice(inflightStart, waitEnd);
 
     // Slice markTextSubmissionRefused + forgetRefusedSubmission + rerouteToVisit lines from real app-buttons.js
-    const refusedStart = APP_BUTTONS_SOURCE.indexOf('            function notifyTextSubmissionTurnState()');
+    const refusedStart = APP_BUTTONS_SOURCE.indexOf('            function forgetRefusedSubmission()');
     const refusedEnd = APP_BUTTONS_SOURCE.indexOf('            if (isStickerPayload && isRealtimeVoiceBusy())', refusedStart);
     assert.ok(refusedStart >= 0 && refusedEnd > refusedStart);
     const refusedSlice = APP_BUTTONS_SOURCE.slice(refusedStart, refusedEnd);

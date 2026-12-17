@@ -1339,7 +1339,8 @@ test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routi
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
-    assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
+    assert.match(WS_SOURCE, /AssistantTurnPipeline/);
+    assert.equal(WS_SOURCE.includes('window._geminiTurnSpokenSplit = false;'), false);
 });
 
 test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for emotion', async () => {
@@ -1352,6 +1353,12 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const emotions = [];
     const musicCalls = [];
     const structuredFinalizes = [];
+    const pipelineState = {
+        fullText: '',
+        spokenText: '',
+        spokenSplit: false,
+        isStructured: false,
+    };
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
@@ -1360,10 +1367,10 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
-        _geminiTurnFullText: '',
-        _geminiTurnSpokenText: '',
-        _geminiTurnSpokenSplit: false,
-        _turnIsStructured: false,
+        AssistantTurnPipeline: {
+            getSnapshot: () => ({ ...pipelineState }),
+            getActiveBubble: () => null,
+        },
     };
     const S = { messageReactionTarget: null };
     const timers = [];
@@ -1379,8 +1386,8 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const finalizeAssistantTurn = vm.runInContext(`(function(){ ${fnSource}\n return finalizeAssistantTurn; })()`, ctx);
 
     // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
-    win._geminiTurnFullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
-    win._geminiTurnSpokenSplit = true;
+    pipelineState.fullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
+    pipelineState.spokenSplit = true;
     win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
     finalizeAssistantTurn('turn-1');
     for (const fn of timers.splice(0)) await fn();
@@ -1392,18 +1399,18 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
 
     // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)
     subtitles.length = 0;
-    win._geminiTurnFullText = '纯界面超长内容，完全没有口播摘要。';
-    win._geminiTurnSpokenSplit = true;
+    pipelineState.fullText = '纯界面超长内容，完全没有口播摘要。';
+    pipelineState.spokenSplit = true;
     win.getGeminiTurnSpokenText = () => '';
-    win._geminiTurnSpokenText = '';
+    pipelineState.spokenText = '';
     finalizeAssistantTurn('turn-2');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, []);
 
     // Case C: normal non-split turn -> subtitle receives fullText as before
     delete win.getGeminiTurnSpokenText;
-    win._geminiTurnFullText = '普通回复内容。';
-    win._geminiTurnSpokenSplit = false;
+    pipelineState.fullText = '普通回复内容。';
+    pipelineState.spokenSplit = false;
     finalizeAssistantTurn('turn-3');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['普通回复内容。']);

@@ -59,6 +59,8 @@
         captionSegmentId: typeof window._nekoCompactCaptionSegmentId === 'string'
             ? window._nekoCompactCaptionSegmentId
             : '',
+        captionSegmentsTurnId: '',
+        captionSegments: [],
         requestId: null,
         turnVersionFresh: false,
         syncFlushTokens: [],
@@ -851,6 +853,8 @@
         if (_state.captionSegmentTurnId !== turnId) {
             _state.captionSegmentTurnId = turnId;
             _state.captionSegmentSeq = 0;
+            _state.captionSegmentsTurnId = turnId;
+            _state.captionSegments = [];
         }
         _state.captionSegmentSeq = (_state.captionSegmentSeq || 0) + 1;
         _state.captionSegmentId = (turnId || 'no-turn') + ':segment:' + _state.captionSegmentSeq;
@@ -1121,6 +1125,62 @@
         return false;
     }
 
+    function _cloneCompactCaptionSlice(caption) {
+        if (!caption || typeof caption !== 'object') return null;
+        var turnId = caption.turnId ? String(caption.turnId) : '';
+        if (!turnId) return null;
+        var clonedSegments = [];
+        if (Array.isArray(caption.segments)) {
+            for (var i = 0; i < caption.segments.length; i += 1) {
+                var seg = caption.segments[i];
+                var segText = seg && typeof seg.text === 'string' ? seg.text.replace(/\s+/g, ' ').trim() : '';
+                if (!segText) continue;
+                clonedSegments.push({
+                    segmentId: seg && seg.segmentId ? String(seg.segmentId) : ('segment-' + i),
+                    text: segText
+                });
+            }
+        }
+        var text = typeof caption.text === 'string' ? caption.text.replace(/\s+/g, ' ').trim() : '';
+        if (!text && clonedSegments.length > 0) {
+            text = clonedSegments.map(function (s) { return s.text; }).join(' ');
+        }
+        if (!text && clonedSegments.length === 0) return null;
+        var lastSeg = clonedSegments.length > 0 ? clonedSegments[clonedSegments.length - 1] : null;
+        var isEnded = caption.isEnded === true;
+        var isTurnEnded = isEnded && caption.isTurnEnded === true;
+        var out = {
+            turnId: turnId,
+            segmentId: caption.segmentId ? String(caption.segmentId) : (lastSeg ? lastSeg.segmentId : null),
+            text: text,
+            isEnded: isEnded,
+            isTurnEnded: isTurnEnded
+        };
+        if (clonedSegments.length > 0) {
+            out.segments = clonedSegments;
+            out.lastSegmentText = (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText)
+                ? caption.lastSegmentText
+                : lastSeg.text;
+        }
+        return out;
+    }
+
+    function _recordCaptionSegment(turnId, segmentId, cleanText) {
+        if (!turnId || !cleanText) return;
+        if (_state.captionSegmentsTurnId !== turnId) {
+            _state.captionSegmentsTurnId = turnId;
+            _state.captionSegments = [];
+        }
+        var resolvedSegId = segmentId || ('legacy-segment-' + _state.captionSegments.length);
+        for (var i = 0; i < _state.captionSegments.length; i += 1) {
+            if (_state.captionSegments[i].segmentId === resolvedSegId) {
+                _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText };
+                return;
+            }
+        }
+        _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText });
+    }
+
     function emitCompactCaptionUpdate(text, options) {
         var opts = options || {};
         var cleanText = String(text || '')
@@ -1130,6 +1190,7 @@
         var turnId = _state.turnId ? String(_state.turnId) : '';
         if (!turnId || !cleanText) return;
         var segmentId = _state.captionSegmentId || '';
+        _recordCaptionSegment(turnId, segmentId, cleanText);
         var isEnded = opts.isEnded === true;
         var isTurnEnded = isEnded && opts.isTurnEnded === true;
         var syncedToStore = _syncCompactCaptionToHost({
@@ -1576,6 +1637,8 @@
         _state.captionSegmentTurnId = '';
         _state.captionSegmentSeq = 0;
         _state.captionSegmentId = '';
+        _state.captionSegmentsTurnId = '';
+        _state.captionSegments = [];
         _state.requestId = null;
 
         if (resolvedReason === 'character-switch' || resolvedReason === 'session-reset') {
@@ -2797,6 +2860,8 @@
         _state.captionSegmentTurnId = '';
         _state.captionSegmentSeq = 0;
         _state.captionSegmentId = '';
+        _state.captionSegmentsTurnId = '';
+        _state.captionSegments = [];
 
         _syncCompactCaptionToHost(null);
         _cancelDrainWaiters();
@@ -2832,8 +2897,32 @@
     }
 
     function captureSwitchSnapshot() {
+        var currentTurnId = _state.turnId ? String(_state.turnId) : null;
+        var capturedCaption = null;
+        var host = getHost();
+        if (currentTurnId && host && typeof host.getCompactCaption === 'function') {
+            try {
+                var hostCap = _cloneCompactCaptionSlice(host.getCompactCaption());
+                if (hostCap && hostCap.turnId === currentTurnId) {
+                    capturedCaption = hostCap;
+                }
+            } catch (_) {}
+        }
+        if (!capturedCaption
+                && currentTurnId
+                && _state.captionSegmentsTurnId === currentTurnId
+                && Array.isArray(_state.captionSegments)
+                && _state.captionSegments.length > 0) {
+            capturedCaption = _cloneCompactCaptionSlice({
+                turnId: currentTurnId,
+                segmentId: _state.captionSegmentId || _state.captionSegments[_state.captionSegments.length - 1].segmentId,
+                segments: _state.captionSegments,
+                isEnded: Boolean(_state.endSealed),
+                isTurnEnded: Boolean(_state.endSealed)
+            });
+        }
         return {
-            turnId: _state.turnId || null,
+            turnId: currentTurnId,
             activeBubble: _state.activeBubble || null,
             fullText: typeof _state.fullText === 'string' ? _state.fullText : '',
             endSealed: Boolean(_state.endSealed),
@@ -2848,7 +2937,8 @@
             captionSegmentSeq: typeof _state.captionSegmentSeq === 'number' && !isNaN(_state.captionSegmentSeq)
                 ? _state.captionSegmentSeq
                 : 0,
-            captionSegmentId: typeof _state.captionSegmentId === 'string' ? _state.captionSegmentId : ''
+            captionSegmentId: typeof _state.captionSegmentId === 'string' ? _state.captionSegmentId : '',
+            compactCaption: capturedCaption
         };
     }
 
@@ -2879,15 +2969,41 @@
             ? snapshot.captionSegmentSeq
             : 0;
         _state.captionSegmentId = typeof snapshot.captionSegmentId === 'string' ? snapshot.captionSegmentId : '';
+        _state.captionSegmentsTurnId = '';
+        _state.captionSegments = [];
 
-        // Restore compact caption for pure-spoken (ui_enabled=false) or visible replies
-        // so rollback immediately recovers the interrupted caption segment.
-        var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
-        if (_state.turnId && restoredCaptionText) {
-            emitCompactCaptionUpdate(restoredCaptionText, {
-                isEnded: _state.endSealed,
-                isTurnEnded: _state.endSealed
-            });
+        // Restore full compact caption slice (including earlier segments and end flags)
+        // when captured, falling back to current-segment text for minimal snapshots.
+        var restoredSlice = _cloneCompactCaptionSlice(snapshot.compactCaption);
+        if (_state.turnId && restoredSlice && restoredSlice.turnId === _state.turnId) {
+            if (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
+                _state.captionSegmentsTurnId = _state.turnId;
+                _state.captionSegments = restoredSlice.segments.map(function (seg) {
+                    return { segmentId: seg.segmentId, text: seg.text };
+                });
+            }
+            var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
+            var replaySegments = (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0)
+                ? restoredSlice.segments
+                : [{ segmentId: restoredSlice.segmentId || _state.captionSegmentId || '', text: restoredSlice.text }];
+            for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
+                window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+                    detail: {
+                        turnId: restoredSlice.turnId,
+                        segmentId: replaySegments[segIdx].segmentId || '',
+                        text: replaySegments[segIdx].text,
+                        __syncedToStore: syncedToStore
+                    }
+                }));
+            }
+        } else {
+            var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
+            if (_state.turnId && restoredCaptionText) {
+                emitCompactCaptionUpdate(restoredCaptionText, {
+                    isEnded: _state.endSealed,
+                    isTurnEnded: _state.endSealed
+                });
+            }
         }
         _notifySubscribers({
             type: 'switch-rollback-restored',
