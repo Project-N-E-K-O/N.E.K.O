@@ -128,12 +128,6 @@ class ResponseAdmissionRejected(RuntimeError):
     """
 
 
-@dataclass(slots=True)
-class _ServerResponse:
-    created_at: float
-    pending_voice_terminal: bool
-
-
 @dataclass(frozen=True, slots=True)
 class ResponseDispatchResult:
     item_acknowledged: bool
@@ -355,7 +349,9 @@ class RealtimeResponseArbiter:
         # question — "have I ever seen this id?" — and answering it from the
         # live set credits a still-running response's terminal to whoever owns
         # the lane by then.
-        self._seen_response_ids: dict[str, float] = {}
+        # The value marks an outstanding voice terminal. Unlike dispatch
+        # ownership, a response ID survives the handoff to a queued ticket.
+        self._seen_response_ids: dict[str, bool] = {}
         # The single unowned ``response.created`` a request may adopt, and a
         # serial that counts every unowned announcement. A request captures the
         # serial before it sends its pre-response events; adoption requires the
@@ -401,7 +397,7 @@ class RealtimeResponseArbiter:
         # Bounded insertion-ordered map of live server-initiated response ids
         # to their creation loop time; see _SERVER_RESPONSE_ID_LIMIT and
         # _server_response_max_age. Created adds, terminal removes.
-        self._server_response_ids: dict[str, _ServerResponse] = {}
+        self._server_response_ids: dict[str, float] = {}
         self._idless_server_response_at: float | None = None
         # An id-less terminal may retire an owner before that response's
         # delayed response.created reaches us. Hold the lane for one bounded
@@ -1248,18 +1244,9 @@ class RealtimeResponseArbiter:
     def _content_event_response_id(event: dict[str, Any] | None) -> str | None:
         return _response_id_text((event or {}).get("response_id"))
 
-    def _remember_server_response_id(self, response_id: str, *, voice_candidate: bool = False) -> None:
-        previous = self._server_response_ids.pop(response_id, None)
-        # A duplicate refreshes the ordinary expiry, never its attribution.
-        # Reserve at most one outstanding origin per distinct live response.
-        if previous is not None:
-            voice_candidate = previous.pending_voice_terminal
-        elif voice_candidate:
-            reserved = sum(reply.pending_voice_terminal for reply in self._server_response_ids.values())
-            voice_candidate = reserved < self._unmatched_voice_origins
-        self._server_response_ids[response_id] = _ServerResponse(
-            asyncio.get_running_loop().time(), voice_candidate
-        )
+    def _remember_server_response_id(self, response_id: str) -> None:
+        self._server_response_ids.pop(response_id, None)
+        self._server_response_ids[response_id] = asyncio.get_running_loop().time()
         while len(self._server_response_ids) > _SERVER_RESPONSE_ID_LIMIT:
             del self._server_response_ids[next(iter(self._server_response_ids))]
         self._arm_stale_release_timer()
@@ -1287,7 +1274,7 @@ class RealtimeResponseArbiter:
             return False
         return True
 
-    def _remember_seen_response_id(self, response_id: str | None) -> None:
+    def _remember_seen_response_id(self, response_id: str | None, *, voice_candidate: bool = False) -> None:
         """Record that this id has been attributed to someone, ever.
 
         Bounded like the live set, and for the same reason; unlike the live
@@ -1297,8 +1284,14 @@ class RealtimeResponseArbiter:
 
         if response_id is None:
             return
-        self._seen_response_ids.pop(response_id, None)
-        self._seen_response_ids[response_id] = asyncio.get_running_loop().time()
+        pending = self._seen_response_ids.pop(response_id, None)
+        if pending is None:
+            # Only the first announcement can reserve an unmatched origin.
+            pending = (
+                voice_candidate and self._unmatched_voice_origins > 0
+                and sum(self._seen_response_ids.values()) < self._unmatched_voice_origins
+            )
+        self._seen_response_ids[response_id] = pending
         while len(self._seen_response_ids) > _SEEN_RESPONSE_ID_LIMIT:
             del self._seen_response_ids[next(iter(self._seen_response_ids))]
 
@@ -1492,8 +1485,8 @@ class RealtimeResponseArbiter:
 
         loop = asyncio.get_running_loop()
         deadlines = [
-            reply.created_at + self._server_response_max_age
-            for reply in self._server_response_ids.values()
+            created_at + self._server_response_max_age
+            for created_at in self._server_response_ids.values()
         ]
         if self._idless_server_response_at is not None:
             deadlines.append(
@@ -1536,8 +1529,8 @@ class RealtimeResponseArbiter:
         now = asyncio.get_running_loop().time()
         stale = [
             response_id
-            for response_id, reply in self._server_response_ids.items()
-            if now - reply.created_at >= self._server_response_max_age
+            for response_id, created_at in self._server_response_ids.items()
+            if now - created_at >= self._server_response_max_age
         ]
         for response_id in stale:
             del self._server_response_ids[response_id]
@@ -1614,13 +1607,12 @@ class RealtimeResponseArbiter:
                 self._trace_created(event, owner, "retired_owner_ignored")
             self._release_lane_if_clear()
             return False
-        fresh_id = response_id is not None and response_id not in self._seen_response_ids
         if self._server_vad_response_pending:
             self._cancel_server_vad_pending_timer()
             self._server_vad_response_pending = False
-            self._remember_seen_response_id(response_id)
+            self._remember_seen_response_id(response_id, voice_candidate=True)
             if response_id is not None:
-                self._remember_server_response_id(response_id, voice_candidate=fresh_id)
+                self._remember_server_response_id(response_id)
             else:
                 self._remember_idless_server_response()
             # Deliberately NOT offered for adoption. This branch is the one
@@ -1650,7 +1642,11 @@ class RealtimeResponseArbiter:
             # provider supplies one) so only that response's terminal event
             # can release the lane.
             owner.response_id = response_id
-            self._remember_seen_response_id(owner.response_id)
+            # Only a write already counted in a VAD race can account for
+            # the other announcement. Ordinary explicit calls never do.
+            self._remember_seen_response_id(
+                owner.response_id, voice_candidate=owner.server_vad_won_during_response_send
+            )
             owner.ticket.started.set_result(None)
             if self._trace:
                 self._trace_created(event, owner, "owner_claimed")
@@ -1663,11 +1659,9 @@ class RealtimeResponseArbiter:
         # An extra server response may close a gap left by a missing start.
         # An echo of a local item/create, duplicate or id-less announcement
         # cannot do that. Require an independent terminal for this same ID.
-        self._remember_seen_response_id(response_id)
+        self._remember_seen_response_id(response_id, voice_candidate=self._independent_server_response())
         if response_id is not None:
-            self._remember_server_response_id(
-                response_id, voice_candidate=fresh_id and self._independent_server_response()
-            )
+            self._remember_server_response_id(response_id)
         else:
             self._remember_idless_server_response()
         # Offer it for adoption. On a provider that starts answering as soon
@@ -1774,7 +1768,7 @@ class RealtimeResponseArbiter:
         # (including provider-confirmed cancellation) ends the wait. A local
         # cancellation or failed send without a terminal does not.
         current = self._current
-        if current is None:
+        if current is None or (not current.item_committed and not current.response_send_started):
             return True
         terminal = current.terminal
         return (
@@ -1899,6 +1893,11 @@ class RealtimeResponseArbiter:
             owner is not None and not owner.ticket.started.done()
         )
         response_id = self._event_response_id(event)
+        # Settle by the ID captured at announcement, before routing the
+        # terminal. A later queue selection cannot change its provenance.
+        if response_id is not None and self._seen_response_ids.get(response_id):
+            self._seen_response_ids[response_id] = False
+            self._unmatched_voice_origins -= 1
         idless_orphan_terminal = bool(
             response_id is None
             and owner is not None
@@ -2057,11 +2056,6 @@ class RealtimeResponseArbiter:
                     )
                 return False
         elif response_id is not None:
-            # Both announcements can precede either terminal. Settle by ID
-            # only on actual completion, never by arrival order or eviction.
-            reply = self._server_response_ids.pop(response_id, None)
-            if reply is not None and reply.pending_voice_terminal and self._local_request_settled():
-                self._unmatched_voice_origins -= 1
             # No owner: a server-initiated response reached its terminal
             # state, so its id no longer holds the lane.
             if response_id == self._adoptable_announcement:
@@ -2075,6 +2069,7 @@ class RealtimeResponseArbiter:
                 # the id ends up neither live nor known-finished, adoption
                 # refuses it, and the started timeout tears the socket down.
                 self._adoptable_terminal_status = response_status or "completed"
+            self._server_response_ids.pop(response_id, None)
         if owner is not None:
             if not owner.ticket.started.done():
                 owner.ticket.started.set_exception(

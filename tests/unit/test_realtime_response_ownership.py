@@ -135,7 +135,7 @@ async def test_expired_retired_created_gate_is_not_rearmed_at_zero_delay():
     arbiter = RealtimeResponseArbiter(send)
     loop = asyncio.get_running_loop()
     try:
-        arbiter._remember_server_response_id("resp-server")
+        arbiter._server_response_ids["resp-server"] = loop.time()
         arbiter._retired_created_deadline = loop.time() - 1
 
         arbiter._release_lane_if_clear()

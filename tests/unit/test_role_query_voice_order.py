@@ -40,6 +40,8 @@ from tests.unit.test_role_expression import _owner
     ("rotated_not_sent", "raw"), ("rotated_second_final", "proxy"), ("rotated_after_prior", "proxy"),
     ("unannounced_parent", "raw"), ("unannounced_parent", "proxy"),
     ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
+    ("rotated_queue", "raw"), ("rotated_queue", "proxy"),
+    ("rotated_open_forward", "raw"), ("rotated_open_reverse", "raw"),
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -59,6 +61,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     expired = order.startswith("timeout")
     third = order in {"timeout_pair", "timeout_duplicate", "timeout_unresolved"}
     current_item = "C" if third else "B"
+    open_send = order in {"open_forward", "open_reverse"}
+    queued = order == "queue"
     initial_sid = manager.current_speech_id
     manager._fire_task = lambda coro: coro.close()
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
@@ -163,6 +167,15 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             assert sid is not None and client._current_turn_host_id == sid
             if provider == "raw":
                 assert sid != initial_sid
+            if queued and response_id == "waiting":
+                # Let the tool batch grace elapse. The worker has selected
+                # the continuation, but the parent still owns the lane.
+                release.set()
+                while client._response_arbiter._current is None:
+                    await asyncio.sleep(0.002)
+                pending = client._response_arbiter._current
+                assert pending.source == "tool_result" and not socket.sent
+                assert not pending.item_committed and not pending.response_send_started
             finished.clear()
             socket.feed({"type": "response.done", "response": {"id": response_id}})
             # The tool is still blocked. A no-VAD proxy rotates here; server VAD
@@ -197,6 +210,14 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": item_id})
             while not arbiter.server_vad_response_pending:
                 await asyncio.sleep(0)
+            if open_send:
+                for rid in ("one", "two"):
+                    socket.feed({"type": "response.created", "response": {"id": rid}})
+                ends = ("one", "two") if order == "open_forward" else ("two", "one")
+                for rid in ends:
+                    socket.feed({"type": "response.done", "response": {"id": rid}})
+                await arbiter.wait_until_idle(timeout=1)
+                assert not ticket.sent.done()
         finally:
             resume.set()
         with pytest.raises(RuntimeError, match="pending server VAD"):
@@ -217,7 +238,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     if expired:
         unproven = order in {"timeout", "timeout_unresolved", "timeout_duplicate"}
     expected = not unproven and (
-        expired or send_race or order in {"before", "after", "sequential", "interrupted_reply",
+        expired or send_race or queued or open_send or order in {"before", "after", "sequential", "interrupted_reply",
                              "after_prior", "not_sent", "during", "older"}
     )
     try:
@@ -278,6 +299,17 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                     "response_id": prior_id, "name": QUERY_TOOL_NAME, "delta": '{"question":"old task"}',
                 }
                 socket.feed(pending)
+            if queued:
+                speech("A")
+                if provider == "raw":
+                    socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
+                await query("lookup-a", "waiting")
+                await _wait_for_tool_tasks(client)
+                socket.feed({"type": "response.created", "response": {"id": "continued"}})
+                socket.feed({"type": "response.done", "response": {"id": "continued"}})
+                await client._response_arbiter.wait_until_idle(timeout=1)
+            if open_send:
+                await stop_during_explicit_send("A")
             if send_race and order != "send_race":
                 await stop_during_explicit_send("A")
                 first = {"id": "local"}
@@ -340,8 +372,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 await transcript("C" if content_interrupted else "B")
                 if not full_turn:
                     socket.feed({"type": "response.done", "response": {"id": "second"}})
-            elif expired or send_race or unproven or order in {"during", "older", "idless", "missing_transcript_id",
-                                                                "duplicate_start", "after_prior", "not_sent"}:
+            elif expired or send_race or unproven or queued or open_send or order in {
+                "during", "older", "idless", "missing_transcript_id", "duplicate_start", "after_prior", "not_sent",
+            }:
                 await transcript("A" if pending_a or order in {"older", "after_prior"} else current_item)
                 if order == "send_race_missing":
                     # The first terminal arrived too late to prove this query.
@@ -374,6 +407,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         await owner.aclose()
 
     call_ids = ["lookup-b", "lookup-b2"] if order == "sequential" else ["lookup-b"]
+    if queued:
+        call_ids.insert(0, "lookup-a")
     assert manager._post_to_task_system.await_count == len(call_ids) + int(third)
     manager._focus_inline_decision.assert_not_called()
     manager._start_turn_context.assert_not_called()
