@@ -415,6 +415,9 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
                 assert (withdrawn / _BOOK.name).read_bytes() == changed
                 assert (withdrawn / extra).read_bytes() == b"other role"
 
+    if window == "after_keep":
+        # The ordinary slots are empty, but the backup is not yet safe to rotate.
+        assert (transaction / "hobby-handoff.pending").exists()
     if window != "cleanup_interrupted":
         assert changed not in (None, a, b)
     expected = changed if changed is not None else a
@@ -430,6 +433,334 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
         assert (kept.parent / extra).read_bytes() == b"other role"
         assert list((target / "companion").glob("hobbies.neko-kept-*")) == [kept.parent]
         assert not transaction.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("substitute", [False, True])
+def test_hobby_handoff_resumes_a_reverted_rename_only_for_the_original(tmp_path, monkeypatch, substitute):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    slot = tx / "trash" / _ENTRY
+    marker = tx / "hobby-handoff.pending"
+    sync = migration._fsync_directory
+
+    def before_sync(path):
+        if path == target / "companion":
+            assert migration.load_storage_migration(manager)["retaining_hobby"]["verified"]
+            raise _PowerLoss
+        sync(path)
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", before_sync)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    # Recreate the layout left by a volume that rolled back a rename.
+    kept, = (target / "companion").glob("hobbies.neko-kept-*")
+    kept.rename(slot)
+    if substitute:
+        held = tmp_path / "original"
+        slot.rename(held)
+        slot.mkdir()
+        (slot / _BOOK.name).write_bytes(a)
+        paused = migration.run_pending_storage_migration(manager)
+        assert paused["error_code"] == "migration_hobby_keep_failed" and marker.is_dir()
+        assert (slot / _BOOK.name).read_bytes() == (held / _BOOK.name).read_bytes() == a
+        slot.rename(tmp_path / "unrelated")
+        held.rename(slot)
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert _kept_book(manager, target).read_bytes() == a
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert not tx.exists()
+
+
+@pytest.mark.unit
+def test_hobby_handoff_second_slot_does_not_need_an_archived_first_copy(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    stage = tx / "stage"
+    c = _original(stage, "another copy")
+    sync = migration._fsync_directory
+
+    def before_second_move(path):
+        if path == tx and migration.load_storage_migration(manager).get("retained_hobby_paths"):
+            raise _PowerLoss
+        sync(path)
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", before_second_move)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+    assert (stage / _BOOK).read_bytes() == c
+    archive = tmp_path / "archived"
+    _kept_book(manager, target).parent.rename(archive)
+    result = migration.run_pending_storage_migration(manager)
+    assert result["payload"]["error_code"] == "migration_requires_newer_version"
+    second, = (target / "companion").glob("hobbies.neko-kept-*")
+    assert (second / _BOOK.name).read_bytes() == c and (archive / _BOOK.name).read_bytes() == a
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+    assert not tx.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["directory", "receipt"])
+@pytest.mark.parametrize("new_number", ["changed", "zero"])
+def test_hobby_handoff_resumes_a_verified_rename_on_sync_error(tmp_path, monkeypatch, boundary, new_number):
+    from utils import file_utils
+
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = tx / "hobby-handoff.pending"
+    parent = target / "companion"
+    anchor = migration.get_storage_migration_path(manager).parent
+    lstat = Path.lstat
+    sync = file_utils._fsync_directory
+    faults = []
+
+    def renumber(path):
+        info = lstat(path)
+        if path.parent == parent and path.name.startswith("hobbies.neko-kept-"):
+            return os.stat_result((info.st_mode, 0 if new_number == "zero" else info.st_ino + 1, *info[2:]))
+        return info
+
+    def fault(path):
+        if (boundary == "directory" and path == parent) or (
+            boundary == "receipt" and Path(path) == anchor and marker.exists()
+            and migration.load_storage_migration(manager).get("retained_hobby_receipts")
+        ):
+            faults.append(path)
+            raise OSError("transient sync error")
+        return sync(path)
+
+    monkeypatch.setattr(Path, "lstat", renumber)
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", fault)
+        stop.setattr(file_utils, "_fsync_directory", fault)
+        paused = migration.run_pending_storage_migration(manager)
+        assert faults and paused["error_code"] == "migration_hobby_keep_failed"
+        assert marker.is_dir()
+    kept, = parent.glob("hobbies.neko-kept-*")
+    # A same-name directory with identical bytes must not complete the handoff.
+    parked = tmp_path / "held-copy"
+    kept.rename(parked)
+    kept.mkdir()
+    (kept / _BOOK.name).write_bytes(a)
+    conflict = migration.run_pending_storage_migration(manager)
+    assert conflict["error_code"] == "migration_hobby_keep_failed" and marker.is_dir()
+    assert (kept / _BOOK.name).read_bytes() == (parked / _BOOK.name).read_bytes() == a
+    kept.rename(tmp_path / "replacement")
+    parked.rename(kept)
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert _kept_book(manager, target).parent == kept and not tx.exists()
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert (kept / _BOOK.name).read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replaced", [True, False])
+@pytest.mark.parametrize("classified", [False, True])
+def test_hobby_handoff_mode_without_descriptor_only_restores_original(tmp_path, monkeypatch, replaced, classified):
+    source, kept = tmp_path / "source", tmp_path / "kept"
+    source.mkdir()
+    modes = []
+    lstat = Path.lstat
+
+    def read_mode(path):
+        info = lstat(path)
+        return os.stat_result((stat.S_IFDIR | 0o550, *info[1:])) if path == source else info
+
+    def verify():
+        if replaced:
+            kept.rename(tmp_path / "parked")
+            kept.mkdir()
+        if classified:
+            raise migration.StorageMigrationError("migration_rollback_required", "transient read failure")
+        raise OSError("transient read failure")
+
+    fake = SimpleNamespace(**{**vars(os), "supports_fd": set(), "chmod": lambda p, m: modes.append((p, m))})
+    monkeypatch.setattr(migration, "os", fake)
+    monkeypatch.setattr(Path, "lstat", read_mode)
+    with pytest.raises((OSError, migration.StorageMigrationError), match="transient read"):
+        migration._move_entry_keeping_mode(source, kept, overwrite=False, verify_moved=verify)
+    assert modes == ([(source, 0o750)] if replaced else [(source, 0o750), (kept, 0o550)])
+
+
+@pytest.mark.unit
+def test_hobby_handoff_restores_the_borrowed_mode_on_the_original_object(tmp_path, monkeypatch):
+    source = tmp_path / "original"
+    kept = tmp_path / "kept"
+    parked = tmp_path / "parked"
+    source.mkdir()
+    parked.mkdir()
+    lstat = Path.lstat
+    handle = 91234
+    writes = []
+
+    def read_mode(path):
+        info = lstat(path)
+        if path == source:
+            return os.stat_result((stat.S_IFDIR | 0o550, *info[1:]))
+        return info
+
+    def record_mode(path, mode):
+        writes.append((path, mode))
+
+    def exchange(original, destination, **kwargs):
+        original.rename(parked / "actual-copy")
+        destination.mkdir()
+
+    def reject():
+        raise OSError("cannot identify kept directory")
+
+    # Directory descriptors and mode changes are simulated on every platform.
+    fake = SimpleNamespace(**{
+        **vars(os), "supports_fd": {record_mode}, "chmod": record_mode,
+        "open": lambda path, flags: handle, "close": lambda fd: None,
+    })
+    monkeypatch.setattr(migration, "os", fake)
+    monkeypatch.setattr(migration, "_publish_without_overwrite", exchange)
+    monkeypatch.setattr(Path, "lstat", read_mode)
+    with pytest.raises(OSError, match="cannot identify"):
+        migration._move_entry_keeping_mode(source, kept, overwrite=False, verify_moved=reject)
+    assert writes == [(handle, 0o750), (handle, 0o550)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_hobby_handoff_waits_for_receipt_sync_before_releasing_backup(tmp_path, monkeypatch, interrupted):
+    from utils import file_utils
+
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = transaction / "hobby-handoff.pending"
+    anchor = migration.get_storage_migration_path(manager).parent
+    sync = file_utils._fsync_directory
+    attempts = []
+
+    def fail_receipt(path):
+        if Path(path) == anchor and marker.exists() and migration.load_storage_migration(manager).get(
+            "retained_hobby_receipts"
+        ):
+            attempts.append(path)
+            if interrupted and len(attempts) == 1:
+                raise _PowerLoss
+            raise OSError("failed to sync the receipt on the anchor volume")
+        sync(path)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(file_utils, "_fsync_directory", fail_receipt)
+        if interrupted:
+            with pytest.raises(_PowerLoss):
+                migration.run_pending_storage_migration(manager)
+        for _ in range(2):
+            paused = migration.run_pending_storage_migration(manager)
+            assert paused["error_code"] == "migration_hobby_keep_failed"
+            assert marker.is_dir() and migration.is_storage_migration_pending(paused["payload"])
+            assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+            kept, = (target / "companion").glob("hobbies.neko-kept-*")
+            assert (kept / _BOOK.name).read_bytes() == a
+    assert len(attempts) >= 2
+    retry = migration.run_pending_storage_migration(manager)
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert _kept_book(manager, target).parent == kept and not transaction.exists()
+
+
+@pytest.mark.unit
+def test_hobby_handoff_syncs_before_rename_and_retries_busy_marker(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = transaction / "hobby-handoff.pending"
+    withdrawn = transaction / "trash" / _BOOK
+    events = []
+
+    def fail_sync(path):
+        assert path == transaction and marker.is_dir()
+        assert withdrawn.read_bytes() == a
+        events.append("sync")
+        raise OSError("directory sync failed")
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", fail_sync)
+        result = migration.run_pending_storage_migration(manager)
+    assert result["error_code"] == "migration_hobby_keep_failed"
+    assert events == ["sync"] and marker.is_dir() and withdrawn.read_bytes() == a
+    remove = Path.rmdir
+
+    def busy_marker(path):
+        if path == marker and "confirmed" not in events:
+            assert _kept_book(manager, target).read_bytes() == a
+            events.append("confirmed")
+            raise OSError("marker still busy")
+        return remove(path)
+
+    monkeypatch.setattr(Path, "rmdir", busy_marker)
+    retry = migration.run_pending_storage_migration(manager)
+    assert events == ["sync", "confirmed"] and not transaction.exists()
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+    assert _kept_book(manager, target).read_bytes() == a
+
+
+@pytest.mark.unit
+def test_hobby_handoff_does_not_confirm_a_replacement(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    saved = tmp_path / "moved-by-sync"
+    publish = migration._publish_without_overwrite
+
+    def swap(original, destination, **kwargs):
+        publish(original, destination, **kwargs)
+        if destination.name.startswith("hobbies.neko-kept-"):
+            destination.rename(saved)
+            destination.mkdir()
+            (destination / _BOOK.name).write_bytes((saved / _BOOK.name).read_bytes())
+
+    with monkeypatch.context() as sync:
+        sync.setattr(migration, "_publish_without_overwrite", swap)
+        first = migration.run_pending_storage_migration(manager)
+    assert first["error_code"] == "migration_hobby_keep_failed"
+    replacement, = (target / "companion").glob("hobbies.neko-kept-*")
+    for _ in range(2):
+        retry = migration.run_pending_storage_migration(manager)
+        assert retry["error_code"] == "migration_hobby_keep_failed"
+        assert not retry["payload"].get("retained_hobby_paths")
+        assert retry["payload"]["retaining_hobby"]["slot"] == "trash"
+        assert (transaction / "hobby-handoff.pending").exists()
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert (replacement / _BOOK.name).read_bytes() == (saved / _BOOK.name).read_bytes() == a
+    replacement.rename(tmp_path / "replacement")
+    saved.rename(replacement)
+    assert migration.run_pending_storage_migration(manager)["error_code"] == "migration_requires_newer_version"
+    assert _kept_book(manager, target).parent == replacement
+    assert not transaction.exists()
 
 
 @pytest.mark.unit
@@ -477,7 +808,7 @@ def test_kept_work_does_not_overwrite_an_existing_folder(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted", "withdrawal"])
+@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted", "withdrawal", "changed", "zero"])
 def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeypatch, event):
     """Exercise a filesystem that requires a writable directory for this move."""
     manager = _make_config_manager(tmp_path)
@@ -494,11 +825,25 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     lstat = Path.lstat
     publish = migration._publish_without_overwrite
     attempts = []
+    reads = []
+    directory_info = migration._hobby_directory_info
+
+    def inspect_moved(path):
+        if event in {"changed", "zero"} and path in attempts:
+            reads.append(path)
+            if len(reads) == 2:
+                raise OSError("transient failure after the first successful verification")
+        return directory_info(path)
+
+    monkeypatch.setattr(migration, "_hobby_directory_info", inspect_moved)
 
     def read_mode(path):
         info = lstat(path)
         if path not in modes:
             return info
+        if event in {"changed", "zero"} and path in attempts:
+            new_ino = 0 if event == "zero" else info.st_ino + 1
+            return os.stat_result((stat.S_IFDIR | modes[path], new_ino, *info[2:]))
         return os.stat_result((stat.S_IFDIR | modes[path], *info[1:]))
 
     def record_mode(path, mode):
@@ -536,6 +881,12 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     if event in ("interrupted", "withdrawal"):
         with pytest.raises(_PowerLoss):
             migration.run_pending_storage_migration(manager)
+    elif event in {"changed", "zero"}:
+        refusal = migration.run_pending_storage_migration(manager)
+        assert refusal["error_code"] == "migration_hobby_keep_failed"
+        assert (transaction / "hobby-handoff.pending").exists()
+        assert len(reads) >= 2 and len(attempts) == 1
+        assert modes[attempts[0]] == 0o550
     elif event == "failed":
         refusal = migration.run_pending_storage_migration(manager)
         assert refusal["error_code"] == "migration_hobby_keep_failed"

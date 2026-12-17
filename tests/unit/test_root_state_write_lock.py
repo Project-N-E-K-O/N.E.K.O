@@ -126,7 +126,7 @@ def _is_root_state_write(call: ast.Call) -> bool:
 
 def _is_root_state_read(call: ast.Call) -> bool:
     name = _called_name(call)
-    if name in {"load_root_state", "get_root_state"}:
+    if name in {"load_root_state", "load_raw_root_state", "load_root_state_with_raw", "get_root_state"}:
         return True
     # Indirect reads, such as self._load_json_file(self.root_state_path, default_value={}).
     # Recognize only names containing load/read, avoiding classifying _save_local_state_json_file(self.root_state_path...)
@@ -511,10 +511,8 @@ def test_every_locked_write_reloads_root_state_inside_the_block():
     not correct. Greptile caught exactly this in
     ``_recover_stale_write_blocking_mode`` after the first round of this PR.
 
-    Deliberate snapshot restores (``_restore_storage_mutation_state``, the
-    ``/restart`` rollback) are outside this rule by construction: they do not
-    open a transaction at all, they lean on the lock inside ``save_root_state``,
-    and writing a stale pre-image is precisely their job.
+    Snapshot rollback also reads the raw on-disk state under this lock
+    before deciding whether a restore write is necessary.
     """
     offenders: list[str] = []
 

@@ -2119,13 +2119,19 @@ def test_badminton_direct_open_language_clear_invalidates_character_response():
 def test_badminton_leaderboard_query_contract():
     from pathlib import Path
 
-    source = "".join(q.read_text(encoding="utf-8") for q in sorted(Path(__file__).resolve().parents[2].joinpath("main_routers/game_router").glob("*.py")))
+    root = Path(__file__).resolve().parents[2]
+    service_source = root.joinpath("services/game/badminton_scores.py").read_text(encoding="utf-8")
+    router_source = "".join(
+        q.read_text(encoding="utf-8")
+        for q in sorted(root.joinpath("main_routers/game_router").glob("*.py"))
+    )
 
-    assert "BEGIN IMMEDIATE" in source
-    assert "LIMIT ? OFFSET ?" in source
-    assert "WHERE lanlan_name = ?" in source
-    assert "WHERE session_id = ?" in source
-    assert "_badminton_score_order_clause" not in source
+    assert "BEGIN IMMEDIATE" in service_source
+    assert "LIMIT ? OFFSET ?" in service_source
+    assert "WHERE lanlan_name = ?" in service_source
+    assert "WHERE session_id = ?" in service_source
+    assert "_badminton_score_order_clause" not in service_source
+    assert "_badminton_score_order_clause" not in router_source
 
 
 @pytest.mark.unit
