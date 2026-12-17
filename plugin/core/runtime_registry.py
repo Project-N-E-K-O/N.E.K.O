@@ -2626,7 +2626,19 @@ class PluginRuntimeRegistry:
         preserve_freezing_state: bool = False,
         invalidate_cache: bool = True,
     ) -> Optional[Any]:
-        """Atomically detach ``plugin_id`` from ``plugin_hosts`` and update lifecycle state."""
+        """Atomically detach ``plugin_id`` from ``plugin_hosts`` and update lifecycle state.
+
+        Acquires ``_plugin_hosts_rwlock`` write lock (level 2) followed by
+        ``_lifecycle_lock`` (level 5). On a clean detach (``target_state is None``,
+        ``not manual``, ``error is None``) for a ``FAILED`` record with
+        ``pending_load_recovery=True``, deferred load recovery completes atomically
+        once no host or handle remains attached—covering both the unconditional
+        ``expected_host is None`` path and the ``expected_host`` mismatch branch
+        when ``existing is None`` and ``rec.execution_handle`` is either
+        ``expected_host`` or already ``None`` (e.g., unbound earlier by
+        ``bind_execution_handle(None)`` whose ``timeout=0`` hosts-read probe hit
+        write-lock contention).
+        """
         pid = self._normalize_plugin_id(plugin_id)
         popped: Optional[Any] = None
         now = _facade_time().time()
@@ -2658,6 +2670,17 @@ class PluginRuntimeRegistry:
                         elif manual or error is not None:
                             rec.pending_load_recovery = False
                         rec.updated_at = now
+                    elif (
+                        rec is not None
+                        and existing is None
+                        and rec.execution_handle is None
+                        and target_state is None
+                        and not manual
+                        and error is None
+                        and rec.state is PluginLifecycleState.FAILED
+                        and rec.pending_load_recovery
+                    ):
+                        self._complete_deferred_load_recovery_locked(pid, rec, now)
             else:
                 popped = self._plugin_hosts.pop(pid, None)
                 with self._lifecycle_lock:
@@ -2753,7 +2776,12 @@ class PluginRuntimeRegistry:
         using a non-blocking ``acquire_plugin_hosts_read_lock(timeout=0)`` probe so async
         cleanup callers never stall the event loop under write-lock contention. If the
         probe hits contention (``TimeoutError``), ``pending_load_recovery=True`` remains
-        armed for self-healing on a subsequent ``detach_host`` or metadata refresh.
+        armed for self-healing on either a subsequent clean ``detach_host``
+        (``target_state is None``, ``not manual``, ``error is None``—including the
+        ``expected_host`` mismatch branch once ``existing is None`` and
+        ``rec.execution_handle is None``, as called by
+        ``SharedPluginHost._pop_host_table_entry_sync``) or a subsequent healthy metadata
+        refresh (``register_plugin_meta`` / ``update_plugin_meta``).
         """
         pid = self._normalize_plugin_id(plugin_id)
         now = _facade_time().time()
