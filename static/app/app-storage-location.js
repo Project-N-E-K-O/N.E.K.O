@@ -153,6 +153,21 @@
         } catch (_) {}
     }
 
+    function retainedHobbyPaths(migration) {
+        var paths = migration && migration.retained_hobby_paths;
+        if (!Array.isArray(paths)) return [];
+        return Array.from(new Set(paths.filter(function (path) {
+            return typeof path === 'string' && path.trim();
+        })));
+    }
+
+    function withRetainedHobbyPaths(message, migration) {
+        var paths = retainedHobbyPaths(migration);
+        if (!paths.length) return message;
+        return [message, translate('storage.retainedHobbyPaths',
+            '下列作品副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理这些副本。'), ...paths].filter(Boolean).join('\n');
+    }
+
     function buildCompletionNoticeDismissKey(notice) {
         if (!notice || typeof notice !== 'object') {
             return '';
@@ -175,6 +190,8 @@
         if (skipped) {
             parts.push(skipped);
         }
+        var copies = retainedHobbyPaths(notice);
+        if (copies.length) parts.push(copies);
         return JSON.stringify(parts);
     }
 
@@ -808,9 +825,10 @@
             );
         } else if (state.bootstrap.recovery_required) {
             state.banner.hidden = false;
-            state.banner.textContent = needsMigrationUpgrade(state.bootstrap)
+            var recovery = needsMigrationUpgrade(state.bootstrap)
                 ? migrationUpgradeMessage()
                 : translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            state.banner.textContent = withRetainedHobbyPaths(recovery, state.bootstrap.migration);
         } else {
             state.banner.hidden = true;
             state.banner.textContent = '';
@@ -1177,6 +1195,9 @@
                     var migrationPayload = statusPayload && statusPayload.migration;
                     if (needsMigrationUpgrade(statusPayload)) {
                         label = migrationUpgradeMessage();
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_keep_failed') {
+                        label = translate('storage.progressHobbyKeepFailed', '未能另存作品。请保留原件和下方事务目录，关闭占用相关文件的程序后重启应用重试。若仍无法恢复，请联系支持人员。');
+                        if (migrationPayload.transaction_root) label += '\n' + migrationPayload.transaction_root;
                     } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
                         label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
                             + ' ' + maintenanceTransactionPath(migrationPayload);
@@ -1199,6 +1220,7 @@
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
+                    label = withRetainedHobbyPaths(label, migrationPayload);
                     break;
                 default:
                     percent = isRebindOnly ? 38 : 14;
@@ -1386,7 +1408,7 @@
             return !!(
                 target
                 && target.closest
-                && target.closest('button, a, input, textarea, select, [role="button"]')
+                && target.closest('button, a, input, textarea, select, [role="button"], .storage-location-completion-skipped')
             );
         }
 
@@ -1485,7 +1507,7 @@
         state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
             || !String(state.completionNotice.retained_root || '').trim();
         state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
-        var skippedText = describeV1CatchUpSkipped(state.completionNotice);
+        var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
         state.completionSkipped.textContent = skippedText;
         state.completionSkipped.hidden = !skippedText;
         card.hidden = false;
@@ -1529,7 +1551,13 @@
             var statusPayload = await fetchStorageLocationStatus();
             if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
-                applyCompletionNotice(statusPayload.completion_notice);
+                var notice = statusPayload.completion_notice;
+                if (notice && statusPayload.migration && statusPayload.migration.status === 'completed') {
+                    notice = Object.assign({}, notice, {
+                        retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
+                    });
+                }
+                applyCompletionNotice(notice);
                 return !!(
                     statusPayload.completion_notice
                     && statusPayload.completion_notice.completed === true

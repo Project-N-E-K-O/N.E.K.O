@@ -52,6 +52,25 @@ for (const locale of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
       messages.storage.progressFailed);
   });
 
+  test(`${locale}: retained copies name the server directories and a failed save identifies the transaction`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };
+    const locations = ['D:/copies/one, two', '/home/test/作品 #2'];
+    const kept = { ...migration, retained_hobby_paths: [...locations, null, '', {}, locations[0]] };
+    assert.ok(messages.storage.retainedHobbyPaths && messages.storage.progressHobbyKeepFailed);
+    assert.strictEqual(model({ migration: kept }).label,
+      [messages.storage.migrationRequiresNewerVersion, messages.storage.retainedHobbyPaths, ...locations].join('\n'));
+    assert.strictEqual(model({ migration: { ...migration, retained_hobby_paths: 'invalid' } }).label,
+      messages.storage.migrationRequiresNewerVersion);
+    const failed = { status: 'rollback_required', error_code: 'migration_hobby_keep_failed',
+      transaction_root: '/saved/transaction-a', target_root: '/not-this-folder' };
+    assert.strictEqual(model({ migration: failed }).label,
+      messages.storage.progressHobbyKeepFailed + '\n' + failed.transaction_root);
+    assert.strictEqual(model({ migration: { ...failed, transaction_root: '' } }).label,
+      messages.storage.progressHobbyKeepFailed);
+    assert.strictEqual(model({ migration: { ...failed, status: 'failed' } }).label, messages.storage.progressFailed);
+  });
+
   test(`${locale}: the upgrade notice applies only after the migration has stopped safely`, () => {
     const { model, messages } = loadStorageLocation(locale);
     const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };

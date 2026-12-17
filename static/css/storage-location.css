@@ -241,6 +241,15 @@ body.storage-location-modal-open {
   box-shadow: 0 0 0 3px var(--sl-warn-soft);
 }
 
+.storage-location-banner,
+.storage-location-progress-label,
+.storage-location-completion-skipped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 .storage-location-banner[hidden] {
   display: none !important;
 }
@@ -833,6 +842,8 @@ body.storage-location-modal-open {
 
 .storage-location-completion-skipped {
   display: flex;
+  max-height: 28vh;
+  overflow-y: auto;
   align-items: flex-start;
   gap: 8px;
   margin: 0;
