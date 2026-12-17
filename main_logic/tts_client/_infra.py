@@ -125,6 +125,11 @@ class AudioDoneEmitter:
 def emit_interrupt_ack(response_queue, interrupt_gen) -> bool:
     """Emit ``("__interrupt_ack__", interrupt_gen)`` for a positive integer generation.
 
+    This ack confirms worker-side output silence on ``response_queue`` (the
+    worker has muted/cancelled the interrupted synthesis and will not enqueue
+    further audio from that round); downstream WebSocket drain and frontend
+    playback cancellation remain owned by core/frontend.
+
     Backward compatibility: legacy callers and minimal test doubles pass
     ``None`` in ``("__interrupt__", None)``; ``None``, booleans, non-integers,
     and non-positive integers are ignored silently. Queue failures are logged

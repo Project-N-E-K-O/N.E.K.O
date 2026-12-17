@@ -1101,6 +1101,15 @@ def test_step_protocol_preconnect_during_interrupt_slow_close_is_retained(
 
     monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
     monkeypatch.setattr(_step_protocol, "_record_tts_telemetry", lambda *_a, **_k: None)
+    preconnect_started = threading.Event()
+    orig_spare_start = _step_protocol.SpareSocket.start
+
+    def tracked_spare_start(self, *args, **kwargs):
+        result = orig_spare_start(self, *args, **kwargs)
+        preconnect_started.set()
+        return result
+
+    monkeypatch.setattr(_step_protocol.SpareSocket, "start", tracked_spare_start)
     monkeypatch.setattr(
         _step_protocol,
         "get_config_manager",
@@ -1140,7 +1149,8 @@ def test_step_protocol_preconnect_during_interrupt_slow_close_is_retained(
 
         # Core starts the next reply while the interrupted socket is still closing.
         request_queue.put((TTS_PRECONNECT_SENTINEL, None))
-        time.sleep(0.05)
+        assert preconnect_started.wait(timeout=2.0), "worker never handled TTS_PRECONNECT_SENTINEL"
+        assert not active_ws.closed.is_set()
         assert not spare_connected.is_set(), "spare must not overlap the closing socket"
         assert len(connects) == 2
 
@@ -1171,6 +1181,192 @@ def test_step_protocol_preconnect_during_interrupt_slow_close_is_retained(
     assert connects == [warmup_ws, active_ws, spare_ws]
     for idx, kw in enumerate(connect_kwargs):
         assert 0 < kw.get("close_timeout", 10.0) <= _preconnect.SPARE_CLOSE_TIMEOUT_SECONDS, idx
+
+
+@pytest.mark.parametrize("provider_key", ["step", "free"])
+@pytest.mark.parametrize(
+    "handshake_outcome",
+    ["success", "timeout", "missing_session", "exception"],
+)
+def test_step_protocol_candidate_handshake_interrupt_acks_before_blocking_close(
+    monkeypatch,
+    provider_key: str,
+    handshake_outcome: str,
+):
+    """An interrupt preempting a candidate handshake must ack before a slow peer close completes."""
+    handshake_entered = threading.Event()
+    interrupt_queued = threading.Event()
+    close_entered = threading.Event()
+    allow_close = threading.Event()
+    arm_cleanup_watch = threading.Event()
+    await_cleanup_entered = threading.Event()
+    next_connected = threading.Event()
+    second_done_sent = threading.Event()
+    connects: list = []
+    candidate_closed_before_next = False
+
+    warmup_ws = _MinimalWebSocket(
+        greeting=[
+            {"type": "tts.connection.done", "data": {"session_id": "warmup-sid"}},
+            {"type": "tts.response.created"},
+        ]
+    )
+    candidate_ws = _SlowCloseWebSocket(
+        greeting=(),
+        close_entered=close_entered,
+        allow_close=allow_close,
+    )
+
+    def on_send_next(payload):
+        data = json.loads(payload)
+        msg_type = data.get("type")
+        if msg_type == "tts.create":
+            return [{"type": "tts.response.created"}]
+        if msg_type == "tts.text.done":
+            second_done_sent.set()
+            return [{"type": "tts.response.audio.done"}]
+        return ()
+
+    next_ws = _MinimalWebSocket(
+        greeting=[{"type": "tts.connection.done", "data": {"session_id": "next-sid"}}],
+        on_send=on_send_next,
+    )
+    remaining = [warmup_ws, candidate_ws, next_ws]
+
+    async def fake_connect(*_args, **_kwargs):
+        nonlocal candidate_closed_before_next
+        sock = remaining.pop(0)
+        connects.append(sock)
+        if sock is candidate_ws:
+            handshake_entered.set()
+        elif sock is next_ws:
+            candidate_closed_before_next = candidate_ws.closed.is_set()
+            next_connected.set()
+        return sock
+
+    if handshake_outcome in {"timeout", "exception"}:
+        real_wait_for = _step_protocol.asyncio.wait_for
+        injected_candidate_failure = False
+
+        async def controlled_wait_for(awaitable, timeout):
+            nonlocal injected_candidate_failure
+            if (
+                not injected_candidate_failure
+                and len(connects) == 2
+                and getattr(getattr(awaitable, "cr_code", None), "co_name", "") == "wait_conn"
+            ):
+                injected_candidate_failure = True
+                deadline = time.monotonic() + _HANG_TIMEOUT
+                while not interrupt_queued.is_set() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.005)
+                awaitable.close()
+                if handshake_outcome == "timeout":
+                    raise asyncio.TimeoutError
+                raise RuntimeError("injected candidate handshake failure")
+            return await real_wait_for(awaitable, timeout)
+
+        monkeypatch.setattr(_step_protocol.asyncio, "wait_for", controlled_wait_for)
+
+    orig_await_cleanup = _step_protocol.SpareSocket.await_cleanup
+
+    async def tracked_await_cleanup(self):
+        if arm_cleanup_watch.is_set():
+            await_cleanup_entered.set()
+        return await orig_await_cleanup(self)
+
+    monkeypatch.setattr(_step_protocol.SpareSocket, "await_cleanup", tracked_await_cleanup)
+    monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
+    monkeypatch.setattr(_step_protocol, "_record_tts_telemetry", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _step_protocol,
+        "get_config_manager",
+        lambda: SimpleNamespace(
+            get_core_config=lambda: {"FREE_TTS_URL": "wss://free.test/tts"},
+            get_character_data=lambda: ({}, {}, "zh-CN", None),
+        ),
+    )
+
+    request_queue: queue.Queue = queue.Queue()
+    response_queue: queue.Queue = queue.Queue()
+    target = (
+        step_mod.step_realtime_tts_worker
+        if provider_key == "step"
+        else free_mod.free_realtime_tts_worker
+    )
+    thread = threading.Thread(
+        target=target,
+        args=(request_queue, response_queue, "key-step", "voice-step"),
+        daemon=True,
+    )
+    thread.start()
+    seen_all: list = []
+    try:
+        _, seen_ready = _wait_for_item(response_queue, lambda item: item == ("__ready__", True))
+        seen_all.extend(seen_ready)
+
+        request_queue.put(("speech-1", "Stale speech interrupted mid-handshake!" * 2))
+        assert handshake_entered.wait(timeout=_HANG_TIMEOUT)
+
+        request_queue.put(("__interrupt__", 19))
+        interrupt_queued.set()
+        if handshake_outcome == "success":
+            candidate_ws.push_event({
+                "type": "tts.connection.done",
+                "data": {"session_id": "cand-sid"},
+            })
+        elif handshake_outcome == "missing_session":
+            candidate_ws.push_event({
+                "type": "tts.connection.done",
+                "data": {"session_id": None},
+            })
+
+        ack, seen_ack = _wait_for_item(
+            response_queue,
+            lambda item: item == (TTS_INTERRUPT_ACK_SENTINEL, 19),
+            timeout=0.5,
+        )
+        seen_all.extend(seen_ack)
+        assert ack == (TTS_INTERRUPT_ACK_SENTINEL, 19)
+        assert close_entered.wait(timeout=1.0)
+        assert not candidate_ws.closed.is_set()
+        assert candidate_ws.sent == []
+
+        # Follow-up speech must wait for the background candidate close before connecting.
+        arm_cleanup_watch.set()
+        request_queue.put(("speech-2", "Next speech after preempted candidate!" * 2))
+        request_queue.put((None, None))
+        assert await_cleanup_entered.wait(timeout=2.0)
+        assert not candidate_ws.closed.is_set()
+        assert not next_connected.is_set(), "next connect must not overlap closing candidate"
+        assert len(connects) == 2
+
+        allow_close.set()
+        assert next_connected.wait(timeout=2.0)
+        assert candidate_closed_before_next is True
+        assert second_done_sent.wait(timeout=_HANG_TIMEOUT)
+        done, seen_done = _wait_for_item(
+            response_queue,
+            lambda item: item == (TTS_AUDIO_DONE_SENTINEL, "speech-2"),
+        )
+        seen_all.extend(seen_done)
+        assert done == (TTS_AUDIO_DONE_SENTINEL, "speech-2")
+
+        request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+        thread.join(timeout=_HANG_TIMEOUT)
+    finally:
+        interrupt_queued.set()
+        allow_close.set()
+        if thread.is_alive():
+            request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+            thread.join(timeout=_HANG_TIMEOUT)
+
+    seen_all.extend(_drain_nowait(response_queue))
+    assert not thread.is_alive()
+    assert candidate_ws.closed.is_set()
+    assert candidate_ws.close_calls == 1
+    assert connects == [warmup_ws, candidate_ws, next_ws]
+    assert _ack_items(seen_all) == [(TTS_INTERRUPT_ACK_SENTINEL, 19)]
+    assert ("__reconnecting__", "TTS_RECONNECTING") not in seen_all
 
 
 def test_step_protocol_buffered_delta_reconnect_uses_bounded_close_timeout(monkeypatch):

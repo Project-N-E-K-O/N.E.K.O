@@ -1061,13 +1061,21 @@ def run_step_protocol_tts_worker(
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                # Control already owns this boundary; close in the
+                                # tracked background task so a slow peer close
+                                # cannot delay __interrupt_ack__ while
+                                # await_cleanup() still prevents overlapping connects.
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭握手超时的 TTS socket 失败",
+                                )
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭握手超时的 TTS socket 失败",
                             )
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
-                            if control_preempted:
+                            if _defer_queued_work_until_control():
                                 continue
                             if finish_requested:
                                 await _queue_finish_retry(current_speech_id)
@@ -1077,12 +1085,20 @@ def run_step_protocol_tts_worker(
                             control_preempted = _defer_queued_work_until_control()
                             retired_candidate_ws = candidate_ws
                             candidate_ws = None
+                            if control_preempted:
+                                spare.close_tracked(
+                                    retired_candidate_ws,
+                                    "关闭缺少 session_id 的 TTS socket 失败",
+                                )
+                                if candidate_rejected:
+                                    rejected_speech_id = current_speech_id
+                                    pending_text_buffer = ""
+                                continue
                             await _close_candidate_best_effort(
                                 retired_candidate_ws,
                                 "关闭缺少 session_id 的 TTS socket 失败",
                             )
-                            if not control_preempted:
-                                control_preempted = _defer_queued_work_until_control()
+                            control_preempted = _defer_queued_work_until_control()
                             if candidate_rejected:
                                 # Retrying this speech per chunk (or its finish
                                 # every second) only piles rejected connects on
@@ -1104,10 +1120,12 @@ def run_step_protocol_tts_worker(
                         if _defer_queued_work_until_control():
                             control_candidate_ws = candidate_ws
                             candidate_ws = None
-                            # Control already owns this boundary.  A cleanup
-                            # failure must not re-enter reconnect/backoff before
-                            # the queued interrupt or shutdown is processed.
-                            await _close_candidate_best_effort(
+                            # Control already owns this boundary.  Close in the
+                            # tracked background task so a slow peer close
+                            # cannot delay __interrupt_ack__ or stall shutdown,
+                            # while await_cleanup() still prevents overlapping
+                            # connects.
+                            spare.close_tracked(
                                 control_candidate_ws,
                                 "关闭被控制消息抢占的 TTS socket 失败",
                             )
@@ -1197,14 +1215,21 @@ def run_step_protocol_tts_worker(
                     except Exception as e:
                         failed_candidate_ws = candidate_ws
                         candidate_ws = None
-                        await _close_candidate_best_effort(
-                            failed_candidate_ws,
-                            "关闭失败的新 TTS socket 失败",
-                        )
+                        control_preempted = _defer_queued_work_until_control()
+                        if control_preempted:
+                            spare.close_tracked(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
+                        else:
+                            await _close_candidate_best_effort(
+                                failed_candidate_ws,
+                                "关闭失败的新 TTS socket 失败",
+                            )
                         ws = None
                         session_id = None
                         logger.error(f"重新建立连接失败: {e}")
-                        if _defer_queued_work_until_control():
+                        if control_preempted or _defer_queued_work_until_control():
                             continue
                         if 'HTTP 503' in str(e):
                             _enqueue_error(response_queue, json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
