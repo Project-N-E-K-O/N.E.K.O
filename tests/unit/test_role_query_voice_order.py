@@ -26,12 +26,16 @@ from tests.unit.test_role_expression import _owner
 @pytest.mark.parametrize("order", [
     "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
     "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
+    "rotated_during", "rotated_sequential",
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
     monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
     manager = _make_transcript_manager()
+    full_turn = order.startswith("rotated_")
+    order = order.removeprefix("rotated_")
+    initial_sid = manager.current_speech_id
     manager._fire_task = lambda coro: coro.close()
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
     manager._push_focus_thinking = AsyncMock()
@@ -60,6 +64,21 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         "on_input_transcript_with_route": accept,
         "on_input_transcript": accept,
     }
+    finished = asyncio.Event()
+    if full_turn:
+        manager._clear_tts_pipeline = AsyncMock()
+        manager.send_user_activity = AsyncMock()
+
+        async def rotate():
+            await manager.rotate_speech_id_for_response_done()
+            finished.set()
+
+        callbacks.update(
+            get_host_turn_id=manager.read_current_speech_id,
+            on_new_message=manager.handle_new_message,
+            on_sid_rotate=rotate,
+            on_response_done=AsyncMock(side_effect=finished.set) if provider == "raw" else None,
+        )
     if provider == "proxy":
         client = _no_server_vad_client(**callbacks)
     else:
@@ -94,6 +113,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     async def query(call_id, response_id):
         started.clear()
         release.clear()
+        if full_turn:
+            socket.feed({"type": "response.created", "response": {"id": response_id}})
         # The tool question is a paraphrase, not a transcript identity.
         socket.feed({
             **_raw_tool_event(call_id, response_id),
@@ -101,6 +122,20 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             "arguments": json.dumps({"question": "task status", "id": "B"}),
         })
         await started.wait()
+        if full_turn:
+            sid = manager.current_speech_id
+            assert sid is not None and client._current_turn_host_id == sid
+            if provider == "raw":
+                assert sid != initial_sid
+            finished.clear()
+            socket.feed({"type": "response.done", "response": {"id": response_id}})
+            # The tool is still blocked. A no-VAD proxy rotates here; server VAD
+            # already rotated on speech_stopped and keeps the same utterance.
+            await finished.wait()
+            if provider == "proxy":
+                assert manager.current_speech_id != sid
+            else:
+                assert manager.current_speech_id == sid
 
     receive = asyncio.create_task(client.handle_messages())
     expected = order in {"before", "during", "after", "older", "sequential"}
@@ -111,6 +146,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             if order == "duplicate_start":
                 speech("B")
             speech("B")
+            if full_turn and provider == "raw":
+                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
             if order == "before":
                 await transcript("B")
             await query("lookup-b", "response-1")
@@ -118,10 +155,12 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 # A second tool call of the same utterance is not a retry of the first.
                 release.set()
                 await _wait_for_tool_tasks(client)
-                socket.feed({"type": "response.created", "response": {"id": "second"}})
+                if not full_turn:
+                    socket.feed({"type": "response.created", "response": {"id": "second"}})
                 await query("lookup-b2", "second")
                 await transcript("B")
-                socket.feed({"type": "response.done", "response": {"id": "second"}})
+                if not full_turn:
+                    socket.feed({"type": "response.done", "response": {"id": "second"}})
             elif order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
                 await transcript("A" if order == "older" else "B")
             elif order in {"correction", "corrected_then_older"}:
