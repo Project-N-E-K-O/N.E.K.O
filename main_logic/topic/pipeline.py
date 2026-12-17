@@ -621,13 +621,12 @@ class TopicHookPool:
 
     def get_ready_materials(self, lanlan_name: str, *, max_items: int = 2) -> list[dict[str, Any]]:
         name = str(lanlan_name or "default")
+        batch = self._materials.get(name, [])
+        # All alternatives came from one analysis. Only the first is deepened.
+        if any(not self._research.owns_report(name, item.get("_research_role_id")) for item in batch):
+            return []
         materials = sorted(
-            [
-                item
-                for item in self._materials.get(name, [])
-                if item.get("status") == "pending"
-                and self._research.owns_report(name, item.get("_research_role_id"))
-            ],
+            [item for item in batch if item.get("status") == "pending"],
             key=lambda item: int(item.get("relevance", 0)),
             reverse=True,
         )
@@ -907,6 +906,14 @@ class TopicHookPool:
             name=f"topic_trigger_{name}",
         )
 
+    async def _skip_material_batch(self, name: str, material: dict[str, Any]) -> None:
+        # Only the first alternative is scheduled. Leaving siblings pending
+        # would block the next collection without a trigger to drain them.
+        material["status"] = "skipped"
+        self._materials[name] = []
+        if material.get("_signal_cutoff_at") is not None:
+            await self._discard_delivered_signals_async(name, material)
+
     async def _check_trigger_usage_gates(
         self,
         name: str,
@@ -918,9 +925,7 @@ class TopicHookPool:
             self._reschedule_trigger_retry(name, current_material, lang)
             return False
         if self._topic_was_recently_used(name, current_material):
-            current_material["status"] = "skipped"
-            self._materials[name] = []
-            await self._discard_delivered_signals_async(name, current_material)
+            await self._skip_material_batch(name, current_material)
             logger.info("[%s] topic material trigger skipped: already used", name)
             return False
         trigger_gap_seconds = self._seconds_until_next_topic_trigger(name)
@@ -977,7 +982,7 @@ class TopicHookPool:
                 return
             report_owner = current_material.get("_research_role_id")
             if not self._research.owns_report(name, report_owner):
-                current_material["status"] = "skipped"
+                await self._skip_material_batch(name, current_material)
                 return
             delivery_material = deepcopy(current_material)
             if delivery_material.pop("_research_role_id", None) is not None:

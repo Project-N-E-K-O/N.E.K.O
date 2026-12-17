@@ -1,6 +1,8 @@
 """Research reaches the normal topic callback. Only the model and final ACK are synthetic."""
 
 import asyncio
+import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,6 +29,7 @@ def delivery_case(application, monkeypatch):
     assert store.save("A", "a" * 32, BRIEF, REPORT, current=lambda: True)
     pool = TopicHookPool(
         signal_store_path=path,
+        min_user_turns_for_topic=1,
         topic_trigger=delivery.trigger_topic_hook_once,
         delivery_available=delivery.topic_hook_delivery_available,
     )
@@ -78,6 +81,38 @@ async def test_report_is_not_released_to_a_replacement_role(delivery_case, appli
         callback[DELIVERY_ACK_FUTURE_KEY].set_result(False)
     pool._cancel_trigger("A")
     assert not pool._used_topics["A"]
+
+
+async def test_replaced_role_drops_entire_batch_and_collects_new_topics(delivery_case, application):
+    pool, submitted = delivery_case
+    managers, _, _, _ = application
+    old = pool._materials["A"][0]
+    old["_signal_cutoff_at"] = time.time() - 1
+    pool._signal_store.note_turn("A", actor="user", text="Winter recording", now=old["_signal_cutoff_at"])
+    pool._materials["A"].append(dict(old, hook_id="second", interest="Winter credits"))
+    assert await pool._deepen_material("A", old, "en") == "cached"
+
+    previous = managers["A"]
+    await previous._role_runtime.aclose()
+    managers["A"] = _role("A", "c")
+    managers["A"].submit_proactive_callback = previous.submit_proactive_callback
+    assert not pool.get_ready_materials("A")
+    pool.note_user_message("A", "Spring flowers in my garden", lang="en")
+    pool._analyzer = AsyncMock(return_value=[{"interest": "Spring flowers", "hook_id": "spring"}])
+
+    async with asyncio.timeout(4):
+        await pool._run_trigger_when_available("A", old, "en")
+        assert old["status"] == "skipped" and submitted.empty() and not pool._used_topics["A"]
+        await pool.process_now("A")
+        pool._analyzer.assert_awaited_once()
+        signals = pool._analyzer.await_args.kwargs["global_signals"]
+        assert "Spring flowers" in signals and "Winter recording" not in signals
+        callback = await submitted.get()
+        assert callback["summary"] == "Spring flowers" and REPORT.summary not in callback["detail"]
+        callback[DELIVERY_ACK_FUTURE_KEY].set_result(True)
+        await pool._trigger_tasks["A"]
+    assert len(pool._used_topics["A"]) == 1 and submitted.empty()
+    assert pool.get_ready_materials("B")
 
 
 async def test_other_role_uses_single_query_and_ordinary_angle(delivery_case, application):
