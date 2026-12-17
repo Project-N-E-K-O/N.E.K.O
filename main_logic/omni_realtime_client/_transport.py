@@ -1476,7 +1476,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             event
                         )
                     )
-                    unique_vad = self._response_arbiter.identifies_vad_response(event)
+                    unique_voice = self._response_arbiter.identifies_voice_response(
+                        event, server_vad=self._has_server_vad
+                    )
                     expose_response = self._response_arbiter.notify_response_created(event)
                     self._response_created_total += 1
                     self._last_response_created_time = time.time()
@@ -1489,7 +1491,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # Confirm that owner without starting a second host lifecycle.
                     if expose_response:
                         self._begin_response_lifecycle(response_id)
-                    self._confirm_voice_response(response_id, unique_vad=unique_vad)
+                    self._confirm_voice_response(response_id, unique_voice=unique_voice)
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":
@@ -1516,7 +1518,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._note_raw_speech_started_scope(event.get("item_id"))
                     self._speech_started_total += 1
                     logger.info("Speech detected")
-                    self._response_arbiter.notify_server_vad_started()
+                    if self._has_server_vad:
+                        self._response_arbiter.notify_server_vad_started()
+                    else:
+                        self._response_arbiter.note_implicit_voice_start()
                     self._bind_input_route_identity_to_item(event.get("item_id"))
                     self._audio_in_buffer = True
                     # Reset silence timers.

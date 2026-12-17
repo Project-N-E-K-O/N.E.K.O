@@ -33,6 +33,8 @@ from tests.unit.test_role_expression import _owner
     ("rotated_timeout", "raw"), ("rotated_timeout_reset", "raw"),
     ("rotated_timeout_late", "raw"), ("rotated_timeout_unresolved", "raw"),
     ("rotated_timeout_pair", "raw"), ("rotated_timeout_duplicate", "raw"),
+    ("rotated_send_race", "raw"), ("rotated_send_race_next", "raw"), ("rotated_send_race_pair", "raw"),
+    ("rotated_not_sent", "raw"), ("rotated_second_final", "proxy"), ("rotated_after_prior", "proxy"),
     ("unannounced_parent", "raw"), ("unannounced_parent", "proxy"),
     ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
 ])
@@ -168,24 +170,63 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             else:
                 assert manager.current_speech_id == sid
 
+    async def stop_during_explicit_send(item_id):
+        arbiter = client._response_arbiter
+        writing, resume = asyncio.Event(), asyncio.Event()
+
+        before_create = order == "not_sent"
+
+        async def send(event):
+            assert event["type"] == ("conversation.item.create" if before_create else "response.create")
+            writing.set()
+            if not before_create:
+                await resume.wait()
+
+        item = {"type": "conversation.item.create", "item": {"id": "pending", "role": "user"}}
+        ticket = await arbiter.enqueue(
+            source="proactive", event_sender=send,
+            events_before_response=(item,) if before_create else (),
+            ack_expected=before_create, expected_item_id="pending" if before_create else None,
+        )
+        await writing.wait()
+        try:
+            speech(item_id)
+            socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": item_id})
+            while not arbiter.server_vad_response_pending:
+                await asyncio.sleep(0)
+        finally:
+            resume.set()
+        with pytest.raises(RuntimeError, match="pending server VAD"):
+            await ticket.done
+
     receive = asyncio.create_task(client.handle_messages())
     # Without an announced response, keep dispatching the call but let the
     # accepted transcript invalidate its result, even for a genuine late final.
     unproven = pending_a or order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
         not full_turn and order in {"during", "older"}
     )
+    proxy_overlap = provider == "proxy" and full_turn and order in {"older", "second_final"}
+    if proxy_overlap:
+        unproven = True
+    if order.startswith("send_race"):
+        unproven = order != "send_race_pair"
     if expired:
         unproven = order in {"timeout", "timeout_unresolved", "timeout_duplicate"}
-    expected = (expired and not unproven) or order in {"before", "after", "sequential", "interrupted_reply"} or (
-        full_turn and order in {"during", "older"}
+    expected = not unproven and (
+        expired or order in {"before", "after", "sequential", "interrupted_reply", "send_race_pair",
+                             "after_prior", "not_sent", "during", "older"}
     )
     try:
         async with asyncio.timeout(4):
             if order == "prior_announcement":
                 socket.feed({"type": "response.created", "response": {"id": "previous"}})
                 socket.feed({"type": "response.done", "response": {"id": "previous"}})
-            if order in {"older", "corrected_then_older", "prior_announcement", "late_unannounced"}:
+            if order in {"older", "corrected_then_older", "prior_announcement", "late_unannounced",
+                         "second_final", "after_prior"}:
                 speech("A")
+            if order == "after_prior":
+                socket.feed({"type": "response.created", "response": {"id": "earlier"}})
+                socket.feed({"type": "response.done", "response": {"id": "earlier"}})
             if unannounced_parent:
                 speech("A")
             if pending_a or expired:
@@ -233,7 +274,16 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                     "response_id": prior_id, "name": QUERY_TOOL_NAME, "delta": '{"question":"old task"}',
                 }
                 socket.feed(pending)
-            speech(current_item)
+            if order in {"send_race_next", "send_race_pair"}:
+                await stop_during_explicit_send("A")
+                frames = ("local", "auto") if order == "send_race_pair" else ("local",)
+                for name in frames:
+                    socket.feed({"type": "response.created", "response": {"id": name}})
+                    socket.feed({"type": "response.done", "response": {"id": name}})
+            if order in {"send_race", "not_sent"}:
+                await stop_during_explicit_send(current_item)
+            else:
+                speech(current_item)
             if order == "interrupted_reply":
                 # A's terminal is still outstanding. Neither a late completion
                 # nor another argument fragment belongs to B's fresh scope.
@@ -246,7 +296,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 manager._post_to_task_system.assert_not_awaited()
                 assert not client._inflight_tool_args
                 socket.feed({"type": "response.created", "response": {"id": "response-1"}})
-            if full_turn and provider == "raw" and order != "late_first":
+            if full_turn and provider == "raw" and order not in {"late_first", "send_race", "not_sent"}:
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": current_item})
             if order == "before":
                 await transcript("B")
@@ -274,8 +324,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 await transcript("C" if content_interrupted else "B")
                 if not full_turn:
                     socket.feed({"type": "response.done", "response": {"id": "second"}})
-            elif expired or unproven or order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
-                await transcript("A" if pending_a or order == "older" else current_item)
+            elif expired or unproven or order in {"during", "older", "idless", "missing_transcript_id",
+                                                  "duplicate_start", "send_race_pair", "after_prior", "not_sent"}:
+                await transcript("A" if pending_a or order in {"older", "after_prior"} else current_item)
             elif order in {"correction", "corrected_then_older"}:
                 await transcript("C")
                 if order == "corrected_then_older":
