@@ -37,7 +37,8 @@ def asks_last_round(text: str) -> bool:
     phrase = text.strip().casefold()
     if phrase.endswith(("?", "？")):
         phrase = phrase[:-1]
-    return phrase in _QUESTIONS or asks_round_inspiration(text)
+    # Only Spanish entries register an opening mark. Allow keyboards that omit it.
+    return phrase in _QUESTIONS or f"¿{phrase}" in _QUESTIONS or asks_round_inspiration(text)
 
 
 # A question about *which moment* of a particular recent game would

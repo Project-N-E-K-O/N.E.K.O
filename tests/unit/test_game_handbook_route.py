@@ -201,3 +201,106 @@ async def test_hint_preference_without_storage_reports_failure_instead_of_accept
     failure = label("zh-CN", "hintNotSaved")
     assert failure
     manager.send_status.assert_awaited_once_with(failure)
+
+
+async def test_handbook_survives_five_seconds_between_game_heartbeats(playing, match, chat):
+    send, model = playing
+    state = match()
+    state["last_heartbeat_at"] -= 5
+    page = get_locale_text("zh-CN", "badminton.startTutorial.charge", "")
+    assert page and (await send("打开游戏手册") or "").split("\n")[0] == page
+    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    assert await send("看看你的游戏笔记") == page
+    model.assert_not_awaited()
+    chat.manager.send_status.assert_not_awaited()
+    ends = chat.manager._send_turn_end_to_frontend.await_args_list
+    assert [item.args[0]["request_id"] for item in ends] == ["req-0", "req-1", "req-2"]
+
+
+@pytest.mark.parametrize("change", ["language", "stopped", "page_exit", "input", "role", "reconnect"])
+async def test_interrupted_save_finishes_only_its_own_live_chat_turn(playing, match, chat, monkeypatch, change):
+    from main_logic.role_runtime import game_library, runtime
+
+    send, model = playing
+    manager = chat.manager
+    state = match()
+    assert await send("打开游戏手册")
+    manager.render_chat_blocks.reset_mock()
+    manager._send_turn_end_to_frontend.reset_mock()
+    write = Mock(wraps=game_library._bookmark)
+    monkeypatch.setattr(game_library, "_bookmark", write)
+
+    async def during_activity():
+        if change == "language":
+            manager.user_language = "en"
+        elif change == "stopped":
+            state["game_started"] = False
+        elif change == "input":
+            runtime.interrupt(manager)
+        elif change == "role":
+            chat.revoke()
+        elif change == "reconnect":
+            manager.websocket = Mock()
+
+    manager.send_user_activity.side_effect = during_activity
+    if change == "page_exit":
+        page = game_library._page
+
+        def exit_while_loading(*args):
+            state["_exit_flow_started"] = True
+            return page(*args)
+
+        monkeypatch.setattr(game_library, "_page", exit_while_loading)
+
+    assert await send("收藏这条游戏教程") is None
+    write.assert_not_called()
+    model.assert_not_awaited()
+    manager.render_chat_blocks.assert_not_awaited()
+    if change in ("input", "role", "reconnect"):
+        manager.send_status.assert_not_awaited()
+        manager._send_turn_end_to_frontend.assert_not_awaited()
+    else:
+        manager._send_turn_end_to_frontend.assert_awaited_once()
+        assert manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "req-1"
+        notice = label(manager.user_language, "interrupted")
+        assert notice
+        manager.send_status.assert_awaited_once_with(notice)
+
+
+@pytest.mark.parametrize("stage", ["load", "render"])
+async def test_streaming_handbook_changes_round_before_or_during_card_delivery(chat, match, monkeypatch, stage):
+    from main_logic.role_runtime import game_library
+    from tests.unit.test_life_text_ingress import _input
+
+    match()
+    manager = chat.manager
+    manager.send_status = AsyncMock()
+    page = game_library._page
+
+    def load(*args):
+        result = page(*args)
+        match(activation="later")
+        return result
+
+    async def render(*args, **kwargs):
+        match(activation="later")
+        return False
+
+    if stage == "load":
+        monkeypatch.setattr(game_library, "_page", load)
+    else:
+        manager.render_chat_blocks.side_effect = render
+
+    try:
+        await manager._process_stream_input(_input(data="打开游戏手册", request_id="local-book"))
+        manager.session.stream_text.assert_not_awaited()
+        manager._send_turn_end_to_frontend.assert_awaited_once()
+        assert manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "local-book"
+        if stage == "load":
+            manager.render_chat_blocks.assert_not_awaited()
+            manager.send_status.assert_awaited_once_with(label("zh-CN", "interrupted"))
+        else:
+            manager.render_chat_blocks.assert_awaited_once()
+            manager.send_status.assert_not_awaited()
+    finally:
+        await chat.aclose()

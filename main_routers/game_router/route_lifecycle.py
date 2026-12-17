@@ -61,7 +61,15 @@ import time
 import uuid
 from typing import Any
 from ..shared_state import get_session_manager
-from utils.game_route_state import _game_route_states, _route_state_key
+from utils.game_route_state import (
+    _GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS,
+    _GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS,
+    _game_route_states,
+    _route_heartbeat_expired as _route_heartbeat_expired,
+    _route_heartbeat_timeout_seconds as _route_heartbeat_timeout_seconds,
+    _route_liveness_at as _route_liveness_at,
+    _route_state_key,
+)
 from utils.takeover_lease import (
     TakeoverKind,
     TakeoverLease,
@@ -268,12 +276,6 @@ _GAME_ROUTE_OUTPUT_LIMIT = 50
 
 
 _GAME_ROUTE_HEARTBEAT_INTERVAL_SECONDS = 2.5
-
-
-_GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS = 10.0
-
-
-_GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS = 60.0
 
 
 _GAME_ROUTE_HEARTBEAT_SWEEP_SECONDS = 2.0
@@ -797,35 +799,6 @@ async def _cancel_game_context_organizer_before_disabled_archive(state: dict) ->
             exc,
             exc_info=True,
         )
-
-
-def _route_liveness_at(state: dict) -> float:
-    """Return the timestamp proving the game page heartbeat is still alive."""
-    for key in ("last_heartbeat_at", "created_at"):
-        try:
-            value = float(state.get(key) or 0)
-        except (TypeError, ValueError):
-            continue
-        if value > 0:
-            return value
-    return 0.0
-
-
-def _route_heartbeat_expired(state: dict, now: float) -> bool:
-    return now - _route_liveness_at(state) > _route_heartbeat_timeout_seconds(state)
-
-
-def _route_heartbeat_timeout_seconds(state: dict) -> float:
-    """Use a longer grace window while the browser reports the game tab hidden."""
-    visibility = str(state.get("visibility_state") or "").strip().lower()
-    page_visible = state.get("page_visible")
-    hidden = page_visible is False or visibility in {"hidden", "prerender", "unloaded"}
-    key = "hidden_heartbeat_timeout_seconds" if hidden else "heartbeat_timeout_seconds"
-    fallback = _GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS if hidden else _GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS
-    try:
-        return max(1.0, float(state.get(key, fallback) or fallback))
-    except (TypeError, ValueError):
-        return fallback
 
 
 def _update_route_visibility_from_payload(state: dict, data: dict) -> None:

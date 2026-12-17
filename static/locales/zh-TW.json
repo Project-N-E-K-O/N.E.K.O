@@ -25,6 +25,7 @@
         "gameHandbook": {
             "source_badminton": "羽球 · 內建教學",
             "source_soccer": "足球 · 內建教學",
+            "interrupted": "未能顯示這次遊戲指令的結果，請在目前的對局重新查看。",
             "hintNotSaved": "無法儲存長期提示偏好，請再試一次。",
             "hintChoice": "已收到主動提示偏好。本局與長期設定分別生效。",
             "saveHelp": "想留到下一局，可以說「收藏這條遊戲教學」。",

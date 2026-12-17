@@ -8,7 +8,7 @@ import time
 
 from utils.game_followup import asks_current_score, asks_last_round
 from utils.game_observation import valid_fact, valid_id
-from utils.game_route_state import _get_active_game_route_state
+from utils.game_route_state import _get_active_game_route_state, _route_heartbeat_expired, _route_liveness_at
 from utils.language_utils import normalize_language_code
 
 from . import expression, game_handbook, game_hint, game_library
@@ -29,9 +29,10 @@ def _live(name):
     if (not state or state.get("game_started") is not True or state.get("_exit_flow_started")
             or not valid_id(state.get("game_type")) or not valid_id(state.get("_route_activation_id"))):
         return None
-    # A route can remain mounted after a hidden game stops reporting.
-    at = state.get("last_heartbeat_at")
-    if type(at) not in (int, float) or not 0 <= time.time() - at < _GAME.ttl:
+    # Page liveness follows the route. Each prepared reader has its own shorter deadline.
+    now = time.time()
+    if (state.get("heartbeat_enabled") is False or not 0 < _route_liveness_at(state) <= now
+            or _route_heartbeat_expired(state, now)):
         return None
     return state
 
@@ -215,22 +216,23 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
     revision, generation = owner.input_revision, owner.reload_generation
     socket = getattr(manager, "websocket", None)
 
+    from utils.locale_text import get_locale_text
+
+    def same_turn():
+        return scope.current(owner, revision, generation) and getattr(manager, "websocket", None) is socket
+
     def current():
-        return (scope.current(owner, revision, generation) and getattr(manager, "websocket", None) is socket
-                and _live(manager.lanlan_name) is state and state.get("game_type") == game
+        return (same_turn() and _live(manager.lanlan_name) is state and state.get("game_type") == game
                 and state.get("_route_activation_id") == activation and _language(manager) == language)
 
     if route is not None:
         await manager.send_user_activity()
-        if not current():
-            return True
+    attempted = False
     if op:
-        await games.handbook.show(
+        attempted = await games.handbook.show(
             owner, state, op, language, current, on_dispatch_attempted=on_dispatch_attempted,
         )
-    else:
-        from utils.locale_text import get_locale_text
-
+    elif current():
         selection = games.choice
         persistent = game_hint.preference(game, text) is not None
 
@@ -238,14 +240,16 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             label = await asyncio.to_thread(get_locale_text, language, "companionSession.gameHandbook." + key, "")
             if label and current() and (not persistent or games.choice is selection):
                 await manager.send_status(label)
+                return True
+            return False
 
         async def failed():
             await notice("hintNotSaved")
 
         if persistent and (selection is None or (selection.pending is None and selection.disabled is None)):
-            await failed()
+            attempted = await notice("hintNotSaved")
         else:
-            await notice("hintChoice")
+            attempted = await notice("hintChoice")
             # A fast write can finish during the acknowledgement. Register
             # only after it, so an error can never precede its acceptance.
             if persistent and current() and games.choice is selection:
@@ -254,7 +258,15 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
                 elif selection.disabled is None:
                     await failed()
 
+    # A game or language change can invalidate the card while the original
+    # chat turn still needs feedback. Never replay a claimed command in a new game.
+    if not attempted and same_turn():
+        label = await asyncio.to_thread(
+            get_locale_text, _language(manager), "companionSession.gameHandbook.interrupted", "",
+        )
+        if label and same_turn():
+            await manager.send_status(label)
     # Ordinary streaming closes its own user turn. System cards never start one.
-    if route is not None and current():
+    if route is not None and same_turn():
         await manager._emit_agent_callback_turn_end(request_id)
     return True

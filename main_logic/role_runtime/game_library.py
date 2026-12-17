@@ -123,11 +123,14 @@ class Handbook:
         self.last = None
         self.lock = asyncio.Lock()
 
-    async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None):
+    async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None) -> bool:
+        """Return False only when interrupted before attempting to display the result."""
         revision = owner.input_revision
         async with self.lock:
-            if not current() or self.last == revision:
-                return
+            if self.last == revision:
+                return True
+            if not current():
+                return False
             # Consume the queued command once, before changing the displayed
             # page or saving it. Rendering the result can be cancelled.
             if callable(on_dispatch_attempted):
@@ -141,7 +144,7 @@ class Handbook:
             try:
                 page = await asyncio.to_thread(_page, game, language)
                 if not current():
-                    return
+                    return False
                 if page:
                     text, mark = page
                 where = profile(owner)
@@ -158,7 +161,7 @@ class Handbook:
                 status = "unavailable"
 
             if not current():
-                return
+                return False
             parts, title = await asyncio.to_thread(_card, game, language, status, text)
             if current():
                 sent = await owner.manager.render_chat_blocks(
@@ -175,6 +178,8 @@ class Handbook:
                         )
                     if notice and current():
                         await owner.manager.send_status(notice)
-                    return
+                    return True
                 if sent and status == "open" and current():
                     self.shown = revision, scope, mark, SessionScope(owner), ref(socket) if socket is not None else None
+                return True
+            return False

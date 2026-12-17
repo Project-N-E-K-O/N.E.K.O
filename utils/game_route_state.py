@@ -165,6 +165,40 @@ def _get_supersede_lock(lanlan_name: str) -> "asyncio.Lock":
     return lock
 
 
+# Route cleanup and role-local readers use the same wall-clock grace window.
+_GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS = 10.0
+_GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS = 60.0
+
+
+def _route_liveness_at(state: dict) -> float:
+    """Return the timestamp proving the game page heartbeat is still alive."""
+    for key in ("last_heartbeat_at", "created_at"):
+        try:
+            value = float(state.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return 0.0
+
+
+def _route_heartbeat_expired(state: dict, now: float) -> bool:
+    return now - _route_liveness_at(state) > _route_heartbeat_timeout_seconds(state)
+
+
+def _route_heartbeat_timeout_seconds(state: dict) -> float:
+    """Use a longer grace window while the browser reports the game tab hidden."""
+    visibility = str(state.get("visibility_state") or "").strip().lower()
+    page_visible = state.get("page_visible")
+    hidden = page_visible is False or visibility in {"hidden", "prerender", "unloaded"}
+    key = "hidden_heartbeat_timeout_seconds" if hidden else "heartbeat_timeout_seconds"
+    fallback = _GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS if hidden else _GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS
+    try:
+        return max(1.0, float(state.get(key, fallback) or fallback))
+    except (TypeError, ValueError):
+        return fallback
+
+
 def _get_active_game_route_state(
     lanlan_name: str,
     game_type: str | None = None,

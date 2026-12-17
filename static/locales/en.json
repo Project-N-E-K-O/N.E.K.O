@@ -25,6 +25,7 @@
         "gameHandbook": {
             "source_badminton": "Badminton · Built-in tutorial",
             "source_soccer": "Soccer · Built-in tutorial",
+            "interrupted": "Could not display the result of this game command. Check again in the current match.",
             "hintNotSaved": "Could not save your hint preference for future matches. Please try again.",
             "hintChoice": "Hint preference received. This match and future matches have separate settings.",
             "saveHelp": "To keep this for later, say “Save this game tip”.",

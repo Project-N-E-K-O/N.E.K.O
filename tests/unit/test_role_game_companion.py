@@ -79,6 +79,31 @@ def test_default_path_and_two_role_score_rechecks(matches, monkeypatch):
     assert second_read() is None
 
 
+@pytest.mark.parametrize(("state_changes", "elapsed", "available"), [
+    ({}, 5, True),
+    ({}, 10, True),
+    ({}, 11, False),
+    ({"visibility_state": "hidden"}, 59, True),
+    ({"visibility_state": "hidden"}, 61, False),
+    ({"heartbeat_timeout_seconds": 2}, 3, False),
+    ({"heartbeat_enabled": False}, 1, False),
+    ({}, -1, False),
+    ({"last_heartbeat_at": None}, 0, False),
+])
+def test_score_access_uses_active_game_route_heartbeat(matches, monkeypatch, state_changes, elapsed, available):
+    from tests.fake_clock import patch_module_clock
+
+    manager, state = matches("A")
+    now = state["last_heartbeat_at"] + elapsed
+    patch_module_clock(monkeypatch, install_game, time=lambda: now)
+    state.update(state_changes)
+    answer = _read(runtime.get_runtime(manager), "这局比分是多少？")
+    if available:
+        assert answer == {"game_observation": {"game": "badminton", "score": {"player": 9, "ai": 6}}}
+    else:
+        assert answer is None
+
+
 @pytest.mark.parametrize("game", ["badminton", "soccer"])
 def test_same_score_heartbeat_preserves_the_reader_but_not_past_its_deadline(matches, monkeypatch, game):
     from tests.fake_clock import patch_module_clock
@@ -141,6 +166,18 @@ async def test_voice_game_observation_skips_reads_and_transcripts_never_change_h
     assert owner.component("games").paused == "round-1"
 
 
+@pytest.mark.parametrize("question", ["Qué pasó en la última ronda?", "Cuál fue el marcador de la última ronda?"])
+def test_spanish_last_round_accepts_optional_opening_mark(matches, question):
+    manager, state = matches("A", "sample-plugin", lang="es")
+    owner = runtime.get_runtime(manager)
+    fact = {"phase": "finished", "turn": 4, "score": 15, "opponent_score": 9}
+    state["last_state"] = {"type": "game_observation", "version": 1, "seq": 4, "fact": fact}
+    assert _read(owner, "¿" + question) == {"game_observation": fact}
+    assert _read(owner, question) == {"game_observation": fact}
+    assert _read(owner, "¿Cuál es el marcador de esta ronda?") is None
+    assert _read(owner, f"«{question}»") is None
+
+
 def test_plugin_events_are_data_and_only_for_the_named_round(matches):
     manager, state = matches("A", "sample-plugin")
     owner = runtime.get_runtime(manager)
@@ -182,7 +219,7 @@ def test_no_invented_score(matches, case):
     reader = expression.begin(runtime.get_runtime(manager), "本局比分多少？", "text")
     assert reader() is not None
     if case == "stale":
-        state["last_heartbeat_at"] -= 5
+        state["last_heartbeat_at"] -= 11
     elif case == "inactive":
         state["game_route_active"] = False
     elif case == "stopped":
