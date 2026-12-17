@@ -1,12 +1,13 @@
 """An older workbench-free build must leave both sets of originals recoverable."""
 
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from tests.unit.test_storage_migration import _make_config_manager
+from tests.unit.test_storage_migration import _link_directory, _make_config_manager
 from utils import storage_migration as migration
 from utils.storage_policy import load_storage_policy, save_storage_policy
 
@@ -46,6 +47,9 @@ def _schedule(manager, source, target):
         ("backed_up", "stage"),
         ("published", "trash"),
         ("published", "scores"),
+        ("published", "target-native"),
+        ("backed_up", "backup-native"),
+        ("backed_up", "stage-native"),
     ],
 )
 def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monkeypatch, boundary, unavailable):
@@ -104,6 +108,7 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
 
     monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
     if unavailable:
+        location, _, native = unavailable.partition("-")
         parent = {
             "source": source / "companion",
             "target": target / "companion",
@@ -111,16 +116,38 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
             "stage": transaction / "stage" / "companion",
             "trash": transaction / "trash" / "companion",
             "scores": target / "state",
-        }[unavailable]
+        }[location]
         parent.mkdir(parents=True, exist_ok=True)
         classify = migration.classify_entry_no_follow
 
         def unavailable_parent(path):
             return "file" if Path(path) == parent else classify(path)
 
-        with monkeypatch.context() as blocked:
-            blocked.setattr(migration, "classify_entry_no_follow", unavailable_parent)
+        if native:
+            # The alias and the independent original stay inside this fixture.
+            # Keep the real filesystem classifier and compare every stored byte.
+            original = tmp_path / "held-original"
+            assert parent.resolve().is_relative_to(tmp_path.resolve())
+            parent.rename(original)
+            _link_directory(parent, original)
+            assert parent.samefile(original)
+
+            def contents(root):
+                return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+            before = contents(original), contents(transaction)
             refusal = migration.run_pending_storage_migration(manager)
+            assert parent.samefile(original)
+            assert (contents(original), contents(transaction)) == before
+            if os.name == "nt":
+                parent.rmdir()
+            else:
+                parent.unlink()
+            original.rename(parent)
+        else:
+            with monkeypatch.context() as blocked:
+                blocked.setattr(migration, "classify_entry_no_follow", unavailable_parent)
+                refusal = migration.run_pending_storage_migration(manager)
         assert refusal["error_code"] == "migration_rollback_required"
         assert migration.is_storage_migration_pending(refusal["payload"])
         assert Path(load_storage_policy(manager)["selected_root"]) == source
