@@ -1659,7 +1659,19 @@ class RealtimeResponseArbiter:
         # An extra server response may close a gap left by a missing start.
         # An echo of a local item/create, duplicate or id-less announcement
         # cannot do that. Require an independent terminal for this same ID.
-        self._remember_seen_response_id(response_id, voice_candidate=self._independent_server_response())
+        # If VAD timed out while the explicit write was still pending,
+        # its owner claimed the first ID of the race. The other ID can
+        # still settle the remaining origin without identifying a speaker.
+        paired_send = (
+            owner is not None
+            and owner.server_vad_won_during_response_send
+            and owner.response_id is not None
+            and self._seen_response_ids.get(owner.response_id, False)
+            and self._idless_server_response_at is None
+        )
+        self._remember_seen_response_id(
+            response_id, voice_candidate=paired_send or self._independent_server_response()
+        )
         if response_id is not None:
             self._remember_server_response_id(response_id)
         else:

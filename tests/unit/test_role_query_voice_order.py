@@ -42,6 +42,7 @@ from tests.unit.test_role_expression import _owner
     ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
     ("rotated_queue", "raw"), ("rotated_queue", "proxy"),
     ("rotated_open_forward", "raw"), ("rotated_open_reverse", "raw"),
+    ("rotated_expired_open_forward", "raw"), ("rotated_expired_open_reverse", "raw"),
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -61,6 +62,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     expired = order.startswith("timeout")
     third = order in {"timeout_pair", "timeout_duplicate", "timeout_unresolved"}
     current_item = "C" if third else "B"
+    expire_during_send = order.startswith("expired_open_")
+    order = order.removeprefix("expired_")
     open_send = order in {"open_forward", "open_reverse"}
     queued = order == "queue"
     initial_sid = manager.current_speech_id
@@ -186,6 +189,13 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             else:
                 assert manager.current_speech_id == sid
 
+    async def expire_announcement(arbiter):
+        while arbiter._server_vad_pending_handle is None:
+            await asyncio.sleep(0)
+        arbiter._server_vad_pending_handle.cancel()
+        arbiter._server_vad_pending_expired()
+        assert not arbiter.server_vad_response_pending
+
     async def stop_during_explicit_send(item_id):
         arbiter = client._response_arbiter
         writing, resume = asyncio.Event(), asyncio.Event()
@@ -211,6 +221,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             while not arbiter.server_vad_response_pending:
                 await asyncio.sleep(0)
             if open_send:
+                if expire_during_send:
+                    await expire_announcement(arbiter)
+                    assert not ticket.sent.done()
                 for rid in ("one", "two"):
                     socket.feed({"type": "response.created", "response": {"id": rid}})
                 ends = ("one", "two") if order == "open_forward" else ("two", "one")
@@ -260,10 +273,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
             if expired:
                 arbiter = client._response_arbiter
-                while arbiter._server_vad_pending_handle is None:
-                    await asyncio.sleep(0)
-                arbiter._server_vad_pending_handle.cancel()
-                arbiter._server_vad_pending_expired()
+                await expire_announcement(arbiter)
                 assert not arbiter.is_busy
                 if order == "timeout_reset":
                     arbiter.reset_connection_state()
