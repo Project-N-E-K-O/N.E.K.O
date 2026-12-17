@@ -22,6 +22,23 @@
         "unavailable": "作業メモを利用できません。この端末を操作側にして、作業モードで集中タイマー機能を有効にしてください。"
     },
     "companionSession": {
+        "album": {
+            "title": "彼女の作品帳",
+            "localCopy": "ローカルコピー",
+            "cover": "プレイリストの表紙",
+            "story": "短編",
+            "draft": "制作中",
+            "finished": "完成",
+            "enlarge": "拡大",
+            "collapse": "閉じる",
+            "pair": "最近の2作（古い順）",
+            "needPair": "この種類の完成作はまだ2つそろっていません。",
+            "practice": "完成回数には再制作も含みます。",
+            "revisit": "第{edition}号の再制作",
+            "canAddTracks": "裏表紙に曲目を載せられるようになったよ。",
+            "canAddEnding": "短編にもう一つの結末を書けるようになったよ。",
+            "anotherEnding": "もう一つの結末"
+        },
         "workTimer": {
             "focusDone": "集中タイム終了。ちょっと伸びをしよう。",
             "restDone": "休憩が終わったよ。ゆっくり戻ろうね。"
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "完成した短編はまだありません。",
+        "noCompletedCover": "完成したプレイリストのカバーはまだありません。",
+        "workReadUnavailable": "今は作品を開けません。しばらくしてからもう一度お試しください。",
         "audioMessageRecord": "音声メッセージを録音",
         "audioMessageStop": "停止して送信",
         "audioHistoryMessage": "音声メッセージ",

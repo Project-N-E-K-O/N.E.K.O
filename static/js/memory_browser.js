@@ -4285,7 +4285,7 @@
                 })
             });
             const payload = await readJsonResponse(resp);
-            if (session !== storageLocationSession) return null;
+            if (session !== storageLocationSession || input.value !== selectedRoot) return null;
             if (!resp.ok || !payload || payload.ok !== true) {
                 throw new Error(storageErrorMessage(payload, translate('memory.storagePreflightFailed', '预检失败')));
             }
@@ -4315,22 +4315,32 @@
             renderStorageRestartButton();
             return false;
         }
-        const selectedRoot = String(storagePreflightState.selected_root || storagePreflightState.target_root || '').trim();
+        const preview = storagePreflightState;
+        const selectedRoot = String(preview.selected_root || preview.target_root || '').trim();
         if (!selectedRoot) {
             setStoragePreflightResult(translate('memory.storagePreflightFailed', '预检失败'), 'error');
             return false;
         }
 
-        let confirmExistingTargetContent = false;
-        if (storagePreflightState.requires_existing_target_confirmation) {
-            const message = storagePreflightState.existing_target_confirmation_message
+        const request = {
+            selected_root: selectedRoot,
+            selection_source: preview.selection_source || 'custom',
+            confirm_existing_target_content: !!preview.requires_existing_target_confirmation,
+        };
+        if (typeof preview.target_work_revision === 'string' && preview.target_work_revision) {
+            request.target_work_revision = preview.target_work_revision;
+        }
+        if (request.confirm_existing_target_content) {
+            const input = document.getElementById('storage-target-root-input');
+            const shownPath = input?.value;
+            const message = preview.existing_target_confirmation_message
                 || translate('memory.storageExistingTargetWarning', '目标位置已经包含现有数据，后续确认迁移前需要二次确认。');
             const session = storageLocationSession;
             const confirmed = await window.showConfirm(message, translate('memory.storageManagementTitle', '更改存储位置'), {
                 okText: translate('memory.storageConfirmRestart', '确认并重启')
             });
-            if (!confirmed || session !== storageLocationSession) return false;
-            confirmExistingTargetContent = true;
+            if (!confirmed || session !== storageLocationSession
+                || storagePreflightState !== preview || input?.value !== shownPath) return false;
         }
 
         const restartBtn = document.getElementById('storage-location-restart-btn');
@@ -4355,14 +4365,13 @@
             const resp = await fetch('/api/storage/location/restart', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    selected_root: selectedRoot,
-                    selection_source: storagePreflightState.selection_source || 'custom',
-                    confirm_existing_target_content: confirmExistingTargetContent
-                })
+                body: JSON.stringify(request)
             });
             const payload = await readJsonResponse(resp);
             if (!resp.ok || !payload || payload.ok !== true) {
+                if (payload?.error_code === 'target_confirmation_required' && storagePreflightState === preview) {
+                    storagePreflightState = null;
+                }
                 throw new Error(storageErrorMessage(payload, translate('memory.storageRestartFailed', '重启请求失败')));
             }
             restartAccepted = true;
@@ -4400,6 +4409,7 @@
         if (session !== storageLocationSession) return;
         if (
             !payload
+            || payload !== storagePreflightState
             || payload.result !== 'restart_required'
             || payload.blocking_error_code
             || payload.blocking_error_message
