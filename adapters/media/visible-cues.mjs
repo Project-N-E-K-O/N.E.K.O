@@ -98,10 +98,16 @@ export function observeVisibleCues(video, track, emit, checkSource = null) {
         if (active) {
             // Keep plain text only. In particular a WebVTT timestamp tag can
             // divide one active cue into words that have yet to be revealed.
-            const text = active.text;
-            if (typeof text !== "string" || !text.trim() || text.length > 512 || text.includes("<")) {
-                return pause();
+            const raw = active.text;
+            if (typeof raw !== "string" || raw.length > 512 || raw.includes("<")) return pause();
+            // Native WebVTT exposes the encoded source in .text. Ask the
+            // browser for the rendered string, never insert its fragment.
+            let text = raw;
+            if (raw.includes("&")) {
+                try { text = active.getCueAsHTML().textContent; }
+                catch { return pause(); }
             }
+            if (typeof text !== "string" || !text.trim() || text.length > 512) return pause();
             if (!keys.has(active)) keys.set(active, String(++nextKey));
             cue = { key: keys.get(active), text, start: active.startTime, end: active.endTime };
         }

@@ -189,6 +189,15 @@ function present({ seq, line }) {
     function onScreen() {
         if (tick.parent !== surface() || modalOpen() || !visible(item.host) || !visible(item.tag)) return false;
         const box = item.tag.getBoundingClientRect();
+        // The bubble is click-through, so elementFromPoint would skip it.
+        // Use only open layers' geometry, including pointer-events:none.
+        const overlaps = layer => {
+            if (!visible(layer)) return false;
+            const r = layer.getBoundingClientRect();
+            return r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+        };
+        for (const dialog of dialogs) if (dialog.matches("[open]") && overlaps(dialog)) return false;
+        for (const popover of item.popovers) if (popover.matches?.(":popover-open") && overlaps(popover)) return false;
         const player = video.getBoundingClientRect();
         return box.left >= Math.max(0, player.left) && box.right <= Math.min(innerWidth, player.right)
             && box.top >= Math.max(0, player.top) && box.bottom <= Math.min(innerHeight, player.bottom);
@@ -211,6 +220,8 @@ function present({ seq, line }) {
             + "font:600 16px/1.45 system-ui,sans-serif;overflow-wrap:anywhere;box-shadow:0 3px 14px #15102144";
         tag.textContent = line;
         host.attachShadow({ mode: "closed" }).append(tag);
+        // Snapshot once per bubble and notice new popovers between receipts.
+        item.popovers = new Set(document.querySelectorAll(":popover-open"));
         tick.parent.append(host);
         item.paint = requestAnimationFrame(() => {
             if (bubble !== item) return;
@@ -268,6 +279,9 @@ if (file) {
 for (const event of ["loadstart", "emptied", "abort", "error"]) video.addEventListener(event, close, options);
 window.addEventListener("pagehide", close, options);
 window.navigation?.addEventListener("currententrychange", close, options);
+document.addEventListener("beforetoggle", event => {
+    if (event.newState === "open") bubble?.popovers?.add(event.target);
+}, { ...options, capture: true });
 document.addEventListener("fullscreenchange", () => {
     resetGap();
     if (!current()) close();

@@ -95,9 +95,13 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
     };
     const window = new EventTarget();
     window.navigation = Object.assign(new EventTarget(), { currentEntry: {} });
-    const dialogs = [];
+    const dialogs = [], popovers = [];
     const document = Object.assign(new EventTarget(), {
         hidden: false, defaultView: window, createElement: () => new Element(),
+        querySelectorAll: selector => {
+            assert.equal(selector, ":popover-open");
+            return [...popovers];
+        },
         getElementsByTagName: query => {
             if (query === "dialog") return dialogs;
             assert.equal(query, "video");
@@ -182,6 +186,12 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
     return {
         video, track, document, players, dialogs, sockets, paints, messages, badge, start, scripts, tabs: chrome.tabs,
         async ready() { const ws = await start(); ws.open(); ws.receive({ kind: "ready" }); return ws; },
+        openPopover(node) {
+            popovers.push(node);
+            const event = new Event("beforetoggle");
+            Object.defineProperties(event, { target: { value: node }, newState: { value: "open" } });
+            document.dispatchEvent(event);
+        },
         observer: () => observer,
         get reads() { return reads; }, get injections() { return injections; },
         get mounts() { return overlays.length; },
@@ -731,3 +741,36 @@ test("a new playback rate invalidates the previous gap", async () => {
     assert.equal(app.mounts, 0);
     app.stop();
 });
+
+for (const layer of ["dialog", "popover"]) {
+    for (const when of ["before mount", "after mount", "beside"]) {
+        test(`${layer} ${when} gates visible receipts`, async () => {
+            const app = fixture();
+            const ws = await app.ready();
+            const cover = new Element();
+            cover.matches = selector => selector === (layer === "dialog" ? "[open]" : ":popover-open");
+            if (when === "beside") {
+                cover.getBoundingClientRect = () => ({ left: 411, right: 600, top: 30, bottom: 200 });
+            }
+            const show = () => {
+                if (layer === "dialog") app.dialogs.push(cover);
+                else app.openPopover(cover);
+            };
+            app.gap();
+            ws.receive(line);
+            if (when !== "after mount") show();
+            app.paint();
+            app.paint();
+            if (when === "after mount") show();
+            for (let frame = 0; frame < 40; frame++) {
+                app.video.currentTime += 0.016;
+                app.paint();
+            }
+            const receipts = ws.sent.filter(x => x.kind === "shown").map(x => x.phase);
+            const expected = when === "before mount" ? [] : when === "after mount" ? ["mounted"] : ["mounted", "readable"];
+            assert.deepEqual(receipts, expected);
+            assert.equal(app.visible.length, Number(when === "beside"));
+            app.stop();
+        });
+    }
+}

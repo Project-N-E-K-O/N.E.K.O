@@ -203,3 +203,33 @@ test("an active native cue on a new clock needs no manual alignment", t => {
     assert.equal(frames.at(-1).kind, "resume");
     stop();
 });
+
+test("native WebVTT shares decoded plain text without mounting a fragment", t => {
+    const { track, cue, frames, start } = setup(t);
+    cue.text = "A &amp; B";
+    cue.getCueAsHTML = () => ({ textContent: "A & B" });
+    const stop = start();
+    assert.equal(frames.at(-1).cue.text, "A & B");
+    for (const value of [" ", "x".repeat(513), null]) {
+        cue.getCueAsHTML = () => ({ textContent: value });
+        fire(track, "cuechange");
+        assert.equal(frames.at(-1).kind, "pause");
+        cue.getCueAsHTML = () => ({ textContent: "A & B" });
+        fire(track, "cuechange");
+    }
+    stop();
+});
+
+test("markup and timed words are rejected before WebVTT parsing", t => {
+    const { track, cue, frames, start } = setup(t);
+    const stop = start();
+    const parse = t.mock.fn(() => ({ textContent: "should not parse" }));
+    cue.getCueAsHTML = parse;
+    for (const raw of ["<b>bold &amp; plain</b>", "now &amp; <00:00:02.500>later"]) {
+        cue.text = raw;
+        fire(track, "cuechange");
+        assert.equal(frames.at(-1).kind, "pause");
+    }
+    assert.equal(parse.mock.callCount(), 0);
+    stop();
+});
