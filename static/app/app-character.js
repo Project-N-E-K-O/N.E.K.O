@@ -1009,14 +1009,28 @@
                         && !S.assistantPendingTurnServerId
                         && !S.assistantTurnAwaitingBubble) {
                     const pipelineNow = window.AssistantTurnPipeline;
-                    const activePipeTurnId = (pipelineNow && typeof pipelineNow.getTurnId === 'function')
-                        ? (pipelineNow.getTurnId() || '')
+                    const pipeSnap = (pipelineNow && typeof pipelineNow.getSnapshot === 'function')
+                        ? pipelineNow.getSnapshot()
+                        : null;
+                    const activePipeTurnId = (pipeSnap && pipeSnap.turnId)
+                        ? String(pipeSnap.turnId)
                         : '';
-                    if (!activePipeTurnId
-                            || !previousAssistantTurnLifecycle.assistantTurnId
-                            || activePipeTurnId === previousAssistantTurnLifecycle.assistantTurnId) {
-                        if (previousAssistantTurnLifecycle.assistantTurnId) {
-                            S.assistantTurnId = previousAssistantTurnLifecycle.assistantTurnId;
+                    const pipeEndSealed = !!(pipeSnap && pipeSnap.endSealed === true);
+                    const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                        ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                        : '';
+                    const prevTurnAlreadyCompleted = !!(
+                        prevLifecycleTurnId
+                        && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                            || S.assistantTurnSettledId === prevLifecycleTurnId)
+                    );
+                    if (!pipeEndSealed
+                            && !prevTurnAlreadyCompleted
+                            && (!activePipeTurnId
+                                || !prevLifecycleTurnId
+                                || activePipeTurnId === prevLifecycleTurnId)) {
+                        if (prevLifecycleTurnId) {
+                            S.assistantTurnId = prevLifecycleTurnId;
                         }
                         if (previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
                             S.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
@@ -1580,17 +1594,32 @@
                 ? turnPipeline.captureSwitchSnapshot()
                 : null;
             if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {
-                if (!previousChatTurnState.assistantTurnId && previousAssistantTurnLifecycle.assistantTurnId) {
-                    previousChatTurnState.assistantTurnId = previousAssistantTurnLifecycle.assistantTurnId;
-                }
-                if (!previousChatTurnState.assistantPendingTurnServerId && previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
-                    previousChatTurnState.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
-                }
-                if (!previousChatTurnState.assistantTurnAwaitingBubble && previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
-                    previousChatTurnState.assistantTurnAwaitingBubble = true;
-                }
-                if (!previousChatTurnState.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
-                    previousChatTurnState.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                    ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                    : '';
+                const snapTurnId = previousChatTurnState.turnId
+                    ? String(previousChatTurnState.turnId)
+                    : '';
+                const prevTurnAlreadyCompleted = !!(
+                    prevLifecycleTurnId
+                    && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                        || S.assistantTurnSettledId === prevLifecycleTurnId)
+                );
+                if (!previousChatTurnState.endSealed
+                        && !prevTurnAlreadyCompleted
+                        && (!snapTurnId || !prevLifecycleTurnId || snapTurnId === prevLifecycleTurnId)) {
+                    if (!previousChatTurnState.assistantTurnId && prevLifecycleTurnId) {
+                        previousChatTurnState.assistantTurnId = prevLifecycleTurnId;
+                    }
+                    if (!previousChatTurnState.assistantPendingTurnServerId && previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                        previousChatTurnState.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                    }
+                    if (!previousChatTurnState.assistantTurnAwaitingBubble && previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                        previousChatTurnState.assistantTurnAwaitingBubble = true;
+                    }
+                    if (!previousChatTurnState.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                        previousChatTurnState.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                    }
                 }
             }
             chatUiClearedForSwitch = true;

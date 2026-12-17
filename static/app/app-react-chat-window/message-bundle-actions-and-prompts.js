@@ -3994,6 +3994,9 @@
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
             pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || ''),
+            turnLifecycle: (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+                ? Object.assign({}, I.state.turnLifecycle)
+                : null,
             galgameOptionsLoading: !!I.state.galgameOptionsLoading,
             hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
             hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
@@ -4005,6 +4008,9 @@
     I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot, options) {
         if (!snapshot || typeof snapshot !== 'object') return;
         var opts = options && typeof options === 'object' ? options : {};
+        var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+            ? Object.assign({}, I.state.turnLifecycle)
+            : null;
         var snapshotMessages = Array.isArray(snapshot.messages)
             ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
             : [];
@@ -4035,6 +4041,15 @@
             postClearMessages.push(cloned);
         });
         I.setMessages(snapshotMessages.concat(postClearMessages));
+        if (typeof I.setTurnLifecycle === 'function') {
+            if (liveTurnLifecycle) {
+                I.setTurnLifecycle(liveTurnLifecycle);
+            } else if (postClearMessages.length === 0
+                    && snapshot.turnLifecycle
+                    && typeof snapshot.turnLifecycle === 'object') {
+                I.setTurnLifecycle(Object.assign({}, snapshot.turnLifecycle));
+            }
+        }
 
         if (!I.state.choicePrompt && snapshot.choicePrompt) {
             I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);

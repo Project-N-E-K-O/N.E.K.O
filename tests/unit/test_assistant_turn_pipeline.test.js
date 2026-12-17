@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '..', '..');
 const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
 const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
+const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
 const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
@@ -17,6 +18,7 @@ const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat
 
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
+const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
 const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
@@ -2553,4 +2555,134 @@ test('CR Arch #1: switch rollback suppresses revoked minigame compact caption wh
     assert.equal(pipeline.restoreSwitchSnapshot(ordinarySnap), true);
     assert.ok(hostCaption && hostCaption.text === '普通聊天的口播字幕。', 'ordinary turn caption must still restore');
     assert.ok(h.captionEvents.length > eventsBeforeOrdinaryRollback);
+
+    // 3) Per-session game close isolation: a late close for game session B must NOT revoke active game session A
+    h.window.appState.assistantTurnId = 'turn-game-A';
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-start', {
+        detail: {
+            turnId: 'turn-game-A',
+            meta: { source: 'game_llm', mirror: { session_id: 'game-sess-A' } },
+        },
+    }));
+    pipeline.beginTurn({ turnId: 'turn-game-A' });
+    h.window.appendMessage('A 局还没关，字幕应该保住！', 'gemini', true, {
+        turn_id: 'turn-game-A',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const snapA = pipeline.captureSwitchSnapshot();
+    h.window.appState.assistantTurnId = null;
+    pipeline.reset('character-switch');
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'closed', sessionId: 'game-sess-B-late', gameType: 'gomoku' },
+    }));
+    assert.equal(pipeline.restoreSwitchSnapshot(snapA), true);
+    assert.ok(
+        hostCaption && hostCaption.text === 'A 局还没关，字幕应该保住！',
+        'closing an unrelated named game session B must not revoke game session A caption',
+    );
+});
+
+test('adv-desktop P1 #1 & #2: early/post-clear rollback never clobbers newer turns or resurrects sealed/completed turn lifecycle', () => {
+    const earlyStartAnchor = '            const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;';
+    const earlyEndAnchor = '            chatUiClearedForSwitch = false;';
+    const earlyStart = APP_CHARACTER_SOURCE.indexOf(earlyStartAnchor);
+    const earlyEnd = APP_CHARACTER_SOURCE.indexOf(earlyEndAnchor, earlyStart);
+    assert.ok(earlyStart >= 0 && earlyEnd > earlyStart, 'failed to slice app-character early rollback block');
+    const earlyRollbackSlice = APP_CHARACTER_SOURCE.slice(earlyStart, earlyEnd);
+
+    const mergeStartAnchor = '            if (previousChatTurnState && typeof previousChatTurnState === \'object\' && previousAssistantTurnLifecycle) {';
+    const mergeEndAnchor = '            chatUiClearedForSwitch = true;';
+    const mergeStart = APP_CHARACTER_SOURCE.indexOf(mergeStartAnchor);
+    const mergeEnd = APP_CHARACTER_SOURCE.indexOf(mergeEndAnchor, mergeStart);
+    assert.ok(mergeStart >= 0 && mergeEnd > mergeStart, 'failed to slice app-character lifecycle merge block');
+    const mergeSlice = APP_CHARACTER_SOURCE.slice(mergeStart, mergeEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const S = h.window.appState;
+    const oldSocket = { id: 'old-sock' };
+
+    const runner = vm.runInNewContext(
+        `(function () {
+            function runEarlyRollback(previousAssistantTurnLifecycle) {
+                var chatUiClearedForSwitch = false;
+                var _switchOldSocket = oldSocket;
+                ${earlyRollbackSlice}
+            }
+            function runLifecycleMerge(previousChatTurnState, previousAssistantTurnLifecycle) {
+                ${mergeSlice}
+                return previousChatTurnState;
+            }
+            return { runEarlyRollback: runEarlyRollback, runLifecycleMerge: runLifecycleMerge };
+        })()`,
+        { window: h.window, S, oldSocket, String },
+    );
+
+    const oldLifecycle = {
+        assistantTurnId: 'turn-old',
+        assistantPendingTurnServerId: 'srv-old',
+        assistantTurnAwaitingBubble: true,
+        assistantTurnRequestId: 'req-old',
+    };
+
+    // PROBE 1A: Early rollback when pipeline already switched to 'turn-new' must NOT clobber S back to 'turn-old'
+    S.socket = oldSocket;
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    pipeline.beginTurn({ turnId: 'turn-new' });
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, null, 'early rollback must read pipeline.getSnapshot().turnId and skip mismatched turn');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'must not resurrect awaitingBubble for superseded turn');
+
+    // PROBE 1B: Early rollback when turn-old was already sealed/completed must NOT resurrect awaitingBubble
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    pipeline.sealTurnEnd('turn-old');
+    S.assistantTurnCompletedId = 'turn-old';
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, null, 'early rollback must not resurrect sealed turnId');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'early rollback must not resurrect awaitingBubble on sealed turn');
+
+    // Positive early rollback: unsealed matching turn-old restores all 4 fields cleanly
+    S.assistantTurnCompletedId = null;
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, 'turn-old');
+    assert.equal(S.assistantPendingTurnServerId, 'srv-old');
+    assert.equal(S.assistantTurnAwaitingBubble, true);
+    assert.equal(S.assistantTurnRequestId, 'req-old');
+
+    // PROBE 2A: Post-clear merge AND restoreSwitchSnapshot must NEVER resurrect lifecycle on endSealed snapshot
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    pipeline.sealTurnEnd('turn-old');
+    const sealedSnap = runner.runLifecycleMerge(pipeline.captureSwitchSnapshot(), oldLifecycle);
+    assert.equal(sealedSnap.endSealed, true);
+    assert.equal(sealedSnap.assistantTurnId, null, 'app-character merge must skip endSealed snapshots');
+    assert.equal(sealedSnap.assistantTurnAwaitingBubble, false);
+    // Even if a caller manually passes a polluted endSealed snapshot directly to restoreSwitchSnapshot:
+    const pollutedSealedSnap = Object.assign({}, sealedSnap, oldLifecycle);
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(pollutedSealedSnap), true);
+    assert.equal(S.assistantTurnId, null, 'restoreSwitchSnapshot must block lifecycle resurrection when endSealed');
+    assert.equal(S.assistantTurnAwaitingBubble, false);
+
+    // PROBE 2B: Post-clear merge AND restoreSwitchSnapshot must NEVER mix turn-old lifecycle into turn-2 snapshot
+    pipeline.beginTurn({ turnId: 'turn-2' });
+    const turn2Snap = runner.runLifecycleMerge(pipeline.captureSwitchSnapshot(), oldLifecycle);
+    assert.equal(turn2Snap.turnId, 'turn-2');
+    assert.equal(turn2Snap.assistantTurnId, null, 'app-character merge must skip mismatched turn-old lifecycle');
+    const pollutedCrossTurnSnap = Object.assign({}, turn2Snap, oldLifecycle);
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(pollutedCrossTurnSnap), true);
+    assert.equal(S.assistantTurnId, 'turn-2', 'restoreSwitchSnapshot must keep _state.turnId instead of conflicting snapshot.assistantTurnId');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'must not copy mismatched turn awaitingBubble');
+    assert.equal(S.assistantPendingTurnServerId, null, 'must not copy mismatched turn pending server ID');
 });

@@ -2313,3 +2313,102 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   assert.equal(fetchUrls.length, 1, 'controller terminal must submit /api/galgame/options after bubbles flush');
   assert.equal(fetchUrls[0], '/api/galgame/options');
 });
+
+test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLifecycle (pre-switch and mid-switch) and replay end flags', () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: false });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  // 1) Pre-switch gameClosed turnLifecycle is captured and restored across clearMessages -> restoreSwitchSnapshot
+  h.host.appendMessage({
+    id: 'msg-game-closed-1',
+    role: 'assistant',
+    turnId: 'turn-game-closed-1',
+    blocks: [{ type: 'text', text: '小游戏里的旧台词' }],
+    status: 'sent',
+  });
+  h.host.setTurnLifecycle({
+    turnId: 'game-closed:g1',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  });
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'game-closed:g1',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  });
+
+  const snap1 = h.host.captureSwitchSnapshot();
+  h.host.clearMessages();
+  assert.equal(h.I.state.turnLifecycle, null);
+  assert.equal(store.getSnapshot().turnLifecycle, null);
+
+  h.host.restoreSwitchSnapshot(snap1, { rescheduleGalgame: false });
+  assert.deepEqual({ ...h.I.state.turnLifecycle }, {
+    turnId: 'game-closed:g1',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  }, 'rollback must restore host turnLifecycle');
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'game-closed:g1',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  }, 'rollback must sync restored turnLifecycle back to ChatStore');
+
+  // 2) Mid-switch turnLifecycle arriving after clearMessages survives restoreSwitchSnapshot even when message list is empty
+  h.host.clearMessages();
+  const emptySnap = h.host.captureSwitchSnapshot();
+  h.host.clearMessages();
+  h.host.setTurnLifecycle({
+    turnId: 'game-closed:mid-switch',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  });
+  h.host.restoreSwitchSnapshot(emptySnap, { rescheduleGalgame: false });
+  assert.deepEqual({ ...h.I.state.turnLifecycle }, {
+    turnId: 'game-closed:mid-switch',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  }, 'restoreSwitchSnapshot with empty messages must not clobber mid-switch turnLifecycle');
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'game-closed:mid-switch',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  });
+
+  // 3) resize-drag-and-api non-__syncedToStore caption bridge preserves end flags only when __replay === true
+  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event) {";
+  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const capStart = RESIZE_SRC.indexOf(capStartAnchor);
+  const capEnd = RESIZE_SRC.indexOf(capEndAnchor, capStart);
+  assert.ok(capStart >= 0 && capEnd > capStart, 'failed to slice resize-drag caption update listener');
+  const capBridgeSlice = RESIZE_SRC.slice(capStart, capEnd);
+
+  vm.runInNewContext(
+    `(function () { ${capBridgeSlice} })()`,
+    { window: h.window, I: h.I, String },
+  );
+
+  // Normal non-replay event forces isEnded=false
+  h.window.dispatchEvent({
+    type: 'neko-compact-caption-update',
+    detail: { turnId: 'turn-bridge-cap', segmentId: 'seg-1', text: '流式文本', isEnded: true, isTurnEnded: true },
+  });
+  assert.equal(h.I.state.compactCaption.isEnded, false);
+  assert.equal(h.I.state.compactCaption.isTurnEnded, false);
+
+  // Replay event preserves isEnded/isTurnEnded
+  h.window.dispatchEvent({
+    type: 'neko-compact-caption-update',
+    detail: { turnId: 'turn-bridge-cap', segmentId: 'seg-1', text: '流式文本', __replay: true, isEnded: true, isTurnEnded: true },
+  });
+  assert.equal(h.I.state.compactCaption.isEnded, true);
+  assert.equal(h.I.state.compactCaption.isTurnEnded, true);
+});

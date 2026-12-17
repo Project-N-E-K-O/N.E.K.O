@@ -3037,25 +3037,36 @@
 
         // Restore appState turn lifecycle IDs cleared by emitAssistantSpeechCancel so
         // unsealed continuation frames followed by a normal `turn end` still resolve
-        // the lifecycle ID and emit `neko-assistant-turn-end`.
-        if (appState
+        // the lifecycle ID and emit `neko-assistant-turn-end`. Never resurrect lifecycle
+        // flags for already-sealed/completed turns or clobber a mismatched pipeline turn.
+        if (!_state.endSealed
+                && appState
                 && !appState.assistantTurnId
                 && !appState.assistantPendingTurnServerId
                 && !appState.assistantTurnAwaitingBubble) {
-            var restoredAppTurnId = snapshot.assistantTurnId
-                ? String(snapshot.assistantTurnId)
-                : (!_state.endSealed && _state.turnId ? _state.turnId : null);
-            if (restoredAppTurnId) {
-                appState.assistantTurnId = restoredAppTurnId;
-            }
-            if (snapshot.assistantPendingTurnServerId) {
-                appState.assistantPendingTurnServerId = String(snapshot.assistantPendingTurnServerId);
-            }
-            if (snapshot.assistantTurnAwaitingBubble) {
-                appState.assistantTurnAwaitingBubble = true;
-            }
-            if (!appState.assistantTurnRequestId && snapshot.assistantTurnRequestId) {
-                appState.assistantTurnRequestId = String(snapshot.assistantTurnRequestId);
+            var snapshotAppTurnId = snapshot.assistantTurnId ? String(snapshot.assistantTurnId) : '';
+            var turnIdMatches = !(_state.turnId && snapshotAppTurnId && snapshotAppTurnId !== _state.turnId);
+            var restoredAppTurnId = turnIdMatches
+                ? (snapshotAppTurnId || _state.turnId || null)
+                : (_state.turnId || null);
+            var alreadyCompleted = !!(
+                restoredAppTurnId
+                && (appState.assistantTurnCompletedId === restoredAppTurnId
+                    || appState.assistantTurnSettledId === restoredAppTurnId)
+            );
+            if (!alreadyCompleted) {
+                if (restoredAppTurnId) {
+                    appState.assistantTurnId = restoredAppTurnId;
+                }
+                if (turnIdMatches && snapshot.assistantPendingTurnServerId) {
+                    appState.assistantPendingTurnServerId = String(snapshot.assistantPendingTurnServerId);
+                }
+                if (turnIdMatches && snapshot.assistantTurnAwaitingBubble) {
+                    appState.assistantTurnAwaitingBubble = true;
+                }
+                if (turnIdMatches && !appState.assistantTurnRequestId && snapshot.assistantTurnRequestId) {
+                    appState.assistantTurnRequestId = String(snapshot.assistantTurnRequestId);
+                }
             }
         }
 
@@ -4361,7 +4372,6 @@
             : (!sessionId && !gameType ? trackedSessionId : '');
         if (resolvedSessionId) {
             _closedGameSessionIds[resolvedSessionId] = true;
-            _gameCaptionRevocationEpoch += 1;
             if (_activeOpenGameSessionId === resolvedSessionId) {
                 _activeOpenGameSessionId = '';
             }

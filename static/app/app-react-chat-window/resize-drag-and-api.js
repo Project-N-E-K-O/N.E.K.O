@@ -838,11 +838,13 @@
                 : null;
             if (!turnId || !text) return;
             if (typeof I.setCompactCaption === 'function') {
+                var isReplay = detail.__replay === true;
                 I.setCompactCaption({
                     turnId: turnId,
                     segmentId: segmentId,
                     text: text,
-                    isEnded: false
+                    isEnded: isReplay ? detail.isEnded === true : false,
+                    isTurnEnded: isReplay ? detail.isTurnEnded === true : false
                 });
             }
         });
