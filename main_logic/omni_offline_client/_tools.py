@@ -46,7 +46,7 @@ from ._shared import (
     strip_thinking_segments,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _GenaiToolsUnsupported,
     _should_use_genai_sdk,
 )

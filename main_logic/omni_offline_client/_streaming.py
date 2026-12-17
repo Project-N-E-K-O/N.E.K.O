@@ -88,7 +88,7 @@ from ._media import (
     _is_live_history_image,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _should_use_genai_sdk,
 )
 from ._lifecycle import (

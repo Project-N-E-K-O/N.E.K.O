@@ -83,7 +83,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("utils/decision_client/client.py", "generativelanguage.googleapis.com"):
         "host check: a /v1beta/decisions URL maps to /v1beta/openai/ only on Google's own host "
         "(that service's URL layout; picks the chat fallback endpoint, not provider behaviour)",
-    **{("main_logic/omni_offline_client/_genai_support.py", lit):
+    **{("utils/llm_client/genai_support.py", lit):
        "host check: Google's own Gemini hosts keep the genai SDK's default endpoint (byte-identical for the "
        "built-in provider); any other host is the user's proxy and gets base_url"
        for lit in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")},
