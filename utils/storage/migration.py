@@ -762,7 +762,13 @@ def _holds_only_own_publish_reservation(
     return target_stat.st_size == 0 and is_own_reservation
 
 
-def _move_entry_keeping_mode(source: Path, destination: Path, *, overwrite: bool = True) -> None:
+def _move_entry_keeping_mode(
+    source: Path,
+    destination: Path,
+    *,
+    overwrite: bool = True,
+    reserved: Callable[[os.stat_result], None] | None = None,
+) -> None:
     """Move an entry to another parent directory, keeping its mode.
 
     On POSIX, moving a directory to a different parent needs write access to
@@ -779,7 +785,7 @@ def _move_entry_keeping_mode(source: Path, destination: Path, *, overwrite: bool
         if overwrite:
             os.replace(source, destination)
         else:
-            _publish_without_overwrite(source, destination)
+            _publish_without_overwrite(source, destination, reserved=reserved)
     except BaseException:
         if borrowed:
             with suppress(OSError):
@@ -1422,8 +1428,16 @@ def _move_hobby_directory(
         if borrowed:
             receipt["mode"] = stat.S_IMODE(info.st_mode)
         checkpoint(retaining_hobby=receipt, **updates)
+
+    def record_reservation(directory: os.stat_result) -> None:
+        # The fallback mkdir belongs to this restore, not the earlier publish.
+        checkpoint(restoring_hobby={**before, "reservation": _hobby_identity(directory)})
+
     try:
-        _move_entry_keeping_mode(source, destination, overwrite=slot == "withdraw")
+        _move_entry_keeping_mode(
+            source, destination, overwrite=slot == "withdraw",
+            reserved=record_reservation if slot == "restore" else None,
+        )
     except OSError as exc:
         if slot == "restore" and isinstance(exc, FileExistsError):
             raise StorageMigrationError(
@@ -1741,15 +1755,26 @@ def _rollback_interrupted_publish(
                 os.unlink(backup_entry)
                 _restore_original_mode(entry_name, target_entry)
                 continue
-            if entry_name in restoring_entries and os.path.lexists(target_entry):
-                # Ours went to the trash before the mark and the backup is
-                # still here: this was put at the target since.
-                raise StorageMigrationError(
-                    "migration_publish_conflict",
-                    f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
-                )
-            _move_into_trash(entry_name, target_entry, target_proof)
-            if entry_name not in restoring_entries:
+            if entry_name in restoring_entries:
+                # A retry must not move a newcomer into trash. Only release
+                # this restore's recorded, still-empty fallback reservation.
+                saved = payload.get("restoring_hobby") if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES else None
+                reserved = saved.get("reservation") if isinstance(saved, dict) else None
+                if not _path_is_absent(target_entry):
+                    if not (
+                        reserved and classify_entry_no_follow(target_entry) == "dir"
+                        and _same_hobby_directory(target_entry.lstat(), reserved)
+                        and not any(target_entry.iterdir())
+                    ):
+                        raise StorageMigrationError(
+                            "migration_publish_conflict",
+                            f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
+                        )
+                    target_entry.rmdir()
+                if reserved:
+                    checkpoint(restoring_hobby={"dev": saved["dev"], "ino": saved["ino"]})
+            else:
+                _move_into_trash(entry_name, target_entry, target_proof)
                 restoring_entries.add(entry_name)
                 receipt = None
                 if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
