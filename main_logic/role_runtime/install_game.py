@@ -278,7 +278,10 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             if latest != locale and same_choice():
                 label = await asyncio.to_thread(get_locale_text, latest, path, label)
             if label and same_choice():
-                await manager.send_status(label)
+                if key == "hintNotSaved":
+                    await manager.send_status(label, message_key=path)
+                else:
+                    await manager.send_status(label)
                 return True
             return False
 

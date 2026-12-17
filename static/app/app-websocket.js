@@ -5147,6 +5147,21 @@
                     }
 
                     var translatedMessage = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
+                    // The display language may have changed while this socket was handling the command.
+                    if (!statusCode && response.message_key === 'companionSession.gameHandbook.hintNotSaved'
+                        && typeof window.t === 'function') {
+                        try {
+                            var retryText = window.t(response.message_key, {
+                                defaultValue: response.message,
+                                fallbackLng: false
+                            });
+                            if (typeof retryText === 'string' && retryText.trim() && retryText !== response.message_key) {
+                                translatedMessage = retryText;
+                            }
+                        } catch (_) {
+                            // The original text remains available while locale resources load.
+                        }
+                    }
 
                     var policyViolationCodes = ['API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
                     var isPolicyViolation = statusCode && policyViolationCodes.indexOf(statusCode) !== -1;
