@@ -43,8 +43,14 @@ VRMManager.prototype.setupFloatingButtons = function() {
     const buttonsContainer = this.setupFloatingButtonsBase();
 
     // VRM 特定的响应式布局处理
-    buttonsContainer.addEventListener('mouseenter', () => { this._vrmButtonsHovered = true; });
-    buttonsContainer.addEventListener('mouseleave', () => { this._vrmButtonsHovered = false; });
+    buttonsContainer.addEventListener('mouseenter', () => {
+        this._vrmButtonsHovered = true;
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('mouse');
+    });
+    buttonsContainer.addEventListener('mouseleave', () => {
+        this._vrmButtonsHovered = false;
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('mouse');
+    });
 
     const opts = this._avatarButtonOptions;
     const prefix = this._avatarPrefix;
@@ -82,6 +88,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
             buttonsContainer.style.left = '';
             buttonsContainer.style.top = '';
         }
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('layout');
     };
     applyResponsiveFloatingLayout();
 
@@ -99,9 +106,15 @@ VRMManager.prototype.setupFloatingButtons = function() {
         if (!this._vrmMousePosTs || (Date.now() - this._vrmMousePosTs > 1500)) return false;
 
         if (this._vrmLockIcon) {
-            const rect = this._vrmLockIcon.getBoundingClientRect();
+            const lockVisible = this._vrmLockIcon.style.display !== 'none'
+                && this._vrmLockIcon.style.visibility !== 'hidden'
+                && this._vrmLockIcon.style.opacity !== '0';
+            const rect = lockVisible
+                ? ((this._uiAnchorController && this._uiAnchorController.getCachedLockRect())
+                    || this._vrmLockIcon.getBoundingClientRect())
+                : null;
             const expandPx = 8;
-            const inExpandedRect =
+            const inExpandedRect = !!rect &&
                 mouse.x >= rect.left - expandPx &&
                 mouse.x <= rect.right + expandPx &&
                 mouse.y >= rect.top - expandPx &&
@@ -124,17 +137,21 @@ VRMManager.prototype.setupFloatingButtons = function() {
     };
     this._shouldShowVrmLockIcon = shouldShowLockIcon;
 
-    // 鼠标位置跟踪
+    // 鼠标位置跟踪（遵守帧率不变式 #4：同坐标合成事件不唤醒锚定循环）
     const updateMousePosition = (e) => {
-        this._vrmMousePos = {
-            x: typeof e.clientX === 'number' ? e.clientX : 0,
-            y: typeof e.clientY === 'number' ? e.clientY : 0
-        };
+        const nextX = typeof e.clientX === 'number' ? e.clientX : 0;
+        const nextY = typeof e.clientY === 'number' ? e.clientY : 0;
+        const prev = this._vrmMousePos;
+        if (prev && prev.x === nextX && prev.y === nextY) return;
+        this._vrmMousePos = { x: nextX, y: nextY };
         this._vrmMousePosTs = Date.now();
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('mouse');
     };
     const mouseListenerOptions = { passive: true, capture: true };
     this._uiWindowHandlers.push({ event: 'mousemove', handler: updateMousePosition, target: window, options: mouseListenerOptions });
     window.addEventListener('mousemove', updateMousePosition, mouseListenerOptions);
+    this._uiWindowHandlers.push({ event: 'pointermove', handler: updateMousePosition, target: window, options: mouseListenerOptions });
+    window.addEventListener('pointermove', updateMousePosition, mouseListenerOptions);
     this._uiWindowHandlers.push({ event: 'resize', handler: applyResponsiveFloatingLayout, target: window });
     window.addEventListener('resize', applyResponsiveFloatingLayout);
 
@@ -252,7 +269,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 cursor: 'pointer', userSelect: 'none',
                 boxShadow: 'var(--neko-btn-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 4px 8px rgba(0,0,0,0.08))',
-                transition: 'all 0.1s ease', pointerEvents: 'auto', marginLeft: '-10px'
+                transition: 'all 0.1s ease', marginLeft: '-10px'
             });
             triggerBtn.appendChild(triggerImg);
 
@@ -386,6 +403,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
     // 此处仅更新内部状态标志。不能在此隐藏按钮容器，否则 app-ui 无法读取按钮位置。
     const goodbyeHandler = () => {
         this._isInReturnState = true;
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('state');
     };
     this._uiWindowHandlers.push({ event: 'live2d-goodbye-click', handler: goodbyeHandler });
     window.addEventListener('live2d-goodbye-click', goodbyeHandler);
@@ -430,6 +448,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
                 this._vrmLockIcon.style.opacity = '0';
             }
         }
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('all');
     };
     this._uiWindowHandlers.push({ event: 'vrm-return-click', handler: returnHandler });
     this._uiWindowHandlers.push({ event: 'live2d-return-click', handler: returnHandler });
@@ -453,7 +472,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
         cursor: 'pointer', display: 'none',
         backgroundImage: 'url(/static/icons/unlocked_icon.png)',
         backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center',
-        pointerEvents: 'auto', transition: 'transform 0.1s'
+        transition: 'transform 0.1s'
     });
 
     const toggleLock = (e) => {
@@ -474,12 +493,13 @@ VRMManager.prototype.setupFloatingButtons = function() {
 
         lockIcon.style.display = shouldShowLockIcon() ? 'block' : 'none';
         applyResponsiveFloatingLayout();
+        if (this._uiAnchorController) this._uiAnchorController.markDirty('state');
     };
     lockIcon.addEventListener('mousedown', toggleLock);
     lockIcon.addEventListener('touchstart', toggleLock, { passive: false });
 
     const suppressionChangeHandler = () => {
-        requestAnimationFrame(() => {
+        const applySuppression = () => {
             applyResponsiveFloatingLayout();
             const currentLockIcon = this._vrmLockIcon;
             if (currentLockIcon && !this._isInReturnState) {
@@ -488,7 +508,13 @@ VRMManager.prototype.setupFloatingButtons = function() {
                 currentLockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
                 currentLockIcon.style.opacity = shouldShowLock ? '' : '0';
             }
-        });
+            if (this._uiAnchorController) this._uiAnchorController.markDirty('all');
+        };
+        if (window.nekoFramePacing && typeof window.nekoFramePacing.requestPacedFrame === 'function') {
+            window.nekoFramePacing.requestPacedFrame(applySuppression);
+        } else {
+            requestAnimationFrame(applySuppression);
+        }
     };
     this._uiWindowHandlers.push({
         event: 'neko:yui-guide-floating-toolbar-suppression-change',
@@ -498,13 +524,37 @@ VRMManager.prototype.setupFloatingButtons = function() {
     window.addEventListener('neko:yui-guide-floating-toolbar-suppression-change', suppressionChangeHandler);
 
     // 启动 UI 更新循环
-    this._startUIUpdateLoop();
+    const uiLoopStarted = this._startUIUpdateLoop();
 
-    // 初始化后显示按钮
-    setTimeout(() => {
+    // 初始化后显示按钮（追踪 timer ID 以便 cleanupFloatingButtons 取消滞后回调）
+    if (this._initialLayoutTimerId) {
+        clearTimeout(this._initialLayoutTimerId);
+        this._initialLayoutTimerId = null;
+    }
+    this._initialLayoutTimerId = setTimeout(() => {
+        this._initialLayoutTimerId = null;
+        if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
+        if (buttonsContainer && buttonsContainer.isConnected === false) return;
         applyResponsiveFloatingLayout();
-        if (this._vrmLockIcon) this._vrmLockIcon.style.display = shouldShowLockIcon() ? 'block' : 'none';
+        if (this._uiAnchorController) {
+            this._uiAnchorController.markDirty('all');
+        } else if (this._vrmLockIcon) {
+            this._vrmLockIcon.style.display = shouldShowLockIcon() ? 'block' : 'none';
+        }
     }, 100);
+    this._uiWindowHandlers = this._uiWindowHandlers || [];
+    this._uiWindowHandlers.push({
+        event: 'neko-vrm-initial-layout-timer',
+        handler: () => {},
+        target: {
+            removeEventListener: () => {
+                if (this._initialLayoutTimerId) {
+                    clearTimeout(this._initialLayoutTimerId);
+                    this._initialLayoutTimerId = null;
+                }
+            }
+        }
+    });
 
     this._syncButtonStatesWithGlobalState();
 
@@ -527,324 +577,69 @@ VRMManager.prototype.setupFloatingButtons = function() {
     this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
     // 通知外部浮动按钮已就绪（通过 AvatarRuntimeHost 统一派发并保留旧事件别名）
-    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
-        window.AvatarRuntimeHost.emitFloatingButtonsReady('vrm', this);
-    } else {
-        window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
-            detail: { kind: 'vrm', manager: this }
-        }));
-        window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
-            detail: { kind: 'vrm', manager: this }
-        }));
+    // 锚点启动显式返回 false（例如共享脚本未加载）时不发布就绪事件，避免误报锚定已就绪（仅在后续再次调用 setupFloatingButtons 时重新初始化）。
+    if (uiLoopStarted !== false) {
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
+            window.AvatarRuntimeHost.emitFloatingButtonsReady('vrm', this);
+        } else {
+            window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                detail: { kind: 'vrm', manager: this }
+            }));
+            window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
+                detail: { kind: 'vrm', manager: this }
+            }));
+        }
     }
 };
 
 /**
- * VRM UI 更新循环
+ * VRM UI dirty-flag anchor loop (delegated to shared window.NekoAvatar3DUIAnchor).
  */
 VRMManager.prototype._startUIUpdateLoop = function() {
-    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return;
+    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return true;
+    if (this._uiAnchorController && typeof this._uiAnchorController.stop === 'function') {
+        this._uiAnchorController.stop();
+    }
 
     const getVisibleButtonCount = () => {
         const mobile = window.isMobileWidth && window.isMobileWidth();
-        // 量不到栏高时的估计：喵能力平时收在面板里，不算
+        // Estimated count when toolbar height has not yet been measured (agent stays in panel)
         return [{ id: 'mic' }, { id: 'screen', mobileOnly: true }, { id: 'social' }, { id: 'settings' }, { id: 'goodbye' }]
             .filter(c => !(c.mobileOnly && !mobile))
             .filter(c => !(mobile && c.id === 'goodbye')).length;
     };
-    const baseButtonSize = 48;
-    const baseGap = 12;
-    let lastMobileUpdate = 0;
-    const MOBILE_UPDATE_INTERVAL = 100;
 
-    // 定时器驱动模式下本循环也改走定时器、周期跟随渲染 tick（活动态=配置帧率、空闲=地板 30）：
-    // 不排 rAF，Blink 主帧调度才能随渲染循环一起降下来；否则本循环单独就能把
-    // BeginMainFrame 顶回显示器刷新率，渲染侧的收益归零。定时器到点直接调 update，
-    // 不再转一次性 rAF——那会再等一个 vsync，按钮位置比模型慢半拍。
-    const scheduleNext = () => {
-        if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
-        if (this._idleTickMode) {
-            if (this._uiLoopIdleTimeout) clearTimeout(this._uiLoopIdleTimeout);
-            const tickFps = Number(this._idleTickFps) > 0 ? Number(this._idleTickFps) : 30;
-            this._uiLoopIdleTimeout = setTimeout(() => {
-                this._uiLoopIdleTimeout = null;
-                if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
-                update();
-            }, Math.max(4, Math.round(1000 / tickFps)));
-            return;
-        }
-        this._uiUpdateLoopId = requestAnimationFrame(update);
-    };
+    if (!window.NekoAvatar3DUIAnchor || typeof window.NekoAvatar3DUIAnchor.createController !== 'function') {
+        console.warn('[VRM UI] window.NekoAvatar3DUIAnchor unavailable; deferring floating buttons ready signal');
+        return false;
+    }
 
-    const update = () => {
-        if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
-
-        if (!this.currentModel || !this.currentModel.scene) {
-            scheduleNext();
-            return;
-        }
-
-        if (this._isInReturnState) {
-            scheduleNext();
-            return;
-        }
-
-        if (window.isMobileWidth && window.isMobileWidth()) {
-            const now = performance.now();
-            if (now - lastMobileUpdate < MOBILE_UPDATE_INTERVAL) {
-                scheduleNext();
-                return;
-            }
-            lastMobileUpdate = now;
-        }
-
-        const buttonsContainer = document.getElementById('vrm-floating-buttons');
-        const lockIcon = this._vrmLockIcon;
-
-        if (!this.camera || !this.renderer) {
-            scheduleNext();
-            return;
-        }
-
-        try {
-            const renderer = this.renderer;
-            const canvasRect = renderer.domElement.getBoundingClientRect();
-            const canvasWidth = canvasRect.width;
-            const canvasHeight = canvasRect.height;
-            const isMobile = window.isMobileWidth && window.isMobileWidth();
-            const modelBounds = typeof this.getModelScreenBounds === 'function'
-                ? this.getModelScreenBounds()
-                : null;
-            if (!modelBounds) {
-                if (!isMobile) {
-                    if (buttonsContainer) {
-                        buttonsContainer.style.display = 'none';
-                        buttonsContainer.style.visibility = 'hidden';
-                        buttonsContainer.style.opacity = '0';
-                    }
-                    if (lockIcon && !this._isInReturnState) {
-                        lockIcon.style.display = 'none';
-                        lockIcon.style.visibility = 'hidden';
-                        lockIcon.style.opacity = '0';
-                    }
-                }
-                scheduleNext();
-                return;
-            }
-
-            const visibleLeft = Math.max(0, Math.min(canvasWidth, modelBounds.left - canvasRect.left));
-            const visibleRight = Math.max(0, Math.min(canvasWidth, modelBounds.right - canvasRect.left));
-            const visibleTop = Math.max(0, Math.min(canvasHeight, modelBounds.top - canvasRect.top));
-            const visibleBottom = Math.max(0, Math.min(canvasHeight, modelBounds.bottom - canvasRect.top));
-            const visibleHeight = Math.max(1, visibleBottom - visibleTop);
-
-            const modelScreenHeight = visibleHeight;
-            const modelCenterY = canvasRect.top + (visibleTop + visibleBottom) / 2;
-            const modelCenterX = canvasRect.left + (visibleLeft + visibleRight) / 2;
+    const controller = window.NekoAvatar3DUIAnchor.createController({
+        manager: this,
+        prefix: 'vrm',
+        containerId: 'vrm-floating-buttons',
+        fadeContainerId: 'vrm-container',
+        debugLabel: 'VRM UI',
+        getModelRoot: () => this.currentModel && this.currentModel.scene,
+        getLockIcon: () => this._vrmLockIcon,
+        isLocked: () => !!(this.interaction && this.interaction.checkLocked && this.interaction.checkLocked()),
+        getVisibleButtonCount,
+        getTickSource: () => this,
+        getMousePos: () => this._vrmMousePos,
+        getMousePosTs: () => this._vrmMousePosTs,
+        isButtonsHovered: () => this._vrmButtonsHovered === true,
+        shouldShowLockIcon: () => !!(this._shouldShowVrmLockIcon && this._shouldShowVrmLockIcon()),
+        onMetricsUpdate: ({ modelCenterX, modelCenterY, modelScreenHeight, mouseInModelRegion }) => {
             this._vrmModelCenterX = modelCenterX;
             this._vrmModelCenterY = modelCenterY;
             this._vrmModelScreenHeight = modelScreenHeight;
-
-            const mouse = this._vrmMousePos;
-            const mouseStale = !this._vrmMousePosTs || (Date.now() - this._vrmMousePosTs > 1500);
-            const mouseDist = (mouse && !mouseStale) ? Math.hypot(mouse.x - modelCenterX, mouse.y - modelCenterY) : Infinity;
-            const baseThreshold = Math.max(90, Math.min(260, modelScreenHeight * 0.55));
-
-            const padX = Math.max(60, (visibleRight - visibleLeft) * 0.3);
-            const padY = Math.max(40, (visibleBottom - visibleTop) * 0.2);
-            const mouseInModelRegion = mouse && !mouseStale &&
-                mouse.x >= canvasRect.left + visibleLeft - padX &&
-                mouse.x <= canvasRect.left + visibleRight + padX &&
-                mouse.y >= canvasRect.top + visibleTop - padY &&
-                mouse.y <= canvasRect.top + visibleBottom + padY;
-
-            this._vrmMouseInModelRegion = !!mouseInModelRegion;
-
-            const showThreshold = baseThreshold;
-            const hideThreshold = baseThreshold * 1.2;
-            if (this._vrmUiNearModel !== true && (mouseDist <= showThreshold || mouseInModelRegion)) {
-                this._vrmUiNearModel = true;
-            } else if (this._vrmUiNearModel !== false && mouseDist >= hideThreshold && !mouseInModelRegion) {
-                this._vrmUiNearModel = false;
-            } else if (typeof this._vrmUiNearModel !== 'boolean') {
-                this._vrmUiNearModel = false;
-            }
-
-            const visibleCount = getVisibleButtonCount();
-            const estimatedToolbarHeight = baseButtonSize * visibleCount + baseGap * (visibleCount - 1);
-            const targetToolbarHeight = modelScreenHeight / 2;
-            // 圆钮固定大小（四种形象共用 AvatarPopupUI.getToolbarScale），不再跟着模型缩放
-            const toolbarUi = window.AvatarPopupUI;
-            // 栏高优先用量到的（四种形象共用 AvatarPopupUI.resolveToolbarHeight）
-            const baseToolbarHeight = toolbarUi && typeof toolbarUi.resolveToolbarHeight === 'function'
-                ? toolbarUi.resolveToolbarHeight(buttonsContainer, estimatedToolbarHeight)
-                : estimatedToolbarHeight;
-            const scale = toolbarUi && typeof toolbarUi.getToolbarScale === 'function'
-                ? toolbarUi.getToolbarScale(modelScreenHeight, baseToolbarHeight)
-                : Math.max(0.5, Math.min(1.0, targetToolbarHeight / baseToolbarHeight));
-
-            if (buttonsContainer) {
-                if (isMobile) {
-                    buttonsContainer.style.transformOrigin = 'right bottom';
-                    const suppressed = isYuiGuideFloatingToolbarSuppressed();
-                    buttonsContainer.style.visibility = suppressed ? 'hidden' : 'visible';
-                    buttonsContainer.style.opacity = suppressed ? '0' : '1';
-                    buttonsContainer.style.display = suppressed || (this.interaction && this.interaction.checkLocked && this.interaction.checkLocked()) ? 'none' : 'flex';
-                    if (lockIcon && !this._isInReturnState) {
-                        const shouldShowLock = !!(this._shouldShowVrmLockIcon && this._shouldShowVrmLockIcon());
-                        lockIcon.style.display = shouldShowLock ? 'block' : 'none';
-                        lockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
-                        lockIcon.style.opacity = shouldShowLock ? '' : '0';
-                    }
-                } else {
-                    buttonsContainer.style.transformOrigin = 'left top';
-                    const screenWidth = window.innerWidth;
-                    const screenHeight = window.innerHeight;
-                    // 站在她外侧（公共函数按她在屏幕哪一半决定左右）
-                    const targetX = toolbarUi && typeof toolbarUi.resolveToolbarLeft === 'function'
-                        ? toolbarUi.resolveToolbarLeft(buttonsContainer, {
-                            left: canvasRect.left + visibleLeft,
-                            right: canvasRect.left + visibleRight
-                        }, screenWidth, scale)
-                        : canvasRect.left + visibleRight * 0.8 + visibleLeft * 0.2;
-                    const actualToolbarHeight = baseToolbarHeight * scale;
-                    const actualToolbarWidth = 80 * scale;
-                    const offsetY = Math.min(modelScreenHeight * 0.1, screenHeight * 0.08);
-                    // 锁挂在栏的正下方，是这一列的一部分：居中时按「圆钮加锁」整列的高度算；下边界同样要给锁留位置
-                    const lockReserve = toolbarUi && typeof toolbarUi.getToolbarLockReserve === 'function'
-                        ? toolbarUi.getToolbarLockReserve(scale)
-                        : 0;
-                    const targetY = modelCenterY - (actualToolbarHeight + lockReserve) / 2 - offsetY;
-                    const boundedY = Math.max(20, Math.min(targetY, screenHeight - actualToolbarHeight - 20 - lockReserve));
-                    const boundedX = Math.max(0, Math.min(targetX, screenWidth - actualToolbarWidth));
-
-                    const rawLeft = parseFloat(buttonsContainer.style.left);
-                    if (this._snapUIPosition || Number.isNaN(rawLeft)) {
-                        buttonsContainer.style.left = `${boundedX}px`;
-                        buttonsContainer.style.top = `${boundedY}px`;
-                        this._snapUIPosition = false;
-                    } else {
-                        const currentTop = parseFloat(buttonsContainer.style.top) || boundedY;
-                        const dist = Math.sqrt(Math.pow(boundedX - rawLeft, 2) + Math.pow(boundedY - currentTop, 2));
-                        if (dist > 0.5) {
-                            const lerpFactor = 0.15;
-                            buttonsContainer.style.left = `${rawLeft + (boundedX - rawLeft) * lerpFactor}px`;
-                            buttonsContainer.style.top = `${currentTop + (boundedY - currentTop) * lerpFactor}px`;
-                        }
-                    }
-
-                    const isLocked = this.interaction && this.interaction.checkLocked ? this.interaction.checkLocked() : false;
-                    const hoveringButtons = this._vrmButtonsHovered === true;
-                    const popupUi = window.AvatarPopupUI || null;
-                    const hasOpenOverlay = popupUi && typeof popupUi.hasVisibleOverlay === 'function'
-                        ? popupUi.hasVisibleOverlay('vrm')
-                        : Array.from(document.querySelectorAll('[id^="vrm-popup-"]'))
-                            .some(popup => popup.style.display === 'flex' && popup.style.opacity !== '0');
-                    const inTutorial = buttonsContainer.dataset.inTutorial === 'true' || window.isInTutorial === true;
-                    const isUiPositionReady =
-                        Number.isFinite(parseFloat(buttonsContainer.style.left)) &&
-                        Number.isFinite(parseFloat(buttonsContainer.style.top)) &&
-                        !this._snapUIPosition;
-                    const shouldShowButtons = !isYuiGuideFloatingToolbarSuppressed() && isUiPositionReady &&
-                        (inTutorial || (!isLocked && (this._vrmUiNearModel || hoveringButtons || hasOpenOverlay)));
-                    buttonsContainer.style.display = shouldShowButtons ? 'flex' : 'none';
-                    buttonsContainer.style.visibility = shouldShowButtons ? 'visible' : 'hidden';
-                    buttonsContainer.style.opacity = shouldShowButtons ? '1' : '0';
-
-                    if (lockIcon && !this._isInReturnState) {
-                        // 锁挂在圆钮栏正下方（公共函数给位置）；栏的位置还没定时用原来的位置兜底
-                        const lockAnchor = toolbarUi && typeof toolbarUi.resolveLockIconPosition === 'function'
-                            ? toolbarUi.resolveLockIconPosition('vrm', 32 * scale)
-                            : null;
-                        const lockTargetX = lockAnchor ? lockAnchor.left : canvasRect.left + visibleRight * 0.7 + visibleLeft * 0.3;
-                        const lockTargetY = lockAnchor ? lockAnchor.top : canvasRect.top + visibleTop * 0.3 + visibleBottom * 0.7;
-
-                        lockIcon.style.transformOrigin = 'center center';
-                        lockIcon.style.transform = `scale(${scale})`;
-
-                        const baseLockIconSize = 32;
-                        const actualLockIconSize = baseLockIconSize * scale;
-                        const maxLockX = screenWidth - actualLockIconSize;
-                        const defaultMaxLockY = screenHeight - actualLockIconSize - 20;
-                        const maxLockY = typeof window.getNekoYuiGuideLockIconMaxTop === 'function'
-                            ? window.getNekoYuiGuideLockIconMaxTop(defaultMaxLockY, actualLockIconSize)
-                            : defaultMaxLockY;
-                        const boundedLockX = Math.max(0, Math.min(lockTargetX, maxLockX));
-                        const minLockY = Math.min(20, maxLockY);
-                        const boundedLockY = Math.max(minLockY, Math.min(lockTargetY, maxLockY));
-
-                        const rawLockLeft = parseFloat(lockIcon.style.left);
-                        if (Number.isNaN(rawLockLeft)) {
-                            lockIcon.style.left = `${boundedLockX}px`;
-                            lockIcon.style.top = `${boundedLockY}px`;
-                        } else {
-                            const currentLockTop = parseFloat(lockIcon.style.top) || boundedLockY;
-                            const lockDist = Math.sqrt(Math.pow(boundedLockX - rawLockLeft, 2) + Math.pow(boundedLockY - currentLockTop, 2));
-                            if (lockDist > 0.5) {
-                                const lerpFactor = 0.15;
-                                lockIcon.style.left = `${rawLockLeft + (boundedLockX - rawLockLeft) * lerpFactor}px`;
-                                lockIcon.style.top = `${currentLockTop + (boundedLockY - currentLockTop) * lerpFactor}px`;
-                            }
-                        }
-                        const shouldShowLock = (this._shouldShowVrmLockIcon && this._shouldShowVrmLockIcon()) &&
-                            Number.isFinite(parseFloat(lockIcon.style.left)) &&
-                            Number.isFinite(parseFloat(lockIcon.style.top));
-                        lockIcon.style.display = shouldShowLock ? 'block' : 'none';
-                        lockIcon.style.visibility = shouldShowLock ? 'visible' : 'hidden';
-                        lockIcon.style.opacity = shouldShowLock ? '' : '0';
-
-                    }
-                }
-                if (lockIcon) {
-                    const isLockVisible = !this._isInReturnState &&
-                        lockIcon.style.display !== 'none' && lockIcon.style.visibility !== 'hidden';
-                    if (isLockVisible) {
-                        const lockRect = lockIcon.getBoundingClientRect();
-                        const popupUi = window.AvatarPopupUI || null;
-                        const isLockOverlapped = popupUi && typeof popupUi.isRectOverlappedByVisibleOverlay === 'function'
-                            ? popupUi.isRectOverlappedByVisibleOverlay(lockRect, 'vrm')
-                            : Array.from(document.querySelectorAll('[id^="vrm-popup-"], [data-neko-sidepanel-owner^="vrm-popup-"]')).some(element => {
-                                const style = window.getComputedStyle(element);
-                                const computedOpacity = Number.parseFloat(style.opacity || '1');
-                                const targetOpacity = Number.parseFloat(element.style.opacity || style.opacity || '1');
-                                if (style.display === 'none' || style.visibility === 'hidden' ||
-                                    (computedOpacity <= 0 && targetOpacity <= 0)) return false;
-                                const overlayRect = element.getBoundingClientRect();
-                                return lockRect.right > overlayRect.left && lockRect.left < overlayRect.right &&
-                                    lockRect.bottom > overlayRect.top && lockRect.top < overlayRect.bottom;
-                            });
-                        // 与角色形象半透明状态完全同步：容器淡化(opacity<1)时锁图标镜像同一透明度
-                        const vrmFadeContainer = document.getElementById('vrm-container');
-                        const vrmFadeOpacity = vrmFadeContainer ? parseFloat(vrmFadeContainer.style.opacity) : NaN;
-                        lockIcon.style.opacity = (Number.isFinite(vrmFadeOpacity) && vrmFadeOpacity < 1)
-                            ? String(vrmFadeOpacity)
-                            : (isLockOverlapped ? '0.3' : '');
-                        lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';
-                    } else {
-                        lockIcon.style.pointerEvents = 'none';
-                    }
-                }
-                buttonsContainer.style.transform = `scale(${scale})`;
-            }
-        } catch (error) {
-            if (window.DEBUG_MODE) console.debug('[VRM UI] 更新循环单帧异常:', error);
-        }
-
-        scheduleNext();
-    };
-
-    this._updateFloatingButtonsPositionNow = () => {
-        if (this._uiUpdateLoopId === null || this._uiUpdateLoopId === undefined) return;
-        cancelAnimationFrame(this._uiUpdateLoopId);
-        // 同步 flush 前清掉空闲模式的 pending 再入定时器，防止分叉双链
-        if (this._uiLoopIdleTimeout) {
-            clearTimeout(this._uiLoopIdleTimeout);
-            this._uiLoopIdleTimeout = null;
-        }
-        this._uiUpdateLoopId = 0;
-        update();
-    };
-    this._uiUpdateLoopId = requestAnimationFrame(update);
+            this._vrmMouseInModelRegion = mouseInModelRegion;
+        },
+        getNearModel: () => this._vrmUiNearModel,
+        onNearModelChange: (near) => { this._vrmUiNearModel = near; },
+        enableHoverFade: false
+    });
+    return !!controller;
 };
 
 // 为VRM的"请她回来"按钮设置拖动功能
@@ -1161,6 +956,9 @@ VRMManager.prototype._addReturnButtonBreathingAnimation = function () {
  * _uiWindowHandlers、_returnButtonDragHandlers），与 mmd-manager.cleanupUI 对偶。
  */
 VRMManager.prototype.cleanupUI = function () {
+    if (this._uiAnchorController && typeof this._uiAnchorController.stop === 'function') {
+        this._uiAnchorController.stop();
+    }
     if (typeof this.cleanupFloatingButtons === 'function') {
         this.cleanupFloatingButtons();
     }
@@ -1226,4 +1024,5 @@ VRMManager.prototype.applyScreenDelta = function(screenDx, screenDy, options = {
         const clamped = this.interaction.clampModelPosition(scene.position.clone());
         if (clamped && clamped.isVector3) scene.position.copy(clamped);
     }
+    if (this._uiAnchorController) this._uiAnchorController.markDirty('pose');
 };

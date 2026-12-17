@@ -1426,6 +1426,9 @@ class VRMManager {
             ).catch(err => console.warn('[VRM Manager] 保存重置偏好失败:', err));
         }
 
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
+        }
         console.log('[VRM Manager] 模型位置已重置，相机已复位，目标缩放:', targetScale.toFixed(3));
     }
 
@@ -1895,6 +1898,9 @@ class VRMManager {
         if (!this.currentModel?.vrm?.scene) return;
         this.interaction?._cancelGuidedMovement({ invalidateInteraction: true });
         this.currentModel.vrm.scene.position.set(x, y, z);
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
+        }
     }
 
     /**
@@ -1941,6 +1947,9 @@ class VRMManager {
             });
 
             console.log(`[VRM] Scaled ${colliders.length} colliders with factor ${scaleFactor.toFixed(3)}`);
+        }
+        if (this._uiAnchorController && typeof this._uiAnchorController.markDirty === 'function') {
+            this._uiAnchorController.markDirty('pose');
         }
     }
 

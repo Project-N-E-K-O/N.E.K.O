@@ -278,7 +278,7 @@ class MMDCore {
             container.style.position = 'fixed';
             container.style.top = '0';
             container.style.left = '0';
-            container.style.setProperty('pointer-events', 'auto', 'important');
+            container.style.setProperty('pointer-events', 'auto');
             // 【修复】确保 z-index 与 vrm-container 一致，作为 CSS 缺失时的后备
             container.style.zIndex = '10';
         }
@@ -355,7 +355,7 @@ class MMDCore {
 
         // Canvas 样式
         const canvas = this.manager.renderer.domElement;
-        canvas.style.setProperty('pointer-events', 'auto', 'important');
+        canvas.style.setProperty('pointer-events', 'auto');
         canvas.style.setProperty('touch-action', 'none', 'important');
         canvas.style.setProperty('user-select', 'none', 'important');
         canvas.style.cursor = 'default';
@@ -1406,6 +1406,10 @@ class MMDCore {
     setModelScale(scale) {
         if (!this.manager.currentModel || !this.manager.currentModel.mesh) return;
         this.manager.currentModel.mesh.scale.setScalar(scale);
+        if (this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('pose');
+        }
     }
 
     resetModelPose() {
@@ -1430,6 +1434,10 @@ class MMDCore {
 
         // 标记 T-Pose 状态，让鼠标跟踪模块跳过眼骨旋转
         this.manager._isTPose = true;
+        if (this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('pose');
+        }
     }
 
     resetModelPosition() {
@@ -1514,6 +1522,10 @@ class MMDCore {
             );
         }
 
+        if (this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('pose');
+        }
         console.log('[MMD Core] 模型位置已重置，相机已复位');
     }
 
@@ -1561,6 +1573,10 @@ class MMDCore {
             } else {
                 buttonsContainer.style.display = locked ? 'none' : 'flex';
             }
+        }
+        if (this.manager && this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('state');
         }
     }
 

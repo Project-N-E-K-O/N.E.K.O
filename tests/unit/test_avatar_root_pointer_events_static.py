@@ -113,4 +113,5 @@ def test_tutorial_live2d_restore_keeps_root_container_passthrough():
     assert "live2dContainer.style.removeProperty('pointer-events');" not in temporary_load_block
     assert "live2dContainer.style.setProperty('pointer-events', 'none', 'important');" in restore_block
     assert "live2dContainer.style.removeProperty('pointer-events');" not in restore_block
-    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" in restore_block
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto');" in restore_block
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" not in restore_block

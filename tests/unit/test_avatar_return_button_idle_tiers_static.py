@@ -1331,7 +1331,8 @@ def test_pngtuber_return_restores_pointer_events():
     assert "pngtuberImage.style.removeProperty('transition');" in branch
     assert "pngtuberImage.style.removeProperty('opacity');" in branch
     assert "pngtuberImage.style.setProperty('visibility', 'visible', 'important');" in branch
-    assert "pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');" in branch
+    assert "pngtuberImage.style.setProperty('pointer-events', 'auto');" in branch
+    assert "pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');" not in branch
     assert "pngtuberContainer.style.setProperty('pointer-events', 'auto', 'important');" not in branch
 
 

@@ -85,8 +85,14 @@
             if (!toolbar || !toolbar.style) {
                 return false;
             }
-            if (toolbar.dataset && toolbar.dataset.yuiGuideForcedHidden === 'true') {
+            const wasGuideForcedHidden = !!(toolbar.dataset && toolbar.dataset.yuiGuideForcedHidden === 'true');
+            if (wasGuideForcedHidden) {
                 delete toolbar.dataset.yuiGuideForcedHidden;
+            }
+            if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                window.NekoPointerGate.unblockElement(toolbar, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+            } else if (wasGuideForcedHidden && typeof toolbar.removeAttribute === 'function') {
+                toolbar.removeAttribute('data-neko-pe-blocked');
             }
             toolbar.style.removeProperty('display');
             toolbar.style.removeProperty('visibility');
@@ -95,7 +101,7 @@
             toolbar.style.setProperty('display', 'flex', 'important');
             toolbar.style.setProperty('visibility', 'visible', 'important');
             toolbar.style.setProperty('opacity', '1', 'important');
-            toolbar.style.setProperty('pointer-events', 'auto', 'important');
+            toolbar.style.setProperty('pointer-events', 'auto');
             return true;
         },
 
