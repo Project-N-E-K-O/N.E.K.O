@@ -200,8 +200,7 @@ class Studio:
             self._target = (*key, self.work.seconds)
         elif self.work.seconds > self._target[2]:
             self._target = (*key, self.work.seconds)
-        if not any(item is not change and item.command in _CHOOSE for item in self._queue):
-            self._resume_clock()
+        self._resume_clock(confirmed=change)
 
     def transition(self, until: float, working: bool, deadline: float | None):
         if self._closed or not self.owner.current():
@@ -232,7 +231,12 @@ class Studio:
         elif self._queue:
             self._start_writer()
 
-    def _resume_clock(self):
+    def _resume_clock(self, *, confirmed: _Change | None = None):
+        # A prior save can return while a selection is waiting. Only the last
+        # confirmed choice can restart the clock, including on timer transitions.
+        if any(item is not confirmed and item.command in _CHOOSE for item in self._queue):
+            self._stop_clock()
+            return
         # Mode alone is not a draft. A quick re-entry can continue an already
         # confirmed selection while its earlier credit is still in the queue.
         if (not self._working or self._closed or not self.owner.current()
@@ -454,6 +458,11 @@ class Studio:
         return [{"type": "text", "plain_text": True, "text": text}]
 
     async def _perform(self, change):
+        if (change.credit_for is not None and self._target is not None
+                and change.credit_for[:2] != self._target[:2]):
+            # A newer selection was already confirmed. An obsolete interval
+            # cannot pay that selection or clear its active clock.
+            return
         enabled = await install_work.selected("hobbies")
         local = change.command in _SHOW
         if enabled is None and change.command in _READS:

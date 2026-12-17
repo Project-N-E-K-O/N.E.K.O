@@ -933,6 +933,81 @@ async def test_stalled_credit_stops_retrying_and_user_input_can_resume_it(desk, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [False, True])
+async def test_pending_manual_choice_keeps_the_old_clock_stopped_across_focus(desk, monkeypatch, switch):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    waiting, release = asyncio.Event(), asyncio.Event()
+    perform = studio._perform
+
+    async def delayed_choice(change):
+        if change.command == "choose_journal":
+            waiting.set()
+            await release.wait()
+        await perform(change)
+
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await studio.settle()
+        cover = studio.work
+        now[0] = 10
+        if switch:
+            monkeypatch.setattr(studio, "_perform", delayed_choice)
+            _say(owner, "/neko journal")
+            await asyncio.wait_for(waiting.wait(), 2)
+        _say(owner, "/neko focus")
+        await studio.desk._pending
+        now[0] += 5
+        if switch:
+            assert studio.pending_seconds() == 0
+        studio.desk.control("pause")
+        now[0] += 10
+        studio.desk.control("resume")
+        now[0] += 2
+        if switch:
+            assert studio.pending_seconds() == 0
+        release.set()
+        await studio.settle()
+        assert studio.work and studio.work.kind == ("journal" if switch else "cover")
+        now[0] += 12
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        assert book.read(cover.id).seconds == (10 if switch else 29)
+        assert book.read().seconds == (12 if switch else 29)
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_late_credit_cannot_clear_a_newly_confirmed_selection(desk):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await studio.settle()
+        cover = studio.work
+        book = HobbyLedger(*studio.identity)
+        journal = book.visit(day[0], choice="journal")
+        # The read will confirm the new selection before the old heartbeat is handled.
+        _say(owner, "/neko desk")
+        now[0] = 90
+        studio._timer._run()
+        await studio.settle()
+        assert studio.work and studio.work.id == journal.id
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert book.read(cover.id).seconds == 0
+        assert book.read(journal.id).seconds == 10
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seconds", [2695, 2600])
 async def test_quick_reentry_never_credits_an_unconfirmed_second_draft(desk, monkeypatch, seconds):
     open_role, _, now, day = desk
