@@ -232,13 +232,28 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 if (closed || !payload || typeof payload !== 'object') {
                     return { ok: false, reason: 'bus-destroyed' };
                 }
-                if (typeof rt.recordPendingYuiGuideChatReplay === 'function') {
-                    rt.recordPendingYuiGuideChatReplay(payload);
-                }
                 const opts = options && typeof options === 'object' ? options : {};
                 const result = bus.publish(topic, payload, {
                     targetScope: opts.targetScope || 'others'
                 });
+                const accepted = (result as unknown) !== false
+                    && !(result && typeof result === 'object' && result.ok === false);
+                const transientFailure = !accepted
+                    && typeof rt.isTransientYuiGuidePublishFailure === 'function'
+                    && rt.isTransientYuiGuidePublishFailure(result);
+                const isClearAction = payload.action === 'yui_guide_clear_chat_messages'
+                    || payload.action === 'yui_guide_tutorial_lifecycle_ended';
+                const isTrackedStreamUpdate = !accepted
+                    && transientFailure
+                    && !isClearAction
+                    && typeof rt.hasPendingYuiGuideChatReplayMessage === 'function'
+                    && rt.hasPendingYuiGuideChatReplayMessage(payload);
+                if (
+                    typeof rt.recordPendingYuiGuideChatReplay === 'function'
+                    && (accepted || isClearAction || isTrackedStreamUpdate)
+                ) {
+                    rt.recordPendingYuiGuideChatReplay(payload);
+                }
                 if (
                     result
                     && result.ok === true

@@ -34,9 +34,22 @@ function streamKey(stream, state) {
 
 // The Screen Share switch (proactiveVisionChatEnabled). Proactive chat looks at
 // the screen only with it on; the main chat passes the same gate. Off on either
-// side (this window's value or the latest saved setting) wins.
+// side (this window's value, NekoSettingsStore, or an unseen cross-window revocation) wins.
 function screenShareSwitchOff(state) {
-    if (state.proactiveVisionChatEnabled === false) return true;
+    if (state && state.proactiveVisionChatEnabled === false) return true;
+    const store = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+    if (store && typeof store.get === 'function') {
+        try {
+            if (store.get('proactiveVisionChatEnabled') === false) return true;
+        } catch (_) {}
+    }
+    const settingsApi = typeof window !== 'undefined' ? window.appSettings : null;
+    if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
+        try {
+            if (settingsApi.sharedSwitchRevokedElsewhere('proactiveVisionChatEnabled')) return true;
+            return false;
+        } catch (_) {}
+    }
     try {
         const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('project_neko_settings') : null;
         const saved = raw ? JSON.parse(raw) : null;

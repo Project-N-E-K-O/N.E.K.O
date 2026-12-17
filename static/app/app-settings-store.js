@@ -25,6 +25,10 @@
 
     const CHANGE_EVENT = 'neko:settings-changed';
     const SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY = 'nekoScreenshotLocalSaveSync';
+    const SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
+    const STORE_SYNC_BUS_KIND = 'store-sync';
+    const SCREENSHOT_SYNC_BUS_KIND = 'screenshot-local-save';
+    const BACKEND_SYNC_KEYS = new Set(['disableTts', 'memoryAutoReview', 'memoryStrong']);
     const hasOwn = (obj, key) => !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
 
     const appState = () => window.appState || {};
@@ -247,6 +251,8 @@
     };
     let emittingScreenshotEvent = false;
     let screenshotLocalSaveBroadcastPending = false;
+    let screenshotLocalSaveBroadcastNeedsReconcile = false;
+    let screenshotLocalSaveReconcileNotifyPending = false;
 
     // 统一串行化后端异步写入（screenshotLocalSave / memoryAutoReview / memoryStrong / disableTts）：
     // 1. 同键写入严格按调用顺序串行发送，已被更新请求取代的排队项跳过发 POST，防止服务端乱序落盘；
@@ -255,8 +261,88 @@
     // 3. 遇到网络/超时不确定失败（status === 0）或前置不确定写入后再遇失败，自动重读服务端真值对账。
     const backendWriteTails = new Map();
     const backendWriteUncertain = new Set();
+    const backendReconcileInFlight = new Map();
+    const backendReconcileRetryTimers = new Map();
+    const backendBroadcastPending = new Set();
+    const backendRefreshSeq = new Map();
+    const backendMinValidRefreshSeq = new Map();
+    const backendCommittedRefreshSeq = new Map();
+    let screenshotLocalSaveReconcileRetryTimer = null;
+    const BACKEND_RECONCILE_MAX_RETRIES = 2;
+    const BACKEND_RECONCILE_RETRY_DELAYS_MS = [1500, 4000];
+    const RESYNC_SNAPSHOT_MAX_ROUNDS = 4;
+    const RESYNC_SNAPSHOT_MAX_WAIT_MS = 5000;
 
-    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer, onCurrentFail) {
+    function nextBackendRefreshSeq(key) {
+        const next = (backendRefreshSeq.get(key) || 0) + 1;
+        backendRefreshSeq.set(key, next);
+        return next;
+    }
+
+    function markBackendRefreshInvalidationFloor(key, reqSeq) {
+        const current = backendMinValidRefreshSeq.get(key) || 0;
+        if (reqSeq > current) {
+            backendMinValidRefreshSeq.set(key, reqSeq);
+        }
+    }
+
+    function markBackendRefreshCommitted(key, reqSeq) {
+        const seq = typeof reqSeq === 'number' && reqSeq > 0 ? reqSeq : nextBackendRefreshSeq(key);
+        const currentCommitted = backendCommittedRefreshSeq.get(key) || 0;
+        if (seq > currentCommitted) {
+            backendCommittedRefreshSeq.set(key, seq);
+        }
+        return seq;
+    }
+
+    function isBackendRefreshSeqAcceptable(key, reqSeq) {
+        return reqSeq >= (backendMinValidRefreshSeq.get(key) || 0)
+            && reqSeq > (backendCommittedRefreshSeq.get(key) || 0);
+    }
+
+    function isReconcileEntryValid(key, entry) {
+        if (!entry || !entry.promise) return false;
+        if (entry.gen !== providerGeneration) return false;
+        if (pendingOps.has(key)) return false;
+        if ((keySeqCounters.get(key) || 0) !== entry.seq) return false;
+        if ((externalSyncKeyEpochs.get(key) || 0) !== entry.epoch) return false;
+        return isBackendRefreshSeqAcceptable(key, entry.reqSeq);
+    }
+
+    function clearScreenshotLocalSaveReconcileRetry() {
+        if (screenshotLocalSaveReconcileRetryTimer) {
+            clearTimeout(screenshotLocalSaveReconcileRetryTimer);
+            screenshotLocalSaveReconcileRetryTimer = null;
+        }
+    }
+
+    function clearBackendReconcileRetry(key) {
+        if (key === 'screenshotLocalSave') {
+            clearScreenshotLocalSaveReconcileRetry();
+            return;
+        }
+        if (key) {
+            const timer = backendReconcileRetryTimers.get(key);
+            if (timer) {
+                clearTimeout(timer);
+                backendReconcileRetryTimers.delete(key);
+            }
+            return;
+        }
+        clearScreenshotLocalSaveReconcileRetry();
+        backendReconcileRetryTimers.forEach((timer) => {
+            if (timer) clearTimeout(timer);
+        });
+        backendReconcileRetryTimers.clear();
+    }
+
+    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer, onCurrentFail, opContext) {
+        const markReconciled = opContext && typeof opContext.markReconciled === 'function'
+            ? opContext.markReconciled
+            : null;
+        const markTerminal = opContext && typeof opContext.markTerminal === 'function'
+            ? opContext.markTerminal
+            : null;
         const prevTail = backendWriteTails.get(key) || Promise.resolve();
         const runWrite = () => {
             if (!isCurrent()) return false;
@@ -270,6 +356,7 @@
                 }
                 if (outcome && outcome.terminal) {
                     backendWriteUncertain.delete(key);
+                    if (markTerminal) markTerminal();
                     if (typeof outcome.onTerminal === 'function') outcome.onTerminal();
                     return false;
                 }
@@ -284,7 +371,7 @@
                     return false;
                 };
                 if ((hadPriorUncertain || status === 0) && typeof reconcileFromServer === 'function') {
-                    return Promise.resolve(reconcileFromServer(isCurrent)).then(finishFail, finishFail);
+                    return Promise.resolve(reconcileFromServer(isCurrent, markReconciled)).then(finishFail, finishFail);
                 }
                 return finishFail();
             }, () => {
@@ -295,7 +382,7 @@
                     return false;
                 };
                 if (typeof reconcileFromServer === 'function') {
-                    return Promise.resolve(reconcileFromServer(isCurrent)).then(finishFail, finishFail);
+                    return Promise.resolve(reconcileFromServer(isCurrent, markReconciled)).then(finishFail, finishFail);
                 }
                 return finishFail();
             });
@@ -305,7 +392,8 @@
         return chained;
     }
 
-    function reconcileScreenshotLocalSaveFromServer(isCurrent) {
+    function reconcileScreenshotLocalSaveFromServer(isCurrent, markReconciled) {
+        const probeStartEpoch = externalSyncEpoch;
         const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
         return getJson('/api/screenshot/available', 5000, {
             credentials: 'same-origin',
@@ -321,34 +409,172 @@
                 screenshotLocalSaveCache.enabled = screenshotLocalSaveCache.available && probe.data.enabled === true;
                 screenshotLocalSaveCache.hydrated = true;
                 backendWriteUncertain.delete('screenshotLocalSave');
+                clearScreenshotLocalSaveReconcileRetry();
+                screenshotLocalSaveBroadcastNeedsReconcile = false;
+                if (typeof markReconciled === 'function') markReconciled(probeStartEpoch);
                 if (screenshotLocalSaveCache.available && (!prevAvailable || screenshotLocalSaveCache.enabled !== prevEnabled)) {
                     screenshotLocalSaveBroadcastPending = true;
+                } else if (!screenshotLocalSaveCache.available) {
+                    screenshotLocalSaveBroadcastPending = false;
                 }
             }
             return false;
         }, () => false);
     }
 
-    function reconcileMemoryConfigFromServer(key, url, isCurrent) {
+    function reconcileMemoryConfigFromServer(key, url, isCurrent, markReconciled) {
+        const probeStartEpoch = externalSyncEpoch;
+        const keyEpochAtStart = externalSyncKeyEpochs.get(key) || 0;
+        const reqSeq = nextBackendRefreshSeq(key);
         return getJson(url).then((probe) => {
             if (!isCurrent()) return false;
             if (probe.ok && probe.data && typeof probe.data.enabled === 'boolean') {
+                markBackendRefreshInvalidationFloor(key, reqSeq);
+                markBackendRefreshCommitted(key, reqSeq);
                 backendCache[key] = probe.data.enabled;
                 backendWriteUncertain.delete(key);
+                clearBackendReconcileRetry(key);
+                if (typeof markReconciled === 'function') markReconciled(probeStartEpoch);
+                if ((externalSyncKeyEpochs.get(key) || 0) === keyEpochAtStart) {
+                    flushPendingBackendBroadcastIfReady(key, probe.data.enabled);
+                }
             }
             return false;
         }, () => false);
     }
 
-    function reconcileDisableTtsFromServer(isCurrent) {
+    function reconcileDisableTtsFromServer(isCurrent, markReconciled) {
+        const probeStartEpoch = externalSyncEpoch;
+        const keyEpochAtStart = externalSyncKeyEpochs.get('disableTts') || 0;
+        const reqSeq = nextBackendRefreshSeq('disableTts');
         return getJson('/api/config/core_api').then((probe) => {
             if (!isCurrent()) return false;
             if (probe.ok && probe.data && typeof probe.data.disableTts === 'boolean') {
+                markBackendRefreshInvalidationFloor('disableTts', reqSeq);
+                markBackendRefreshCommitted('disableTts', reqSeq);
                 backendCache.disableTts = probe.data.disableTts;
                 backendWriteUncertain.delete('disableTts');
+                clearBackendReconcileRetry('disableTts');
+                if (typeof markReconciled === 'function') markReconciled(probeStartEpoch);
+                if ((externalSyncKeyEpochs.get('disableTts') || 0) === keyEpochAtStart) {
+                    flushPendingBackendBroadcastIfReady('disableTts', probe.data.disableTts);
+                }
             }
             return false;
         }, () => false);
+    }
+
+    function flushPendingBackendBroadcastIfReady(key, serverValue) {
+        if (!backendBroadcastPending.delete(key)) return;
+        if (typeof serverValue !== 'boolean') return;
+        publishCrossWindowBusPayload({
+            kind: STORE_SYNC_BUS_KIND,
+            hydrated: true,
+            explicitDirtyKeys: [key],
+            values: { [key]: serverValue }
+        });
+    }
+
+    function reconcileBackendSyncKeyAfterSettle(key, genAtStart, seqAtStart, options) {
+        let url = null;
+        let extract = null;
+        if (key === 'disableTts') {
+            url = '/api/config/core_api';
+            extract = (data) => (data && typeof data.disableTts === 'boolean' ? data.disableTts : null);
+        } else if (key === 'memoryAutoReview') {
+            url = '/api/memory/review_config';
+            extract = (data) => (data && typeof data.enabled === 'boolean' ? data.enabled : null);
+        } else if (key === 'memoryStrong') {
+            url = '/api/memory/powerful_memory_config';
+            extract = (data) => (data && typeof data.enabled === 'boolean' ? data.enabled : null);
+        } else {
+            return Promise.resolve(false);
+        }
+        const opts = options && typeof options === 'object' ? options : {};
+        const attempt = typeof opts.attempt === 'number' && opts.attempt >= 0 ? opts.attempt : 0;
+        if (opts.broadcast === true) {
+            backendBroadcastPending.add(key);
+        }
+        const keyEpochAtStart = externalSyncKeyEpochs.get(key) || 0;
+        const existing = backendReconcileInFlight.get(key);
+        if (
+            attempt === 0
+            && existing
+            && existing.gen === genAtStart
+            && existing.seq === seqAtStart
+            && existing.epoch === keyEpochAtStart
+            && isReconcileEntryValid(key, existing)
+        ) {
+            return existing.promise;
+        }
+        clearBackendReconcileRetry(key);
+        backendWriteUncertain.add(key);
+        const reqSeq = nextBackendRefreshSeq(key);
+        markBackendRefreshInvalidationFloor(key, reqSeq);
+        let entry = null;
+        const promise = getJson(url).then((probe) => {
+            if (
+                provider !== pageProvider
+                || genAtStart !== providerGeneration
+                || pendingOps.has(key)
+                || (keySeqCounters.get(key) || 0) !== seqAtStart
+                || (externalSyncKeyEpochs.get(key) || 0) !== keyEpochAtStart
+                || !isBackendRefreshSeqAcceptable(key, reqSeq)
+            ) {
+                return false;
+            }
+            const serverValue = probe.ok ? extract(probe.data) : null;
+            if (typeof serverValue !== 'boolean') {
+                backendWriteUncertain.add(key);
+                if (attempt < BACKEND_RECONCILE_MAX_RETRIES) {
+                    const delayMs = BACKEND_RECONCILE_RETRY_DELAYS_MS[attempt] || 4000;
+                    const timer = setTimeout(() => {
+                        if (backendReconcileRetryTimers.get(key) === timer) {
+                            backendReconcileRetryTimers.delete(key);
+                        }
+                        if (
+                            provider !== pageProvider
+                            || genAtStart !== providerGeneration
+                            || pendingOps.has(key)
+                            || (keySeqCounters.get(key) || 0) !== seqAtStart
+                            || (externalSyncKeyEpochs.get(key) || 0) !== keyEpochAtStart
+                            || !isBackendRefreshSeqAcceptable(key, reqSeq)
+                        ) {
+                            return;
+                        }
+                        reconcileBackendSyncKeyAfterSettle(key, genAtStart, seqAtStart, {
+                            broadcast: backendBroadcastPending.has(key),
+                            attempt: attempt + 1
+                        });
+                    }, delayMs);
+                    if (timer && typeof timer.unref === 'function') {
+                        timer.unref();
+                    }
+                    backendReconcileRetryTimers.set(key, timer);
+                }
+                return false;
+            }
+            clearBackendReconcileRetry(key);
+            markBackendRefreshCommitted(key, reqSeq);
+            backendCache[key] = serverValue;
+            backendWriteUncertain.delete(key);
+            notify({ key, value: serverValue, ok: true, external: true });
+            flushPendingBackendBroadcastIfReady(key, serverValue);
+            return true;
+        }, () => false).finally(() => {
+            if (backendReconcileInFlight.get(key) === entry) {
+                backendReconcileInFlight.delete(key);
+            }
+        });
+        entry = {
+            gen: genAtStart,
+            seq: seqAtStart,
+            epoch: keyEpochAtStart,
+            reqSeq,
+            promise
+        };
+        backendReconcileInFlight.set(key, entry);
+        return promise;
     }
 
     function readLegacyScreenshotLocalSaveState() {
@@ -378,8 +604,34 @@
         return !!(legacy && legacy.available === true && legacy.enabled === true);
     }
 
+    let screenshotLocalSaveNoticeSeq = 0;
+    let externalSyncEpoch = 0;
+    const externalSyncKeyEpochs = new Map();
+    let screenshotLocalSaveDeferredRefresh = null;
+    let screenshotLocalSaveRefreshInFlight = null;
+    const seenScreenshotNoticeIds = new Set();
+    const deferredExternalSync = new Map();
+    let boundCrossWindowBus = null;
+    let unsubscribeCrossWindowBus = null;
+    let crossWindowBusDomReadyBound = false;
+
+    function rememberScreenshotNoticeId(noticeId) {
+        if (typeof noticeId !== 'string' || !noticeId) return true;
+        if (seenScreenshotNoticeIds.has(noticeId)) return false;
+        seenScreenshotNoticeIds.add(noticeId);
+        if (seenScreenshotNoticeIds.size > 64) {
+            const oldest = seenScreenshotNoticeIds.values().next().value;
+            seenScreenshotNoticeIds.delete(oldest);
+        }
+        return true;
+    }
+
     function emitScreenshotLocalSaveChanged(enabled) {
         const normalized = enabled === true;
+        const ts = Date.now();
+        screenshotLocalSaveNoticeSeq += 1;
+        const noticeId = `${ts}-${screenshotLocalSaveNoticeSeq}-${Math.random().toString(36).slice(2, 8)}`;
+        rememberScreenshotNoticeId(noticeId);
         emittingScreenshotEvent = true;
         try {
             emit('neko-screenshot-local-save-changed', { enabled: normalized });
@@ -390,33 +642,129 @@
             if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
                 localStorage.setItem(
                     SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
-                    JSON.stringify({ enabled: normalized, ts: Date.now() })
+                    JSON.stringify({ enabled: normalized, ts, noticeId })
                 );
             }
         } catch (_) {}
+        publishCrossWindowBusPayload({
+            kind: SCREENSHOT_SYNC_BUS_KIND,
+            enabled: normalized,
+            ts,
+            noticeId
+        });
     }
 
-    function refreshScreenshotLocalSave() {
-        const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
+    function isScreenshotRefreshEntryValid(entry) {
+        return !!(
+            entry
+            && !pendingOps.has('screenshotLocalSave')
+            && entry.gen === providerGeneration
+            && entry.opSeq === (keySeqCounters.get('screenshotLocalSave') || 0)
+            && entry.epoch === (externalSyncKeyEpochs.get('screenshotLocalSave') || 0)
+            && entry.reqSeq === screenshotLocalSaveCache.refreshSeq
+        );
+    }
+
+    function refreshScreenshotLocalSaveInternal() {
         const opSeqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
-        return getJson('/api/screenshot/available', 5000, {
+        const genAtStart = providerGeneration;
+        const epochAtStart = externalSyncKeyEpochs.get('screenshotLocalSave') || 0;
+        if (
+            isScreenshotRefreshEntryValid(screenshotLocalSaveRefreshInFlight)
+            && screenshotLocalSaveRefreshInFlight.opSeq === opSeqAtStart
+            && screenshotLocalSaveRefreshInFlight.gen === genAtStart
+            && screenshotLocalSaveRefreshInFlight.epoch === epochAtStart
+        ) {
+            return screenshotLocalSaveRefreshInFlight.promise;
+        }
+        const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
+        let entry = null;
+        const promise = getJson('/api/screenshot/available', 5000, {
             credentials: 'same-origin',
             cache: 'no-store'
         }).then((result) => {
             if (!result.ok || !result.data || typeof result.data !== 'object') {
-                return getScreenshotLocalSaveEnabled();
+                return { enabled: getScreenshotLocalSaveEnabled(), applied: false, failed: true, reqSeq };
             }
             if (
                 pendingOps.has('screenshotLocalSave')
                 || (keySeqCounters.get('screenshotLocalSave') || 0) !== opSeqAtStart
+                || genAtStart !== providerGeneration
+                || (externalSyncKeyEpochs.get('screenshotLocalSave') || 0) !== epochAtStart
                 || screenshotLocalSaveCache.refreshSeq !== reqSeq
             ) {
-                return getScreenshotLocalSaveEnabled();
+                return { enabled: getScreenshotLocalSaveEnabled(), applied: false, failed: false, reqSeq };
             }
+            const prevHydrated = screenshotLocalSaveCache.hydrated;
+            const prevAvailable = screenshotLocalSaveCache.available;
+            const prevEnabled = screenshotLocalSaveCache.enabled;
+            const hadPendingLocalNotify = screenshotLocalSaveReconcileNotifyPending
+                || screenshotLocalSaveReconcileRetryTimer !== null
+                || backendWriteUncertain.has('screenshotLocalSave');
+            clearScreenshotLocalSaveReconcileRetry();
             screenshotLocalSaveCache.available = result.data.available === true;
             screenshotLocalSaveCache.enabled = screenshotLocalSaveCache.available && result.data.enabled === true;
             screenshotLocalSaveCache.hydrated = true;
-            return screenshotLocalSaveCache.enabled;
+            screenshotLocalSaveBroadcastNeedsReconcile = false;
+            screenshotLocalSaveReconcileNotifyPending = false;
+            backendWriteUncertain.delete('screenshotLocalSave');
+            const stateChanged = prevHydrated && (
+                prevAvailable !== screenshotLocalSaveCache.available
+                || prevEnabled !== screenshotLocalSaveCache.enabled
+            );
+            if (provider === pageProvider && (hadPendingLocalNotify || stateChanged)) {
+                notify({
+                    key: 'screenshotLocalSave',
+                    value: getDisplayValue('screenshotLocalSave'),
+                    ok: true,
+                    external: true
+                });
+            }
+            return { enabled: screenshotLocalSaveCache.enabled, applied: true, failed: false, reqSeq };
+        }, () => ({ enabled: getScreenshotLocalSaveEnabled(), applied: false, failed: true, reqSeq })).finally(() => {
+            if (screenshotLocalSaveRefreshInFlight === entry) {
+                screenshotLocalSaveRefreshInFlight = null;
+            }
+        });
+        entry = {
+            opSeq: opSeqAtStart,
+            gen: genAtStart,
+            epoch: epochAtStart,
+            reqSeq,
+            promise
+        };
+        screenshotLocalSaveRefreshInFlight = entry;
+        return promise;
+    }
+
+    function flushPendingScreenshotBroadcastIfReady(res, genAtStart, seqAtStart, epochAtStart) {
+        if (
+            !res
+            || res.applied !== true
+            || provider !== pageProvider
+            || genAtStart !== providerGeneration
+            || pendingOps.has('screenshotLocalSave')
+            || (keySeqCounters.get('screenshotLocalSave') || 0) !== seqAtStart
+            || (externalSyncKeyEpochs.get('screenshotLocalSave') || 0) !== epochAtStart
+        ) {
+            return false;
+        }
+        if (screenshotLocalSaveBroadcastPending) {
+            screenshotLocalSaveBroadcastPending = false;
+            if (screenshotLocalSaveCache.available) {
+                emitScreenshotLocalSaveChanged(screenshotLocalSaveCache.enabled);
+            }
+        }
+        return true;
+    }
+
+    function refreshScreenshotLocalSave() {
+        const genAtStart = providerGeneration;
+        const seqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
+        const epochAtStart = externalSyncKeyEpochs.get('screenshotLocalSave') || 0;
+        return refreshScreenshotLocalSaveInternal().then((res) => {
+            flushPendingScreenshotBroadcastIfReady(res, genAtStart, seqAtStart, epochAtStart);
+            return res.enabled;
         });
     }
 
@@ -425,6 +773,29 @@
         if (typeof window.saveNEKOSettings !== 'function') return false;
         window.saveNEKOSettings();
         return true;
+    }
+
+    function requestDebouncedSave(options) {
+        if (persistenceBridge && typeof persistenceBridge.scheduleDebouncedSave === 'function') {
+            persistenceBridge.scheduleDebouncedSave(options);
+            return true;
+        }
+        return save();
+    }
+
+    function flushSave() {
+        if (persistenceBridge && typeof persistenceBridge.flushDebouncedSave === 'function') {
+            return persistenceBridge.flushDebouncedSave();
+        }
+        return false;
+    }
+
+    function cancelDebouncedSave() {
+        if (persistenceBridge && typeof persistenceBridge.cancelDebouncedSave === 'function') {
+            persistenceBridge.cancelDebouncedSave();
+            return true;
+        }
+        return false;
     }
 
     // 设置窗口打开时把当前形象的管理器交进来：画质、跟踪鼠标这两项要通知它。没交（独立窗口里）就只发事件
@@ -458,7 +829,7 @@
                 const next = Number(value);
                 if (!Number.isFinite(next)) return false;
                 writeCanonical(name, next, true);
-                const saved = save();
+                const saved = requestDebouncedSave({ explicitSharedKeys: [name] });
                 if (typeof afterSet === 'function') afterSet(next);
                 return saved;
             }
@@ -598,7 +969,7 @@
             set: (value) => {
                 const next = Number(value) || 0;
                 writeCanonical('textGuardMaxLength', next, true);
-                return save();
+                return requestDebouncedSave({ explicitSharedKeys: ['textGuardMaxLength'] });
             }
         },
         focusCognitionEnabled: flag('focusCognitionEnabled', true),
@@ -643,7 +1014,7 @@
                 return enqueueSerializedBackendWrite(
                     'screenshotLocalSave',
                     isCurrent,
-                    () => postJson('/api/screenshot/settings', { enabled: targetEnabled }, true).then((result) => {
+                    () => postJson('/api/screenshot/settings', { enabled: targetEnabled }, true, 15000).then((result) => {
                         if (result.ok) {
                             const settledEnabled = (result.data && typeof result.data.enabled === 'boolean')
                                 ? result.data.enabled
@@ -652,13 +1023,24 @@
                                 ok: true,
                                 commit: () => {
                                     screenshotLocalSaveCache.refreshSeq++;
+                                    clearScreenshotLocalSaveReconcileRetry();
                                     screenshotLocalSaveCache.available = true;
                                     screenshotLocalSaveCache.enabled = settledEnabled;
                                     screenshotLocalSaveCache.hydrated = true;
                                     screenshotLocalSaveBroadcastPending = true;
+                                    screenshotLocalSaveBroadcastNeedsReconcile = false;
+                                    screenshotLocalSaveReconcileNotifyPending = false;
                                 },
                                 onCurrentCommit: () => {
+                                    if (ctx && typeof ctx.hasDeferredRefresh === 'function' && ctx.hasDeferredRefresh()) {
+                                        // 并发跨窗通知已到达，保留 broadcastPending 并标记需服务端对账，
+                                        // 待 settle 后权威 GET 对账再广播，避免 GET 500 后下一次失败写入盲广旧值。
+                                        screenshotLocalSaveBroadcastNeedsReconcile = true;
+                                        backendWriteUncertain.add('screenshotLocalSave');
+                                        return;
+                                    }
                                     screenshotLocalSaveBroadcastPending = false;
+                                    screenshotLocalSaveBroadcastNeedsReconcile = false;
                                     emitScreenshotLocalSaveChanged(settledEnabled);
                                 }
                             };
@@ -673,6 +1055,8 @@
                                     screenshotLocalSaveCache.enabled = false;
                                     screenshotLocalSaveCache.hydrated = true;
                                     screenshotLocalSaveBroadcastPending = false;
+                                    screenshotLocalSaveBroadcastNeedsReconcile = false;
+                                    screenshotLocalSaveReconcileNotifyPending = false;
                                 }
                             };
                         }
@@ -680,11 +1064,25 @@
                     }),
                     reconcileScreenshotLocalSaveFromServer,
                     () => {
+                        const hasDeferred = ctx && (
+                            (typeof ctx.hasAnyDeferredRefresh === 'function' && ctx.hasAnyDeferredRefresh())
+                            || (typeof ctx.hasDeferredRefresh === 'function' && ctx.hasDeferredRefresh())
+                        );
+                        if (hasDeferred) {
+                            // 并发跨窗通知尚未完成权威 GET 对账，延后到 settle 后统一广播并标记需服务端对账
+                            screenshotLocalSaveBroadcastNeedsReconcile = true;
+                            backendWriteUncertain.add('screenshotLocalSave');
+                            return;
+                        }
+                        if (screenshotLocalSaveBroadcastNeedsReconcile || backendWriteUncertain.has('screenshotLocalSave')) {
+                            return;
+                        }
                         if (screenshotLocalSaveBroadcastPending && screenshotLocalSaveCache.available) {
                             screenshotLocalSaveBroadcastPending = false;
                             emitScreenshotLocalSaveChanged(screenshotLocalSaveCache.enabled);
                         }
-                    }
+                    },
+                    ctx
                 );
             }
         },
@@ -1054,10 +1452,20 @@
                     isCurrent,
                     () => postJson('/api/memory/review_config', { enabled: next }, true).then((result) => (
                         result.ok
-                            ? { ok: true, commit: () => { backendCache.memoryAutoReview = next; } }
+                            ? {
+                                ok: true,
+                                commit: () => {
+                                    const seq = markBackendRefreshCommitted('memoryAutoReview');
+                                    markBackendRefreshInvalidationFloor('memoryAutoReview', seq);
+                                    clearBackendReconcileRetry('memoryAutoReview');
+                                    backendCache.memoryAutoReview = next;
+                                }
+                            }
                             : { ok: false, status: result.status }
                     )),
-                    (checkCurrent) => reconcileMemoryConfigFromServer('memoryAutoReview', '/api/memory/review_config', checkCurrent)
+                    (checkCurrent, markReconciled) => reconcileMemoryConfigFromServer('memoryAutoReview', '/api/memory/review_config', checkCurrent, markReconciled),
+                    null,
+                    ctx
                 );
             }
         },
@@ -1071,10 +1479,20 @@
                     isCurrent,
                     () => postJson('/api/memory/powerful_memory_config', { enabled: next }, true).then((result) => (
                         result.ok
-                            ? { ok: true, commit: () => { backendCache.memoryStrong = next; } }
+                            ? {
+                                ok: true,
+                                commit: () => {
+                                    const seq = markBackendRefreshCommitted('memoryStrong');
+                                    markBackendRefreshInvalidationFloor('memoryStrong', seq);
+                                    clearBackendReconcileRetry('memoryStrong');
+                                    backendCache.memoryStrong = next;
+                                }
+                            }
                             : { ok: false, status: result.status }
                     )),
-                    (checkCurrent) => reconcileMemoryConfigFromServer('memoryStrong', '/api/memory/powerful_memory_config', checkCurrent)
+                    (checkCurrent, markReconciled) => reconcileMemoryConfigFromServer('memoryStrong', '/api/memory/powerful_memory_config', checkCurrent, markReconciled),
+                    null,
+                    ctx
                 );
             }
         }
@@ -1094,8 +1512,11 @@
         return Promise.resolve(security.getMutationHeaders()).then((headers) => headers || {}).catch(() => ({}));
     }
 
-    function postJson(url, body, requireSuccess) {
-        const guard = withTimeout(5000);
+    function postJson(url, body, requireSuccess, timeoutMs) {
+        const resolvedTimeoutMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
+            ? timeoutMs
+            : 5000;
+        const guard = withTimeout(resolvedTimeoutMs);
         return mutationHeaders().then((extra) => fetch(url, {
             method: 'POST',
             headers: Object.assign({ 'Content-Type': 'application/json', Accept: 'application/json' }, extra),
@@ -1137,7 +1558,15 @@
             isCurrent,
             () => postJson('/api/config/tts_mute', { muted: mutedNow }, true).then((result) => {
                 if (result.ok) {
-                    return { ok: true, commit: () => { backendCache.disableTts = mutedNow; } };
+                    return {
+                        ok: true,
+                        commit: () => {
+                            const seq = markBackendRefreshCommitted('disableTts');
+                            markBackendRefreshInvalidationFloor('disableTts', seq);
+                            clearBackendReconcileRetry('disableTts');
+                            backendCache.disableTts = mutedNow;
+                        }
+                    };
                 }
                 // 404、405：后端还没有这个接口。别的失败（校验没过、存不进去）不换路，如实报失败
                 if (result.status !== 404 && result.status !== 405) {
@@ -1145,11 +1574,21 @@
                 }
                 return postJson('/api/config/core_api', { disableTts: mutedNow }, false).then((fallback) => (
                     fallback.ok
-                        ? { ok: true, commit: () => { backendCache.disableTts = mutedNow; } }
+                        ? {
+                            ok: true,
+                            commit: () => {
+                                const seq = markBackendRefreshCommitted('disableTts');
+                                markBackendRefreshInvalidationFloor('disableTts', seq);
+                                clearBackendReconcileRetry('disableTts');
+                                backendCache.disableTts = mutedNow;
+                            }
+                        }
                         : { ok: false, status: fallback.status }
                 ));
             }),
-            reconcileDisableTtsFromServer
+            reconcileDisableTtsFromServer,
+            null,
+            ctx
         );
     }
 
@@ -1184,18 +1623,51 @@
             return Promise.resolve(result).then(succeeded, () => false);
         },
         read: () => {
+            const readGenAtStart = providerGeneration;
+            const readSeqsAtStart = new Map(keySeqCounters);
+            const readEpochsAtStart = new Map(externalSyncKeyEpochs);
+            const readCommittedSeqsAtStart = new Map(backendCommittedRefreshSeq);
+            const readKeyReqSeqs = new Map();
+            const readCommittedKeys = new Set();
+            const readPendingAtStart = new Set(pendingOps.keys());
             const snapshot = { available: typeof window.saveNEKOSettings === 'function', provider: 'page' };
             Object.keys(DEFS).forEach((key) => { snapshot[key] = pageProvider.get(key); });
+            const awaitReconcileIfAny = (key) => {
+                const inflight = backendReconcileInFlight.get(key);
+                if (!isReconcileEntryValid(key, inflight)) {
+                    snapshot[key] = getDisplayValue(key);
+                    return;
+                }
+                return inflight.promise.then(() => {
+                    snapshot[key] = getDisplayValue(key);
+                }, () => {
+                    snapshot[key] = getDisplayValue(key);
+                });
+            };
             const memory = (key, url) => {
                 const opSeqAtStart = keySeqCounters.get(key) || 0;
+                const genAtStart = providerGeneration;
+                const epochAtStart = externalSyncKeyEpochs.get(key) || 0;
+                const reqSeq = nextBackendRefreshSeq(key);
+                readKeyReqSeqs.set(key, reqSeq);
                 return getJson(url).then((result) => {
-                    if (pendingOps.has(key) || (keySeqCounters.get(key) || 0) !== opSeqAtStart) {
-                        snapshot[key] = getDisplayValue(key);
-                        return;
+                    if (
+                        pendingOps.has(key)
+                        || (keySeqCounters.get(key) || 0) !== opSeqAtStart
+                        || genAtStart !== providerGeneration
+                        || (externalSyncKeyEpochs.get(key) || 0) !== epochAtStart
+                        || !isBackendRefreshSeqAcceptable(key, reqSeq)
+                    ) {
+                        return awaitReconcileIfAny(key);
                     }
                     if (result.ok && result.data && typeof result.data.enabled === 'boolean') {
+                        markBackendRefreshCommitted(key, reqSeq);
+                        readCommittedKeys.add(key);
                         backendCache[key] = result.data.enabled;
+                        backendWriteUncertain.delete(key);
+                        clearBackendReconcileRetry(key);
                         snapshot[key] = result.data.enabled;
+                        flushPendingBackendBroadcastIfReady(key, result.data.enabled);
                     } else {
                         snapshot[key] = null;
                     }
@@ -1205,18 +1677,35 @@
             // 和原来打开识别面板时一样：初次探测失败、或者这个窗口错过了一次配置重载，打开设置就能补回来
             const refreshesCapability = typeof window.refreshCoreApiCapability === 'function';
             const ttsOpSeqAtStart = keySeqCounters.get('disableTts') || 0;
+            const ttsGenAtStart = providerGeneration;
+            const ttsEpochAtStart = externalSyncKeyEpochs.get('disableTts') || 0;
+            const ttsReqSeq = nextBackendRefreshSeq('disableTts');
+            readKeyReqSeqs.set('disableTts', ttsReqSeq);
             const core = getJson('/api/config/core_api').then((result) => {
                 if (!result.ok || !result.data) return;
+                let waitTtsReconcile = null;
                 if (typeof result.data.disableTts === 'boolean') {
-                    if (!pendingOps.has('disableTts') && (keySeqCounters.get('disableTts') || 0) === ttsOpSeqAtStart) {
+                    if (
+                        !pendingOps.has('disableTts')
+                        && (keySeqCounters.get('disableTts') || 0) === ttsOpSeqAtStart
+                        && ttsGenAtStart === providerGeneration
+                        && (externalSyncKeyEpochs.get('disableTts') || 0) === ttsEpochAtStart
+                        && isBackendRefreshSeqAcceptable('disableTts', ttsReqSeq)
+                    ) {
+                        markBackendRefreshCommitted('disableTts', ttsReqSeq);
+                        readCommittedKeys.add('disableTts');
                         backendCache.disableTts = result.data.disableTts;
+                        backendWriteUncertain.delete('disableTts');
+                        clearBackendReconcileRetry('disableTts');
                         snapshot.disableTts = result.data.disableTts;
+                        flushPendingBackendBroadcastIfReady('disableTts', result.data.disableTts);
                     } else {
-                        snapshot.disableTts = getDisplayValue('disableTts');
+                        waitTtsReconcile = awaitReconcileIfAny('disableTts');
                     }
                 }
                 // 页面有统一的能力刷新（app-websocket.js）时由它管识别那几样；没有才自己把答复里相关的都落进去
                 if (!refreshesCapability) hydrateAsrCapability(result.data);
+                return waitTtsReconcile;
             });
             const capability = refreshesCapability
                 ? Promise.resolve().then(() => window.refreshCoreApiCapability({ force: true })).catch(() => {})
@@ -1233,13 +1722,106 @@
             const screenshot = refreshScreenshotLocalSave().then(() => {
                 snapshot.screenshotLocalSave = getDisplayValue('screenshotLocalSave');
             }, () => {});
+            const readScreenshotOwnReqSeq = screenshotLocalSaveRefreshInFlight
+                ? screenshotLocalSaveRefreshInFlight.reqSeq
+                : screenshotLocalSaveCache.refreshSeq;
+            const resyncSnapshot = () => {
+                if (readGenAtStart !== providerGeneration) return snapshot;
+                const waitStartedAt = Date.now();
+                const waitedPromises = new Set();
+                const finalize = () => {
+                    if (readGenAtStart !== providerGeneration) return snapshot;
+                    const touched = new Set(readPendingAtStart);
+                    pendingOps.forEach((_, key) => touched.add(key));
+                    keySeqCounters.forEach((seq, key) => {
+                        if (seq !== (readSeqsAtStart.get(key) || 0)) touched.add(key);
+                    });
+                    externalSyncKeyEpochs.forEach((epoch, key) => {
+                        if (epoch !== (readEpochsAtStart.get(key) || 0)) touched.add(key);
+                    });
+                    backendCommittedRefreshSeq.forEach((cSeq, key) => {
+                        const ownReqSeq = readKeyReqSeqs.get(key) || 0;
+                        const startCommitted = readCommittedSeqsAtStart.get(key) || 0;
+                        if (cSeq > ownReqSeq || (cSeq !== startCommitted && !readCommittedKeys.has(key))) {
+                            touched.add(key);
+                        }
+                    });
+                    if (screenshotLocalSaveCache.refreshSeq !== readScreenshotOwnReqSeq) {
+                        touched.add('screenshotLocalSave');
+                    }
+                    touched.forEach((key) => {
+                        if (hasOwn(snapshot, key)) {
+                            snapshot[key] = getDisplayValue(key);
+                        }
+                    });
+                    return snapshot;
+                };
+                const collectPendingWaits = () => {
+                    const waits = [];
+                    BACKEND_SYNC_KEYS.forEach((bKey) => {
+                        const inflight = backendReconcileInFlight.get(bKey);
+                        if (!isReconcileEntryValid(bKey, inflight)) return;
+                        if (waitedPromises.has(inflight.promise)) return;
+                        const epochChanged = (externalSyncKeyEpochs.get(bKey) || 0) !== (readEpochsAtStart.get(bKey) || 0);
+                        const ownReqSeq = readKeyReqSeqs.get(bKey) || 0;
+                        const newerReconcileStarted = inflight.reqSeq > ownReqSeq;
+                        if (epochChanged || newerReconcileStarted) {
+                            waitedPromises.add(inflight.promise);
+                            waits.push(inflight.promise);
+                        }
+                    });
+                    if (
+                        isScreenshotRefreshEntryValid(screenshotLocalSaveRefreshInFlight)
+                        && !waitedPromises.has(screenshotLocalSaveRefreshInFlight.promise)
+                    ) {
+                        const screenshotEpochChanged = (externalSyncKeyEpochs.get('screenshotLocalSave') || 0)
+                            !== (readEpochsAtStart.get('screenshotLocalSave') || 0);
+                        const newerScreenshotRefreshStarted = screenshotLocalSaveRefreshInFlight.reqSeq > readScreenshotOwnReqSeq;
+                        if (screenshotEpochChanged || newerScreenshotRefreshStarted) {
+                            waitedPromises.add(screenshotLocalSaveRefreshInFlight.promise);
+                            waits.push(screenshotLocalSaveRefreshInFlight.promise);
+                        }
+                    }
+                    return waits;
+                };
+                const waitRounds = (round) => {
+                    if (readGenAtStart !== providerGeneration) return snapshot;
+                    const remainingMs = RESYNC_SNAPSHOT_MAX_WAIT_MS - (Date.now() - waitStartedAt);
+                    if (round >= RESYNC_SNAPSHOT_MAX_ROUNDS || remainingMs <= 0) {
+                        return finalize();
+                    }
+                    const waits = collectPendingWaits();
+                    if (waits.length === 0) {
+                        return finalize();
+                    }
+                    return new Promise((resolve) => {
+                        let settled = false;
+                        const timer = setTimeout(() => {
+                            if (settled) return;
+                            settled = true;
+                            resolve(finalize());
+                        }, remainingMs);
+                        if (timer && typeof timer.unref === 'function') {
+                            timer.unref();
+                        }
+                        const onWaitsDone = () => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            resolve(waitRounds(round + 1));
+                        };
+                        Promise.all(waits).then(onWaitsDone, onWaitsDone);
+                    });
+                };
+                return waitRounds(0);
+            };
             return Promise.all([
                 memory('memoryAutoReview', '/api/memory/review_config'),
                 memory('memoryStrong', '/api/memory/powerful_memory_config'),
                 asr,
                 startup,
                 screenshot
-            ]).then(() => snapshot, () => snapshot);
+            ]).then(resyncSnapshot, resyncSnapshot);
         }
     };
 
@@ -1291,11 +1873,66 @@
             });
         }
 
+        const hadActiveBackendReconcile = BACKEND_SYNC_KEYS.has(key) && (
+            backendReconcileRetryTimers.has(key)
+            || isReconcileEntryValid(key, backendReconcileInFlight.get(key))
+        );
+        const hadActiveScreenshotReconcile = key === 'screenshotLocalSave' && (
+            screenshotLocalSaveReconcileRetryTimer !== null
+            || isScreenshotRefreshEntryValid(screenshotLocalSaveRefreshInFlight)
+        );
         const seq = nextOpSeq(key);
         const existingOp = pendingOps.get(key);
         const baseValue = existingOp ? existingOp.baseValue : rawGet(key);
         const addedDirtyKeys = existingOp ? existingOp.addedDirtyKeys : [];
-        const op = { seq, optimisticValue: value, baseValue, addedDirtyKeys };
+        clearBackendReconcileRetry(key);
+        // 新的本地写请求（seq+1）发起时，对后端同步键保留仅服务端对账标记（绝不重放旧 seq 的跨窗布尔值），
+        // 若此前存在尚未完成的跨窗对账重试/在途回读，同样结转为 reconcileOnly 并在本次写入双失败时恢复重试。
+        const prevDeferred = deferredExternalSync.get(key);
+        if (prevDeferred) {
+            if (BACKEND_SYNC_KEYS.has(key)) {
+                deferredExternalSync.set(key, {
+                    key: prevDeferred.key,
+                    reconcileOnly: true,
+                    sourceHydrated: prevDeferred.sourceHydrated,
+                    opSeq: seq,
+                    epoch: prevDeferred.epoch
+                });
+            } else {
+                deferredExternalSync.delete(key);
+            }
+        } else if (hadActiveBackendReconcile) {
+            deferredExternalSync.set(key, {
+                key,
+                reconcileOnly: true,
+                sourceHydrated: true,
+                opSeq: seq,
+                epoch: externalSyncEpoch
+            });
+        }
+        if (key === 'screenshotLocalSave') {
+            if (screenshotLocalSaveDeferredRefresh) {
+                screenshotLocalSaveDeferredRefresh = {
+                    opSeq: seq,
+                    epoch: screenshotLocalSaveDeferredRefresh.epoch,
+                    reconcileOnly: true
+                };
+            } else if (hadActiveScreenshotReconcile) {
+                screenshotLocalSaveDeferredRefresh = {
+                    opSeq: seq,
+                    epoch: externalSyncEpoch,
+                    reconcileOnly: true
+                };
+            }
+        }
+        const op = {
+            seq,
+            optimisticValue: value,
+            baseValue,
+            addedDirtyKeys,
+            reconciledEpoch: -1,
+            terminal: false
+        };
         pendingOps.set(key, op);
 
         if (activeProvider === pageProvider) {
@@ -1313,7 +1950,30 @@
         const opContext = {
             seq,
             baseValue,
-            isCurrent: () => isCurrentOp(key, seq, gen)
+            isCurrent: () => isCurrentOp(key, seq, gen),
+            markReconciled: (epoch) => {
+                if (isCurrentOp(key, seq, gen) && typeof epoch === 'number' && epoch > op.reconciledEpoch) {
+                    op.reconciledEpoch = epoch;
+                }
+            },
+            markTerminal: () => {
+                if (isCurrentOp(key, seq, gen)) {
+                    op.terminal = true;
+                }
+            },
+            hasDeferredRefresh: () => !!(
+                key === 'screenshotLocalSave'
+                && screenshotLocalSaveDeferredRefresh
+                && screenshotLocalSaveDeferredRefresh.opSeq === seq
+                && !screenshotLocalSaveDeferredRefresh.reconcileOnly
+                && screenshotLocalSaveDeferredRefresh.epoch > op.reconciledEpoch
+            ),
+            hasAnyDeferredRefresh: () => !!(
+                key === 'screenshotLocalSave'
+                && screenshotLocalSaveDeferredRefresh
+                && screenshotLocalSaveDeferredRefresh.opSeq === seq
+                && screenshotLocalSaveDeferredRefresh.epoch > op.reconciledEpoch
+            )
         };
 
         let rawOutcome;
@@ -1335,6 +1995,69 @@
             }
             const result = { ok: succeeded };
             notify({ key, value: rawGet(key), requested: value, ok: result.ok });
+
+            if (activeProvider === pageProvider) {
+                if (key === 'screenshotLocalSave') {
+                    const deferredRefresh = (
+                        screenshotLocalSaveDeferredRefresh
+                        && screenshotLocalSaveDeferredRefresh.opSeq === seq
+                    ) ? screenshotLocalSaveDeferredRefresh : null;
+                    screenshotLocalSaveDeferredRefresh = null;
+                    // 仅当本次 op 内尚未在延迟标记之后完成权威 GET 对账且非 403 终态时补做一次 GET；
+                    // 若是前序 seq 结转的 reconcileOnly 标记，仅在当前 seq 也失败时补做 GET 对账，
+                    // 既避免两次 HTTP 500 滞留过期值，又避免最新写入成功后被早于它的通知干扰。
+                    if (
+                        deferredRefresh
+                        && !op.terminal
+                        && (!succeeded || !deferredRefresh.reconcileOnly)
+                        && deferredRefresh.epoch > op.reconciledEpoch
+                    ) {
+                        handleCrossWindowScreenshotLocalSaveNotice(null, {
+                            flushPendingBroadcast: true,
+                            isPostSettleReplay: true
+                        });
+                    }
+                }
+                const rawDeferred = deferredExternalSync.get(key);
+                if (rawDeferred) {
+                    deferredExternalSync.delete(key);
+                }
+                const activeDeferred = (rawDeferred && rawDeferred.opSeq === seq) ? rawDeferred : null;
+                if (BACKEND_SYNC_KEYS.has(key)) {
+                    const hasUncoveredDeferred = !!activeDeferred && activeDeferred.epoch > op.reconciledEpoch;
+                    if (hasUncoveredDeferred && (!succeeded || !activeDeferred.reconcileOnly)) {
+                        if (succeeded) {
+                            // 慢 POST 返回 200 期间他窗已落盘并广播：发起权威 GET 对账并广播服务端真值，
+                            // 绝不盲广可能已被服务端覆写的本地值。
+                            reconcileBackendSyncKeyAfterSettle(key, gen, seq, { broadcast: true, attempt: 0 });
+                        } else {
+                            // 本窗写入失败（含 seq1→seq2 均失败或先前对账重试被新写入取消后双失败）：
+                            // 向服务端回读权威真值并恢复有界重试，绝不盲目重放旧序列中可能过期的跨窗布尔值。
+                            reconcileBackendSyncKeyAfterSettle(key, gen, seq, {
+                                broadcast: backendBroadcastPending.has(key),
+                                attempt: 0
+                            });
+                        }
+                    } else if (succeeded) {
+                        backendBroadcastPending.delete(key);
+                        const settledValue = rawGet(key);
+                        if (typeof settledValue === 'boolean') {
+                            publishCrossWindowBusPayload({
+                                kind: STORE_SYNC_BUS_KIND,
+                                hydrated: true,
+                                explicitDirtyKeys: [key],
+                                values: { [key]: settledValue }
+                            });
+                        }
+                    }
+                } else if (!succeeded && activeDeferred) {
+                    applyExternalSync({
+                        hydrated: activeDeferred.sourceHydrated,
+                        explicitDirtyKeys: [activeDeferred.key],
+                        values: { [activeDeferred.key]: activeDeferred.value }
+                    });
+                }
+            }
             return result;
         };
 
@@ -1382,6 +2105,7 @@
     function applyExternalSync(packet) {
         const appliedKeys = [];
         const skippedKeys = [];
+        const asyncReconciledKeys = new Set();
         if (!packet || typeof packet !== 'object' || !packet.values || typeof packet.values !== 'object') {
             return { appliedKeys, skippedKeys };
         }
@@ -1390,44 +2114,90 @@
             ? null
             : new Set(Array.isArray(packet.explicitDirtyKeys) ? packet.explicitDirtyKeys : []);
         const incomingKeys = Object.keys(packet.values);
+        const bumpExternalSyncEpochForKey = (targetKey) => {
+            externalSyncEpoch += 1;
+            externalSyncKeyEpochs.set(targetKey, externalSyncEpoch);
+            if (targetKey === 'focusModeEnabled') externalSyncKeyEpochs.set('allowInterrupt', externalSyncEpoch);
+            else if (targetKey === 'allowInterrupt') externalSyncKeyEpochs.set('focusModeEnabled', externalSyncEpoch);
+            else if (targetKey === 'proactiveVisionEnabled') externalSyncKeyEpochs.set('privacyMode', externalSyncEpoch);
+            else if (targetKey === 'privacyMode') externalSyncKeyEpochs.set('proactiveVisionEnabled', externalSyncEpoch);
+        };
+        const queueDeferredForPending = (pendingKey, incomingKey, incomingValue) => {
+            const pendingOp = pendingOps.get(pendingKey);
+            if (!pendingOp) return false;
+            bumpExternalSyncEpochForKey(pendingKey);
+            deferredExternalSync.set(pendingKey, {
+                key: incomingKey,
+                value: incomingValue,
+                reconcileOnly: false,
+                sourceHydrated,
+                opSeq: pendingOp.seq,
+                epoch: externalSyncEpoch
+            });
+            return true;
+        };
         incomingKeys.forEach((key) => {
             if (!sourceHydrated && !allowedKeys.has(key)) {
                 skippedKeys.push(key);
                 return;
             }
-            if (pendingOps.has(key)) {
+            if (queueDeferredForPending(key, key, packet.values[key])) {
                 skippedKeys.push(key);
                 return;
             }
             if (key === 'allowInterrupt') {
-                if (pendingOps.has('focusModeEnabled')) {
+                if (queueDeferredForPending('focusModeEnabled', key, packet.values[key])) {
                     skippedKeys.push(key);
                     return;
                 }
+                bumpExternalSyncEpochForKey('allowInterrupt');
                 writeCanonical('focusModeEnabled', packet.values[key] !== true, true);
                 appliedKeys.push(key);
                 return;
             }
             if (key === 'privacyMode') {
-                if (pendingOps.has('proactiveVisionEnabled')) {
+                if (queueDeferredForPending('proactiveVisionEnabled', key, packet.values[key])) {
                     skippedKeys.push(key);
                     return;
                 }
+                bumpExternalSyncEpochForKey('privacyMode');
                 writeCanonical('proactiveVisionEnabled', packet.values[key] !== true, true);
                 appliedKeys.push(key);
                 return;
             }
-            if (key === 'focusModeEnabled' && pendingOps.has('allowInterrupt')) {
+            if (key === 'focusModeEnabled' && queueDeferredForPending('allowInterrupt', key, packet.values[key])) {
                 skippedKeys.push(key);
                 return;
             }
-            if (key === 'proactiveVisionEnabled' && pendingOps.has('privacyMode')) {
+            if (key === 'proactiveVisionEnabled' && queueDeferredForPending('privacyMode', key, packet.values[key])) {
                 skippedKeys.push(key);
                 return;
             }
             const def = DEFS[key];
             if (def && def.readOnly) {
                 skippedKeys.push(key);
+                return;
+            }
+            if (BACKEND_SYNC_KEYS.has(key)) {
+                if (typeof packet.values[key] !== 'boolean') {
+                    skippedKeys.push(key);
+                    return;
+                }
+                bumpExternalSyncEpochForKey(key);
+                if (provider === pageProvider && typeof fetch === 'function') {
+                    // 后端专属开关与 screenshotLocalSave 对称：跨窗总线消息仅作为服务端权威回读触发器，
+                    // 防止乱序迟到的旧提交回包覆写已落盘的新状态（不二次回播）。
+                    reconcileBackendSyncKeyAfterSettle(
+                        key,
+                        providerGeneration,
+                        keySeqCounters.get(key) || 0,
+                        { broadcast: false, attempt: 0 }
+                    );
+                    asyncReconciledKeys.add(key);
+                } else {
+                    backendCache[key] = packet.values[key];
+                }
+                appliedKeys.push(key);
                 return;
             }
             const isCanonicalWindowKey = WINDOW_SHIM_KEYS.indexOf(key) !== -1;
@@ -1442,15 +2212,25 @@
                 skippedKeys.push(key);
                 return;
             }
+            bumpExternalSyncEpochForKey(key);
             writeCanonical(key, packet.values[key], WINDOW_STATE_SYNC_KEYS.has(key) || isStateKey);
             appliedKeys.push(key);
         });
         if (provider === pageProvider && appliedKeys.length > 0) {
+            const notifiedKeys = new Set();
+            const emitExternal = (targetKey) => {
+                if (!targetKey || notifiedKeys.has(targetKey)) return;
+                notifiedKeys.add(targetKey);
+                notify({ key: targetKey, value: getDisplayValue(targetKey), ok: true, external: true });
+            };
             appliedKeys.forEach((key) => {
+                if (asyncReconciledKeys.has(key)) return;
                 const notifyKey = key === 'focusModeEnabled' ? 'allowInterrupt' : key;
-                notify({ key: notifyKey, value: getDisplayValue(notifyKey), ok: true, external: true });
+                emitExternal(notifyKey);
                 if (key === 'proactiveVisionEnabled') {
-                    notify({ key: 'privacyMode', value: getDisplayValue('privacyMode'), ok: true, external: true });
+                    emitExternal('privacyMode');
+                } else if (key === 'privacyMode') {
+                    emitExternal('proactiveVisionEnabled');
                 }
             });
         }
@@ -1487,32 +2267,176 @@
             screenshotLocalSaveCache.available = true;
             screenshotLocalSaveCache.enabled = detail.enabled === true;
             screenshotLocalSaveCache.hydrated = true;
+            screenshotLocalSaveReconcileNotifyPending = false;
         }
         notify({ key: 'screenshotLocalSave', value: getDisplayValue('screenshotLocalSave'), ok: true, external: true });
     });
 
-    // 跨窗口截图本地保存变更：只作为重新探测触发器，不凭跨窗口消息直接将本窗口标记为可用
+    // 跨窗口截图本地保存变更：只作为重新探测触发器，不凭跨窗口消息直接将本窗口标记为可用；
+    // 若本窗该键正在 pending，记下延迟刷新标记，待本窗请求 settle 后补做一次权威 GET 对账。
+    function handleCrossWindowScreenshotLocalSaveNotice(noticeId, options) {
+        if (provider !== pageProvider) return;
+        if (!rememberScreenshotNoticeId(noticeId)) return;
+        const opts = options && typeof options === 'object' ? options : {};
+        const isPostSettleReplay = !!opts.isPostSettleReplay;
+        const attempt = typeof opts.attempt === 'number' && opts.attempt >= 0 ? opts.attempt : 0;
+        if (!isPostSettleReplay) {
+            externalSyncEpoch += 1;
+            externalSyncKeyEpochs.set('screenshotLocalSave', externalSyncEpoch);
+        }
+        if (pendingOps.has('screenshotLocalSave')) {
+            const pendingOp = pendingOps.get('screenshotLocalSave');
+            screenshotLocalSaveDeferredRefresh = {
+                opSeq: pendingOp ? pendingOp.seq : 0,
+                epoch: externalSyncEpoch,
+                reconcileOnly: false
+            };
+            return;
+        }
+        clearScreenshotLocalSaveReconcileRetry();
+        screenshotLocalSaveReconcileNotifyPending = true;
+        const genAtStart = providerGeneration;
+        const seqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
+        const epochAtStart = externalSyncKeyEpochs.get('screenshotLocalSave') || 0;
+        refreshScreenshotLocalSaveInternal().then((res) => {
+            if (flushPendingScreenshotBroadcastIfReady(res, genAtStart, seqAtStart, epochAtStart)) {
+                return;
+            }
+            if (
+                res
+                && res.failed === true
+                && provider === pageProvider
+                && genAtStart === providerGeneration
+                && !pendingOps.has('screenshotLocalSave')
+                && (keySeqCounters.get('screenshotLocalSave') || 0) === seqAtStart
+                && (externalSyncKeyEpochs.get('screenshotLocalSave') || 0) === epochAtStart
+            ) {
+                backendWriteUncertain.add('screenshotLocalSave');
+                if (attempt < BACKEND_RECONCILE_MAX_RETRIES) {
+                    const delayMs = BACKEND_RECONCILE_RETRY_DELAYS_MS[attempt] || 4000;
+                    const timer = setTimeout(() => {
+                        if (screenshotLocalSaveReconcileRetryTimer === timer) {
+                            screenshotLocalSaveReconcileRetryTimer = null;
+                        }
+                        if (
+                            provider !== pageProvider
+                            || genAtStart !== providerGeneration
+                            || pendingOps.has('screenshotLocalSave')
+                            || (keySeqCounters.get('screenshotLocalSave') || 0) !== seqAtStart
+                            || (externalSyncKeyEpochs.get('screenshotLocalSave') || 0) !== epochAtStart
+                        ) {
+                            return;
+                        }
+                        handleCrossWindowScreenshotLocalSaveNotice(null, {
+                            isPostSettleReplay: true,
+                            attempt: attempt + 1
+                        });
+                    }, delayMs);
+                    if (timer && typeof timer.unref === 'function') {
+                        timer.unref();
+                    }
+                    screenshotLocalSaveReconcileRetryTimer = timer;
+                }
+            }
+        }, () => {});
+    }
+
+    function handleCrossWindowBusMessage(envelope) {
+        if (provider !== pageProvider) return;
+        const payload = envelope && envelope.payload;
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.kind === SCREENSHOT_SYNC_BUS_KIND) {
+            handleCrossWindowScreenshotLocalSaveNotice(payload.noticeId || null);
+            return;
+        }
+        if (payload.kind === STORE_SYNC_BUS_KIND) {
+            applyExternalSync(payload);
+        }
+    }
+
+    function connectCrossWindowBus(explicitBus) {
+        const candidate = explicitBus || (
+            window.nekoCrossWindowBus && typeof window.nekoCrossWindowBus.subscribe === 'function'
+                ? window.nekoCrossWindowBus
+                : null
+        );
+        if (!candidate) {
+            if (
+                !crossWindowBusDomReadyBound
+                && typeof document !== 'undefined'
+                && document
+                && document.readyState === 'loading'
+                && typeof document.addEventListener === 'function'
+            ) {
+                crossWindowBusDomReadyBound = true;
+                document.addEventListener('DOMContentLoaded', () => {
+                    connectCrossWindowBus();
+                }, { once: true });
+            }
+            return null;
+        }
+        if (candidate === boundCrossWindowBus) {
+            return boundCrossWindowBus;
+        }
+        if (typeof unsubscribeCrossWindowBus === 'function') {
+            try { unsubscribeCrossWindowBus(); } catch (_) {}
+            unsubscribeCrossWindowBus = null;
+        }
+        try {
+            unsubscribeCrossWindowBus = candidate.subscribe(SETTINGS_SYNC_BUS_TOPIC, handleCrossWindowBusMessage);
+            boundCrossWindowBus = candidate;
+        } catch (_) {
+            boundCrossWindowBus = null;
+            unsubscribeCrossWindowBus = null;
+        }
+        return boundCrossWindowBus;
+    }
+
+    function publishCrossWindowBusPayload(payload) {
+        const bus = connectCrossWindowBus();
+        if (!bus || typeof bus.publish !== 'function') {
+            return { ok: false, reason: 'bus-unavailable' };
+        }
+        try {
+            return bus.publish(SETTINGS_SYNC_BUS_TOPIC, payload, { targetScope: 'others' });
+        } catch (_) {
+            return { ok: false, reason: 'bus-publish-failed' };
+        }
+    }
+
+    function publishCrossWindowSync(requestedKeys) {
+        const payload = buildSyncPayload(requestedKeys);
+        if (Object.keys(payload.values).length === 0) {
+            return { ok: false, reason: 'empty-payload', payload };
+        }
+        return publishCrossWindowBusPayload({
+            kind: STORE_SYNC_BUS_KIND,
+            hydrated: payload.hydrated,
+            explicitDirtyKeys: payload.explicitDirtyKeys,
+            values: payload.values
+        });
+    }
+
     window.addEventListener('storage', (event) => {
         if (provider !== pageProvider) return;
         if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) return;
-        if (pendingOps.has('screenshotLocalSave')) return;
-        const genAtStart = providerGeneration;
-        const seqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
-        refreshScreenshotLocalSave().then(() => {
-            if (
-                provider !== pageProvider
-                || genAtStart !== providerGeneration
-                || pendingOps.has('screenshotLocalSave')
-                || (keySeqCounters.get('screenshotLocalSave') || 0) !== seqAtStart
-            ) {
-                return;
-            }
-            notify({ key: 'screenshotLocalSave', value: getDisplayValue('screenshotLocalSave'), ok: true, external: true });
-        }, () => {});
+        let noticeId = null;
+        if (typeof event.newValue === 'string' && event.newValue) {
+            try {
+                const parsed = JSON.parse(event.newValue);
+                if (parsed && typeof parsed.noticeId === 'string') {
+                    noticeId = parsed.noticeId;
+                }
+            } catch (_) {}
+        }
+        handleCrossWindowScreenshotLocalSaveNotice(noticeId);
     });
+
+    connectCrossWindowBus();
 
     window.NekoSettingsStore = {
         CHANGE_EVENT,
+        SETTINGS_SYNC_BUS_TOPIC,
         WINDOW_SHIM_KEYS,
         get provider() { return provider.name; },
         get hydrated() { return hydrated; },
@@ -1538,28 +2462,25 @@
         },
         buildSyncPayload,
         applyExternalSync,
+        connectCrossWindowBus,
+        publishCrossWindowSync,
         refreshScreenshotLocalSave,
         bindAppState,
-        bindPersistenceBridge: (bridge) => { persistenceBridge = bridge || null; },
+        bindPersistenceBridge: (bridge) => {
+            persistenceBridge = bridge || null;
+            connectCrossWindowBus();
+        },
         getPersistenceBridge: () => persistenceBridge,
-        requestDebouncedSave: (options) => {
-            if (persistenceBridge && typeof persistenceBridge.scheduleDebouncedSave === 'function') {
-                persistenceBridge.scheduleDebouncedSave(options);
-                return true;
-            }
-            return save();
-        },
-        flushSave: () => {
-            if (persistenceBridge && typeof persistenceBridge.flushDebouncedSave === 'function') {
-                return persistenceBridge.flushDebouncedSave();
-            }
-            return false;
-        },
+        requestDebouncedSave,
+        flushSave,
+        cancelDebouncedSave,
         preview: (key, value) => { if (typeof provider.preview === 'function') provider.preview(key, value); },
         set,
         read: () => {
             const genAtStart = providerGeneration;
             const seqAtStart = new Map(keySeqCounters);
+            const epochAtStart = new Map(externalSyncKeyEpochs);
+            const committedSeqAtStart = new Map(backendCommittedRefreshSeq);
             const pendingAtStart = new Set(pendingOps.keys());
             return Promise.resolve(provider.read()).then((snapshot) => {
                 if (snapshot && typeof snapshot === 'object' && genAtStart === providerGeneration) {
@@ -1568,8 +2489,16 @@
                     keySeqCounters.forEach((seq, key) => {
                         if (seq !== (seqAtStart.get(key) || 0)) touched.add(key);
                     });
+                    externalSyncKeyEpochs.forEach((epoch, key) => {
+                        if (epoch !== (epochAtStart.get(key) || 0)) touched.add(key);
+                    });
+                    backendCommittedRefreshSeq.forEach((cSeq, key) => {
+                        if (cSeq !== (committedSeqAtStart.get(key) || 0)) touched.add(key);
+                    });
                     touched.forEach((key) => {
-                        snapshot[key] = getDisplayValue(key);
+                        if (hasOwn(snapshot, key) || (provider && typeof provider.has === 'function' && provider.has(key))) {
+                            snapshot[key] = getDisplayValue(key);
+                        }
                     });
                 }
                 return snapshot;
@@ -1609,7 +2538,21 @@
         //（preview、settlesLater 可以没有；canRun、run 有了才能做「不是改一个值」的那些事）
         use: (next) => {
             providerGeneration += 1;
+            clearBackendReconcileRetry();
             pendingOps.clear();
+            deferredExternalSync.clear();
+            externalSyncKeyEpochs.clear();
+            backendReconcileInFlight.clear();
+            backendBroadcastPending.clear();
+            backendWriteUncertain.clear();
+            backendRefreshSeq.clear();
+            backendMinValidRefreshSeq.clear();
+            backendCommittedRefreshSeq.clear();
+            screenshotLocalSaveDeferredRefresh = null;
+            screenshotLocalSaveRefreshInFlight = null;
+            screenshotLocalSaveBroadcastPending = false;
+            screenshotLocalSaveBroadcastNeedsReconcile = false;
+            screenshotLocalSaveReconcileNotifyPending = false;
             provider = next || pageProvider;
             notify({ key: null, ok: true, external: true });
         },

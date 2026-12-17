@@ -7,6 +7,28 @@
 
     var SETTINGS_EVENT = 'neko-subtitle-settings-change';
     var RENDER_EVENT = 'neko-subtitle-render-state';
+    var SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
+    var SUBTITLE_BUS_SYNC_KIND = 'subtitle-settings';
+    var SUBTITLE_SYNC_META_KEY = 'neko_subtitle_sync_meta_v1';
+    var SUBTITLE_SYNC_META_KEY_PREFIX = 'neko_subtitle_sync_meta_v1:';
+    var SUBTITLE_WRITER_ID = (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+    var SUBTITLE_META_RETRY_DELAYS_MS = [100, 500, 1500];
+    var lastSubtitleWriteId = 0;
+    var knownSubtitleKeyWrites = Object.create(null);
+    var persistedSubtitleKeyWrites = Object.create(null);
+    var pendingSubtitleMetaRetries = Object.create(null);
+    var subtitleMetaRetryTimer = null;
+    var STORE_NOTIFIED_KEYS = [
+        'subtitleEnabled',
+        'userLanguage',
+        'subtitleOpacity',
+        'subtitleFontSize',
+        'subtitleColorScheme',
+        'subtitleDanmakuMode'
+    ];
+    var boundCrossWindowBus = null;
+    var unsubscribeCrossWindowBus = null;
+    var crossWindowBusDomReadyBound = false;
     var DEFAULT_BACKGROUND_OPACITY = 25;
     var DEFAULT_PANEL_BOUNDS = { width: 655, height: 109 };
     var MIN_SUBTITLE_CONTROL_SCALE = 1;
@@ -93,6 +115,7 @@
     };
 
     var settingsState = null;
+    var committedSettingsState = null;
     var renderState = null;
 
     function clonePanelPosition(position) {
@@ -125,6 +148,20 @@
 
     function hasOwn(obj, key) {
         return Object.prototype.hasOwnProperty.call(obj, key);
+    }
+
+    function getLocalStorage() {
+        try {
+            if (typeof window !== 'undefined' && window && window.localStorage) {
+                return window.localStorage;
+            }
+        } catch (_) {}
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage) {
+                return localStorage;
+            }
+        } catch (_) {}
+        return null;
     }
 
     function normalizeTranslationLanguageCode(lang) {
@@ -294,26 +331,32 @@
             uiLocale: getCurrentUiLocale()
         };
         try {
-            settingsState.subtitleEnabled = localStorage.getItem(SETTINGS_KEYS.subtitleEnabled) === 'true';
-            settingsState.userLanguage = normalizeTranslationLanguageCode(localStorage.getItem(SETTINGS_KEYS.userLanguage) || DEFAULT_TRANSLATION_LANGUAGE);
-            settingsState.subtitleOpacity = clampOpacity(localStorage.getItem(SETTINGS_KEYS.subtitleOpacity));
-            settingsState.subtitlePanelBounds = getPanelBounds(localStorage.getItem(SETTINGS_KEYS.subtitlePanelBounds));
-            settingsState.subtitlePanelPosition = normalizePanelPosition(localStorage.getItem(SETTINGS_KEYS.subtitlePanelPosition));
-            var storedLocked = localStorage.getItem(SETTINGS_KEYS.subtitlePanelLocked);
-            var storedPassthrough = localStorage.getItem(SETTINGS_KEYS.subtitleInteractionPassthrough);
+            var storage = getLocalStorage();
+            var initialMeta = readSubtitleSyncMetaFromStorage();
+            var readBootRaw = function (settingKey) {
+                return readCanonicalRawSettingValue(settingKey, storage, initialMeta).value;
+            };
+            settingsState.subtitleEnabled = readBootRaw('subtitleEnabled') === 'true';
+            settingsState.userLanguage = normalizeTranslationLanguageCode(readBootRaw('userLanguage') || DEFAULT_TRANSLATION_LANGUAGE);
+            settingsState.subtitleOpacity = clampOpacity(readBootRaw('subtitleOpacity'));
+            settingsState.subtitlePanelBounds = getPanelBounds(readBootRaw('subtitlePanelBounds'));
+            settingsState.subtitlePanelPosition = normalizePanelPosition(readBootRaw('subtitlePanelPosition'));
+            var storedLocked = readBootRaw('subtitlePanelLocked');
+            var storedPassthrough = readBootRaw('subtitleInteractionPassthrough');
             if (storedLocked !== null) {
                 settingsState.subtitlePanelLocked = storedLocked === 'true';
-                settingsState.subtitleInteractionPassthrough = settingsState.subtitlePanelLocked;
-            } else if (storedPassthrough !== null) {
-                settingsState.subtitlePanelLocked = false;
+            }
+            if (storedPassthrough !== null) {
                 settingsState.subtitleInteractionPassthrough = storedPassthrough !== 'false';
             } else {
                 settingsState.subtitleInteractionPassthrough = settingsState.subtitlePanelLocked;
             }
-            settingsState.subtitleDanmakuMode = localStorage.getItem(SETTINGS_KEYS.subtitleDanmakuMode) === 'true';
-            settingsState.subtitleFontSize = normalizeSubtitleFontSize(localStorage.getItem(SETTINGS_KEYS.subtitleFontSize));
-            settingsState.subtitleColorScheme = normalizeSubtitleColorScheme(localStorage.getItem(SETTINGS_KEYS.subtitleColorScheme));
+            settingsState.subtitleDanmakuMode = readBootRaw('subtitleDanmakuMode') === 'true';
+            settingsState.subtitleFontSize = normalizeSubtitleFontSize(readBootRaw('subtitleFontSize'));
+            settingsState.subtitleColorScheme = normalizeSubtitleColorScheme(readBootRaw('subtitleColorScheme'));
+            seedSubtitleSyncMetaFromStorage(initialMeta);
         } catch (_) {}
+        committedSettingsState = clone(settingsState);
         return settingsState;
     }
 
@@ -342,42 +385,32 @@
     }
 
     function writeSettingsToStorage(nextState, changedKeys) {
-        try {
-            if (changedKeys.indexOf('subtitleEnabled') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleEnabled, String(nextState.subtitleEnabled));
+        var results = Object.create(null);
+        if (!Array.isArray(changedKeys) || !changedKeys.length) {
+            return results;
+        }
+        var storage = getLocalStorage();
+        for (var i = 0; i < changedKeys.length; i += 1) {
+            var key = changedKeys[i];
+            if (!hasOwn(SETTINGS_KEYS, key)) continue;
+            if (!storage) {
+                results[key] = false;
+                continue;
             }
-            if (changedKeys.indexOf('userLanguage') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.userLanguage, nextState.userLanguage);
-            }
-            if (changedKeys.indexOf('subtitleOpacity') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleOpacity, String(nextState.subtitleOpacity));
-            }
-            if (changedKeys.indexOf('subtitlePanelBounds') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitlePanelBounds, JSON.stringify(nextState.subtitlePanelBounds));
-            }
-            if (changedKeys.indexOf('subtitlePanelPosition') !== -1) {
-                if (nextState.subtitlePanelPosition) {
-                    localStorage.setItem(SETTINGS_KEYS.subtitlePanelPosition, JSON.stringify(nextState.subtitlePanelPosition));
+            var storageKey = SETTINGS_KEYS[key];
+            var serialized = serializeSubtitleSettingForStorage(key, nextState[key]);
+            try {
+                if (serialized === null) {
+                    storage.removeItem(storageKey);
                 } else {
-                    localStorage.removeItem(SETTINGS_KEYS.subtitlePanelPosition);
+                    storage.setItem(storageKey, serialized);
                 }
+                results[key] = true;
+            } catch (_) {
+                results[key] = false;
             }
-            if (changedKeys.indexOf('subtitlePanelLocked') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitlePanelLocked, String(nextState.subtitlePanelLocked));
-            }
-            if (changedKeys.indexOf('subtitleInteractionPassthrough') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleInteractionPassthrough, String(nextState.subtitleInteractionPassthrough));
-            }
-            if (changedKeys.indexOf('subtitleDanmakuMode') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleDanmakuMode, String(nextState.subtitleDanmakuMode));
-            }
-            if (changedKeys.indexOf('subtitleFontSize') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleFontSize, String(nextState.subtitleFontSize));
-            }
-            if (changedKeys.indexOf('subtitleColorScheme') !== -1) {
-                localStorage.setItem(SETTINGS_KEYS.subtitleColorScheme, nextState.subtitleColorScheme);
-            }
-        } catch (_) {}
+        }
+        return results;
     }
 
     function syncAppState(nextState, changedKeys) {
@@ -390,13 +423,43 @@
         }
     }
 
-    function dispatchSettingsChange(nextState, changedKeys, source) {
-        window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, {
-            detail: {
-                state: clone(nextState),
-                changedKeys: changedKeys.slice(),
-                source: source || ''
+    function buildEventKeyWriteTokens(changedKeys, source, options, localWriteToken) {
+        var tokens = null;
+        var optTokens = options && options.syncWriteTokens && typeof options.syncWriteTokens === 'object'
+            ? options.syncWriteTokens
+            : null;
+        var optSingleToken = normalizeSubtitleWriteToken(options && options.syncWriteToken);
+        for (var i = 0; i < changedKeys.length; i += 1) {
+            var key = changedKeys[i];
+            if (!hasOwn(SETTINGS_KEYS, key)) continue;
+            var raw = null;
+            if (optTokens && hasOwn(optTokens, key)) {
+                raw = optTokens[key];
+            } else if (optSingleToken) {
+                raw = optSingleToken;
+            } else if (localWriteToken) {
+                raw = localWriteToken;
             }
+            var norm = normalizeSubtitleWriteToken(raw);
+            if (norm) {
+                if (!tokens) tokens = {};
+                tokens[key] = { writeId: norm.writeId, writerId: norm.writerId };
+            }
+        }
+        return tokens;
+    }
+
+    function dispatchSettingsChange(nextState, changedKeys, source, keyWriteTokens) {
+        var detail = {
+            state: clone(nextState),
+            changedKeys: changedKeys.slice(),
+            source: source || ''
+        };
+        if (keyWriteTokens && typeof keyWriteTokens === 'object') {
+            detail.keyWriteTokens = keyWriteTokens;
+        }
+        window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, {
+            detail: detail
         }));
     }
 
@@ -455,49 +518,219 @@
         return clone(next);
     }
 
+    function persistAppSettingsSyncToStorage(next, acceptedKeys, tokensByKey, diskTokensByKey, authKeys) {
+        if (!Array.isArray(acceptedKeys) || !acceptedKeys.length) return;
+        var storageMeta = readSubtitleSyncMetaFromStorage();
+        var syncPersistKeys = [];
+        var syncPersistSet = Object.create(null);
+        var metaEntries = {};
+        var metaCandidateKeys = [];
+        for (var i = 0; i < acceptedKeys.length; i += 1) {
+            var pKey = acceptedKeys[i];
+            if (!hasOwn(SETTINGS_KEYS, pKey)) continue;
+            var isAuth = !!(authKeys && authKeys[pKey]);
+            var keyToken = tokensByKey ? tokensByKey[pKey] : null;
+            var diskToken = diskTokensByKey ? diskTokensByKey[pKey] : null;
+            if (isAuth) {
+                if (!incomingSubtitleLegacyKeyMatchesStorage(pKey, next[pKey])
+                    || !canonicalSubtitleKeyMatchesStorage(pKey, next[pKey], storageMeta)) {
+                    syncPersistKeys.push(pKey);
+                    syncPersistSet[pKey] = true;
+                    if (diskToken && diskToken.writeId > lastSubtitleWriteId) {
+                        lastSubtitleWriteId = diskToken.writeId;
+                    }
+                    metaEntries[pKey] = mintSubtitleWriteToken();
+                    metaCandidateKeys.push(pKey);
+                }
+            } else if (keyToken) {
+                if (!(diskToken && subtitleTokensEqual(diskToken, keyToken))) {
+                    if (!incomingSubtitleLegacyKeyMatchesStorage(pKey, next[pKey])) {
+                        syncPersistKeys.push(pKey);
+                        syncPersistSet[pKey] = true;
+                        metaEntries[pKey] = keyToken;
+                        metaCandidateKeys.push(pKey);
+                    } else if (subtitleTokenOutranks(keyToken, diskToken)) {
+                        metaEntries[pKey] = keyToken;
+                        metaCandidateKeys.push(pKey);
+                    }
+                }
+            } else if (!diskToken && !incomingSubtitleLegacyKeyMatchesStorage(pKey, next[pKey])) {
+                syncPersistKeys.push(pKey);
+                syncPersistSet[pKey] = true;
+            }
+        }
+        var writeResults = syncPersistKeys.length > 0
+            ? writeSettingsToStorage(next, syncPersistKeys)
+            : Object.create(null);
+        if (metaCandidateKeys.length > 0) {
+            var committedMeta = {};
+            var hasCommittedMeta = false;
+            for (var j = 0; j < metaCandidateKeys.length; j += 1) {
+                var mKey = metaCandidateKeys[j];
+                if (!syncPersistSet[mKey] || writeResults[mKey] === true) {
+                    committedMeta[mKey] = metaEntries[mKey];
+                    hasCommittedMeta = true;
+                }
+            }
+            if (hasCommittedMeta) {
+                writeSubtitleSyncMetaEntriesToStorage(committedMeta, next);
+            }
+        }
+    }
+
+    function persistSubtitleBusSyncToStorage(next, patch, options, fallbackKeys) {
+        var candidateKeys = Array.isArray(options && options.persistKeys)
+            ? options.persistKeys
+            : (Array.isArray(fallbackKeys) && fallbackKeys.length ? fallbackKeys : Object.keys(patch || {}));
+        var metaOnlyCandidates = Array.isArray(options && options.metaOnlyKeys)
+            ? options.metaOnlyKeys
+            : [];
+        var busPersistKeys = [];
+        for (var i = 0; i < candidateKeys.length; i += 1) {
+            var k = candidateKeys[i];
+            if (hasOwn(SETTINGS_KEYS, k) && !incomingSubtitleLegacyKeyMatchesStorage(k, next[k])) {
+                busPersistKeys.push(k);
+            }
+        }
+        var writeResults = busPersistKeys.length > 0
+            ? writeSettingsToStorage(next, busPersistKeys)
+            : Object.create(null);
+        var writeToken = normalizeSubtitleWriteToken(options && options.syncWriteToken);
+        if (!writeToken) return;
+        var metaCommitKeys = [];
+        var metaCommitSet = Object.create(null);
+        for (var j = 0; j < busPersistKeys.length; j += 1) {
+            var pKey = busPersistKeys[j];
+            if (writeResults[pKey] === true && !metaCommitSet[pKey]) {
+                metaCommitSet[pKey] = true;
+                metaCommitKeys.push(pKey);
+            }
+        }
+        for (var m = 0; m < metaOnlyCandidates.length; m += 1) {
+            var mKey = metaOnlyCandidates[m];
+            if (
+                hasOwn(SETTINGS_KEYS, mKey)
+                && !metaCommitSet[mKey]
+                && incomingSubtitleLegacyKeyMatchesStorage(mKey, next[mKey])
+            ) {
+                metaCommitSet[mKey] = true;
+                metaCommitKeys.push(mKey);
+            }
+        }
+        if (metaCommitKeys.length > 0) {
+            writeSubtitleSyncMetaToStorage(metaCommitKeys, writeToken, next);
+        }
+    }
+
+    function isTransientSubtitlePreviewUpdate(shouldPersist, source) {
+        if (shouldPersist) return false;
+        return source === 'subtitle-web-danmaku-maintain'
+            || source === 'subtitle-web-danmaku-layout'
+            || source === 'subtitle-web-danmaku-restore'
+            || source === 'subtitle-danmaku-maintain'
+            || source === 'subtitle-danmaku-avatar-layout'
+            || source === 'subtitle-danmaku-restore';
+    }
+
     function updateSettings(patch, options) {
         var current = ensureSettingsState();
         var next = clone(current);
         var changedKeys = [];
-        var uiLocale = hasOwn(patch, 'uiLocale')
-            ? normalizeUiLocale(patch.uiLocale)
+        var source = options && options.source ? options.source : '';
+        var shouldPersist = !options || options.persist !== false;
+        var effectivePatch = patch && typeof patch === 'object' ? patch : {};
+        var acceptedAppSyncKeys = [];
+        var appSyncTokens = Object.create(null);
+        var appSyncDiskTokens = Object.create(null);
+        var appSyncAuthKeys = Object.create(null);
+
+        if (source === 'app-settings-sync') {
+            var filteredPatch = {};
+            var storageMeta = readSubtitleSyncMetaFromStorage();
+            var rawKeys = Object.keys(effectivePatch);
+            var globalServerAuth = !!(options && options.serverAuthoritative === true);
+            var authKeyList = Array.isArray(options && options.serverAuthoritativeKeys)
+                ? options.serverAuthoritativeKeys
+                : null;
+            var perKeyTokens = options && options.syncWriteTokens && typeof options.syncWriteTokens === 'object'
+                ? options.syncWriteTokens
+                : null;
+            var fallbackToken = normalizeSubtitleWriteToken(options && options.syncWriteToken);
+            for (var rIdx = 0; rIdx < rawKeys.length; rIdx += 1) {
+                var rKey = rawKeys[rIdx];
+                if (!hasOwn(SETTINGS_KEYS, rKey)) {
+                    filteredPatch[rKey] = effectivePatch[rKey];
+                    continue;
+                }
+                var isServerAuth = globalServerAuth || (!!authKeyList && authKeyList.indexOf(rKey) !== -1);
+                var rawKeyToken = perKeyTokens && hasOwn(perKeyTokens, rKey)
+                    ? perKeyTokens[rKey]
+                    : fallbackToken;
+                var keyToken = normalizeSubtitleWriteToken(rawKeyToken);
+                var memToken = knownSubtitleKeyWrites[rKey];
+                var diskToken = storageMeta.keyWrites[rKey];
+                if (!isServerAuth) {
+                    if (keyToken) {
+                        if (subtitleTokenOutranks(memToken, keyToken)
+                            || subtitleTokenOutranks(diskToken, keyToken)) {
+                            continue;
+                        }
+                        appSyncTokens[rKey] = keyToken;
+                    } else if (memToken || diskToken) {
+                        continue;
+                    }
+                } else {
+                    appSyncAuthKeys[rKey] = true;
+                }
+                appSyncDiskTokens[rKey] = diskToken || null;
+                filteredPatch[rKey] = effectivePatch[rKey];
+                acceptedAppSyncKeys.push(rKey);
+            }
+            effectivePatch = filteredPatch;
+        }
+
+        var uiLocale = hasOwn(effectivePatch, 'uiLocale')
+            ? normalizeUiLocale(effectivePatch.uiLocale)
             : (options && options.refreshUiLocale ? getCurrentUiLocale() : current.uiLocale);
 
-        if (hasOwn(patch, 'subtitleEnabled')) {
-            next.subtitleEnabled = !!patch.subtitleEnabled;
+        if (hasOwn(effectivePatch, 'subtitleEnabled')) {
+            next.subtitleEnabled = !!effectivePatch.subtitleEnabled;
         }
-        if (hasOwn(patch, 'userLanguage')) {
-            next.userLanguage = normalizeTranslationLanguageCode(patch.userLanguage);
+        if (hasOwn(effectivePatch, 'userLanguage')) {
+            next.userLanguage = normalizeTranslationLanguageCode(effectivePatch.userLanguage);
         }
-        if (hasOwn(patch, 'subtitleOpacity')) {
-            next.subtitleOpacity = clampOpacity(patch.subtitleOpacity);
+        if (hasOwn(effectivePatch, 'subtitleOpacity')) {
+            next.subtitleOpacity = clampOpacity(effectivePatch.subtitleOpacity);
         }
-        if (hasOwn(patch, 'subtitlePanelBounds')) {
-            next.subtitlePanelBounds = getPanelBounds(patch.subtitlePanelBounds);
+        if (hasOwn(effectivePatch, 'subtitlePanelBounds')) {
+            next.subtitlePanelBounds = getPanelBounds(effectivePatch.subtitlePanelBounds);
         }
-        if (hasOwn(patch, 'subtitlePanelPosition')) {
-            next.subtitlePanelPosition = normalizePanelPosition(patch.subtitlePanelPosition);
+        if (hasOwn(effectivePatch, 'subtitlePanelPosition')) {
+            next.subtitlePanelPosition = normalizePanelPosition(effectivePatch.subtitlePanelPosition);
         }
-        if (hasOwn(patch, 'subtitlePanelLocked') || hasOwn(patch, 'subtitleInteractionPassthrough')) {
-            var hasPanelLocked = hasOwn(patch, 'subtitlePanelLocked');
-            var hasInteractionPassthrough = hasOwn(patch, 'subtitleInteractionPassthrough');
+        var isRemoteSyncSource = source === 'subtitle-bus-sync'
+            || source === 'subtitle-storage-sync'
+            || source === 'app-settings-sync';
+        if (hasOwn(effectivePatch, 'subtitlePanelLocked') || hasOwn(effectivePatch, 'subtitleInteractionPassthrough')) {
+            var hasPanelLocked = hasOwn(effectivePatch, 'subtitlePanelLocked');
+            var hasInteractionPassthrough = hasOwn(effectivePatch, 'subtitleInteractionPassthrough');
             if (hasPanelLocked) {
-                next.subtitlePanelLocked = !!patch.subtitlePanelLocked;
+                next.subtitlePanelLocked = !!effectivePatch.subtitlePanelLocked;
             }
             if (hasInteractionPassthrough) {
-                next.subtitleInteractionPassthrough = patch.subtitleInteractionPassthrough !== false;
-            } else if (hasPanelLocked) {
+                next.subtitleInteractionPassthrough = effectivePatch.subtitleInteractionPassthrough !== false;
+            } else if (hasPanelLocked && !isRemoteSyncSource) {
                 next.subtitleInteractionPassthrough = next.subtitlePanelLocked;
             }
         }
-        if (hasOwn(patch, 'subtitleDanmakuMode')) {
-            next.subtitleDanmakuMode = !!patch.subtitleDanmakuMode;
+        if (hasOwn(effectivePatch, 'subtitleDanmakuMode')) {
+            next.subtitleDanmakuMode = !!effectivePatch.subtitleDanmakuMode;
         }
-        if (hasOwn(patch, 'subtitleFontSize')) {
-            next.subtitleFontSize = normalizeSubtitleFontSize(patch.subtitleFontSize);
+        if (hasOwn(effectivePatch, 'subtitleFontSize')) {
+            next.subtitleFontSize = normalizeSubtitleFontSize(effectivePatch.subtitleFontSize);
         }
-        if (hasOwn(patch, 'subtitleColorScheme')) {
-            next.subtitleColorScheme = normalizeSubtitleColorScheme(patch.subtitleColorScheme);
+        if (hasOwn(effectivePatch, 'subtitleColorScheme')) {
+            next.subtitleColorScheme = normalizeSubtitleColorScheme(effectivePatch.subtitleColorScheme);
         }
         next.uiLocale = uiLocale;
 
@@ -517,15 +750,211 @@
             }
         }
 
+        if (source === 'app-settings-sync' && acceptedAppSyncKeys.length > 0) {
+            for (var ak = 0; ak < acceptedAppSyncKeys.length; ak += 1) {
+                var aKey = acceptedAppSyncKeys[ak];
+                var aToken = appSyncTokens[aKey];
+                if (aToken) {
+                    if (subtitleTokenOutranks(aToken, knownSubtitleKeyWrites[aKey])) {
+                        knownSubtitleKeyWrites[aKey] = aToken;
+                    }
+                    if (aToken.writeId > lastSubtitleWriteId) {
+                        lastSubtitleWriteId = aToken.writeId;
+                    }
+                }
+            }
+        }
+
+        var appSaveMetaEntries = null;
+        if (source === 'app-settings-save') {
+            var saveTokensEarly = options && options.syncWriteTokens && typeof options.syncWriteTokens === 'object'
+                ? options.syncWriteTokens
+                : null;
+            var saveFallbackEarly = normalizeSubtitleWriteToken(options && options.syncWriteToken);
+            var savePatchKeys = Object.keys(effectivePatch);
+            for (var psk = 0; psk < savePatchKeys.length; psk += 1) {
+                var psKey = savePatchKeys[psk];
+                if (!hasOwn(SETTINGS_KEYS, psKey)) continue;
+                var rawPsTok = saveTokensEarly && hasOwn(saveTokensEarly, psKey)
+                    ? saveTokensEarly[psKey]
+                    : saveFallbackEarly;
+                var normPsTok = normalizeSubtitleWriteToken(rawPsTok);
+                if (!normPsTok) continue;
+                if (subtitleTokenOutranks(knownSubtitleKeyWrites[psKey], normPsTok)) {
+                    continue;
+                }
+                if (subtitleTokenOutranks(normPsTok, knownSubtitleKeyWrites[psKey])) {
+                    knownSubtitleKeyWrites[psKey] = normPsTok;
+                }
+                if (normPsTok.writeId > lastSubtitleWriteId) {
+                    lastSubtitleWriteId = normPsTok.writeId;
+                }
+                if (!appSaveMetaEntries) appSaveMetaEntries = {};
+                appSaveMetaEntries[psKey] = normPsTok;
+            }
+        }
+
+        if (!isTransientSubtitlePreviewUpdate(shouldPersist, source)) {
+            if (!committedSettingsState) {
+                committedSettingsState = clone(current);
+            }
+            for (var ck = 0; ck < keys.length; ck += 1) {
+                var cKey = keys[ck];
+                if (!hasOwn(SETTINGS_KEYS, cKey)) continue;
+                if (hasOwn(effectivePatch, cKey) || changedKeys.indexOf(cKey) !== -1) {
+                    committedSettingsState[cKey] = cloneSubtitleSettingValue(cKey, next[cKey]);
+                }
+            }
+        }
+
         if (!changedKeys.length) {
+            if (shouldPersist) {
+                if (source === 'app-settings-sync') {
+                    persistAppSettingsSyncToStorage(
+                        next,
+                        acceptedAppSyncKeys,
+                        appSyncTokens,
+                        appSyncDiskTokens,
+                        appSyncAuthKeys
+                    );
+                } else if (source === 'subtitle-bus-sync') {
+                    persistSubtitleBusSyncToStorage(next, effectivePatch, options, null);
+                } else if (source === 'app-settings-save' && appSaveMetaEntries) {
+                    var unchangedSaveMetaSnapshot = readSubtitleSyncMetaFromStorage();
+                    var matchedSaveMeta = {};
+                    var hasMatchedSaveMeta = false;
+                    var asmKeys = Object.keys(appSaveMetaEntries);
+                    for (var am = 0; am < asmKeys.length; am += 1) {
+                        var asmKey = asmKeys[am];
+                        var asmToken = appSaveMetaEntries[asmKey];
+                        var asmDiskToken = unchangedSaveMetaSnapshot.keyWrites[asmKey];
+                        if (incomingSubtitleLegacyKeyMatchesStorage(asmKey, next[asmKey])
+                            && subtitleTokenOutranks(asmToken, asmDiskToken)) {
+                            matchedSaveMeta[asmKey] = asmToken;
+                            hasMatchedSaveMeta = true;
+                        }
+                    }
+                    if (hasMatchedSaveMeta) {
+                        writeSubtitleSyncMetaEntriesToStorage(matchedSaveMeta, next);
+                    }
+                }
+            }
             return clone(current);
         }
 
         settingsState = next;
-        if (!options || options.persist !== false) {
-            writeSettingsToStorage(next, changedKeys);
+        var writeToken = null;
+        var persistedBusKeys = null;
+        if (source === 'app-settings-sync') {
+            if (shouldPersist) {
+                persistAppSettingsSyncToStorage(
+                    next,
+                    acceptedAppSyncKeys,
+                    appSyncTokens,
+                    appSyncDiskTokens,
+                    appSyncAuthKeys
+                );
+            }
+        } else if (source === 'subtitle-bus-sync') {
+            if (shouldPersist) {
+                persistSubtitleBusSyncToStorage(next, effectivePatch, options, changedKeys);
+            }
+        } else if (source === 'app-settings-save') {
+            if (shouldPersist) {
+                var saveWriteResults = writeSettingsToStorage(next, changedKeys);
+                var saveTokens = options && options.syncWriteTokens && typeof options.syncWriteTokens === 'object'
+                    ? options.syncWriteTokens
+                    : null;
+                var saveFallbackToken = normalizeSubtitleWriteToken(options && options.syncWriteToken);
+                var saveMetaEntries = {};
+                var hasSaveMetaEntries = false;
+                var mintedSaveToken = null;
+                for (var sk = 0; sk < changedKeys.length; sk += 1) {
+                    var sKey = changedKeys[sk];
+                    if (!hasOwn(SETTINGS_KEYS, sKey)) continue;
+                    var rawSaveTok = saveTokens && hasOwn(saveTokens, sKey)
+                        ? saveTokens[sKey]
+                        : saveFallbackToken;
+                    var normSaveTok = normalizeSubtitleWriteToken(rawSaveTok);
+                    if (!normSaveTok) {
+                        if (!mintedSaveToken) mintedSaveToken = mintSubtitleWriteToken();
+                        normSaveTok = mintedSaveToken;
+                    }
+                    if (subtitleTokenOutranks(normSaveTok, knownSubtitleKeyWrites[sKey])) {
+                        knownSubtitleKeyWrites[sKey] = normSaveTok;
+                    }
+                    if (normSaveTok.writeId > lastSubtitleWriteId) {
+                        lastSubtitleWriteId = normSaveTok.writeId;
+                    }
+                    if (saveWriteResults[sKey] === true) {
+                        saveMetaEntries[sKey] = normSaveTok;
+                        hasSaveMetaEntries = true;
+                    }
+                }
+                if (appSaveMetaEntries) {
+                    var unchangedChangedSaveMeta = readSubtitleSyncMetaFromStorage();
+                    var unchangedSaveKeys = Object.keys(appSaveMetaEntries);
+                    for (var usk = 0; usk < unchangedSaveKeys.length; usk += 1) {
+                        var uKey = unchangedSaveKeys[usk];
+                        if (hasOwn(saveWriteResults, uKey)) continue;
+                        var uToken = appSaveMetaEntries[uKey];
+                        var uDiskToken = unchangedChangedSaveMeta.keyWrites[uKey];
+                        if (incomingSubtitleLegacyKeyMatchesStorage(uKey, next[uKey])
+                            && subtitleTokenOutranks(uToken, uDiskToken)) {
+                            saveMetaEntries[uKey] = uToken;
+                            hasSaveMetaEntries = true;
+                        }
+                    }
+                }
+                if (hasSaveMetaEntries) {
+                    writeSubtitleSyncMetaEntriesToStorage(saveMetaEntries, next);
+                }
+            }
+        } else if (shouldPersist) {
+            writeToken = mintSubtitleWriteToken();
+            var localWriteResults = writeSettingsToStorage(next, changedKeys);
+            var succeededLocalKeys = [];
+            for (var lk = 0; lk < changedKeys.length; lk += 1) {
+                var lKey = changedKeys[lk];
+                if (!hasOwn(SETTINGS_KEYS, lKey)) continue;
+                if (localWriteResults[lKey] === true) {
+                    if (subtitleTokenOutranks(writeToken, knownSubtitleKeyWrites[lKey])) {
+                        knownSubtitleKeyWrites[lKey] = writeToken;
+                    }
+                    succeededLocalKeys.push(lKey);
+                }
+            }
+            persistedBusKeys = succeededLocalKeys;
+            if (succeededLocalKeys.length > 0) {
+                writeSubtitleSyncMetaToStorage(succeededLocalKeys, writeToken, next);
+            }
         }
-        syncAppState(next, changedKeys);
+        var delegateAppStateToAppSettings = (
+            (source === 'subtitle-bus-sync' || source === 'subtitle-storage-sync')
+            && typeof window.saveNEKOSettings === 'function'
+        );
+        if (source !== 'app-settings-sync' && !delegateAppStateToAppSettings) {
+            syncAppState(next, changedKeys);
+        }
+        if (source === 'subtitle-bus-sync' || source === 'subtitle-storage-sync') {
+            if (delegateAppStateToAppSettings) {
+                var nonAppSharedKeys = [];
+                for (var nk = 0; nk < changedKeys.length; nk += 1) {
+                    if (changedKeys[nk] !== 'subtitleEnabled' && changedKeys[nk] !== 'userLanguage') {
+                        nonAppSharedKeys.push(changedKeys[nk]);
+                    }
+                }
+                if (nonAppSharedKeys.length > 0) {
+                    notifySettingsStoreExternal(nonAppSharedKeys);
+                }
+            } else {
+                notifySettingsStoreExternal(changedKeys);
+            }
+        } else if (shouldPersist && source !== 'app-settings-save' && source !== 'app-settings-sync') {
+            if (Array.isArray(persistedBusKeys) && persistedBusKeys.length > 0) {
+                publishSubtitleSettingsOverBus(next, persistedBusKeys, writeToken);
+            }
+        }
         updateRenderState({
             subtitleEnabled: next.subtitleEnabled,
             userLanguage: next.userLanguage,
@@ -538,11 +967,832 @@
             subtitleDanmakuMode: next.subtitleDanmakuMode,
             subtitleFontSize: next.subtitleFontSize,
             subtitleColorScheme: next.subtitleColorScheme
-        }, { source: options && options.source ? options.source : 'subtitle-settings' });
+        }, { source: source || 'subtitle-settings' });
         if (!options || options.silent !== true) {
-            dispatchSettingsChange(next, changedKeys, options && options.source);
+            var eventTokenKeys = persistedBusKeys !== null ? persistedBusKeys : changedKeys;
+            var eventKeyWriteTokens = buildEventKeyWriteTokens(eventTokenKeys, source, options, writeToken);
+            dispatchSettingsChange(next, changedKeys, source, eventKeyWriteTokens);
         }
         return clone(next);
+    }
+
+    function seedKnownWriteTokens(tokens) {
+        if (!tokens || typeof tokens !== 'object') return;
+        var keys = Object.keys(tokens);
+        for (var i = 0; i < keys.length; i += 1) {
+            var key = keys[i];
+            if (!hasOwn(SETTINGS_KEYS, key)) continue;
+            var norm = normalizeSubtitleWriteToken(tokens[key]);
+            if (!norm) continue;
+            if (subtitleTokenOutranks(norm, knownSubtitleKeyWrites[key])) {
+                knownSubtitleKeyWrites[key] = norm;
+            }
+            if (norm.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = norm.writeId;
+            }
+        }
+    }
+
+    function getLatestWriteId() {
+        var latest = (typeof lastSubtitleWriteId === 'number' && isFinite(lastSubtitleWriteId) && lastSubtitleWriteId > 0)
+            ? lastSubtitleWriteId
+            : 0;
+        var memKeys = Object.keys(knownSubtitleKeyWrites);
+        for (var i = 0; i < memKeys.length; i += 1) {
+            var mToken = knownSubtitleKeyWrites[memKeys[i]];
+            if (mToken && typeof mToken.writeId === 'number' && isFinite(mToken.writeId) && mToken.writeId > latest) {
+                latest = mToken.writeId;
+            }
+        }
+        var storageMeta = readSubtitleSyncMetaFromStorage();
+        var diskKeys = Object.keys(storageMeta.keyWrites);
+        for (var j = 0; j < diskKeys.length; j += 1) {
+            var dToken = storageMeta.keyWrites[diskKeys[j]];
+            if (dToken && typeof dToken.writeId === 'number' && isFinite(dToken.writeId) && dToken.writeId > latest) {
+                latest = dToken.writeId;
+            }
+        }
+        return latest;
+    }
+
+    function nextSubtitleWriteId() {
+        var now = 0;
+        try { now = Date.now(); } catch (_) { now = 0; }
+        var floor = getLatestWriteId();
+        lastSubtitleWriteId = now > floor ? now : floor + 1;
+        return lastSubtitleWriteId;
+    }
+
+    function mintSubtitleWriteToken() {
+        return {
+            writeId: nextSubtitleWriteId(),
+            writerId: SUBTITLE_WRITER_ID
+        };
+    }
+
+    function normalizeSubtitleWriteToken(token) {
+        if (!token || typeof token !== 'object') return null;
+        if (typeof token.writeId !== 'number' || !isFinite(token.writeId) || token.writeId < 0) {
+            return null;
+        }
+        return {
+            writeId: Math.floor(token.writeId),
+            writerId: typeof token.writerId === 'string' ? token.writerId : ''
+        };
+    }
+
+    function subtitleTokenOutranks(candidate, current) {
+        if (!candidate) return false;
+        if (!current) return true;
+        if (candidate.writeId > current.writeId) return true;
+        if (candidate.writeId < current.writeId) return false;
+        return (candidate.writerId || '') > (current.writerId || '');
+    }
+
+    function subtitleTokensEqual(left, right) {
+        return !!left && !!right
+            && left.writeId === right.writeId
+            && (left.writerId || '') === (right.writerId || '');
+    }
+
+    function parseSubtitleSyncEntryKey(storageKey) {
+        if (typeof storageKey !== 'string' || storageKey.indexOf(SUBTITLE_SYNC_META_KEY_PREFIX) !== 0) {
+            return null;
+        }
+        var settingKey = storageKey.slice(SUBTITLE_SYNC_META_KEY_PREFIX.length);
+        return hasOwn(SETTINGS_KEYS, settingKey) ? settingKey : null;
+    }
+
+    function parseSubtitleSyncEntryRaw(key, raw) {
+        if (!raw || typeof raw !== 'string' || !hasOwn(SETTINGS_KEYS, key)) return null;
+        try {
+            var parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return null;
+            var token = normalizeSubtitleWriteToken(parsed.token);
+            if (!token) return null;
+            var entry = {
+                token: token,
+                hasValue: false,
+                value: null
+            };
+            if (hasOwn(parsed, 'value')) {
+                var rawVal = parsed.value;
+                if (typeof rawVal === 'string' || (rawVal === null && key === 'subtitlePanelPosition')) {
+                    entry.hasValue = true;
+                    entry.value = rawVal;
+                }
+            }
+            return entry;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function readLegacySubtitleSyncMetaMapFromStorage(storage) {
+        var result = {
+            keyWrites: Object.create(null),
+            keyValues: Object.create(null)
+        };
+        try {
+            var resolvedStorage = storage || getLocalStorage();
+            if (!resolvedStorage) {
+                return result;
+            }
+            var raw = resolvedStorage.getItem(SUBTITLE_SYNC_META_KEY);
+            if (!raw) return result;
+            var parsed = JSON.parse(raw);
+            var keyWrites = parsed && parsed.keyWrites;
+            if (!keyWrites || typeof keyWrites !== 'object') return result;
+            var keyValues = parsed.keyValues && typeof parsed.keyValues === 'object'
+                ? parsed.keyValues
+                : null;
+            var keys = Object.keys(keyWrites);
+            for (var i = 0; i < keys.length; i += 1) {
+                var key = keys[i];
+                if (!hasOwn(SETTINGS_KEYS, key)) continue;
+                var normalized = normalizeSubtitleWriteToken(keyWrites[key]);
+                if (normalized) {
+                    result.keyWrites[key] = normalized;
+                    if (keyValues && hasOwn(keyValues, key)) {
+                        var rawVal = keyValues[key];
+                        if (typeof rawVal === 'string' || (rawVal === null && key === 'subtitlePanelPosition')) {
+                            result.keyValues[key] = rawVal;
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+        return result;
+    }
+
+    function resolveParsedSubtitleSyncEntry(key, perKeyEntry, legacyMeta) {
+        var legacyToken = legacyMeta.keyWrites[key] || null;
+        var legacyHasValue = !!(legacyToken && hasOwn(legacyMeta.keyValues, key));
+        var legacyValue = legacyHasValue ? legacyMeta.keyValues[key] : null;
+        if (perKeyEntry && legacyToken) {
+            if (subtitleTokenOutranks(legacyToken, perKeyEntry.token)) {
+                return {
+                    token: legacyToken,
+                    hasValue: legacyHasValue,
+                    value: legacyValue
+                };
+            }
+            if (!perKeyEntry.hasValue && legacyHasValue && subtitleTokensEqual(perKeyEntry.token, legacyToken)) {
+                return {
+                    token: perKeyEntry.token,
+                    hasValue: true,
+                    value: legacyValue
+                };
+            }
+            return perKeyEntry;
+        }
+        if (perKeyEntry) return perKeyEntry;
+        if (legacyToken) {
+            return {
+                token: legacyToken,
+                hasValue: legacyHasValue,
+                value: legacyValue
+            };
+        }
+        return null;
+    }
+
+    function resolveSubtitleSyncEntry(key, rawPerKey, legacyMeta) {
+        return resolveParsedSubtitleSyncEntry(key, parseSubtitleSyncEntryRaw(key, rawPerKey), legacyMeta);
+    }
+
+    function readSubtitleSyncEntryFromStorage(key, storage, legacyMeta) {
+        if (!hasOwn(SETTINGS_KEYS, key)) return null;
+        var resolvedStorage = storage || getLocalStorage();
+        if (!resolvedStorage) return null;
+        var rawPerKey = null;
+        try {
+            rawPerKey = resolvedStorage.getItem(SUBTITLE_SYNC_META_KEY_PREFIX + key);
+        } catch (_) {
+            rawPerKey = null;
+        }
+        var legacy = legacyMeta || readLegacySubtitleSyncMetaMapFromStorage(resolvedStorage);
+        return resolveSubtitleSyncEntry(key, rawPerKey, legacy);
+    }
+
+    function readSubtitleSyncMetaFromStorage(storage, legacyMeta) {
+        var result = {
+            keyWrites: Object.create(null),
+            keyValues: Object.create(null)
+        };
+        var resolvedStorage = storage || getLocalStorage();
+        if (!resolvedStorage) {
+            return result;
+        }
+        var legacy = legacyMeta || readLegacySubtitleSyncMetaMapFromStorage(resolvedStorage);
+        var keys = Object.keys(SETTINGS_KEYS);
+        for (var i = 0; i < keys.length; i += 1) {
+            var key = keys[i];
+            var entry = readSubtitleSyncEntryFromStorage(key, resolvedStorage, legacy);
+            if (!entry) continue;
+            result.keyWrites[key] = entry.token;
+            if (entry.hasValue) {
+                result.keyValues[key] = entry.value;
+            }
+        }
+        return result;
+    }
+
+    function seedSubtitleSyncMetaFromStorage(metaSnapshot) {
+        var meta = metaSnapshot || readSubtitleSyncMetaFromStorage();
+        var keys = Object.keys(meta.keyWrites);
+        for (var i = 0; i < keys.length; i += 1) {
+            var key = keys[i];
+            var token = meta.keyWrites[key];
+            if (subtitleTokenOutranks(token, knownSubtitleKeyWrites[key])) {
+                knownSubtitleKeyWrites[key] = token;
+            }
+            if (token.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = token.writeId;
+            }
+        }
+    }
+
+    function isWriteTokenOutranked(key, token) {
+        if (!hasOwn(SETTINGS_KEYS, key)) return false;
+        var normalized = normalizeSubtitleWriteToken(token);
+        var memToken = knownSubtitleKeyWrites[key];
+        var diskEntry = readSubtitleSyncEntryFromStorage(key);
+        var diskToken = diskEntry ? diskEntry.token : null;
+        if (!normalized) {
+            return !!(memToken || diskToken);
+        }
+        return subtitleTokenOutranks(memToken, normalized)
+            || subtitleTokenOutranks(diskToken, normalized);
+    }
+
+    function cloneSubtitleSettingValue(key, value) {
+        if (key === 'subtitlePanelPosition') return clonePanelPosition(value);
+        if (key === 'subtitlePanelBounds') return clonePanelBounds(value);
+        return value;
+    }
+
+    function sameSubtitleSettingValue(key, left, right) {
+        if (key === 'subtitlePanelPosition') return samePanelPosition(left, right);
+        if (key === 'subtitlePanelBounds') return samePanelBounds(left, right);
+        return left === right;
+    }
+
+    function clearSubtitleMetaRetryTimerIfEmpty() {
+        var remaining = Object.keys(pendingSubtitleMetaRetries);
+        if (!remaining.length && subtitleMetaRetryTimer !== null) {
+            try { clearTimeout(subtitleMetaRetryTimer); } catch (_) {}
+            subtitleMetaRetryTimer = null;
+        }
+    }
+
+    function scheduleSubtitleMetaRetry() {
+        if (subtitleMetaRetryTimer !== null) return;
+        var keys = Object.keys(pendingSubtitleMetaRetries);
+        if (!keys.length) return;
+        var minAttempts = SUBTITLE_META_RETRY_DELAYS_MS.length;
+        for (var i = 0; i < keys.length; i += 1) {
+            var entry = pendingSubtitleMetaRetries[keys[i]];
+            if (entry && entry.attempts < minAttempts) {
+                minAttempts = entry.attempts;
+            }
+        }
+        if (minAttempts >= SUBTITLE_META_RETRY_DELAYS_MS.length) {
+            return;
+        }
+        var delayMs = SUBTITLE_META_RETRY_DELAYS_MS[minAttempts];
+        subtitleMetaRetryTimer = setTimeout(flushPendingSubtitleMetaRetries, delayMs);
+        if (subtitleMetaRetryTimer && typeof subtitleMetaRetryTimer.unref === 'function') {
+            subtitleMetaRetryTimer.unref();
+        }
+    }
+
+    function flushPendingSubtitleMetaRetries() {
+        subtitleMetaRetryTimer = null;
+        var keys = Object.keys(pendingSubtitleMetaRetries);
+        if (!keys.length) return;
+        var current = settingsState;
+        var committed = committedSettingsState || current;
+        var currentMeta = readSubtitleSyncMetaFromStorage();
+        var retryEntries = {};
+        var retryExpected = {};
+        var retryKeys = [];
+        for (var i = 0; i < keys.length; i += 1) {
+            var key = keys[i];
+            var entry = pendingSubtitleMetaRetries[key];
+            if (!entry || !entry.token) {
+                delete pendingSubtitleMetaRetries[key];
+                continue;
+            }
+            var diskToken = currentMeta.keyWrites[key];
+            if (diskToken && !subtitleTokenOutranks(entry.token, diskToken)) {
+                delete pendingSubtitleMetaRetries[key];
+                continue;
+            }
+            var memToken = knownSubtitleKeyWrites[key];
+            if (memToken && subtitleTokenOutranks(memToken, entry.token)) {
+                delete pendingSubtitleMetaRetries[key];
+                continue;
+            }
+            if (!committed || !hasOwn(committed, key) || !sameSubtitleSettingValue(key, committed[key], entry.expectedValue)) {
+                delete pendingSubtitleMetaRetries[key];
+                continue;
+            }
+            if (!incomingSubtitleLegacyKeyMatchesStorage(key, entry.expectedValue)) {
+                delete pendingSubtitleMetaRetries[key];
+                continue;
+            }
+            retryEntries[key] = entry.token;
+            retryExpected[key] = entry.expectedValue;
+            retryKeys.push(key);
+        }
+        if (!retryKeys.length) {
+            return;
+        }
+        var res = writeSubtitleSyncMetaEntriesToStorage(retryEntries, retryExpected, {
+            scheduleRetry: false,
+            fromRetry: true
+        });
+        if (!res.ok) {
+            var failedRetryKeys = res.failedKeys;
+            for (var j = 0; j < failedRetryKeys.length; j += 1) {
+                var rKey = failedRetryKeys[j];
+                var rEntry = pendingSubtitleMetaRetries[rKey];
+                if (!rEntry) continue;
+                rEntry.attempts += 1;
+                if (rEntry.attempts >= SUBTITLE_META_RETRY_DELAYS_MS.length) {
+                    if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+                        console.warn('[subtitle-shared] 字幕同步元数据落盘重试已耗尽，放弃提交:', rKey, rEntry.token);
+                    }
+                    delete pendingSubtitleMetaRetries[rKey];
+                }
+            }
+        }
+        scheduleSubtitleMetaRetry();
+    }
+
+    function writeSubtitleSyncMetaEntriesToStorage(tokenByKey, expectedValues, options) {
+        if (!tokenByKey || typeof tokenByKey !== 'object') {
+            return { ok: true, failedKeys: [], persisted: false };
+        }
+        var entryKeys = Object.keys(tokenByKey);
+        if (!entryKeys.length) {
+            return { ok: true, failedKeys: [], persisted: false };
+        }
+        var normalizedEntries = {};
+        var validKeys = [];
+        for (var i = 0; i < entryKeys.length; i += 1) {
+            var key = entryKeys[i];
+            if (!hasOwn(SETTINGS_KEYS, key)) continue;
+            var norm = normalizeSubtitleWriteToken(tokenByKey[key]);
+            if (!norm) continue;
+            normalizedEntries[key] = norm;
+            validKeys.push(key);
+            if (subtitleTokenOutranks(norm, knownSubtitleKeyWrites[key])) {
+                knownSubtitleKeyWrites[key] = norm;
+            }
+            if (norm.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = norm.writeId;
+            }
+        }
+        if (!validKeys.length) {
+            return { ok: true, failedKeys: [], persisted: false };
+        }
+        var storage = getLocalStorage();
+        var failedKeys = [];
+        var persisted = false;
+        var firstErr = null;
+        if (!storage) {
+            firstErr = new Error('localStorage unavailable');
+            failedKeys = validKeys.slice();
+        } else {
+            var legacyMeta = readLegacySubtitleSyncMetaMapFromStorage(storage);
+            for (var k = 0; k < validKeys.length; k += 1) {
+                var kName = validKeys[k];
+                var incomingToken = normalizedEntries[kName];
+                var entryStorageKey = SUBTITLE_SYNC_META_KEY_PREFIX + kName;
+                try {
+                    var rawExisting = storage.getItem(entryStorageKey);
+                    var currentEntry = resolveSubtitleSyncEntry(kName, rawExisting, legacyMeta);
+                    var currentToken = currentEntry ? currentEntry.token : null;
+                    if (subtitleTokenOutranks(incomingToken, currentToken)) {
+                        var payload = {
+                            token: {
+                                writeId: incomingToken.writeId,
+                                writerId: incomingToken.writerId
+                            }
+                        };
+                        var hasResolvedVal = false;
+                        var resolvedVal = null;
+                        if (expectedValues && hasOwn(expectedValues, kName)) {
+                            hasResolvedVal = true;
+                            resolvedVal = expectedValues[kName];
+                        } else if (settingsState && hasOwn(settingsState, kName)) {
+                            hasResolvedVal = true;
+                            resolvedVal = settingsState[kName];
+                        }
+                        if (hasResolvedVal) {
+                            var serializedVal = serializeSubtitleSettingForStorage(kName, resolvedVal);
+                            if (typeof serializedVal === 'string' || (serializedVal === null && kName === 'subtitlePanelPosition')) {
+                                payload.value = serializedVal;
+                            } else {
+                                hasResolvedVal = false;
+                            }
+                        }
+                        // Each subtitle setting commits to its own atomic per-key record
+                        // (neko_subtitle_sync_meta_v1:<key>) so concurrent cross-window saves
+                        // to different settings never overwrite each other's saved values.
+                        storage.setItem(entryStorageKey, JSON.stringify(payload));
+                        persisted = true;
+                        var prevPersisted = persistedSubtitleKeyWrites[kName];
+                        if (!prevPersisted || subtitleTokenOutranks(incomingToken, prevPersisted.token)) {
+                            persistedSubtitleKeyWrites[kName] = {
+                                token: { writeId: incomingToken.writeId, writerId: incomingToken.writerId },
+                                hasValue: hasResolvedVal,
+                                expectedValue: hasResolvedVal ? cloneSubtitleSettingValue(kName, resolvedVal) : null
+                            };
+                        }
+                        if (
+                            pendingSubtitleMetaRetries[kName]
+                            && !subtitleTokenOutranks(pendingSubtitleMetaRetries[kName].token, incomingToken)
+                        ) {
+                            delete pendingSubtitleMetaRetries[kName];
+                        }
+                    } else if (
+                        pendingSubtitleMetaRetries[kName]
+                        && !subtitleTokenOutranks(pendingSubtitleMetaRetries[kName].token, currentToken)
+                    ) {
+                        delete pendingSubtitleMetaRetries[kName];
+                    }
+                } catch (err) {
+                    if (!firstErr) firstErr = err;
+                    failedKeys.push(kName);
+                }
+            }
+        }
+        if (!failedKeys.length) {
+            clearSubtitleMetaRetryTimerIfEmpty();
+            return { ok: true, failedKeys: [], persisted: persisted };
+        }
+        var fromRetry = !!(options && options.fromRetry === true);
+        var shouldScheduleRetry = !(options && options.scheduleRetry === false);
+        if (!fromRetry && typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+            if (shouldScheduleRetry) {
+                console.warn('[subtitle-shared] 字幕同步元数据落盘失败，已安排有界重试:', failedKeys, firstErr);
+            } else {
+                console.warn('[subtitle-shared] 字幕同步元数据落盘失败（跳过重试）:', failedKeys, firstErr);
+            }
+        }
+        if (shouldScheduleRetry) {
+            for (var f = 0; f < failedKeys.length; f += 1) {
+                var fKey = failedKeys[f];
+                var fToken = normalizedEntries[fKey];
+                var existingRetry = pendingSubtitleMetaRetries[fKey];
+                if (existingRetry && subtitleTokenOutranks(existingRetry.token, fToken)) {
+                    continue;
+                }
+                var expectedVal;
+                if (expectedValues && hasOwn(expectedValues, fKey)) {
+                    expectedVal = cloneSubtitleSettingValue(fKey, expectedValues[fKey]);
+                } else if (settingsState && hasOwn(settingsState, fKey)) {
+                    expectedVal = cloneSubtitleSettingValue(fKey, settingsState[fKey]);
+                } else {
+                    continue;
+                }
+                pendingSubtitleMetaRetries[fKey] = {
+                    token: { writeId: fToken.writeId, writerId: fToken.writerId },
+                    expectedValue: expectedVal,
+                    attempts: 0
+                };
+            }
+            scheduleSubtitleMetaRetry();
+        }
+        clearSubtitleMetaRetryTimerIfEmpty();
+        return { ok: false, failedKeys: failedKeys, persisted: persisted };
+    }
+
+    function writeSubtitleSyncMetaToStorage(keys, token, expectedValues) {
+        var normalizedToken = normalizeSubtitleWriteToken(token);
+        if (!normalizedToken || !Array.isArray(keys) || !keys.length) {
+            return { ok: true, failedKeys: [], persisted: false };
+        }
+        var entries = {};
+        for (var i = 0; i < keys.length; i += 1) {
+            entries[keys[i]] = normalizedToken;
+        }
+        return writeSubtitleSyncMetaEntriesToStorage(entries, expectedValues);
+    }
+
+    function notifySettingsStoreExternal(changedKeys) {
+        var store = window.NekoSettingsStore;
+        if (!store || typeof store.notifyExternalChange !== 'function') return;
+        for (var i = 0; i < changedKeys.length; i += 1) {
+            var key = changedKeys[i];
+            if (STORE_NOTIFIED_KEYS.indexOf(key) !== -1) {
+                try { store.notifyExternalChange(key); } catch (_) {}
+            }
+        }
+    }
+
+    function normalizeIncomingSubtitlePatch(rawPatch) {
+        var normalized = {};
+        if (!rawPatch || typeof rawPatch !== 'object') return normalized;
+        if (hasOwn(rawPatch, 'subtitleEnabled')) {
+            normalized.subtitleEnabled = !!rawPatch.subtitleEnabled;
+        }
+        if (hasOwn(rawPatch, 'userLanguage')) {
+            normalized.userLanguage = normalizeTranslationLanguageCode(rawPatch.userLanguage);
+        }
+        if (hasOwn(rawPatch, 'subtitleOpacity')) {
+            normalized.subtitleOpacity = clampOpacity(rawPatch.subtitleOpacity);
+        }
+        if (hasOwn(rawPatch, 'subtitlePanelBounds')) {
+            normalized.subtitlePanelBounds = getPanelBounds(rawPatch.subtitlePanelBounds);
+        }
+        if (hasOwn(rawPatch, 'subtitlePanelPosition')) {
+            normalized.subtitlePanelPosition = normalizePanelPosition(rawPatch.subtitlePanelPosition);
+        }
+        if (hasOwn(rawPatch, 'subtitlePanelLocked')) {
+            normalized.subtitlePanelLocked = !!rawPatch.subtitlePanelLocked;
+        }
+        if (hasOwn(rawPatch, 'subtitleInteractionPassthrough')) {
+            normalized.subtitleInteractionPassthrough = rawPatch.subtitleInteractionPassthrough !== false;
+        }
+        if (hasOwn(rawPatch, 'subtitleDanmakuMode')) {
+            normalized.subtitleDanmakuMode = !!rawPatch.subtitleDanmakuMode;
+        }
+        if (hasOwn(rawPatch, 'subtitleFontSize')) {
+            normalized.subtitleFontSize = normalizeSubtitleFontSize(rawPatch.subtitleFontSize);
+        }
+        if (hasOwn(rawPatch, 'subtitleColorScheme')) {
+            normalized.subtitleColorScheme = normalizeSubtitleColorScheme(rawPatch.subtitleColorScheme);
+        }
+        return normalized;
+    }
+
+    function serializeSubtitleSettingForStorage(key, value) {
+        if (key === 'subtitleEnabled' || key === 'subtitlePanelLocked'
+            || key === 'subtitleInteractionPassthrough' || key === 'subtitleDanmakuMode') {
+            return String(!!value);
+        }
+        if (key === 'subtitleOpacity' || key === 'subtitleFontSize') {
+            return String(value);
+        }
+        if (key === 'subtitlePanelBounds' || key === 'subtitlePanelPosition') {
+            return value ? JSON.stringify(value) : null;
+        }
+        return String(value);
+    }
+
+    function readCanonicalRawSettingValue(key, storage, storageMeta) {
+        if (!hasOwn(SETTINGS_KEYS, key)) {
+            return { ok: false, value: null, fromMeta: false };
+        }
+        if (storageMeta) {
+            if (storageMeta.keyWrites[key] && hasOwn(storageMeta.keyValues, key)) {
+                return { ok: true, value: storageMeta.keyValues[key], fromMeta: true };
+            }
+        } else {
+            var entry = readSubtitleSyncEntryFromStorage(key, storage);
+            if (entry && entry.hasValue) {
+                return { ok: true, value: entry.value, fromMeta: true };
+            }
+        }
+        try {
+            var resolvedStorage = storage || getLocalStorage();
+            if (!resolvedStorage) {
+                return { ok: false, value: null, fromMeta: false };
+            }
+            return { ok: true, value: resolvedStorage.getItem(SETTINGS_KEYS[key]), fromMeta: false };
+        } catch (_) {
+            return { ok: false, value: null, fromMeta: false };
+        }
+    }
+
+    function incomingSubtitleLegacyKeyMatchesStorage(key, normalizedValue) {
+        try {
+            var storage = getLocalStorage();
+            if (!storage) return false;
+            var storageKey = SETTINGS_KEYS[key];
+            if (!storageKey) return true;
+            var expected = serializeSubtitleSettingForStorage(key, normalizedValue);
+            var actual = storage.getItem(storageKey);
+            if (expected === null) {
+                return actual === null;
+            }
+            return actual === expected;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function canonicalSubtitleKeyMatchesStorage(key, normalizedValue, storageMeta) {
+        try {
+            var storage = getLocalStorage();
+            if (!storage) return false;
+            if (!SETTINGS_KEYS[key]) return true;
+            var canonical = readCanonicalRawSettingValue(key, storage, storageMeta);
+            if (!canonical.ok) return false;
+            var expected = serializeSubtitleSettingForStorage(key, normalizedValue);
+            if (expected === null) {
+                return canonical.value === null;
+            }
+            return canonical.value === expected;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function applyCrossWindowSubtitleSyncUpdate(patch, updateOptions, advancedSharedTokens) {
+        var currentBefore = ensureSettingsState();
+        var sharedBefore = {
+            subtitleEnabled: currentBefore.subtitleEnabled,
+            userLanguage: currentBefore.userLanguage
+        };
+        var updatedAfter = updateSettings(patch, updateOptions);
+        if (!advancedSharedTokens) return updatedAfter;
+        var advancedKeys = Object.keys(advancedSharedTokens);
+        if (!advancedKeys.length) return updatedAfter;
+        var tokenOnlySharedKeys = [];
+        var tokenOnlyTokens = {};
+        for (var i = 0; i < advancedKeys.length; i += 1) {
+            var key = advancedKeys[i];
+            if (key !== 'subtitleEnabled' && key !== 'userLanguage') continue;
+            if (sharedBefore[key] === updatedAfter[key]) {
+                tokenOnlySharedKeys.push(key);
+                tokenOnlyTokens[key] = advancedSharedTokens[key];
+            }
+        }
+        if (tokenOnlySharedKeys.length > 0) {
+            dispatchSettingsChange(
+                updatedAfter,
+                tokenOnlySharedKeys,
+                updateOptions && updateOptions.source,
+                tokenOnlyTokens
+            );
+        }
+        return updatedAfter;
+    }
+
+    function handleCrossWindowSubtitleSync(envelope) {
+        var payload = envelope && envelope.payload;
+        if (!payload || typeof payload !== 'object' || payload.kind !== SUBTITLE_BUS_SYNC_KIND) {
+            return;
+        }
+        if (payload.persist === false) {
+            return;
+        }
+        var incomingToken = normalizeSubtitleWriteToken(payload.meta);
+        if (incomingToken && incomingToken.writerId && incomingToken.writerId === SUBTITLE_WRITER_ID) {
+            return;
+        }
+        var rawPatch = payload.patch;
+        if (!rawPatch || typeof rawPatch !== 'object') {
+            return;
+        }
+        var normalizedPatch = normalizeIncomingSubtitlePatch(rawPatch);
+        var normalizedKeys = Object.keys(normalizedPatch);
+        if (!normalizedKeys.length) return;
+
+        var storageMeta = readSubtitleSyncMetaFromStorage();
+        var effectivePatch = {};
+        var effectiveKeys = [];
+        var persistKeys = [];
+        var metaOnlyKeys = [];
+        for (var i = 0; i < normalizedKeys.length; i += 1) {
+            var key = normalizedKeys[i];
+            var memToken = knownSubtitleKeyWrites[key];
+            var diskToken = storageMeta.keyWrites[key];
+            if (incomingToken) {
+                if (subtitleTokenOutranks(memToken, incomingToken)) {
+                    continue;
+                }
+                if (subtitleTokenOutranks(diskToken, incomingToken)) {
+                    continue;
+                }
+                effectivePatch[key] = normalizedPatch[key];
+                effectiveKeys.push(key);
+                // 同分区共享 localStorage 已含相同 token（isSameDiskToken）时绝不补写磁盘：
+                // 1) 每个设置键的版本与值已在独立原子键 neko_subtitle_sync_meta_v1:<key> 成对落盘，
+                //    新窗冷启与 storage 事件均直接读取权威值，无需回写遗留键修复撕裂；
+                // 2) 若无 Bus 窗口（如独立 /subtitle）正处于 Step-1 写遗留键与 Step-2 写元数据之间，
+                //    同 token 补写会把其未完成的更高版本新值倒滚覆盖。
+                // 仅在 incomingToken 严格领先 diskToken（或磁盘尚无元数据）时落盘；值与遗留键已相同时
+                // 仅单调提交该键的原子元数据而不重复写遗留键。
+                var isSameDiskToken = !!(diskToken && subtitleTokensEqual(diskToken, incomingToken));
+                if (!isSameDiskToken) {
+                    if (!incomingSubtitleLegacyKeyMatchesStorage(key, normalizedPatch[key])) {
+                        persistKeys.push(key);
+                    } else if (subtitleTokenOutranks(incomingToken, diskToken)) {
+                        metaOnlyKeys.push(key);
+                    }
+                }
+            } else {
+                if (memToken || diskToken) {
+                    continue;
+                }
+                effectivePatch[key] = normalizedPatch[key];
+                effectiveKeys.push(key);
+                if (!incomingSubtitleLegacyKeyMatchesStorage(key, normalizedPatch[key])) {
+                    persistKeys.push(key);
+                }
+            }
+        }
+        if (!effectiveKeys.length) return;
+        var advancedBusSharedTokens = null;
+        if (incomingToken) {
+            if (incomingToken.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = incomingToken.writeId;
+            }
+            for (var j = 0; j < effectiveKeys.length; j += 1) {
+                var eKey = effectiveKeys[j];
+                if (subtitleTokenOutranks(incomingToken, knownSubtitleKeyWrites[eKey])) {
+                    knownSubtitleKeyWrites[eKey] = incomingToken;
+                    if (eKey === 'subtitleEnabled' || eKey === 'userLanguage') {
+                        if (!advancedBusSharedTokens) advancedBusSharedTokens = {};
+                        advancedBusSharedTokens[eKey] = {
+                            writeId: incomingToken.writeId,
+                            writerId: incomingToken.writerId
+                        };
+                    }
+                }
+            }
+        }
+        applyCrossWindowSubtitleSyncUpdate(effectivePatch, {
+            persist: persistKeys.length > 0 || metaOnlyKeys.length > 0,
+            persistKeys: persistKeys,
+            metaOnlyKeys: metaOnlyKeys,
+            syncWriteToken: incomingToken,
+            source: 'subtitle-bus-sync'
+        }, advancedBusSharedTokens);
+    }
+
+    function connectCrossWindowBus(explicitBus) {
+        var candidate = explicitBus || (
+            window.nekoCrossWindowBus && typeof window.nekoCrossWindowBus.subscribe === 'function'
+                ? window.nekoCrossWindowBus
+                : null
+        );
+        if (!candidate) {
+            if (
+                !crossWindowBusDomReadyBound
+                && typeof document !== 'undefined'
+                && document
+                && document.readyState === 'loading'
+                && typeof document.addEventListener === 'function'
+            ) {
+                crossWindowBusDomReadyBound = true;
+                document.addEventListener('DOMContentLoaded', function () {
+                    connectCrossWindowBus();
+                }, { once: true });
+            }
+            return null;
+        }
+        if (candidate === boundCrossWindowBus) {
+            return boundCrossWindowBus;
+        }
+        if (typeof unsubscribeCrossWindowBus === 'function') {
+            try { unsubscribeCrossWindowBus(); } catch (_) {}
+            unsubscribeCrossWindowBus = null;
+        }
+        try {
+            unsubscribeCrossWindowBus = candidate.subscribe(SETTINGS_SYNC_BUS_TOPIC, handleCrossWindowSubtitleSync);
+            boundCrossWindowBus = candidate;
+        } catch (_) {
+            boundCrossWindowBus = null;
+            unsubscribeCrossWindowBus = null;
+        }
+        return boundCrossWindowBus;
+    }
+
+    function publishSubtitleSettingsOverBus(nextState, changedKeys, writeToken) {
+        var bus = connectCrossWindowBus();
+        if (!bus || typeof bus.publish !== 'function') return;
+        var patch = {};
+        var count = 0;
+        for (var i = 0; i < changedKeys.length; i += 1) {
+            var key = changedKeys[i];
+            if (!hasOwn(SETTINGS_KEYS, key)) continue;
+            patch[key] = key === 'subtitlePanelPosition'
+                ? clonePanelPosition(nextState[key])
+                : (key === 'subtitlePanelBounds' ? clonePanelBounds(nextState[key]) : nextState[key]);
+            count += 1;
+        }
+        if (!count) return;
+        var payload = {
+            kind: SUBTITLE_BUS_SYNC_KIND,
+            persist: true,
+            patch: patch
+        };
+        if (writeToken) {
+            payload.meta = {
+                writeId: writeToken.writeId,
+                writerId: writeToken.writerId
+            };
+        }
+        try {
+            bus.publish(SETTINGS_SYNC_BUS_TOPIC, payload, { targetScope: 'others' });
+        } catch (_) {}
     }
 
     function getStorageSyncPatch(evt) {
@@ -574,14 +1824,212 @@
         return patch;
     }
 
+    function readStorageValue(storageKey) {
+        try {
+            var storage = getLocalStorage();
+            if (!storage) {
+                return { ok: false, value: null };
+            }
+            return { ok: true, value: storage.getItem(storageKey) };
+        } catch (_) {
+            return { ok: false, value: null };
+        }
+    }
+
     function syncSettingsFromStorage(evt) {
-        if (!evt || (evt.storageArea && evt.storageArea !== window.localStorage)) return;
-        var patch = getStorageSyncPatch(evt);
-        if (!Object.keys(patch).length) return;
-        updateSettings(patch, {
+        var storage = getLocalStorage();
+        if (!evt || (evt.storageArea && evt.storageArea !== storage)) return;
+        var entryMetaKey = parseSubtitleSyncEntryKey(evt.key);
+        if (entryMetaKey) {
+            if (evt.newValue === null || !storage) return;
+            var rawPerKey = null;
+            try {
+                rawPerKey = storage.getItem(SUBTITLE_SYNC_META_KEY_PREFIX + entryMetaKey);
+            } catch (_) {
+                return;
+            }
+            var perKeyEntry = parseSubtitleSyncEntryRaw(entryMetaKey, rawPerKey);
+            if (!perKeyEntry) return;
+            var legacyEntryMeta = readLegacySubtitleSyncMetaMapFromStorage(storage);
+            var entryDisk = resolveParsedSubtitleSyncEntry(entryMetaKey, perKeyEntry, legacyEntryMeta);
+            var entryDiskToken = entryDisk.token;
+            if (entryDiskToken.writerId && entryDiskToken.writerId === SUBTITLE_WRITER_ID) {
+                return;
+            }
+            var entryMemToken = knownSubtitleKeyWrites[entryMetaKey];
+            if (entryMemToken) {
+                if (subtitleTokenOutranks(entryMemToken, entryDiskToken)) {
+                    var persistedRec = persistedSubtitleKeyWrites[entryMetaKey];
+                    if (
+                        persistedRec
+                        && persistedRec.hasValue
+                        && subtitleTokensEqual(persistedRec.token, entryMemToken)
+                    ) {
+                        var repairEntries = {};
+                        var repairValues = {};
+                        repairEntries[entryMetaKey] = entryMemToken;
+                        repairValues[entryMetaKey] = persistedRec.expectedValue;
+                        writeSubtitleSyncMetaEntriesToStorage(repairEntries, repairValues, {
+                            scheduleRetry: false
+                        });
+                    }
+                    return;
+                }
+                if (subtitleTokensEqual(entryMemToken, entryDiskToken)) {
+                    return;
+                }
+            }
+            var entryRawValue;
+            if (entryDisk.hasValue) {
+                entryRawValue = entryDisk.value;
+            } else {
+                var entryLive = readStorageValue(SETTINGS_KEYS[entryMetaKey]);
+                if (!entryLive.ok) return;
+                entryRawValue = entryLive.value;
+            }
+            if (entryRawValue === null && entryMetaKey !== 'subtitlePanelPosition') return;
+            var entryPatch = getStorageSyncPatch({ key: SETTINGS_KEYS[entryMetaKey], newValue: entryRawValue });
+            if (!hasOwn(entryPatch, entryMetaKey)) return;
+            knownSubtitleKeyWrites[entryMetaKey] = entryDiskToken;
+            if (entryDiskToken.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = entryDiskToken.writeId;
+            }
+            var entryTokenCopy = { writeId: entryDiskToken.writeId, writerId: entryDiskToken.writerId };
+            var entryStorageTokens = {};
+            entryStorageTokens[entryMetaKey] = entryTokenCopy;
+            var advancedEntrySharedTokens = null;
+            if (entryMetaKey === 'subtitleEnabled' || entryMetaKey === 'userLanguage') {
+                advancedEntrySharedTokens = {};
+                advancedEntrySharedTokens[entryMetaKey] = entryTokenCopy;
+            }
+            var appliedEntryPatch = {};
+            appliedEntryPatch[entryMetaKey] = entryPatch[entryMetaKey];
+            applyCrossWindowSubtitleSyncUpdate(appliedEntryPatch, {
+                persist: false,
+                source: 'subtitle-storage-sync',
+                syncWriteTokens: entryStorageTokens
+            }, advancedEntrySharedTokens);
+            return;
+        }
+        if (evt.key === SUBTITLE_SYNC_META_KEY) {
+            if (evt.newValue === null || !storage) return;
+            var legacyMapOnDisk = readLegacySubtitleSyncMetaMapFromStorage(storage);
+            var legacyMapKeys = Object.keys(legacyMapOnDisk.keyWrites);
+            if (!legacyMapKeys.length) return;
+            var metaSnapshot = readSubtitleSyncMetaFromStorage(storage, legacyMapOnDisk);
+            var metaPatch = {};
+            var metaEffectiveKeys = [];
+            var metaStorageTokens = {};
+            var advancedMetaSharedTokens = null;
+            for (var mk = 0; mk < legacyMapKeys.length; mk += 1) {
+                var mKey = legacyMapKeys[mk];
+                var mDiskToken = metaSnapshot.keyWrites[mKey];
+                if (!mDiskToken) continue;
+                if (mDiskToken.writerId && mDiskToken.writerId === SUBTITLE_WRITER_ID) {
+                    continue;
+                }
+                var mMemToken = knownSubtitleKeyWrites[mKey];
+                if (mMemToken && (subtitleTokenOutranks(mMemToken, mDiskToken) || subtitleTokensEqual(mMemToken, mDiskToken))) {
+                    continue;
+                }
+                var mLiveDisk = readCanonicalRawSettingValue(mKey, storage, metaSnapshot);
+                if (!mLiveDisk.ok) continue;
+                if (mLiveDisk.value === null && mKey !== 'subtitlePanelPosition') continue;
+                var mLivePatch = getStorageSyncPatch({ key: SETTINGS_KEYS[mKey], newValue: mLiveDisk.value });
+                if (!hasOwn(mLivePatch, mKey)) continue;
+                knownSubtitleKeyWrites[mKey] = mDiskToken;
+                if (mDiskToken.writeId > lastSubtitleWriteId) {
+                    lastSubtitleWriteId = mDiskToken.writeId;
+                }
+                metaStorageTokens[mKey] = { writeId: mDiskToken.writeId, writerId: mDiskToken.writerId };
+                if (mKey === 'subtitleEnabled' || mKey === 'userLanguage') {
+                    if (!advancedMetaSharedTokens) advancedMetaSharedTokens = {};
+                    advancedMetaSharedTokens[mKey] = metaStorageTokens[mKey];
+                }
+                metaPatch[mKey] = mLivePatch[mKey];
+                metaEffectiveKeys.push(mKey);
+            }
+            if (!metaEffectiveKeys.length) return;
+            applyCrossWindowSubtitleSyncUpdate(metaPatch, {
+                persist: false,
+                source: 'subtitle-storage-sync',
+                syncWriteTokens: metaStorageTokens
+            }, advancedMetaSharedTokens);
+            return;
+        }
+        var rawPatch = getStorageSyncPatch(evt);
+        var patchKeys = Object.keys(rawPatch);
+        if (!patchKeys.length) return;
+        var storageMeta = readSubtitleSyncMetaFromStorage(storage);
+        var effectivePatch = {};
+        var effectiveKeys = [];
+        var storageTokens = {};
+        var advancedStorageSharedTokens = null;
+        var hasStorageTokens = false;
+        var hasStorageArea = !!storage && evt.storageArea === storage;
+        for (var i = 0; i < patchKeys.length; i += 1) {
+            var key = patchKeys[i];
+            var diskToken = storageMeta.keyWrites[key];
+            var memToken = knownSubtitleKeyWrites[key];
+            if (diskToken) {
+                if (diskToken.writerId && diskToken.writerId === SUBTITLE_WRITER_ID) {
+                    continue;
+                }
+                if (memToken && (subtitleTokenOutranks(memToken, diskToken) || subtitleTokensEqual(memToken, diskToken))) {
+                    continue;
+                }
+            } else if (memToken) {
+                // Invariant: once this window holds a versioned write token for `key`,
+                // reject untokened value-key storage events so a Step-1 value write or
+                // stale unversioned writer cannot roll back a newer versioned write;
+                // normal pages always load subtitle-shared.js + app-settings-store.js and
+                // propagate versioned updates via Step-2 neko_subtitle_sync_meta_v1:<key> / Bus.
+                continue;
+            }
+
+            var nextValue = rawPatch[key];
+            if (diskToken) {
+                var canonicalDisk = readCanonicalRawSettingValue(key, storage, storageMeta);
+                if (canonicalDisk.ok && (canonicalDisk.fromMeta || canonicalDisk.value !== evt.newValue)) {
+                    var canonicalPatch = getStorageSyncPatch({ key: evt.key, newValue: canonicalDisk.value });
+                    if (!hasOwn(canonicalPatch, key)) continue;
+                    nextValue = canonicalPatch[key];
+                }
+            } else if (hasStorageArea) {
+                var liveDisk = readStorageValue(evt.key);
+                if (liveDisk.ok && liveDisk.value !== evt.newValue) {
+                    var livePatch = getStorageSyncPatch({ key: evt.key, newValue: liveDisk.value });
+                    if (!hasOwn(livePatch, key)) continue;
+                    nextValue = livePatch[key];
+                }
+            }
+
+            if (diskToken) {
+                if (subtitleTokenOutranks(diskToken, knownSubtitleKeyWrites[key])) {
+                    knownSubtitleKeyWrites[key] = diskToken;
+                    if (key === 'subtitleEnabled' || key === 'userLanguage') {
+                        if (!advancedStorageSharedTokens) advancedStorageSharedTokens = {};
+                        advancedStorageSharedTokens[key] = {
+                            writeId: diskToken.writeId,
+                            writerId: diskToken.writerId
+                        };
+                    }
+                }
+                if (diskToken.writeId > lastSubtitleWriteId) {
+                    lastSubtitleWriteId = diskToken.writeId;
+                }
+                storageTokens[key] = { writeId: diskToken.writeId, writerId: diskToken.writerId };
+                hasStorageTokens = true;
+            }
+            effectivePatch[key] = nextValue;
+            effectiveKeys.push(key);
+        }
+        if (!effectiveKeys.length) return;
+        applyCrossWindowSubtitleSyncUpdate(effectivePatch, {
             persist: false,
-            source: 'subtitle-storage-sync'
-        });
+            source: 'subtitle-storage-sync',
+            syncWriteTokens: hasStorageTokens ? storageTokens : null
+        }, advancedStorageSharedTokens);
     }
 
     window.addEventListener('storage', syncSettingsFromStorage);
@@ -2454,10 +3902,15 @@
 
     ensureSettingsState();
     ensureRenderState();
+    connectCrossWindowBus();
 
     window.nekoSubtitleShared = {
         SETTINGS_EVENT: SETTINGS_EVENT,
         RENDER_EVENT: RENDER_EVENT,
+        connectCrossWindowBus: connectCrossWindowBus,
+        seedKnownWriteTokens: seedKnownWriteTokens,
+        getLatestWriteId: getLatestWriteId,
+        isWriteTokenOutranked: isWriteTokenOutranked,
         getSettings: getSettings,
         updateSettings: updateSettings,
         getRenderState: getRenderState,

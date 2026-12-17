@@ -717,16 +717,17 @@ test('tutorial bridge command bus queues and posts valid command messages', () =
     assert.equal(bus.post({ action: 'tutorial_chat_identity_override', id: 'identity', active: true }), true);
     assert.equal(bus.post({ id: 'invalid' }), false);
 
-    const queue = JSON.parse(storage.get('queue-key'));
-    assert.deepEqual(queue.map((message) => message.id), ['b', 'c', 'identity']);
-    assert.equal(queue[0].tutorialRunId, 'custom');
-    assert.equal(queue[0].timestamp, 123456);
-    assert.equal(queue[0].bypassDedup, true);
-    assert.equal(queue[1].tutorialRunId, 'run-7');
-    assert.equal(queue[1].timestamp, 123456);
-    assert.equal(queue[2].tutorialRunId, 'run-7');
-    assert.equal(queue[2].timestamp, 123456);
+    // C6: dead localStorage queue writes are retired; messages go strictly over channel/nativeRelay.
+    assert.equal(storage.has('queue-key'), false);
+    assert.deepEqual(bus.readQueue(), []);
     assert.equal(postedMessages.length, 4);
+    assert.equal(postedMessages[1].tutorialRunId, 'custom');
+    assert.equal(postedMessages[1].timestamp, 123456);
+    assert.equal(postedMessages[1].bypassDedup, true);
+    assert.equal(postedMessages[2].tutorialRunId, 'run-7');
+    assert.equal(postedMessages[2].timestamp, 123456);
+    assert.equal(postedMessages[3].tutorialRunId, 'run-7');
+    assert.equal(postedMessages[3].timestamp, 123456);
     assert.equal(relayedMessages.length, 4);
     assert.equal(warnings.length, 0);
 
@@ -738,10 +739,26 @@ test('tutorial bridge command bus queues and posts valid command messages', () =
     assert.equal(petRelays[0].id, 'pet-a');
     assert.equal(petRelays[0].tutorialRunId, 'run-7');
 
+    // clearQueue still removes stale legacy localStorage keys left by older builds.
+    storage.set('queue-key', JSON.stringify([{ action: 'legacy' }]));
     assert.equal(typeof bus.clearQueue, 'function');
     bus.clearQueue();
     assert.equal(storage.has('queue-key'), false);
     assert.deepEqual(bus.readQueue(), []);
+
+    // Respect { ok: false } returned by CrossWindowBus adapters instead of treating as posted.
+    const failingBus = common.createTutorialBridgeCommandBus({
+        window: fakeWindow,
+        storageKey: 'queue-key',
+        channelProvider: () => ({
+            postMessage() {
+                return { ok: false, reason: 'transport-unavailable' };
+            }
+        })
+    });
+    assert.equal(failingBus.post({ action: 'yui_guide_append_chat_message', id: 'fail-1' }), false);
+    assert.equal(failingBus.postToPet('yui_guide_pet_ping', { id: 'fail-pet' }), false);
+    assert.equal(storage.has('queue-key'), false);
 
     const off = bus.on('yui_guide_append_chat_message', () => {});
     assert.equal(typeof off, 'function');
