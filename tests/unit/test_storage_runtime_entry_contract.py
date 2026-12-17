@@ -300,6 +300,9 @@ def _top_level_dirs_in_source() -> dict[str, list[str]]:
 @pytest.mark.unit
 def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
     found = _top_level_dirs_in_source()
+    # Recovery alone must not opt a build into publishing the ledger. Only a
+    # build that actually creates this nested entry may start migrating it.
+    assert ("companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES) == ("companion/hobbies" in found)
     # The scan must see directories built every way the code builds them, or
     # it proves nothing: a literal (config), a module constant through
     # os.path.join (embedding_models), and a variable holding the root (state).
