@@ -336,6 +336,10 @@ async def test_check_both_source_spans_and_final_line_once(
     ("结果「小林没通关。」", "通关", "小林通关啦！", False),
     ("结果小乔赢了。", "小乔", "小林赢啦！", False),
     ("结果小乔赢了。", "赢了", "小林赢啦！", False),
+    ("小乔赢了。\nScore: 3-2.", "赢了", "小林赢啦！", False),
+    ("Score: 3-2.\n小乔赢了。", "赢了", "小林赢啦！", False),
+    ("小乔赢了。\nScore: 3-2.", "赢了", "小林赢了吗？", True),
+    ("小林赢了。\nScore: 3-2.", "赢了", "小林赢啦！", True),
     ("结果小乔赢了。", "小乔赢了", "小林赢啦！", False),
     ("小乔赢了。", "赢了", "小林赢啦，真意外！", False),
     ("小乔赢了。", "赢了", "小林赢了吗，真的吗？", True),
@@ -465,11 +469,18 @@ async def test_parallel_cue_cannot_hide_a_contradiction(monkeypatch, first, setu
     ("The player won.\n小乔赢了。", "won.\n小乔"),
     ("The player won.\n小乔赢了。\n小林赢了。", "小乔"),
     ("10 players won.\n10人赢了。", "10"),
+    ("小乔赢了。\nScore: 3-2.", "3-2"),
 ])
 async def test_uncertain_wrap_stays_one_cue(text, quote):
     from main_logic.watch_together.caption_reader import _cited_row
 
     assert _cited_row(text, quote) == text
+
+
+async def test_numeric_label_does_not_supply_a_second_language_for_a_reveal():
+    from main_logic.watch_together.caption_text import separate_rows
+
+    assert not separate_rows("小乔赢了。\nScore: 3-2.")
 
 
 @pytest.mark.parametrize("payoff,quote,quip,keep", [

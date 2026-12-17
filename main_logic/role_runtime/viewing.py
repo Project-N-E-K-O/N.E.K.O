@@ -90,11 +90,11 @@ class Viewing:
 
     def _reset(self, identifier: str | None = None):
         self.stop_sharing()
-        self.clear_local_source()
-        self._watch = identifier
+        self.clear_local_source(identifier)
 
-    def clear_local_source(self):
-        self._watch = None
+    def clear_local_source(self, identifier: str | None = None):
+        """Retire only local playback. An ending report is not a new selection."""
+        self._watch = identifier
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
 
@@ -125,10 +125,10 @@ class Viewing:
         if self._ended_at is not None and observed < self._ended_at:
             return
         if kind == "exit":
-            self._reset()
+            self.clear_local_source()
         elif kind == "ended":
             # Replay reuses the watch ID. A trailing progress event is not a replay.
-            self._reset(identifier)
+            self.clear_local_source(identifier)
             self._ended_at = observed
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
             if self._ended_at is not None and (kind != "play" or observed <= self._ended_at):

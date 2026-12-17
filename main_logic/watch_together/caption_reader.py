@@ -360,13 +360,21 @@ def _parse(response):
 
 def _cited_row(caption: str, quote: str) -> str:
     """Extra vetoes only. Never reinterpret a wrap as two speakers or grant evidence."""
-    rows = [row for row, _ in separate_rows(caption)]
+    rows = caption.splitlines()
     if len(rows) != 2 or not all(sentence_end(row) for row in rows):
         return caption
     matches = [_quoted(quote, row) for row in rows]
     if matches.count(True) != 1:
         return caption
-    return rows[matches.index(True)]
+    cited, other = rows[matches.index(True)], rows[matches.index(False)]
+    if not separate_rows(caption):
+        # A numeric side label can neither supply a second language nor
+        # shield a complete statement in the cited row from contradiction checks.
+        side = dialogue_body(other)
+        if not (any(c.isdigit() for c in side) and not any(c.isalpha() for c in side)
+                and any(c.isalpha() for c in dialogue_body(cited))):
+            return caption
+    return cited
 
 
 # A direct, backward-pointing rule change can invalidate the *link*

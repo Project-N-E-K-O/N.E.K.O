@@ -222,6 +222,39 @@ async def test_spent_review_has_one_outcome(desk, monkeypatch, outcome):
         await task
 
 
+@pytest.mark.parametrize("event", ["ended", "exit"])
+@pytest.mark.parametrize("stage", ["invited", "ready", "playing"])
+async def test_old_builtin_video_ending_only_retires_its_own_source(desk, event, stage):
+    alice, _, host = desk
+    view = alice.component("viewing")
+    view.selected("old")
+    view.record("old", "play", 10, time.monotonic())
+    say(alice, "/neko watch")
+    sock = Socket()
+    if stage == "invited":
+        view.record("old", event, 12, time.monotonic())
+        assert view.invitation is not None
+    task = await sock.start(host)
+    try:
+        if stage == "ready":
+            view.record("old", event, 12, time.monotonic())
+            assert view.browser is host.active and not task.done()
+        sock.frame(0, kind="resume")
+        await until(lambda: host.active and not host.active.paused)
+        if stage == "playing":
+            view.record("old", event, 12, time.monotonic())
+        assert host.active.current()
+        view.record("old", "progress", 13, time.monotonic())
+        read = say(alice, "看到哪了？")
+        assert not read or "last_reported_video_position_s" not in (read() or "")
+        # A real new selection still replaces the browser.
+        view.selected("another")
+        assert view.browser is None
+    finally:
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
+
+
 def pair(sock):
     sock.frame(0, dict(key="one", start=0, end=0.1, text="谁说这回绝不加班？"), "resume")
     sock.frame(0.1, dict(key="two", start=0.1, end=0.25, text="结果又是凌晨两点。"))
