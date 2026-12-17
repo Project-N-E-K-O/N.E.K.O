@@ -2,8 +2,10 @@
 
 import os
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -243,8 +245,8 @@ def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollb
             change_source()
         return missing
 
-    def change_after_move(previous, destination):
-        move(previous, destination)
+    def change_after_move(previous, destination, **kwargs):
+        move(previous, destination, **kwargs)
         if Path(destination) == withdrawn.parent:
             change_source()
 
@@ -302,9 +304,9 @@ def test_hobby_rollback_keeps_a_target_only_edit_across_restarts(tmp_path, monke
             c = _edit_journal(published)
         return check(payload, source_root, name, **kwargs)
 
-    def after_move(previous, destination):
+    def after_move(previous, destination, **kwargs):
         nonlocal c
-        move(previous, destination)
+        move(previous, destination, **kwargs)
         if Path(destination) == withdrawn.parent and update == "after_withdrawal":
             c = _edit_journal(withdrawn)
         if Path(previous) == backup.parent and update in ("while_stopped", "unchanged"):
@@ -471,3 +473,72 @@ def test_kept_work_does_not_overwrite_an_existing_folder(tmp_path, monkeypatch):
     assert other is not None and kept.parent != other
     assert (other / _BOOK.name).read_bytes() == b"older work"
     assert kept.read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted"])
+def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeypatch, event):
+    """Exercise a filesystem that requires a writable directory for this move."""
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    payload = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(payload))
+    withdrawn = transaction / "trash" / _ENTRY
+    published = (target / _ENTRY).stat()
+    modes = {withdrawn: 0o550}
+    lstat = Path.lstat
+    publish = migration._publish_without_overwrite
+    attempts = []
+
+    def read_mode(path):
+        info = lstat(path)
+        if path not in modes:
+            return info
+        return os.stat_result((stat.S_IFDIR | modes[path], *info[1:]))
+
+    def record_mode(path, mode):
+        if path in modes:
+            modes[path] = mode
+
+    def retain(original, destination, **kwargs):
+        if original != withdrawn:
+            return publish(original, destination, **kwargs)
+        if not modes[original] & stat.S_IWUSR:
+            raise PermissionError("read-only directory cannot change parents")
+        attempts.append(destination)
+        if len(attempts) == 1:
+            if event == "failed":
+                raise OSError("storage busy")
+            if event == "occupied":
+                destination.mkdir()
+                (destination / _BOOK.name).write_bytes(b"earlier copy")
+        publish(original, destination, **kwargs)
+        modes[destination] = modes.pop(original)
+        if event == "interrupted":
+            raise _PowerLoss
+
+    monkeypatch.setattr(Path, "lstat", read_mode)
+    monkeypatch.setattr(migration, "os", SimpleNamespace(**{**vars(os), "chmod": record_mode}))
+    monkeypatch.setattr(migration, "_publish_without_overwrite", retain)
+    if event == "interrupted":
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+    elif event == "failed":
+        refusal = migration.run_pending_storage_migration(manager)
+        assert refusal["error_code"] == "migration_hobby_keep_failed"
+        assert migration.is_storage_migration_pending(refusal["payload"])
+        assert modes[withdrawn] == 0o550 and (withdrawn / _BOOK.name).read_bytes() == a
+    result = migration.run_pending_storage_migration(manager)
+    assert result["payload"]["error_code"] == "migration_requires_newer_version"
+    kept = _kept_book(manager, target)
+    assert kept.parent == attempts[-1] and modes[kept.parent] == 0o550
+    assert os.path.samestat(published, kept.parent.stat())
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert (source / _BOOK).read_bytes() == kept.read_bytes() == a
+    assert (target / _BOOK).read_bytes() == b
+    if event == "occupied":
+        assert (attempts[0] / _BOOK.name).read_bytes() == b"earlier copy"
