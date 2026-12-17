@@ -58,9 +58,11 @@ export function initEdgePeekController(globalTarget?: any): any {
     }
     function sync(state: any): void {
         if (!state || !state.container) return;
-        const screenEdge = state.mode === 'drag-edge' || state.mode === 'live2d-edge-peek';
-        global.NekoCatArtInput?.setScreenEdgeAttached?.(state.button, screenEdge && state.phase === 'peeking');
-        if (state.locked && isWindowCat(state)) {
+        // A Live2D anchor preserves placement for the return transition. Only a cat
+        // dragged to the screen edge needs hover-to-lift and the drag lock.
+        const draggedToEdge = state.mode === 'drag-edge';
+        global.NekoCatArtInput?.setScreenEdgeAttached?.(state.button, draggedToEdge && state.phase === 'peeking');
+        if (state.locked && !draggedToEdge && isCat(state)) {
             state.locked = false;
             clearFade(state);
         }
@@ -136,11 +138,13 @@ export function initEdgePeekController(globalTarget?: any): any {
             return !!(manager && (manager.isLocked === true || (manager.interaction && manager.interaction.isLocked === true)));
         });
     }
-    function isWindowCat(state: any): boolean {
-        return (state?.mode === 'desktop-window' || state?.mode === 'top-edge')
-            && state.container?.getAttribute?.('data-neko-goodbye-idle-appearance') === 'cat';
+    function isCat(state: any): boolean {
+        return state.container?.getAttribute?.('data-neko-goodbye-idle-appearance') === 'cat';
     }
-    function isCatOnWindowEdge(target: any): boolean { return isWindowCat(find(target)); }
+    function isCatOnWindowEdge(target: any): boolean {
+        const state = find(target);
+        return (state?.mode === 'desktop-window' || state?.mode === 'top-edge') && isCat(state);
+    }
     function shouldBlockReturnBallDrag(button: any, container?: any): boolean {
         if (isCatOnWindowEdge(button || container)) return false;
         if (global.NekoCatArtInput?.canRedragDuringEdgeEntry?.(container || button)) return false;
