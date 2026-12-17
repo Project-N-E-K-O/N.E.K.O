@@ -29,6 +29,7 @@ _RUN_GUARD_TIMEOUT_GRACE_SECONDS = 5.0
 _DEFAULT_PLUGIN_STATE = state
 _DEFAULT_TRIGGER_PLUGIN = trigger_plugin
 _BOUND_HOST_EXPIRED = object()
+_BOUND_HOST_PENDING_DISPATCH = object()
 
 
 class _RunCanceledBeforeDispatchError(Exception):
@@ -457,10 +458,29 @@ def clear_run_execution_hosts() -> None:
         _RUN_EXECUTION_HOSTS.clear()
 
 
+def _mark_run_dispatch_pending(run_id: str) -> None:
+    """Mark ``run_id`` as host-callback-managed and currently awaiting host dispatch.
+
+    While a run executed through the default ``trigger_plugin`` is waiting on
+    initial standby wake or ``HostFreezingError`` re-wake, no host is actively
+    executing it. Recording this sentinel lets ``_propagate_cancel_to_plugin``
+    and ``_deferred_cancel`` skip global ``plugin_hosts`` snapshot fallbacks
+    (preventing spurious ``CANCEL_RUN`` delivery to a freezing old host or a
+    newly woken replacement host after pre-dispatch abort) while preserving the
+    snapshot fallback path for legacy / unmanaged callers.
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return
+    with _run_execution_hosts_lock:
+        _RUN_EXECUTION_HOSTS[rid] = (False, _BOUND_HOST_PENDING_DISPATCH)
+
+
 def _get_bound_run_execution_host(
     run_id: str,
     *,
     _expired_sentinel: Any = None,
+    _pending_sentinel: Any = None,
 ) -> Optional[Any]:
     """Return the live execution host bound to ``run_id``, or ``None`` if unbound.
 
@@ -468,7 +488,10 @@ def _get_bound_run_execution_host(
     dead weakref with an expired tombstone and returns ``_expired_sentinel`` so
     repeated cancellation calls keep distinguishing an already-gone execution
     host from an unbound run without falling back to a newer replacement host in
-    ``plugin_hosts``. The tombstone is cleared when the run terminates or unbinds.
+    ``plugin_hosts``. When ``run_id`` is managed by ``on_host_resolved`` and
+    currently awaiting host dispatch (pre-dispatch or wake window), returns
+    ``_pending_sentinel``. Both sentinels are cleared when the run terminates or
+    unbinds.
     """
     rid = str(run_id or "").strip()
     if not rid:
@@ -481,6 +504,8 @@ def _get_bound_run_execution_host(
         if not is_weak:
             if target is _BOUND_HOST_EXPIRED:
                 return _expired_sentinel
+            if target is _BOUND_HOST_PENDING_DISPATCH:
+                return _pending_sentinel
             return target
         host = target()
         if host is None:
@@ -844,9 +869,14 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
     try:
         loop = asyncio.get_running_loop()
         bound_host = _get_bound_run_execution_host(
-            run_id, _expired_sentinel=_BOUND_HOST_EXPIRED
+            run_id,
+            _expired_sentinel=_BOUND_HOST_EXPIRED,
+            _pending_sentinel=_BOUND_HOST_PENDING_DISPATCH,
         )
-        if bound_host is _BOUND_HOST_EXPIRED:
+        if (
+            bound_host is _BOUND_HOST_EXPIRED
+            or bound_host is _BOUND_HOST_PENDING_DISPATCH
+        ):
             return
         if bound_host is not None:
             host: Any = bound_host
@@ -874,9 +904,14 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
             async def _deferred_cancel(target_state: Any = active_state) -> None:
                 async def _try_bound_host() -> bool:
                     late_bound = _get_bound_run_execution_host(
-                        run_id, _expired_sentinel=_BOUND_HOST_EXPIRED
+                        run_id,
+                        _expired_sentinel=_BOUND_HOST_EXPIRED,
+                        _pending_sentinel=_BOUND_HOST_PENDING_DISPATCH,
                     )
-                    if late_bound is _BOUND_HOST_EXPIRED:
+                    if (
+                        late_bound is _BOUND_HOST_EXPIRED
+                        or late_bound is _BOUND_HOST_PENDING_DISPATCH
+                    ):
                         return True
                     if late_bound is not None:
                         await late_bound.cancel_run(run_id)
@@ -1006,10 +1041,20 @@ async def _execute_run(
 
     Extracted from ``create_run`` so it can be tested and reused independently.
     """
-    started = _run_store.update(run_id, status="running", started_at=float(time.time()))
-    if started is None or started.status != "running":
-        return
-    _emit_runs("change", started)
+    managed_host_binding = trigger_plugin is _DEFAULT_TRIGGER_PLUGIN
+    if managed_host_binding:
+        _mark_run_dispatch_pending(run_id)
+    try:
+        started = _run_store.update(run_id, status="running", started_at=float(time.time()))
+        if started is None or started.status != "running":
+            if managed_host_binding:
+                unbind_run_execution_host(run_id)
+            return
+        _emit_runs("change", started)
+    except BaseException:
+        if managed_host_binding:
+            unbind_run_execution_host(run_id)
+        raise
 
     if started.cancel_requested:
         term = _run_store.commit_terminal(
@@ -1040,26 +1085,26 @@ async def _execute_run(
 
         def _on_host_resolved(resolved_host: Any) -> None:
             if resolved_host is None:
-                unbind_run_execution_host(run_id)
+                _mark_run_dispatch_pending(run_id)
                 return
             latest = _run_store.get(run_id)
             if latest is not None and (
                 latest.cancel_requested or latest.status in _TERMINAL_STATUSES
             ):
-                unbind_run_execution_host(run_id)
+                _mark_run_dispatch_pending(run_id)
                 raise _RunCanceledBeforeDispatchError(latest.cancel_reason or "canceled")
             bind_run_execution_host(run_id, resolved_host)
             latest_after = _run_store.get(run_id)
             if latest_after is not None and (
                 latest_after.cancel_requested or latest_after.status in _TERMINAL_STATUSES
             ):
-                unbind_run_execution_host(run_id)
+                _mark_run_dispatch_pending(run_id)
                 raise _RunCanceledBeforeDispatchError(
                     latest_after.cancel_reason or "canceled"
                 )
 
         with delivery_link(CallLink(Origin.of("run", run_id))):
-            if trigger_plugin is _DEFAULT_TRIGGER_PLUGIN:
+            if managed_host_binding:
                 resp = await trigger_plugin(
                     plugin_id=plugin_id,
                     entry_id=entry_id,
@@ -1154,7 +1199,6 @@ async def _execute_run(
             _emit_runs("change", term)
     except _RunCanceledBeforeDispatchError as cancel_exc:
         latest = _run_store.get(run_id)
-        unbind_run_execution_host(run_id)
         if latest is None or latest.status not in _TERMINAL_STATUSES:
             cancel_msg = (
                 latest.cancel_reason
@@ -1167,9 +1211,9 @@ async def _execute_run(
                 error=RunError(code="CANCELED", message=cancel_msg),
                 result_refs=[],
             )
-            unbind_run_execution_host(run_id)
             if term is not None:
                 _emit_runs("change", term)
+        unbind_run_execution_host(run_id)
     except Exception as e:
         latest = _run_store.get(run_id)
         if latest is not None and latest.cancel_requested:

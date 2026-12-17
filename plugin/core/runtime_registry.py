@@ -2372,13 +2372,16 @@ class PluginRuntimeRegistry:
     ) -> Tuple[bool, Optional[PluginRuntimeRecord]]:
         """Atomically read-modify-write ``plugins[plugin_id]`` and sync lifecycle state.
 
-        Acquires locks strictly in global order ``1 (_plugins_rwlock write) ->
-        2 (_plugin_hosts_rwlock read, when ``remove_if_none``, prior load failure,
-        or ``pending_load_recovery`` requires host inspection) -> 5 (_lifecycle_lock)``.
-        When the hosts read lock is held, ``updater`` runs inside that read-lock
-        section and MUST perform only lightweight in-memory metadata transforms
-        (or tiny <1ms local JSON atomic writes); never introduce heavy I/O,
-        network calls, or nested lock acquisitions inside ``updater``.
+        Acquires ``1 (_plugins_rwlock write)`` and, when ``remove_if_none``,
+        prior load failure, or ``pending_load_recovery`` requires host
+        inspection, ``2 (_plugin_hosts_rwlock read)`` before invoking
+        ``updater``; acquires ``5 (_lifecycle_lock)`` on demand only *after*
+        ``updater`` returns to sync lifecycle records (``updater`` does not run
+        under ``_lifecycle_lock``). When the hosts read lock is held,
+        ``updater`` MUST remain lightweight (preferring in-memory metadata
+        transforms or low-latency local persistence, targeting sub-millisecond
+        execution) and MUST NOT introduce heavy I/O, network calls, or nested
+        registry lock acquisitions.
 
         Uses explicit ``acquire_write``/``release_write`` rather than a generator
         context manager so frozen-dataclass exceptions (e.g. ``ServerDomainError``)
@@ -2481,13 +2484,16 @@ class PluginRuntimeRegistry:
         ``mutator(plugins_dict)`` mutates ``plugins_dict`` in place and returns
         ``(updated_ids, removed_ids)``.
 
-        Acquires locks strictly in global order ``1 (_plugins_rwlock write) ->
-        2 (_plugin_hosts_rwlock read) -> 5 (_lifecycle_lock)`` before invoking
-        ``mutator`` so a hosts read-lock timeout aborts cleanly without half-applied
-        metadata changes. Because ``mutator`` executes while holding the
-        ``plugin_hosts`` read lock, it MUST perform only lightweight in-memory
-        metadata updates (or tiny <1ms local JSON atomic writes) and MUST NOT
-        introduce heavy I/O, network calls, or nested lock acquisitions.
+        Acquires ``1 (_plugins_rwlock write) -> 2 (_plugin_hosts_rwlock read)``
+        before invoking ``mutator`` so a hosts read-lock timeout aborts cleanly
+        without half-applied metadata changes, then acquires ``5 (_lifecycle_lock)``
+        on demand only *after* ``mutator`` returns (when ``updated_ids`` or
+        ``actual_removed_ids`` is non-empty); ``mutator`` itself does not run
+        under ``_lifecycle_lock``. Because ``mutator`` executes while holding
+        the ``plugin_hosts`` read lock, it MUST remain lightweight (preferring
+        in-memory metadata updates or low-latency local persistence, targeting
+        sub-millisecond execution) and MUST NOT introduce heavy I/O, network
+        calls, or nested registry lock acquisitions.
         """
         if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
             raise TimeoutError("Failed to acquire plugins_write lock during update_plugins_batch")

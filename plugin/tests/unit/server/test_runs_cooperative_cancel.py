@@ -679,15 +679,23 @@ async def test_cancel_run_bound_host_gc_cleanup_and_unbound_fallback(
         "initial_standby_wake",
     ],
 )
+@pytest.mark.parametrize(
+    "order",
+    [
+        "drain_cancel_then_wake",
+        "wake_then_release_deferred_refresh",
+    ],
+)
 async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
+    order: str,
 ) -> None:
     """Canceling while waiting on standby wake or HostFreezingError recovery must abort before dispatch."""
     from plugin.server.application.runtime import lazy_activation_service
 
     gs = GlobalState()
-    plugin_id = f"wake_cancel_{scenario}"
+    plugin_id = f"wake_cancel_{scenario}_{order}"
     gs.runtime_registry.register_plugin_meta(plugin_id, {"id": plugin_id, "name": plugin_id})
 
     woken_host = _ExecutableCancelHost(response=ok(data={"ran": True}))
@@ -695,6 +703,22 @@ async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
     if scenario != "initial_standby_wake":
         old_host = _ExecutableCancelHost(raise_exc=HostFreezingError("freezing"))
         gs.runtime_registry.attach_host(plugin_id, old_host)
+
+    release_refresh = threading.Event()
+    orig_cached_with_freshness = gs.get_plugin_hosts_snapshot_cached_with_freshness
+
+    if order == "wake_then_release_deferred_refresh":
+        def _gated_cached_with_freshness(
+            *, timeout: float = 0.5, force: bool = False
+        ) -> tuple[dict[str, Any], bool]:
+            release_refresh.wait(timeout=2.0)
+            return orig_cached_with_freshness(timeout=timeout, force=force)
+
+        monkeypatch.setattr(
+            gs,
+            "get_plugin_hosts_snapshot_cached_with_freshness",
+            _gated_cached_with_freshness,
+        )
 
     monkeypatch.setattr(state_module, "state", gs)
     monkeypatch.setattr(runs_manager, "state", gs)
@@ -712,7 +736,7 @@ async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
             del reason
             if scenario == "freeze_wake_after_detach_host":
                 # Real runtime_registry.detach_host() invalidates hosts snapshot cache so
-                # _deferred_cancel observes a fresh empty {} snapshot during wake.
+                # any snapshot-fallback cancel would otherwise observe a stale/empty cache.
                 gs.runtime_registry.detach_host(pid, expected_host=old_host)
             wake_started.set()
             await release_wake.wait()
@@ -724,7 +748,7 @@ async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
         lambda: _ControlledLazyActivation(),
     )
 
-    run_id = f"run-cancel-{scenario}"
+    run_id = f"run-cancel-{scenario}-{order}"
     reason = f"canceled during {scenario}"
     runs_manager._run_store.create(
         runs_manager.RunRecord(
@@ -749,16 +773,42 @@ async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
     )
     await asyncio.wait_for(wake_started.wait(), timeout=2.0)
 
-    # Cancel arrives while trigger_plugin is awaiting ensure_awake() with no host bound.
-    mid = runs_manager.cancel_run(run_id, reason=reason)
+    # Cancel arrives while trigger_plugin is awaiting ensure_awake() in dispatch-pending state.
+    if order == "wake_then_release_deferred_refresh":
+        # Hold the real plugin_hosts write lock across cancel_run with an invalidated cache so
+        # any regression that fell through to snapshot lookup would spawn _deferred_cancel and
+        # pause behind release_refresh until after wake completes and attaches woken_host.
+        gs.invalidate_snapshot_cache("hosts")
+        holder_w, release_w = _hold_hosts_write_lock(gs)
+        try:
+            mid = runs_manager.cancel_run(run_id, reason=reason)
+        finally:
+            release_w.set()
+            await asyncio.to_thread(holder_w.join, 2.0)
+    else:
+        mid = runs_manager.cancel_run(run_id, reason=reason)
     assert mid is not None
     assert mid.status == "cancel_requested"
-    pending = list(runs_manager._pending_cancel_tasks)
-    if pending:
-        await asyncio.wait_for(asyncio.gather(*pending), timeout=2.0)
+    # Host-callback-managed runs awaiting dispatch must not spawn snapshot-fallback cancel tasks.
+    assert runs_manager._pending_cancel_tasks == set()
 
-    release_wake.set()
-    await asyncio.wait_for(exec_task, timeout=2.0)
+    if order == "drain_cancel_then_wake":
+        pending = list(runs_manager._pending_cancel_tasks)
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=2.0)
+        release_wake.set()
+        await asyncio.wait_for(exec_task, timeout=2.0)
+    else:
+        # Release wake first and verify terminal canceled before unblocking any deferred refresh.
+        release_wake.set()
+        await asyncio.wait_for(exec_task, timeout=2.0)
+        final_before_refresh = runs_manager._run_store.get(run_id)
+        assert final_before_refresh is not None
+        assert final_before_refresh.status == "canceled"
+        release_refresh.set()
+        pending = list(runs_manager._pending_cancel_tasks)
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=2.0)
 
     final = runs_manager._run_store.get(run_id)
     assert final is not None
@@ -768,4 +818,75 @@ async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
     assert final.error.message == reason
     assert woken_host.triggered_runs == []
     assert woken_host.cancelled_runs == []
+    if old_host is not None:
+        assert old_host.cancelled_runs == []
+    assert run_id not in runs_manager._RUN_EXECUTION_HOSTS
+
+
+@pytest.mark.asyncio
+async def test_deferred_cancel_skips_snapshot_fallback_when_run_enters_dispatch_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-flight _deferred_cancel must not deliver CANCEL_RUN to a new host once dispatch-pending is set."""
+    gs = GlobalState()
+    plugin_id = "deferred_pending_plugin"
+    woken_host = _ExecutableCancelHost()
+    gs.runtime_registry.register_plugin_meta(plugin_id, {"id": plugin_id, "name": plugin_id})
+    # Invalidate hosts snapshot cache so holding the write lock forces _deferred_cancel.
+    gs.invalidate_snapshot_cache("hosts")
+
+    loop = asyncio.get_running_loop()
+    refresh_entered = asyncio.Event()
+    release_refresh = threading.Event()
+    orig_cached_with_freshness = gs.get_plugin_hosts_snapshot_cached_with_freshness
+
+    def _gated_cached_with_freshness(
+        *, timeout: float = 0.5, force: bool = False
+    ) -> tuple[dict[str, Any], bool]:
+        loop.call_soon_threadsafe(refresh_entered.set)
+        assert release_refresh.wait(timeout=2.0)
+        return orig_cached_with_freshness(timeout=timeout, force=force)
+
+    monkeypatch.setattr(
+        gs,
+        "get_plugin_hosts_snapshot_cached_with_freshness",
+        _gated_cached_with_freshness,
+    )
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+
+    run_id = "run-deferred-becomes-pending"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_id,
+            plugin_id=plugin_id,
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+
+    holder, release_lock = _hold_hosts_write_lock(gs)
+    try:
+        runs_manager.cancel_run(run_id, reason="cancel while refresh paused")
+        assert len(runs_manager._pending_cancel_tasks) == 1
+        await asyncio.wait_for(refresh_entered.wait(), timeout=2.0)
+    finally:
+        release_lock.set()
+        await asyncio.to_thread(holder.join, 2.0)
+
+    # While snapshot refresh is paused, attach a fresh host and transition the run to dispatch-pending.
+    gs.runtime_registry.attach_host(plugin_id, woken_host)
+    runs_manager._mark_run_dispatch_pending(run_id)
+    release_refresh.set()
+
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=2.0)
+
+    assert woken_host.cancelled_runs == []
+    runs_manager._run_store.commit_terminal(
+        run_id, status="canceled", error=None, result_refs=[]
+    )
     assert run_id not in runs_manager._RUN_EXECUTION_HOSTS

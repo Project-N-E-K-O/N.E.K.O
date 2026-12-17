@@ -743,10 +743,18 @@ def _remove_project_entry_sync(project_id: str) -> str | None:
     Follows global lock order ``1 (plugins_write) -> 2 (plugin_hosts_read)`` and
     acquires the ``plugin_hosts`` read lock (when the project currently has a
     loaded plugin) *before* calling ``store.remove_record()`` so a lock timeout
-    aborts cleanly without leaving a non-retryable half-committed deletion on disk.
-    ``store.remove_record()`` runs inside the read-lock window and MUST remain a
-    tiny (<1ms) local JSON atomic write; never introduce heavy I/O, network calls,
-    or nested lock acquisitions on this path.
+    aborts cleanly without leaving a non-retryable half-committed deletion on
+    disk; ``pop_plugin_meta_locked()`` then acquires ``5 (_lifecycle_lock)`` on
+    demand after ``store.remove_record()`` succeeds.
+
+    ``store.remove_record()`` runs inside the ``plugin_hosts`` read-lock window,
+    acquires its leaf project-store ``RLock`` (which never acquires registry
+    locks), and reads plus atomically rewrites the local project manifest JSON
+    (``fsync`` + ``os.replace``, with Windows busy-file retry backoff starting
+    at 5ms). Keep this local persistence as small and fast as possible (with
+    sub-millisecond latency as an optimization target rather than a current
+    guarantee); never introduce heavy I/O, network calls, or nested registry
+    lock acquisitions on this path.
     """
     failure: ServerDomainError | None = None
     plugin_id: str | None = None
