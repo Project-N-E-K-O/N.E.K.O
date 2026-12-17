@@ -925,6 +925,9 @@ async def _messenger_candidate(
 
     async def request(current: Callable[[], bool] | None = None):
         if current is not None and recheck_consent is not None:
+            from utils.preferences import get_preferences_write_generation
+
+            generation = get_preferences_write_generation()
             try:
                 await recheck_consent()
             except Exception:
@@ -932,6 +935,10 @@ async def _messenger_candidate(
             # A settings read can outlive the partition even when the turn is current.
             if not current():
                 return None
+            # Any local preference write during the read may have superseded its
+            # snapshot. Skip this optional turn rather than read from disk again.
+            if get_preferences_write_generation() != generation:
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY)
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
             outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
@@ -1207,7 +1214,7 @@ async def _run_phase2_generation(
 
         async def _skip_visual_messenger() -> Phase2GuardedOutput:
             active_logger.info(
-                "[%s] vision consent revoked before proactive messenger turn",
+                "[%s] context settings changed or unavailable before proactive messenger turn",
                 lanlan_name,
             )
             await _release_draft(mgr, proactive_sid, current)
@@ -1215,7 +1222,7 @@ async def _run_phase2_generation(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
                         PROACTIVE_REASON_PASS_PRIVACY,
-                        message="vision consent revoked before messenger generation",
+                        message="context settings changed or unavailable before messenger generation",
                     )
                 )
             )

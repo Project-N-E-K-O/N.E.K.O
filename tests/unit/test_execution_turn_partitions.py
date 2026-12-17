@@ -36,10 +36,11 @@ def query(mgr, handler, **details):
     return mgr._make_tool_call_handler(mgr.session)(ToolCall(QUERY_TOOL_NAME, {"question": "status", **details}, "q1"))
 
 
-def draft(mgr, monkeypatch, request, *, preempted=lambda: False):
+def draft(mgr, monkeypatch, request, *, preempted=lambda: False, recheck_consent=None):
     monkeypatch.setattr(generation, "request_messenger_proactive_turn", request)
     return generation._messenger_candidate(
         mgr, {"topic": "fixture"}, lanlan_name=mgr.lanlan_name, log=None, preempted=preempted,
+        recheck_consent=recheck_consent,
     )
 
 
@@ -204,6 +205,7 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
         ("image", "screen_text", "plain", "activity"),
     ),
     *product(("unchanged", "saved_off"), ("activity_only", "plain_activity")),
+    *product(("off_after_read", "language_after_read", "language_before_read"), ("plain", "activity_only")),
     ("unchanged", "private"),
     ("expired", "plain"),
 ])
@@ -225,8 +227,14 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     monkeypatch.setattr(resources, "inference_budget", pool)
     prepared = False
     saved = []
+    between = switch in ("off_after_read", "language_after_read")
+    before = switch in ("saved_off", "language_before_read")
+    update = {"userLanguage": "ja"} if switch.startswith("language_") else {"proactiveVisionEnabled": False}
     read = preferences.aload_global_conversation_settings
-    if switch == "saved_off":
+    if tier == "private":
+        generation_read = Mock(wraps=preferences.get_preferences_write_generation)
+        monkeypatch.setattr(preferences, "get_preferences_write_generation", generation_read)
+    if between or before:
         from utils.config_manager import ConfigManager
 
         config = ConfigManager.__new__(ConfigManager)
@@ -246,8 +254,14 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
 
     async def current_settings(*, strict):
         assert strict
-        if switch == "saved_off":
-            return await read(strict=True)
+        if between or before:
+            snapshot = await read(strict=True)
+            if prepared and between and not saved:
+                # A completed read can still hand the waiting partition an
+                # older value after another local writer has committed.
+                assert snapshot == {} and not request.await_count
+                saved.append(await preferences.asave_global_conversation_settings_versioned(update))
+            return snapshot
         if prepared and switch == "read_error":
             raise OSError("settings unavailable")
         if prepared and switch == "takeover":
@@ -277,9 +291,9 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     def switch_screen():
         nonlocal prepared
         prepared = True
-        if switch == "saved_off":
+        if before:
             # The store has committed but the manager has not seen a UI update yet.
-            saved.append(preferences.save_global_conversation_settings_versioned({"proactiveVisionEnabled": False}))
+            saved.append(preferences.save_global_conversation_settings_versioned(update))
         if switch in ("off", "off_on"):
             manager._proactive_vision_enabled = False
             manager._proactive_vision_revocation_epoch += 1
@@ -323,12 +337,13 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             messenger_privacy_mode_check=activity_privacy if activity else AsyncMock(return_value=tier == "private"),
             vision_consent_required=material == "screen_text", prompt_context=context, on_model_reply=reply,
         )
-        stopped = switch != "unchanged" and tier != "private"
+        stopped = switch not in ("unchanged", "language_before_read") and tier != "private"
         assert prepared
-        if switch == "saved_off":
-            assert saved[0].success and saved[0].snapshot.settings["proactiveVisionEnabled"] is False
+        if between or before:
+            assert len(saved) == 1 and saved[0].success and saved[0].snapshot.settings == update
         if tier == "private":
             settings.assert_not_awaited()
+            generation_read.assert_not_called()
         assert manager._proactive_vision_revocation_epoch == int(switch in ("off", "off_on"))
         assert request.await_count == reply.call_count == int(not stopped)
         assert pool.snapshot()["proactive"]["attempts"] == int(not stopped)
@@ -350,6 +365,10 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
 
 @pytest.mark.parametrize("mode", ["disabled", "no_profile"])
 async def test_legacy_runtime_runs_each_original_once(manager, monkeypatch, mode):
+    from utils import preferences
+
+    generation_read = Mock(wraps=preferences.get_preferences_write_generation)
+    monkeypatch.setattr(preferences, "get_preferences_write_generation", generation_read)
     if mode == "disabled":
         monkeypatch.delenv("NEKO_ROLE_RUNTIME")
     else:
@@ -357,7 +376,13 @@ async def test_legacy_runtime_runs_each_original_once(manager, monkeypatch, mode
     lookup = AsyncMock(return_value="10 min")
     candidate = AsyncMock(return_value=MessengerTurnOutcome(True, text="draft"))
     assert (await query(manager, lookup)).output == "10 min"
-    assert (await draft(manager, monkeypatch, candidate)).text == "draft"
+    recheck = AsyncMock()
+    assert (await draft(manager, monkeypatch, candidate, recheck_consent=recheck)).text == "draft"
+    if mode == "disabled":
+        recheck.assert_not_awaited()
+        generation_read.assert_not_called()
+    else:
+        recheck.assert_awaited_once()
     lookup.assert_awaited_once()
     candidate.assert_awaited_once()
     assert getattr(manager, "_role_runtime", None) is None
