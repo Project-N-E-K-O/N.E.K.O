@@ -47,8 +47,7 @@ does not grant Main-side access or allow knowledge to import memory.
 
 This is a source relocation only. Runtime data stays at
 `ConfigManager.knowledge_dir`, and the HTTP paths and product ZIP schema stay
-the same. The two historical corpus directories and their licenses move with
-the source and retain their wheel/sdist exclusions. Nuitka's Unix, Windows and
+the same. Nuitka's Unix, Windows and
 Linux-only steps explicitly include `services.knowledge`. Local packaging
 scripts kept outside the repository must update the old package flag too.
 

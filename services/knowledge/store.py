@@ -671,14 +671,6 @@ class KnowledgeStore:
         with self._write(names=True) as conn:
             self._delete_pack_rows(conn, pack_id)
 
-    def set_disabled(self, pack_id: str, title: str, disabled: bool) -> bool:
-        with self._write(visibility=True) as conn:
-            cursor = conn.execute(
-                "UPDATE entries SET disabled=? WHERE pack_id=? AND title_key=?",
-                (1 if disabled else 0, pack_id, title_key(title)),
-            )
-            return cursor.rowcount > 0
-
     def sync_disabled(self, pack_id: str, disabled_keys: Iterable[str]) -> int:
         """Make the pack's disabled flags exactly ``disabled_keys``; return rows changed."""
         keys = sorted(set(disabled_keys))

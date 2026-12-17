@@ -55,9 +55,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import logging
-import inspect
 import json
-import hashlib
 import shutil
 import threading
 import time
@@ -65,13 +63,12 @@ import uuid
 from collections import OrderedDict, deque
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Protocol, Sequence, TypeVar
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence, TypeVar
 
 from utils.file_utils import atomic_write_bytes, atomic_write_json
 
 from .diagnostics import KnowledgeDiagnostics
 from .models import (
-    MATERIAL_TYPES,
     MAX_ENTRIES_PER_PACK,
     MAX_PACK_BYTES,
     MAX_TOTAL_PACK_BYTES,
@@ -79,10 +76,8 @@ from .models import (
     KnowledgeEntry,
     KnowledgePack,
     KnowledgePackError,
-    parse_pack,
     canonical_pack_bytes,
     decode_pack_bytes,
-    pack_id_is_valid,
     pack_sha256,
 )
 from .registry import (
@@ -95,7 +90,7 @@ from .registry import (
     save_registry,
     utc_now,
 )
-from .subscriptions import KnowledgeSubscription, Release, identity_conflict, parse_subscription
+from .subscriptions import KnowledgeSubscription, Release, parse_subscription
 from .passive import Calibration
 from .store import (
     MAX_CHUNKS_PER_PACK,
@@ -103,20 +98,16 @@ from .store import (
     ChunkPlanMismatch,
     KnowledgeStore,
     KnowledgeStoreError,
-    StoredEntry,
     VectorSnapshot,
     count_pack_chunks,
 )
-from .text import title_key
 from .topics import translation as card_translation, translation_names
 from .importing.sources import SourceStore
-from .importing.projection import project_pack
-from .importing.commit_policy import build_import_record
-from .querying import DEFAULT_QUERY_BUDGET_MS, QueryEngine
+from .querying import QueryEngine
 from .exports import ExportManager
-from .indexing import VectorIndexer, _ReplanInputRefusal, _ReplanLimitRefusal
+from .indexing import VectorIndexer
 from .pack_files import read_pack_bytes as _read_bounded, retain_revision as _retain_revision
-from .jobs import ACTIVE_JOB_STATES, TERMINAL_JOB_STATES, ImportJob, consume_task_result as _consume
+from .jobs import ACTIVE_JOB_STATES, ImportJob, consume_task_result as _consume
 
 
 logger = logging.getLogger("N.E.K.O.Knowledge")

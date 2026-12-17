@@ -292,10 +292,6 @@ async def stop_knowledge_runtime() -> None:
             logger.warning("[Knowledge] stop failed: %s", type(exc).__name__)
 
 
-def get_knowledge_service() -> KnowledgeService | None:
-    return _service
-
-
 # ── helpers ─────────────────────────────────────────────────────────
 
 
