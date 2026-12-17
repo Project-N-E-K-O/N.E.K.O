@@ -1596,7 +1596,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         && window.AvatarRuntimeHost.getSwitchToken() !== initialReloadHostToken)
                 )) {
                     console.log('[Model] PNGTuber 热重载在拉取配置期间已过期，跳过配置覆写与卸载');
-                    return;
+                    return false;
                 }
                 oldModelType = window.lanlan_config?.model_type || 'live2d';
                 if (normalizedReloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
@@ -1993,13 +1993,13 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     } catch (pngLoadErr) {
                         if (pngtuberResult.stale === true) {
                             console.log('[Model] PNGTuber 热重载在异常路径已过期，跳过配置覆写、旧模型卸载与回滚');
-                            return;
+                            return false;
                         }
                         throw pngLoadErr;
                     }
                     if (pngtuberResult.stale === true) {
                         console.log('[Model] PNGTuber 热重载已过期，跳过配置覆写、旧模型卸载与回滚');
-                        return;
+                        return false;
                     }
                     if (pngtuberResult.aborted === true) {
                         const oldEffectiveKind = oldModelType === 'live3d' ? (oldLive3dSubType || 'vrm') : oldModelType;
@@ -2021,7 +2021,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             window.lanlan_config.live3d_sub_type = oldLive3dSubType || '';
                         }
                         console.log('[Model] PNGTuber 热重载已中止，跳过提交与回滚:', pngtuberResult.reason || '');
-                        return;
+                        return false;
                     }
                     if (pngtuberResult.mounted === false && pngtuberResult.reason === 'load-failed') {
                         throw new Error('PNGTuber model load failed');
@@ -2031,7 +2031,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         : null;
                     if (isPngReloadStale(atomicPostLoadToken)) {
                         console.log('[Model] PNGTuber 热重载在加载完成后已被新切换取代，跳过配置覆写与旧模型卸载');
-                        return;
+                        return false;
                     }
 
                     if (hostForPng && typeof hostForPng.unmountOthers === 'function') {
@@ -2049,7 +2049,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             : unmountRes;
                         if (settledUnmount?.stale || isPngReloadStale(postLoadHostToken)) {
                             console.log('[Model] PNGTuber 卸载旧形象时已被新切换取代，跳过提交');
-                            return;
+                            return false;
                         }
                     } else {
                         const live2dContainerPng = document.getElementById('live2d-container');

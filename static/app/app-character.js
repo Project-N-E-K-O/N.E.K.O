@@ -222,6 +222,57 @@
         });
     }
 
+    function resumePausedAvatarRuntimeOnRollback(hostOverride) {
+        try {
+            const rollbackRenderer = configuredRenderer(window.lanlan_config);
+            const rollbackHost = hostOverride || window.AvatarRuntimeHost;
+            if (rollbackRenderer === 'live2d') {
+                const l2dAdapter = rollbackHost?.getAdapter?.('live2d');
+                const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
+                if (l2dAdapter && typeof l2dAdapter.resumeRendering === 'function' && (!l2dMgr || !l2dMgr._goodbyeClicked)) {
+                    l2dAdapter.resumeRendering();
+                }
+                const ticker = l2dMgr?.pixi_app?.ticker;
+                if (ticker && !ticker.started && typeof ticker.start === 'function' && !l2dMgr._goodbyeClicked) {
+                    ticker.start();
+                }
+            } else if (rollbackRenderer === 'vrm') {
+                const vrmAdapter = rollbackHost?.getAdapter?.('vrm');
+                const vrmMgr = vrmAdapter?.getManager?.() || window.vrmManager || null;
+                if (vrmMgr && !vrmMgr._isDisposed && !vrmMgr._goodbyeClicked && !vrmMgr._isInReturnState
+                    && !vrmMgr._animationFrameId && !vrmMgr._idleTickMode) {
+                    if (vrmAdapter && typeof vrmAdapter.resumeRendering === 'function') {
+                        vrmAdapter.resumeRendering();
+                    } else if (typeof vrmMgr.resumeRendering === 'function') {
+                        vrmMgr.resumeRendering();
+                    } else if (typeof vrmMgr.startAnimation === 'function') {
+                        vrmMgr.startAnimation();
+                    }
+                }
+            } else if (rollbackRenderer === 'mmd') {
+                const mmdAdapter = rollbackHost?.getAdapter?.('mmd');
+                const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
+                if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
+                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
+                        mmdAdapter.resumeRendering();
+                    } else if (typeof mmdMgr.resumeRendering === 'function') {
+                        mmdMgr.resumeRendering();
+                    }
+                }
+            } else if (rollbackRenderer === 'pngtuber') {
+                const pngAdapter = rollbackHost?.getAdapter?.('pngtuber');
+                const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
+                if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
+                    if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
+                        pngAdapter.resumeRendering();
+                    } else if (typeof pngMgr.resumeRendering === 'function') {
+                        pngMgr.resumeRendering();
+                    }
+                }
+            }
+        } catch (_e) { /* ignore */ }
+    }
+
     function resetAvatarLockForCharacterSwitch(modelType) {
         const hiddenByModelManager = isMainUIHiddenByModelManager();
         const normalizedKind = normalizeAvatarKind(modelType) || 'live2d';
@@ -1393,62 +1444,12 @@
                             clearInterval(_switchOldHeartbeat);
                         }
                     } catch (_e) { /* ignore socket cleanup failures */ }
-                    // MMD UI 处理：只在 socket 也回滚到旧 ws 时才显示旧 MMD（与 catch 路径
-                    // line ~1716 的 `S.socket === _switchOldSocket` guard 对偶）。新 ws 已抢占
-                    // S.socket 时显示旧 MMD 会跟后端会话错配（前端 lanlan_config 回滚到旧角色
-                    // 但 server 在和新角色通过新 ws 对话），dispose 旧实例既消除错配又避免 GPU
-                    // 泄漏。watchdog 后 async chain 苏醒进 catch 是 stale 路径，finally 的
-                    // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
-                    // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
-                    if (_switchOldSocket && S.socket === _switchOldSocket) {
-                        try {
-                            const watchdogRenderer = configuredRenderer(window.lanlan_config);
-                            const watchdogHost = getAvatarHost();
-                            if (watchdogRenderer === 'live2d') {
-                                const l2dAdapter = watchdogHost?.getAdapter?.('live2d');
-                                const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
-                                if (l2dAdapter && typeof l2dAdapter.resumeRendering === 'function' && (!l2dMgr || !l2dMgr._goodbyeClicked)) {
-                                    l2dAdapter.resumeRendering();
-                                }
-                                const ticker = l2dMgr?.pixi_app?.ticker;
-                                if (ticker && !ticker.started && typeof ticker.start === 'function' && !l2dMgr._goodbyeClicked) {
-                                    ticker.start();
-                                }
-                            } else if (watchdogRenderer === 'vrm') {
-                                const vrmAdapter = watchdogHost?.getAdapter?.('vrm');
-                                const vrmMgr = vrmAdapter?.getManager?.() || window.vrmManager || null;
-                                if (vrmMgr && !vrmMgr._isDisposed && !vrmMgr._goodbyeClicked && !vrmMgr._isInReturnState
-                                    && !vrmMgr._animationFrameId) {
-                                    if (vrmAdapter && typeof vrmAdapter.resumeRendering === 'function') {
-                                        vrmAdapter.resumeRendering();
-                                    } else if (typeof vrmMgr.resumeRendering === 'function') {
-                                        vrmMgr.resumeRendering();
-                                    } else if (typeof vrmMgr.startAnimation === 'function') {
-                                        vrmMgr.startAnimation();
-                                    }
-                                }
-                            } else if (watchdogRenderer === 'mmd') {
-                                const mmdAdapter = watchdogHost?.getAdapter?.('mmd');
-                                const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
-                                if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
-                                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
-                                        mmdAdapter.resumeRendering();
-                                    } else if (typeof mmdMgr.resumeRendering === 'function') {
-                                        mmdMgr.resumeRendering();
-                                    }
-                                }
-                            } else if (watchdogRenderer === 'pngtuber') {
-                                const pngAdapter = watchdogHost?.getAdapter?.('pngtuber');
-                                const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
-                                if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
-                                    if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
-                                        pngAdapter.resumeRendering();
-                                    } else if (typeof pngMgr.resumeRendering === 'function') {
-                                        pngMgr.resumeRendering();
-                                    }
-                                }
-                            }
-                        } catch (_e) { /* ignore */ }
+                    // 渲染与延迟 UI 回滚：只要没有新 socket 接管（包含入口即 S.socket === null
+                    // 的跨窗口/断联态），就恢复入口 pauseAllAvatarRuntimesForSwitch 暂停的旧形象
+                    // 及延迟隐藏的 VRM/MMD UI；若新 ws 已抢占 S.socket，则 dispose 旧 MMD 避免
+                    // 与后端新会话错配及 GPU 泄漏。
+                    if (!S.socket || S.socket === _switchOldSocket) {
+                        resumePausedAvatarRuntimeOnRollback(getAvatarHost());
                         _restoreDeferredVrmUi({ skipResume: true });
                         _restoreDeferredMmdUi();
                     } else {
@@ -2573,86 +2574,78 @@
                     }
                 }
 
-                // 加载 MMD 模型
-                if (activeMmdMgr) {
-                    // 重置 goodbyeClicked 标志
-                    activeMmdMgr._goodbyeClicked = false;
-                    // 提前获取设置并预置物理开关
-                    let savedSettings = null;
-                    try {
-                        window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'settings' });
-                        const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(newCatgirl) + '/mmd_settings');
-                        throwIfStale();
-                        const settingsData = await settingsRes.json();
-                        throwIfStale();
-                        if (settingsData.success && settingsData.settings) {
-                            savedSettings = settingsData.settings;
-                            if (savedSettings.physics?.enabled != null) {
-                                // mutation 之前再一次 stale 检查：上面两道 throwIfStale 已能拦下
-                                // stale 苏醒在 fetch / json await 之后的场景，但 catch 已加 stale
-                                // rethrow 兜底，这道是局部防御性双保险——将来 try 里多加一个 await
-                                // 时不至于漏。
-                                throwIfStale();
-                                activeMmdMgr.enablePhysics = !!savedSettings.physics.enabled;
-                            }
-                        }
-                    } catch (e) {
-                        if (e?.isStaleSwitchAttempt) throw e;
-                        /* ignore - will use current enablePhysics */
-                    }
-                    // settings 段的 catch 故意 swallow 用户态错误，但要把 stale rethrow 出去；
-                    // 同时再做一次显式 stale 检查兜底，避免 stale attempt 在 settings fetch
-                    // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
+                // 加载 MMD 模型（前置 if/else 已保证 activeMmdMgr 存在且未销毁）
+                // 重置 goodbyeClicked 标志
+                activeMmdMgr._goodbyeClicked = false;
+                // 提前获取设置并预置物理开关
+                let savedSettings = null;
+                try {
+                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'settings' });
+                    const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(newCatgirl) + '/mmd_settings');
                     throwIfStale();
-                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
-                    await window.mmdManager.loadModel(mmdModelUrl, {
-                        loadingSessionId: mmdLoadingSessionId,
-                        // Texture callbacks may finish after a successful switch has released its attempt.
-                        ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
-                    });
+                    const settingsData = await settingsRes.json();
                     throwIfStale();
-                    console.log('[猫娘切换] MMD 模型加载完成');
-                    resetAvatarLockForCharacterSwitch('mmd');
-
-                    // 应用完整设置（光照、渲染、物理、鼠标跟踪）
-                    if (savedSettings) {
-                        activeMmdMgr.applySettings(savedSettings);
-                    }
-
-                    // 播放待机动作（使用已获取的 catgirlConfig，无需重复请求）
-                    const mmdIdleAnimation = catgirlConfig?.mmd_idle_animation;
-                    if (mmdIdleAnimation) {
-                        try {
-                            window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'idle' });
-                            await activeMmdMgr.loadAnimation(mmdIdleAnimation);
-                            // playAnimation 之前补 stale 检查：A 卡在 loadAnimation 上苏醒后会
-                            // 直接对 B 接管的 mmdManager 播放 A 的待机动作，串台。catch 已 rethrow
-                            // stale 不会被吞。
+                    if (settingsData.success && settingsData.settings) {
+                        savedSettings = settingsData.settings;
+                        if (savedSettings.physics?.enabled != null) {
+                            // mutation 之前再一次 stale 检查：上面两道 throwIfStale 已能拦下
+                            // stale 苏醒在 fetch / json await 之后的场景，但 catch 已加 stale
+                            // rethrow 兜底，这道是局部防御性双保险——将来 try 里多加一个 await
+                            // 时不至于漏。
                             throwIfStale();
-                            activeMmdMgr.playAnimation();
-                            console.log('[猫娘切换] 已播放待机动作:', mmdIdleAnimation);
-                        } catch (idleErr) {
-                            if (idleErr?.isStaleSwitchAttempt) throw idleErr;
-                            console.warn('[猫娘切换] 播放待机动作失败:', idleErr);
+                            activeMmdMgr.enablePhysics = !!savedSettings.physics.enabled;
                         }
-                        throwIfStale();
                     }
-                    window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'done' });
-                    if (window._waitForMMDRenderFrame) {
-                        await window._waitForMMDRenderFrame(activeMmdMgr);
-                        throwIfStale();
-                    }
-                    window.MMDLoadingOverlay?.end(mmdLoadingSessionId);
-                    const mmdCanvasReady = document.getElementById('mmd-canvas');
-                    restoreMMDCanvasForLoadingSession(mmdCanvasReady, mmdLoadingSessionId);
-                    mmdLoadingSessionId = '';
-                } else {
-                    console.error('[猫娘切换] MMD 管理器初始化失败');
-                    window.MMDLoadingOverlay?.fail(mmdLoadingSessionId, {
-                        detail: (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败'
-                    });
-                    mmdLoadingSessionId = '';
+                } catch (e) {
+                    if (e?.isStaleSwitchAttempt) throw e;
+                    /* ignore - will use current enablePhysics */
                 }
+                // settings 段的 catch 故意 swallow 用户态错误，但要把 stale rethrow 出去；
+                // 同时再做一次显式 stale 检查兜底，避免 stale attempt 在 settings fetch
+                // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
+                throwIfStale();
+                window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
+                await window.mmdManager.loadModel(mmdModelUrl, {
+                    loadingSessionId: mmdLoadingSessionId,
+                    // Texture callbacks may finish after a successful switch has released its attempt.
+                    ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
+                });
+                throwIfStale();
+                console.log('[猫娘切换] MMD 模型加载完成');
+                resetAvatarLockForCharacterSwitch('mmd');
+
+                // 应用完整设置（光照、渲染、物理、鼠标跟踪）
+                if (savedSettings) {
+                    activeMmdMgr.applySettings(savedSettings);
+                }
+
+                // 播放待机动作（使用已获取的 catgirlConfig，无需重复请求）
+                const mmdIdleAnimation = catgirlConfig?.mmd_idle_animation;
+                if (mmdIdleAnimation) {
+                    try {
+                        window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'idle' });
+                        await activeMmdMgr.loadAnimation(mmdIdleAnimation);
+                        // playAnimation 之前补 stale 检查：A 卡在 loadAnimation 上苏醒后会
+                        // 直接对 B 接管的 mmdManager 播放 A 的待机动作，串台。catch 已 rethrow
+                        // stale 不会被吞。
+                        throwIfStale();
+                        activeMmdMgr.playAnimation();
+                        console.log('[猫娘切换] 已播放待机动作:', mmdIdleAnimation);
+                    } catch (idleErr) {
+                        if (idleErr?.isStaleSwitchAttempt) throw idleErr;
+                        console.warn('[猫娘切换] 播放待机动作失败:', idleErr);
+                    }
+                    throwIfStale();
+                }
+                window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'done' });
+                if (window._waitForMMDRenderFrame) {
+                    await window._waitForMMDRenderFrame(activeMmdMgr);
+                    throwIfStale();
+                }
+                window.MMDLoadingOverlay?.end(mmdLoadingSessionId);
+                const mmdCanvasReady = document.getElementById('mmd-canvas');
+                restoreMMDCanvasForLoadingSession(mmdCanvasReady, mmdLoadingSessionId);
+                mmdLoadingSessionId = '';
 
                 if (window.LanLan1) {
                     window.LanLan1.live2dModel = null;
@@ -3141,66 +3134,16 @@
                 }
             }
 
-            // 早期失败回滚：若新 socket 未接管（如 /api/characters fetch 抛错），
-            // try 开头的"紧急制动"已停掉 L2D ticker 和 VRM 动画，此处重启回旧模型的渲染循环，
-            // 否则用户看到的是切换失败 toast + 冻结画面。
-            // stale attempt 必须排除：watchdog 触发后 B 已启动但还没跑到 line 486 关 socket 时,
-            // S.socket 仍是 _switchOldSocket，A stale 苏醒进 catch 会满足条件错误地启动旧模型，
-            // 跟 B 后续清理/加载并发打架。用 isStaleAttempt 而非 error.isStaleSwitchAttempt：
-            // 同样覆盖 attempt ownership 检测出的隐式 stale（无标记的真实 reject）。
-            // 注：上面 restorePreviousLanlanConfig 那段也会把 S.socket 从 null 恢复成
-            // _switchOldSocket，所以这里的 === _switchOldSocket 检查能命中。
+            // 早期失败回滚：若新 socket 未接管（包含入口即 S.socket === null 的跨窗口/断联态），
+            // try 开头的"紧急制动"已停掉活跃渲染循环，此处与旧 socket 标记恢复解耦，确保重启回旧模型
+            // 渲染并恢复延迟隐藏的 VRM/MMD UI，避免切换失败后冻结在最后一帧。
+            // stale attempt 与已提交 attempt 必须排除，避免干扰新一轮切换或覆盖已提交状态。
             if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {
                 _switchOldSocket._nekoDroppedTurnTerminal = false;
                 _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
-                try {
-                    const rollbackRenderer = configuredRenderer(window.lanlan_config);
-                    const rollbackHost = window.AvatarRuntimeHost;
-                    if (rollbackRenderer === 'live2d') {
-                        const l2dAdapter = rollbackHost?.getAdapter?.('live2d');
-                        const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
-                        if (l2dAdapter && typeof l2dAdapter.resumeRendering === 'function' && (!l2dMgr || !l2dMgr._goodbyeClicked)) {
-                            l2dAdapter.resumeRendering();
-                        }
-                        const ticker = l2dMgr?.pixi_app?.ticker;
-                        if (ticker && !ticker.started && typeof ticker.start === 'function' && !l2dMgr._goodbyeClicked) {
-                            ticker.start();
-                        }
-                    } else if (rollbackRenderer === 'vrm') {
-                        const vrmAdapter = rollbackHost?.getAdapter?.('vrm');
-                        const vrmMgr = vrmAdapter?.getManager?.() || window.vrmManager || null;
-                        if (vrmMgr && !vrmMgr._isDisposed && !vrmMgr._goodbyeClicked && !vrmMgr._isInReturnState
-                            && !vrmMgr._animationFrameId) {
-                            if (vrmAdapter && typeof vrmAdapter.resumeRendering === 'function') {
-                                vrmAdapter.resumeRendering();
-                            } else if (typeof vrmMgr.resumeRendering === 'function') {
-                                vrmMgr.resumeRendering();
-                            } else if (typeof vrmMgr.startAnimation === 'function') {
-                                vrmMgr.startAnimation();
-                            }
-                        }
-                    } else if (rollbackRenderer === 'mmd') {
-                        const mmdAdapter = rollbackHost?.getAdapter?.('mmd');
-                        const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
-                        if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
-                            if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
-                                mmdAdapter.resumeRendering();
-                            } else if (typeof mmdMgr.resumeRendering === 'function') {
-                                mmdMgr.resumeRendering();
-                            }
-                        }
-                    } else if (rollbackRenderer === 'pngtuber') {
-                        const pngAdapter = rollbackHost?.getAdapter?.('pngtuber');
-                        const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
-                        if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
-                            if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
-                                pngAdapter.resumeRendering();
-                            } else if (typeof pngMgr.resumeRendering === 'function') {
-                                pngMgr.resumeRendering();
-                            }
-                        }
-                    }
-                } catch (_e) { /* ignore */ }
+            }
+            if (!isStaleAttempt && !switchHasCommitted && (!S.socket || S.socket === _switchOldSocket)) {
+                resumePausedAvatarRuntimeOnRollback(window.AvatarRuntimeHost);
                 // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
                 // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
                 _restoreDeferredVrmUi({ skipResume: true });

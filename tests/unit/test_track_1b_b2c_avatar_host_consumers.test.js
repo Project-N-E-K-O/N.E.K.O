@@ -8,7 +8,6 @@ const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const {
-    runJsPartsInNewContext,
     runMigratedPartInContext,
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 
@@ -104,6 +103,7 @@ function makeFakeDocument() {
         if (child && child.id) elements.set(child.id, child);
         return origAppend(child);
     };
+    const docListeners = new Map();
     const doc = {
         body,
         title: '',
@@ -140,8 +140,22 @@ function makeFakeDocument() {
             }
             return out;
         },
-        addEventListener() {},
-        removeEventListener() {},
+        addEventListener(type, fn) {
+            const list = docListeners.get(type) || [];
+            list.push(fn);
+            docListeners.set(type, list);
+        },
+        removeEventListener(type, fn) {
+            const list = docListeners.get(type);
+            if (!list) return;
+            const idx = list.indexOf(fn);
+            if (idx >= 0) list.splice(idx, 1);
+        },
+        dispatchEvent(evt) {
+            const list = docListeners.get(evt?.type) || [];
+            for (const fn of list.slice()) fn(evt);
+            return true;
+        },
     };
     return doc;
 }
@@ -436,7 +450,9 @@ test('1. Issue #4960 Item 1: app-character.js routes 4-runtime switch commits vi
                     opts.resultTarget.mounted = true;
                     opts.resultTarget.stale = false;
                 }
-                win.AvatarRuntimeHost.markActive('pngtuber', { source: 'pngtuber-load' });
+                if (opts?.skipMarkActive !== true) {
+                    win.AvatarRuntimeHost.markActive('pngtuber', { source: 'pngtuber-load' });
+                }
                 return pngRef.current;
             },
             reactChatWindowHost: {
@@ -507,10 +523,20 @@ test('1. Issue #4960 Item 1: app-character.js routes 4-runtime switch commits vi
         assert.equal(doc.getElementById('vrm-container').style.display, 'block');
 
         // (C) Healthy VRM -> PNGTuber switch commits pngtuber on AvatarRuntimeHost and unmounts VRM.
+        const markActiveCalls = [];
+        const origMarkActive = host.markActive;
+        host.markActive = function wrappedMarkActive(kind, meta) {
+            markActiveCalls.push({ kind, source: meta?.source || '' });
+            return origMarkActive.call(this, kind, meta);
+        };
         const vrmUnmountsBeforePng = vrmReg.calls.unmount.length;
         await win.handleCatgirlSwitch('CarolPng', 'BobVrm');
         assert.equal(win.lanlan_config.lanlan_name, 'CarolPng');
         assert.equal(host.getActiveKind(), 'pngtuber', 'PNGTuber switch commit must mark pngtuber active on AvatarRuntimeHost');
+        assert.ok(
+            markActiveCalls.some((c) => c.kind === 'pngtuber' && c.source === 'character-switch'),
+            'PNGTuber commit must come from character-switch when loadPNGTuberAvatar honors skipMarkActive: true',
+        );
         assert.ok(vrmReg.calls.unmount.length > vrmUnmountsBeforePng, 'PNGTuber switch must unmount VRM through AvatarRuntimeHost');
         assert.ok(connectCalls >= 3);
     } finally {
@@ -740,7 +766,8 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
         );
         modExports.initBootstrapResourcesAndModelReload(rt);
 
-        // (A) resultTarget.stale === true -> early return, no overwrite, no unmountOthers, no toast, no catch rollback.
+        // (A) resultTarget.stale === true -> early return false (so terminal-control keeps modelUnverified=true),
+        //     no overwrite, no unmountOthers, no toast, no catch rollback.
         win.loadPNGTuberAvatar = async (_cfg, opts) => {
             assert.ok(opts && typeof opts.resultTarget === 'object', 'must forward resultTarget to loadPNGTuberAvatar');
             hostToken += 1;
@@ -750,7 +777,8 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
             opts.resultTarget.mounted = false;
             return null;
         };
-        await rt.handleModelReload('Neko');
+        const staleReturn = await rt.handleModelReload('Neko', { throwOnError: true });
+        assert.equal(staleReturn, false, 'stale PNGTuber reload must return false to direct caller (not undefined)');
         assert.equal(win._lastModelReloadResult, false);
         assert.equal(win.lanlan_config.model_type, 'live3d');
         assert.equal(win.lanlan_config.live3d_sub_type, 'mmd');
@@ -758,7 +786,44 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
         assert.deepEqual(unmountCalls, []);
         assert.deepEqual(toasts, []);
 
+        // (A2) resultTarget.aborted === true -> early return false without throwing or failure toast.
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
+        win.lanlan_config.model_type = 'live2d';
+        win.lanlan_config.live3d_sub_type = '';
+        win.loadPNGTuberAvatar = async (_cfg, opts) => {
+            opts.resultTarget.stale = false;
+            opts.resultTarget.aborted = true;
+            opts.resultTarget.reason = 'aborted-by-user';
+            return null;
+        };
+        const abortedReturn = await rt.handleModelReload('Neko', { throwOnError: true });
+        assert.equal(abortedReturn, false, 'aborted PNGTuber reload must return false to direct caller');
+        assert.equal(win._lastModelReloadResult, false);
+        assert.deepEqual(toasts, []);
+
+        // (A3) Stale during page_config fetch (host switch token bumped before loadPNGTuberAvatar runs) -> return false.
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
+        const origFetch = ctx.fetch;
+        ctx.fetch = async (...args) => {
+            hostToken += 1;
+            return origFetch(...args);
+        };
+        let loadCalledOnFetchStale = false;
+        win.loadPNGTuberAvatar = async () => {
+            loadCalledOnFetchStale = true;
+            return null;
+        };
+        const fetchStaleReturn = await rt.handleModelReload('Neko', { throwOnError: true });
+        ctx.fetch = origFetch;
+        assert.equal(fetchStaleReturn, false, 'fetch-time stale PNGTuber reload must return false');
+        assert.equal(loadCalledOnFetchStale, false);
+        assert.deepEqual(toasts, []);
+
         // (B) Non-stale load-failed -> throws into catch rollback and shows failure toast.
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
         win.lanlan_config.model_type = 'live2d';
         win.lanlan_config.live3d_sub_type = '';
         win.loadPNGTuberAvatar = async (_cfg, opts) => {
@@ -2028,16 +2093,188 @@ test('10. Review regression (#1285 #1A/#1B): checkAndLoadVRM respects goodbye/re
         assert.equal(pngReg.calls.unmount.length, pngUnmountsBeforeSteady, 'steady-state checkAndLoadVRM must NOT unmount PNGTuber');
         assert.equal(host.getSwitchToken(), tokenBeforeSteady, 'steady-state checkAndLoadVRM must NOT call redundant markActive');
 
-        // (C) #1B _modelReloadInFlight = true: must skip immediately without unmounting PNGTuber
+        // (C) #1B _modelReloadInFlight = true: BOTH real document visibilitychange dispatch
+        //     (exercising vrm-init.js handleVisibilityChange) AND direct checkAndLoadVRM() skip immediately.
         win.lanlan_config.model_type = 'pngtuber';
         win.lanlan_config.live3d_sub_type = '';
         doc.getElementById('pngtuber-container').style.display = 'block';
         win._modelReloadInFlight = true;
+        const origCheckAndLoadVRM = win.checkAndLoadVRM;
+        let visCheckCalls = 0;
+        win.checkAndLoadVRM = (...args) => {
+            visCheckCalls += 1;
+            return origCheckAndLoadVRM(...args);
+        };
+        doc.visibilityState = 'visible';
+        doc.dispatchEvent({ type: 'visibilitychange' });
+        assert.equal(visCheckCalls, 0, 'visibilitychange listener must NOT invoke checkAndLoadVRM while _modelReloadInFlight=true');
+        win.checkAndLoadVRM = origCheckAndLoadVRM;
         const pngUnmountsBeforeReload = pngReg.calls.unmount.length;
         await win.checkAndLoadVRM();
         win._modelReloadInFlight = false;
         assert.equal(pngReg.calls.unmount.length, pngUnmountsBeforeReload, '_modelReloadInFlight=true must skip checkAndLoadVRM and never unmount PNGTuber');
+
+        // (D) Greptile P2 (pc=4962890289): healthy idle VRM (_idleTickMode=true, _animationFrameId=null)
+        //     must NOT call resumeRendering() on foreground visibilitycheck!
+        win.lanlan_config.model_type = 'live3d';
+        win.lanlan_config.live3d_sub_type = 'vrm';
+        doc.getElementById('pngtuber-container').style.display = 'none';
+        vrmC.classList.remove('hidden');
+        vrmC.style.display = 'block';
+        vrmRef.current._goodbyeClicked = false;
+        vrmRef.current._isInReturnState = false;
+        vrmRef.current._animationFrameId = null;
+        vrmRef.current._idleTickMode = true;
+        vrmRef.current.resumeCalls = 0;
+        host.markActive('vrm', { source: 'idle-vrm' });
+        await win.checkAndLoadVRM();
+        assert.equal(
+            vrmRef.current.resumeCalls,
+            0,
+            'healthy idle VRM (_idleTickMode=true, _animationFrameId=null) must NOT call resumeRendering()',
+        );
+        vrmRef.current._idleTickMode = false;
+
+        // (E) Greptile P1 (pc=4962890274): cross-type VRM fallback where loadModel fails (throws OR leaves no model)
+        //     must NOT unmount previous PNGTuber/MMD, must NOT leave #vrm-container visible, and must NOT overwrite lanlan_config.
+        win.lanlan_config.model_type = 'pngtuber';
+        win.lanlan_config.live3d_sub_type = '';
+        const pngC = doc.getElementById('pngtuber-container');
+        pngC.classList.remove('hidden');
+        pngC.style.display = 'block';
+        vrmC.style.display = 'none';
+        vrmC.classList.add('hidden');
+        vrmRef.current.currentModel = null;
+        vrmRef.current.pauseCalls = 0;
+        vrmRef.current.pauseRendering = () => { vrmRef.current.pauseCalls += 1; };
+        let pngMountedFlag = true;
+        const failPngReg = makeSimpleHostAdapter('pngtuber', pngRef, {
+            isMounted: () => pngMountedFlag,
+            unmount: () => { pngMountedFlag = false; },
+        });
+        host.registerAdapter(failPngReg.adapter);
+        host.markActive('pngtuber', { source: 'active-png-before-failed-vrm' });
+        const tokenBeforeFail = host.getSwitchToken();
+        vrmRef.current.loadModel = async () => {
+            // Simulate initThreeJS/loadModel temporarily unhiding container before failing
+            vrmC.classList.remove('hidden');
+            vrmC.style.display = 'block';
+            throw new Error('broken vrm file');
+        };
+        await win.checkAndLoadVRM();
+        assert.equal(failPngReg.calls.unmount.length, 0, 'failed VRM loadModel must NOT unmount previous PNGTuber');
+        assert.equal(pngMountedFlag, true, 'previous PNGTuber must remain mounted on VRM load failure');
+        assert.equal(vrmC.style.display, 'none', 'failed cross-type VRM check must restore #vrm-container to display:none');
+        assert.equal(vrmC.classList.contains('hidden'), true, 'failed cross-type VRM check must restore .hidden on #vrm-container');
+        assert.ok(vrmRef.current.pauseCalls >= 1, 'failed cross-type VRM check must pause empty VRM rendering');
+        assert.equal(win.lanlan_config.model_type, 'pngtuber', 'failed VRM check must NOT overwrite lanlan_config.model_type');
+        assert.equal(host.getActiveKind(), 'pngtuber', 'host active kind must remain pngtuber on VRM failure');
+        assert.equal(host.getSwitchToken(), tokenBeforeFail, 'failed VRM check must NOT bump host switchToken');
     } finally {
         cleanup();
+    }
+});
+
+test('11. R2 review fix (CodeRabbit 4963046174): handleCatgirlSwitch resumes paused MMD/PNGTuber on failure & watchdog even when S.socket is null', async () => {
+    for (const kindCase of [
+        { kind: 'mmd', model_type: 'live3d', live3d_sub_type: 'mmd' },
+        { kind: 'pngtuber', model_type: 'pngtuber', live3d_sub_type: '' },
+    ]) {
+        const mgrRef = {
+            current: {
+                _isDisposed: false,
+                _goodbyeClicked: false,
+                _isInReturnState: false,
+                pauseCalls: 0,
+                resumeCalls: 0,
+                pauseRendering() { this.pauseCalls += 1; },
+                resumeRendering() { this.resumeCalls += 1; },
+            },
+        };
+        const scheduledTimers = [];
+        let nextTimerId = 1;
+        let fetchBehavior = 'fail';
+        const { win, cleanup } = createHostVm(
+            [
+                'static/avatar/avatar-runtime-host.js',
+                'static/app/app-character.js',
+            ],
+            {
+                WebSocket: { OPEN: 1, CLOSING: 2, CLOSED: 3 },
+                lanlan_config: {
+                    lanlan_name: 'OldRole',
+                    model_type: kindCase.model_type,
+                    live3d_sub_type: kindCase.live3d_sub_type,
+                },
+                appState: {
+                    socket: null,
+                    isSwitchingCatgirl: false,
+                    _switchAttemptCounter: 0,
+                    _currentSwitchAttemptId: null,
+                    _pendingCatgirlSwitch: null,
+                    heartbeatInterval: null,
+                    autoReconnectTimeoutId: null,
+                },
+                setTimeout(fn, ms) {
+                    const id = nextTimerId++;
+                    scheduledTimers.push({ id, fn, ms, cleared: false });
+                    return id;
+                },
+                clearTimeout(id) {
+                    const hit = scheduledTimers.find((t) => t.id === id);
+                    if (hit) hit.cleared = true;
+                },
+                showStatusToast() {},
+                invalidatePendingMusicSearch() {},
+                isMainUIHiddenByModelManager: () => false,
+                fetch: async () => {
+                    if (fetchBehavior === 'fail') {
+                        return { ok: false, status: 500, json: async () => ({}) };
+                    }
+                    return new Promise(() => {});
+                },
+            },
+            {
+                showStatusToast() {},
+                clearAudioQueue: async () => {},
+                connectWebSocket() {},
+                isMainUIHiddenByModelManager: () => false,
+                stopRecording() {},
+                syncFloatingMicButtonState() {},
+                syncFloatingScreenButtonState() {},
+            }
+        );
+
+        try {
+            const host = win.AvatarRuntimeHost;
+            const reg = makeSimpleHostAdapter(kindCase.kind, mgrRef);
+            host.registerAdapter(reg.adapter);
+            host.markActive(kindCase.kind, { source: 'init' });
+
+            // (A) Early /api/characters failure with S.socket === null -> must pause and then resume!
+            fetchBehavior = 'fail';
+            await win.handleCatgirlSwitch('NewRole', 'OldRole');
+            assert.ok(reg.calls.pause >= 1, `${kindCase.kind}: switch entry must pause runtime`);
+            assert.ok(reg.calls.resume >= 1, `${kindCase.kind}: early failure with S.socket=null must resume paused runtime`);
+            assert.equal(win.appState.socket, null, `${kindCase.kind}: null socket must stay null`);
+
+            // (B) Watchdog timeout with S.socket === null -> must resume paused runtime!
+            const resumeBeforeWatchdog = reg.calls.resume;
+            fetchBehavior = 'hang';
+            scheduledTimers.length = 0;
+            const hungPromise = win.handleCatgirlSwitch('NewRole', 'OldRole');
+            await new Promise((r) => setImmediate(r));
+            const wd = scheduledTimers.find((t) => !t.cleared && t.ms === 45000);
+            assert.ok(wd, `${kindCase.kind}: watchdog timer must be armed`);
+            wd.fn();
+            assert.ok(
+                reg.calls.resume > resumeBeforeWatchdog,
+                `${kindCase.kind}: watchdog rollback with S.socket=null must resume paused runtime`,
+            );
+            assert.equal(win.appState.isSwitchingCatgirl, false);
+            void hungPromise;
+        } finally {
+            cleanup();
+        }
     }
 });

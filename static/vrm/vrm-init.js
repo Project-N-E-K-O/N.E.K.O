@@ -1088,8 +1088,9 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        // 5. 跨类型兜底清理：仅在本地/宿主非 VRM 或存在其他已挂载/可见运行时才经 AvatarRuntimeHost 卸载其他形象，
-        // 避免稳态 visibilitychange 无谓推进 switchToken 或打断其他运行时
+        // 5. 跨类型兜底清理状态快照：延后至 VRM 确认加载成功后再经 AvatarRuntimeHost 卸载其他形象，
+        // 避免 VRM 初始化/加载失败时前一个 MMD/PNGTuber/Live2D 已被隐藏导致空白，同时避免稳态 visibilitychange
+        // 无谓推进 switchToken 或打断其他运行时
         const hostForCheck = window.AvatarRuntimeHost;
         const localRendererBeforeCleanup = getLocalRenderer();
         const hostActiveBeforeCleanup = typeof hostForCheck?.getActiveKind === 'function'
@@ -1118,16 +1119,146 @@ window.checkAndLoadVRM = async function () {
         const isCrossTypeFallback = localRendererBeforeCleanup !== 'vrm'
             || (Boolean(hostActiveBeforeCleanup) && hostActiveBeforeCleanup !== 'vrm');
         const needsCrossTypeCleanup = isCrossTypeFallback || hasOtherMountedAdapter || hasOtherVisibleContainer;
+        const vrmContainer = document.getElementById('vrm-container');
+        const vrmContainerWasHiddenBefore = Boolean(
+            vrmContainer && (vrmContainer.style?.display === 'none' || vrmContainer.classList?.contains('hidden'))
+        );
+
+        // 非跨类型兜底场景下按既有行为预先显示 VRM 容器（请安/返回态禁止取消隐藏）；
+        // 跨类型兜底场景延后至 VRM 模型加载成功后统一切换，防止加载失败遮挡旧形象
+        if (!needsCrossTypeCleanup
+            && vrmContainer
+            && !window.vrmManager?._goodbyeClicked
+            && !window.vrmManager?._isInReturnState) {
+            vrmContainer.classList.remove('hidden');
+            vrmContainer.style.display = 'block';
+        }
+
+        // 6. 使用统一的路径转换工具函数
+        const convertedPath = window.convertVRMModelPath(newModelPath);
+        const modelUrl = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(convertedPath)
+            ? convertedPath.split('/').map(encodeURIComponent).join('/') : convertedPath;
+
+        const checkVrmManager = window.vrmManager;
+        let checkLoadToken = null;
+        let needReload = false;
+        const restoreFailedCrossTypeVrmContainer = () => {
+            if (!needsCrossTypeCleanup || !vrmContainerWasHiddenBefore || !isStillCurrentVrmCheck()) {
+                return;
+            }
+            if (needReload && checkLoadToken != null && window.vrmManager?._activeLoadToken !== checkLoadToken) {
+                return;
+            }
+            const activeKindNow = typeof hostForCheck?.getActiveKind === 'function'
+                ? (hostForCheck.getActiveKind() || '')
+                : '';
+            if (activeKindNow === 'vrm') {
+                return;
+            }
+            if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
+                try { window.vrmManager.pauseRendering(); } catch (_) { /* ignore */ }
+            }
+            if (vrmContainer) {
+                vrmContainer.style.display = 'none';
+                vrmContainer.classList.add('hidden');
+            }
+        };
+
+        // 7. 初始化Three.js场景，传入光照配置（如果存在）
+        try {
+            if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
+                const lightingConfig = catgirlConfig.lighting || null;
+                await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+                if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
+                    return;
+                }
+            }
+
+            // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
+            const currentModelUrl = window.vrmManager.currentModel?.url;
+            needReload = currentModelUrl !== modelUrl;
+
+            const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
+            if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
+                // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
+                const getFilename = window._vrmPathUtils?.getFilename;
+                const normalizePath = window._vrmPathUtils?.normalizePath;
+
+                if (!getFilename || !normalizePath) {
+                    console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
+                    needReload = true;
+                } else {
+                    // Normalize local path segments without turning encoded delimiters
+                    // into URL query/fragment syntax. Custom URLs retain exact identity.
+                    const normalizeLocalUrl = (value) => {
+                        try {
+                            const url = new URL(value, 'http://vrm.local');
+                            return url.pathname.split('/').map(segment =>
+                                encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
+                        }
+                        catch (_) { return value; }
+                    };
+                    const currentPath = normalizeLocalUrl(currentModelUrl);
+                    const newPath = normalizeLocalUrl(modelUrl);
+                    const currentFilename = getFilename(currentPath);
+                    const newFilename = getFilename(newPath);
+
+                    // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
+                    if (currentFilename && newFilename && currentFilename === newFilename) {
+                        needReload = false;
+                    } else {
+                        // 如果文件名不同，尝试规范化路径匹配
+                        const normalizedCurrent = normalizePath(currentPath);
+                        const normalizedNew = normalizePath(newPath);
+                        if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
+                            needReload = false;
+                        } else if (currentModelUrl === modelUrl) {
+                            // 最后尝试完整路径精确匹配
+                            needReload = false;
+                        }
+                    }
+                }
+            }
+
+            if (needReload) {
+                const loadingPromise = window.vrmManager.loadModel(modelUrl);
+                checkLoadToken = window.vrmManager?._activeLoadToken;
+                await loadingPromise;
+            }
+        } catch (vrmLoadErr) {
+            restoreFailedCrossTypeVrmContainer();
+            throw vrmLoadErr;
+        }
+
+        // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
+        if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
+            || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
+            return;
+        }
+        if (!checkVrmManager.currentModel?.vrm) {
+            restoreFailedCrossTypeVrmContainer();
+            return;
+        }
+
+        // VRM 已就绪：此时再卸载其他跨类型运行时，确保加载失败时旧形象不受影响
         if (needsCrossTypeCleanup) {
             if (hostForCheck && typeof hostForCheck.unmountOthers === 'function') {
                 const unmountRes = hostForCheck.unmountOthers('vrm', 'switch', {
-                    isStale: () => !isStillCurrentVrmCheck(),
+                    isStale: () => !isStillCurrentVrmCheck()
+                        || window.vrmManager !== checkVrmManager
+                        || checkVrmManager._isDisposed
+                        || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken),
                     forceAllOthers: isCrossTypeFallback || hasOtherVisibleContainer
                 });
                 const settledUnmount = (unmountRes && typeof unmountRes.then === 'function')
                     ? await unmountRes
                     : unmountRes;
-                if (settledUnmount?.stale || !isStillCurrentVrmCheck() || !window.vrmManager) {
+                if (settledUnmount?.stale
+                    || !isStillCurrentVrmCheck()
+                    || window.vrmManager !== checkVrmManager
+                    || checkVrmManager._isDisposed
+                    || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)
+                    || !checkVrmManager.currentModel?.vrm) {
                     return;
                 }
             } else {
@@ -1145,118 +1276,42 @@ window.checkAndLoadVRM = async function () {
             }
         }
 
-        // 显示VRM容器（请安/返回态禁止取消隐藏，与 vrmAdapter.mount prepareOnly 守卫保持一致）
-        const vrmContainer = document.getElementById('vrm-container');
-        if (vrmContainer && !window.vrmManager?._goodbyeClicked && !window.vrmManager?._isInReturnState) {
-            vrmContainer.classList.remove('hidden');
-            vrmContainer.style.display = 'block';
-        }
-
-        // 6. 使用统一的路径转换工具函数
-        const convertedPath = window.convertVRMModelPath(newModelPath);
-        const modelUrl = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(convertedPath)
-            ? convertedPath.split('/').map(encodeURIComponent).join('/') : convertedPath;
-
-        const checkVrmManager = window.vrmManager;
-        // 7. 初始化Three.js场景，传入光照配置（如果存在）
-        if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
-            const lightingConfig = catgirlConfig.lighting || null;
-            await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
-            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
-                return;
-            }
-        }
-
-        // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
-        const currentModelUrl = window.vrmManager.currentModel?.url;
-        let needReload = currentModelUrl !== modelUrl;
-
-        const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
-        if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
-            // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
-            const getFilename = window._vrmPathUtils?.getFilename;
-            const normalizePath = window._vrmPathUtils?.normalizePath;
-
-            if (!getFilename || !normalizePath) {
-                console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
-                needReload = true;
+        // 同步本地 lanlan_config.model_type 与服务端 VRM 配置保持一致
+        if (window.lanlan_config && window.lanlan_config.lanlan_name === currentLanlanName) {
+            if (rawModelType === 'live3d') {
+                window.lanlan_config.model_type = 'live3d';
+                window.lanlan_config.live3d_sub_type = 'vrm';
             } else {
-                // Normalize local path segments without turning encoded delimiters
-                // into URL query/fragment syntax. Custom URLs retain exact identity.
-                const normalizeLocalUrl = (value) => {
-                    try {
-                        const url = new URL(value, 'http://vrm.local');
-                        return url.pathname.split('/').map(segment =>
-                            encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
-                    }
-                    catch (_) { return value; }
-                };
-                const currentPath = normalizeLocalUrl(currentModelUrl);
-                const newPath = normalizeLocalUrl(modelUrl);
-                const currentFilename = getFilename(currentPath);
-                const newFilename = getFilename(newPath);
-
-                // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
-                if (currentFilename && newFilename && currentFilename === newFilename) {
-                    needReload = false;
-                } else {
-                    // 如果文件名不同，尝试规范化路径匹配
-                    const normalizedCurrent = normalizePath(currentPath);
-                    const normalizedNew = normalizePath(newPath);
-                    if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
-                        needReload = false;
-                    } else if (currentModelUrl === modelUrl) {
-                        // 最后尝试完整路径精确匹配
-                        needReload = false;
-                    }
-                }
+                window.lanlan_config.model_type = 'vrm';
+                window.lanlan_config.live3d_sub_type = '';
             }
         }
-
-        let checkLoadToken = null;
-        if (needReload) {
-            const loadingPromise = window.vrmManager.loadModel(modelUrl);
-            checkLoadToken = window.vrmManager?._activeLoadToken;
-            await loadingPromise;
+        const isVrmInGoodbyeOrReturn = Boolean(
+            checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
+        );
+        if (!isVrmInGoodbyeOrReturn) {
+            if (vrmContainer) {
+                vrmContainer.classList.remove('hidden');
+                vrmContainer.style.display = 'block';
+            }
+            if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
+                checkVrmManager.renderer.domElement.style.display = 'block';
+            }
+            // 空闲低频模式（_idleTickMode）下 _animationFrameId 亦为空，不得借 resumeRendering 打破空闲降帧
+            if (!checkVrmManager._animationFrameId
+                && !checkVrmManager._idleTickMode
+                && typeof checkVrmManager.resumeRendering === 'function') {
+                checkVrmManager.resumeRendering();
+            }
         }
-
-        // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
-        if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
-            || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
-            return;
-        }
-        if (checkVrmManager.currentModel?.vrm) {
-            // 同步本地 lanlan_config.model_type 与服务端 VRM 配置保持一致
-            if (window.lanlan_config && window.lanlan_config.lanlan_name === currentLanlanName) {
-                if (rawModelType === 'live3d') {
-                    window.lanlan_config.model_type = 'live3d';
-                    window.lanlan_config.live3d_sub_type = 'vrm';
-                } else {
-                    window.lanlan_config.model_type = 'vrm';
-                    window.lanlan_config.live3d_sub_type = '';
-                }
-            }
-            const isVrmInGoodbyeOrReturn = Boolean(
-                checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
-            );
-            if (!isVrmInGoodbyeOrReturn) {
-                if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
-                    checkVrmManager.renderer.domElement.style.display = 'block';
-                }
-                if (!checkVrmManager._animationFrameId
-                    && typeof checkVrmManager.resumeRendering === 'function') {
-                    checkVrmManager.resumeRendering();
-                }
-            }
-            const shouldMarkActive = !isVrmInGoodbyeOrReturn && (
-                needsCrossTypeCleanup
-                || needReload
-                || localRendererBeforeCleanup !== 'vrm'
-                || hostActiveBeforeCleanup !== 'vrm'
-            );
-            if (shouldMarkActive) {
-                window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
-            }
+        const shouldMarkActive = !isVrmInGoodbyeOrReturn && (
+            needsCrossTypeCleanup
+            || needReload
+            || localRendererBeforeCleanup !== 'vrm'
+            || hostActiveBeforeCleanup !== 'vrm'
+        );
+        if (shouldMarkActive) {
+            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
         const lighting = catgirlConfig.lighting;
 
