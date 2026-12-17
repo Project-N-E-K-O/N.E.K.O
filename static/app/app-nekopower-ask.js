@@ -835,7 +835,7 @@
             return false;
         }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.openWindow === 'function') {
-            window.reactChatWindowHost.openWindow();
+            window.reactChatWindowHost.openWindow({ source: 'nekopower-ask' });
             return true;
         }
         return false;

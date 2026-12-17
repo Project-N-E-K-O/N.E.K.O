@@ -15,9 +15,10 @@ function loadIcebreaker({ fetchImpl }) {
   const clearPromptCalls = [];
   const setPromptCalls = [];
   const dispatchedEvents = [];
+  const openWindowCalls = [];
 
   const chatHost = {
-    openWindow() {},
+    openWindow(opts) { openWindowCalls.push(opts); },
     isMounted: () => true,
     appendMessage: async (msg) => msg || true,
     setIcebreakerChoicePrompt(payload) { setPromptCalls.push(payload); },
@@ -89,7 +90,7 @@ function loadIcebreaker({ fetchImpl }) {
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(FREE_TEXT_RUNTIME_PATH, 'utf8'), context, { filename: FREE_TEXT_RUNTIME_PATH });
   vm.runInContext(fs.readFileSync(ICEBREAKER_PATH, 'utf8'), context, { filename: ICEBREAKER_PATH });
-  return { windowObj, listeners, clearPromptCalls, setPromptCalls, dispatchedEvents };
+  return { windowObj, listeners, clearPromptCalls, setPromptCalls, dispatchedEvents, openWindowCalls };
 }
 
 async function waitFor(predicate, timeoutMs = 1000) {
@@ -103,7 +104,7 @@ async function waitFor(predicate, timeoutMs = 1000) {
 
 test('F0489: stale_session on /choice deactivates session without retrying or restoring choice prompt', async () => {
   const fetchCalls = [];
-  const { windowObj, listeners, clearPromptCalls, setPromptCalls } = loadIcebreaker({
+  const { windowObj, listeners, clearPromptCalls, setPromptCalls, openWindowCalls } = loadIcebreaker({
     fetchImpl: async (url) => {
       fetchCalls.push(url);
       if (url.endsWith('icebreaker_scripts.json')) {
@@ -137,6 +138,10 @@ test('F0489: stale_session on /choice deactivates session without retrying or re
 
   const started = await windowObj.newUserIcebreaker.start('1');
   assert.equal(started, true);
+  assert.ok(openWindowCalls.length >= 1, 'icebreaker start must open chat window');
+  for (const callOpts of openWindowCalls) {
+    assert.deepEqual(JSON.parse(JSON.stringify(callOpts)), { source: 'tutorial' });
+  }
   assert.equal(windowObj.NekoNewUserIcebreakerState.isPeriodActive(), true);
   assert.ok(windowObj.newUserIcebreaker.getActiveSession());
 
@@ -158,7 +163,7 @@ test('F0489: stale_session on /choice deactivates session without retrying or re
 });
 
 test('F0489: stale_session on /speak returns false without deactivating active session', async () => {
-  const { windowObj } = loadIcebreaker({
+  const { windowObj, openWindowCalls } = loadIcebreaker({
     fetchImpl: async (url) => {
       if (url.endsWith('icebreaker_scripts.json')) {
         return {
@@ -187,6 +192,10 @@ test('F0489: stale_session on /speak returns false without deactivating active s
 
   const started = await windowObj.newUserIcebreaker.start('1');
   assert.equal(started, true);
+  assert.ok(openWindowCalls.length >= 1, 'icebreaker start must open chat window');
+  for (const callOpts of openWindowCalls) {
+    assert.deepEqual(JSON.parse(JSON.stringify(callOpts)), { source: 'tutorial' });
+  }
   const activeBefore = windowObj.newUserIcebreaker.getActiveSession();
   assert.ok(activeBefore);
 
@@ -198,7 +207,7 @@ test('F0489: stale_session on /speak returns false without deactivating active s
 
 test('F0489: stale_session on /speak during free-text release still completes markDay and emits ended event', async () => {
   const fetchCalls = [];
-  const { windowObj, listeners, dispatchedEvents } = loadIcebreaker({
+  const { windowObj, listeners, dispatchedEvents, openWindowCalls } = loadIcebreaker({
     fetchImpl: async (url) => {
       fetchCalls.push(url);
       if (url.endsWith('icebreaker_scripts.json')) {
@@ -233,6 +242,10 @@ test('F0489: stale_session on /speak during free-text release still completes ma
 
   const started = await windowObj.newUserIcebreaker.start('1');
   assert.equal(started, true);
+  assert.ok(openWindowCalls.length >= 1, 'icebreaker start must open chat window');
+  for (const callOpts of openWindowCalls) {
+    assert.deepEqual(JSON.parse(JSON.stringify(callOpts)), { source: 'tutorial' });
+  }
   const freeTextListeners = listeners.get('neko:icebreaker-free-text-submitted') || [];
   assert.ok(freeTextListeners.length >= 1);
 
