@@ -120,15 +120,26 @@ class TopicResearch:
         def live():
             return unchanged() and owner.current()
 
+        loop = asyncio.get_running_loop()
+
         try:
-            async with asyncio.timeout(binding.budget.total):
+            async with asyncio.timeout(binding.budget.total) as budget_timeout:
+                def deadline_reached() -> bool:
+                    when = budget_timeout.when()
+                    return budget_timeout.expired() or (when is not None and loop.time() >= when)
+
                 try:
-                    status, result = await self._run(binding, name, brief, live, unchanged)
+                    status, result = await self._run(
+                        binding, name, brief, live, unchanged,
+                        deadline_reached=deadline_reached,
+                    )
                 except Exception as exc:
                     _LOG.debug("Local topic research incomplete (%s)", type(exc).__name__)
                     status, result = "fallback", None
                 if not live() or status == "interrupted":
                     return "interrupted"
+                if deadline_reached():
+                    return "timeout"
                 if result is None:
                     if binding.execute is None:
                         return "missing_executor"
@@ -137,12 +148,17 @@ class TopicResearch:
                     await fallback(result)
                     if not live():
                         return "interrupted"
+                    if deadline_reached():
+                        return "timeout"
                 material.update(result)
                 return status
         except TimeoutError:
-            return "timeout"
+            return "interrupted" if not live() else "timeout"
 
-    async def _run(self, binding, name, brief, live, unchanged):
+    async def _run(
+        self, binding, name, brief, live, unchanged, *,
+        deadline_reached: Callable[[], bool] = lambda: False,
+    ):
         owner = binding.owner
         role_id = owner.kernel.role_id
         store = None if None in self._uncleared or name in self._uncleared else self._store
@@ -156,7 +172,7 @@ class TopicResearch:
                     saved = None
                 if saved is not None or not active():
                     return saved, True
-            if binding.execute is None:
+            if binding.execute is None or deadline_reached():
                 return None, False
             finding = await ResearchSession(binding.budget).run(brief, binding.execute)
             return finding, False
@@ -165,6 +181,8 @@ class TopicResearch:
             result = await _PARTITION.wait_read(owner, branch, collect, current=live)
             if result is None or not live():
                 return "interrupted", None  # Never revive this attempt with the fallback.
+            if deadline_reached():
+                return "timeout", None
             finding, cached = result
             if finding is None:
                 return "fallback", None
@@ -183,6 +201,8 @@ class TopicResearch:
                         links.append(row)
             if not live():
                 return "interrupted", None
+            if deadline_reached():
+                return "timeout", None
             fit_material(material, _PARTITION.max_bytes)
             version = owner.kernel.publish(
                 branch, material, ttl=_PARTITION.ttl, expected_revision=0
