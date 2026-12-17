@@ -14,7 +14,7 @@
 
 """No-op TTS worker (drains the queue, emits no audio)."""
 
-from .._infra import TTS_SHUTDOWN_SENTINEL
+from .._infra import TTS_SHUTDOWN_SENTINEL, emit_interrupt_ack
 from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
@@ -42,8 +42,11 @@ def dummy_tts_worker(request_queue, response_queue, audio_api_key, voice_id):
             sid, tts_text = request_queue.get()
             if sid == TTS_SHUTDOWN_SENTINEL:
                 break
+            if sid == "__interrupt__":
+                emit_interrupt_ack(response_queue, tts_text)
+                continue
             # sid is None signals end-of-utterance; the dummy does nothing
-            if sid == "__interrupt__" or sid is None:
+            if sid is None:
                 continue
             # Report character counts and call counts even without audio synthesis, to measure simulated synthesis requests
             # from users configured with no TTS; send only len(), never the original text.

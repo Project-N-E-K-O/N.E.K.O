@@ -28,6 +28,7 @@ from .._infra import (
     _resample_audio,
     _run_sentence_tts_worker,
     configured_tts_unavailable_worker,
+    emit_interrupt_ack,
     log_configured_tts_failure,
 )
 from .._telemetry import _record_tts_telemetry
@@ -131,9 +132,12 @@ def openai_tts_worker(
         response_queue.put(("__ready__", False))
         while True:
             try:
-                sid, _ = request_queue.get()
+                sid, tts_text = request_queue.get()
                 if sid == TTS_SHUTDOWN_SENTINEL:
                     break
+                if sid == "__interrupt__":
+                    emit_interrupt_ack(response_queue, tts_text)
+                    continue
             except Exception:
                 break
         return

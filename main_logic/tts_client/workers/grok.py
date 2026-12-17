@@ -30,6 +30,7 @@ from .._infra import (
     TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -349,6 +350,7 @@ def grok_streaming_tts_worker(request_queue, response_queue, audio_api_key, voic
                         audio_jitter.end_interrupt()
                         audio_done.reset()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if sid is None:
