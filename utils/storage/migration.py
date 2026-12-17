@@ -1679,7 +1679,8 @@ def _rollback_interrupted_publish(
         target_entry = target_root / entry_name
         backup_entry = backup_root / entry_name
         was_published = entry_name in published_entries
-        if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES and entry_name in restoring_entries:
+        restoring_work = entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES and entry_name in restoring_entries
+        if restoring_work:
             # The retained copy and the original target are different
             # directories. Do not accept a replacement at either old name.
             original = backup_entry if not _path_is_absent(backup_entry) else target_entry
@@ -1740,7 +1741,9 @@ def _rollback_interrupted_publish(
                 )
 
         if target_existed and os.path.lexists(backup_entry):
-            if foreign_at_target():
+            # The stage can still exist after switching from publish to
+            # restore. Only the restore receipt can own a reservation then.
+            if not restoring_work and foreign_at_target():
                 # The original is in the backup and something new took its
                 # place -- the conflict the publish step records, reached
                 # here when recording it failed or the process stopped.
@@ -1758,7 +1761,7 @@ def _rollback_interrupted_publish(
             if entry_name in restoring_entries:
                 # A retry must not move a newcomer into trash. Only release
                 # this restore's recorded, still-empty fallback reservation.
-                saved = payload.get("restoring_hobby") if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES else None
+                saved = payload.get("restoring_hobby") if restoring_work else None
                 reserved = saved.get("reservation") if isinstance(saved, dict) else None
                 if not _path_is_absent(target_entry):
                     if not (

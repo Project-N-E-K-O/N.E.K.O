@@ -784,16 +784,20 @@ def test_hobby_restore_preserves_an_empty_directory_created_just_before_the_move
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["backed_up", "published"])
 @pytest.mark.parametrize("event", ["interrupted", "failed", "unrecorded", "zero", "replaced", "written"])
-def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, monkeypatch, event):
+def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, monkeypatch, boundary, event):
     manager = _make_config_manager(tmp_path)
     source = manager.app_docs_dir
     target = tmp_path / "target" / "N.E.K.O"
     a = _original(source, "journal A")
     b = _original(target, "cover B")
-    _interrupt_publish(manager, source, target, monkeypatch, "published")
-    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    _interrupt_publish(manager, source, target, monkeypatch, boundary)
+    checkpoint = migration.load_storage_migration(manager)
+    assert (_ENTRY in checkpoint["published_entries"]) == (boundary == "published")
+    transaction = Path(migration.migration_transaction_root(checkpoint))
     backup = transaction / "backup"
+    work_copy = transaction / ("stage" if boundary == "backed_up" else "trash") / _BOOK
     destination = target / _ENTRY
     lstat = Path.lstat
     reservation = None
@@ -832,6 +836,7 @@ def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, mo
                 migration.run_pending_storage_migration(manager)
 
     assert reservation is not None and os.path.samestat(reservation, destination.stat())
+    assert (backup / _BOOK).read_bytes() == b and work_copy.read_bytes() == a
     assert not any(destination.iterdir())
     if event == "replaced":
         destination.rename(tmp_path / "first-reservation")
@@ -846,12 +851,17 @@ def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, mo
     if event in ("interrupted", "failed"):
         assert retry["error_code"] == "migration_requires_newer_version"
         assert not transaction.exists() and (target / _BOOK).read_bytes() == b
-        assert _kept_book(manager, target).read_bytes() == a
+        kept = _kept_book(manager, target)
+        assert kept.read_bytes() == a
+        assert not migration.run_pending_storage_migration(manager)["attempted"]
+        assert _kept_book(manager, target) == kept and kept.read_bytes() == a
+        assert (target / _BOOK).read_bytes() == b
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
     else:
         assert retry["error_code"] == "migration_publish_conflict"
         assert migration.is_storage_migration_pending(retry["payload"])
         assert os.path.samestat(occupant, destination.stat())
-        assert (backup / _BOOK).read_bytes() == b and (transaction / "trash" / _BOOK).read_bytes() == a
+        assert (backup / _BOOK).read_bytes() == b and work_copy.read_bytes() == a
         if event == "written":
             assert (destination / "new-work").read_bytes() == b"new"
         else:
