@@ -76,13 +76,16 @@ async def generate_reply(config, messages, *, recall, check):
             if not isinstance(args, dict) or set(args) != {"query"} or not isinstance(args["query"], str) or not 0 < len(args["query"]) <= 2000:
                 raise ValueError("invalid_recall_query")
             result = await recall(args["query"])
-            wire = {"id": call.id, "type": "function", "function": {
+            # Some compatible endpoints omit IDs; replay one matching nonempty
+            # ID on both sides of the single allowed recall call.
+            call_id = call.id or "call_0"
+            wire = {"id": call_id, "type": "function", "function": {
                 "name": call.name, "arguments": call.arguments}}
             if call.extra_content:
                 wire["extra_content"] = call.extra_content
             assistant = {"role": "assistant", "content": content, "tool_calls": [wire]}
             if any(reasoning):
                 assistant["reasoning_content"] = "".join(reasoning)
-            messages.extend([assistant, {"role": "tool", "tool_call_id": call.id, "content": result}])
+            messages.extend([assistant, {"role": "tool", "tool_call_id": call_id, "content": result}])
     finally:
         await client.aclose()

@@ -52,6 +52,41 @@ async def test_recall_only_then_final_text_and_client_cleanup(monkeypatch):
     client.aclose.assert_awaited_once()
 
 
+@pytest.mark.parametrize("id_kind", ["missing", "empty", "null", "provided", "late"])
+async def test_recall_replay_uses_one_nonempty_call_id(monkeypatch, id_kind):
+    first = call(arguments='{"query":')
+    first["extra_content"] = {"google": {"thought_signature": "keep-signature"}}
+    if id_kind in {"missing", "late"}:
+        first.pop("id")
+    elif id_kind == "empty":
+        first["id"] = ""
+    elif id_kind == "null":
+        first["id"] = None
+    last = {"index": 0, "function": {"arguments": '"remember"}'}}
+    if id_kind == "late":
+        last["id"] = "late-provider-id"
+    first_chunk = chunk(calls=[first])
+    first_chunk.reasoning_content = "reasoning replay"
+    client = Client([[first_chunk, chunk(calls=[last])], [chunk("answer")]])
+    monkeypatch.setattr(generation, "create_chat_llm", lambda **kwargs: client)
+    recall = AsyncMock(return_value="memory result")
+
+    assert await generation.generate_reply(
+        {}, [{"role": "user", "content": "question"}], recall=recall, check=AsyncMock()) == "answer"
+
+    expected_id = {"provided": "call-1", "late": "late-provider-id"}.get(id_kind, "call_0")
+    replay, result = client.requests[1][0][-2:]
+    assert replay == {"role": "assistant", "content": "", "reasoning_content": "reasoning replay",
+                      "tool_calls": [{"id": expected_id, "type": "function",
+                                      "function": {"name": "recall_memory", "arguments": '{"query":"remember"}'},
+                                      "extra_content": first["extra_content"]}]}
+    assert result == {"role": "tool", "tool_call_id": expected_id, "content": "memory result"}
+    assert client.requests[1][1]["tool_choice"] == "none"
+    recall.assert_awaited_once_with("remember")
+    assert len(client.requests) == client.closed_streams == 2
+    client.aclose.assert_awaited_once()
+
+
 @pytest.mark.parametrize("tool", [call("execute_task"), call(arguments='{"query":"q", "command":"no"}'), call(arguments='not-json')])
 async def test_unexpected_tool_or_arguments_never_execute(monkeypatch, tool):
     client = Client([[chunk(calls=[tool])]])
