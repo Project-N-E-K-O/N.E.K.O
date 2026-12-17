@@ -1321,9 +1321,16 @@ async def update_core_config(request: Request):
             migrate_renamed_tier_fields(fresh_cfg)
             migrate_custom_slot_protocols(fresh_cfg)
             migrate_legacy_gptsovits_provider(fresh_cfg)
+            identity_fields = ('conversationModelProvider', 'conversationModelId', 'conversationModelUrl')
+            old_identity = tuple(fresh_cfg.get(key) for key in identity_fields)
             for key in removed_fields:
                 fresh_cfg.pop(key, None)
             fresh_cfg.update(deepcopy(changed_fields))
+            if old_identity != tuple(fresh_cfg.get(key) for key in identity_fields):
+                # This file-only window belongs to the old model/endpoint. Compare
+                # inside the write lock so concurrent window updates cannot leak
+                # into a newly selected model; unrelated saves retain fresh values.
+                fresh_cfg.pop('conversationModelContextWindow', None)
             return deepcopy(fresh_cfg)
 
         async def _persist():

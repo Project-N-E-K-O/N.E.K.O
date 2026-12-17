@@ -473,3 +473,32 @@ async def test_pairing_preserves_existing_global_grant(identity_pool, legacy):
     assert result["is_owner"] and result["is_owner_dm"]
     assert result["owner_entity_id"] == entity and result["added_accounts"] == []
     assert stored_owner_account(identity_pool)["owner_scope"] == "global"
+
+
+@pytest.mark.parametrize("cap", ["characters", "messages", "malformed"])
+async def test_history_caps_never_send_a_leading_orphan_answer(cap):
+    from services.owner_dialogue.budget import budget_dialogue_messages
+    if cap == "characters":
+        history = [{"role": role, "content": str(i) + "x" * (size - 1)}
+                   for i in range(3) for role, size in (("user", 8000), ("assistant", 4000))]
+        expected = history[-4:]
+    elif cap == "messages":
+        history = [{"role": role, "content": f"turn {i}"}
+                   for i in range(11) for role in ("user", "assistant")]
+        history.append({"role": "user", "content": "unfinished question"})
+        expected = history[-19:]
+    else:
+        history = [{"role": "assistant", "content": "orphan one"},
+                   {"role": "assistant", "content": "orphan two"},
+                   {"role": "user", "content": "question"},
+                   {"role": "assistant", "content": "answer"}]
+        expected = history[-2:]
+
+    async def generate(config, messages, *, recall, check):
+        result = budget_dialogue_messages(messages, {}, 131072)
+        assert result == messages  # Large-window fast path must already be safe.
+        assert result[2:-1] == expected
+        return "reply"
+
+    assert await dialogue(memory(), generate).reply(
+        OwnerRequest("cat", "example:owner", "hello", tuple(history))) == "reply"

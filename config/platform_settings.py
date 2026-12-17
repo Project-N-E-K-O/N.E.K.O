@@ -14,3 +14,6 @@ DIALOGUE_CONTEXT_WINDOW_TOKENS = 8192
 DIALOGUE_INPUT_MARGIN_TOKENS = 256
 
 DIALOGUE_RECENT_HISTORY_MESSAGES = 6
+
+# Best-effort persona retention before sacrificing reserved recent history.
+DIALOGUE_MIN_PERSONA_CHARS = 512

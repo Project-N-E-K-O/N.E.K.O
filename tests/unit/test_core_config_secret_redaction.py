@@ -1513,3 +1513,44 @@ def test_a_draft_url_with_surrounding_blanks_keeps_its_key(config_manager, core_
     })
     assert result["success"] is True, result
     assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "draft-key"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("changes,cleared", [
+    ({"conversationModelId": "new-local"}, True),
+    ({"conversationModelUrl": "http://localhost:5678/v1"}, True),
+    ({"conversationModelProvider": "follow_assist"}, True),
+    ({"conversationModelId": "local", "conversationModelUrl": "http://localhost:1234/v1"}, False),
+    ({"memoryModelId": "different-memory"}, False),
+])
+@pytest.mark.parametrize("concurrent_window", [False, True])
+async def test_model_switch_invalidates_only_its_old_window(
+    config_manager, core_config_router, monkeypatch, changes, cleared, concurrent_window,
+):
+    from unittest.mock import AsyncMock
+    from services.owner_dialogue.budget import dialogue_context_window
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True, "conversationModelProvider": "custom",
+        "conversationModelId": "local", "conversationModelUrl": "http://localhost:1234/v1",
+        "conversationModelApiKey": "test-key", "conversationModelContextWindow": 32768,
+    })
+    monkeypatch.setattr(config_manager, "aensure_region_resolved", AsyncMock())
+    if concurrent_window:
+        async def resolve_urls(*args):
+            def update_window(fresh):
+                fresh["conversationModelContextWindow"] = 65536
+            await config_manager.aupdate_json_config("core_config.json", update_window)
+        monkeypatch.setattr(core_config_router, "_auto_resolve_provider_urls_for_save", resolve_urls)
+    response = await core_config_router.update_core_config(_FakeRequest(changes))
+    assert response["success"] is True, response
+    saved = config_manager.load_json_config("core_config.json", {})
+    resolved = await config_manager.aget_model_api_config("conversation")
+    if cleared:
+        assert "conversationModelContextWindow" not in saved
+        assert "context_window" not in resolved
+        assert dialogue_context_window(resolved) == 8192
+    else:
+        expected = 65536 if concurrent_window else 32768
+        assert saved["conversationModelContextWindow"] == expected
+        assert dialogue_context_window(resolved) == expected

@@ -63,6 +63,10 @@ class OwnerDialogue:
                     break
                 remaining -= len(item["content"])
                 history.append({"role": item["role"], "content": item["content"]})
+            # Either cap can split a turn. The oldest collected messages are
+            # at the tail here; discard answers whose question was not retained.
+            while history and history[-1]["role"] == "assistant":
+                history.pop()
             messages.extend(reversed(history))
             messages.append({"role": "user", "content": request.text})
 

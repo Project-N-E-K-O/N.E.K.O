@@ -200,3 +200,53 @@ def test_oversized_newest_history_turn_is_never_replaced_by_older_context():
     result = budget_dialogue_messages(messages, OVERRIDES, 8192)
     assert [m for m in result if m["role"] in {"user", "assistant"}] == [messages[-1]]
     assert_fits(result)
+
+
+@pytest.mark.parametrize("current_chars", [1500, 2000, 2500])
+def test_recent_history_yields_space_to_persona_and_refills_original_text(current_chars):
+    persona = "人" * 1500
+    messages = prompt(persona, "忆" * 3000)
+    history = [{"role": role, "content": "史" * 380}
+               for _ in range(3) for role in ("user", "assistant")]
+    messages[-1:-1] = history
+    messages[-1]["content"] = "问" * current_chars
+    snapshot = deepcopy(messages)
+    result = budget_dialogue_messages(messages, OVERRIDES, 8192)
+    retained = result[0]["content"][:-len(BOUNDARY)]
+    assert len(retained) >= 512
+    assert persona.startswith(retained)
+    assert result[-1] == messages[-1]
+    assert messages == snapshot
+    assert_fits(result)
+
+
+def test_eviction_refills_persona_then_recall_then_saved_memory(monkeypatch):
+    from services.owner_dialogue import budget
+    # Exact character accounting makes the refill priority independent of tokenizer changes.
+    monkeypatch.setattr(budget, "request_tokens", lambda messages, overrides: sum(
+        len(m["content"].removesuffix(BOUNDARY).removeprefix(MEMORY_CONTEXT_PREFIX)) for m in messages))
+    messages = prompt("p" * 600, "m" * 1000)
+    messages[2:2] = [{"role": role, "content": "h" * 700} for role in ("user", "assistant")]
+    messages[-1]["content"] = "q" * 2000
+    messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": "call", "type": "function",
+                 "function": {"name": "recall_memory", "arguments": '{"query":"q"}'}}]},
+                 {"role": "tool", "tool_call_id": "call", "content": "r" * 200}]
+    snapshot = deepcopy(messages)
+    result = budget_dialogue_messages(messages, OVERRIDES, 4096)
+    # Input allowance 2816: removing the turn leaves 816 for optional material.
+    assert result[0]["content"] == "p" * 600 + BOUNDARY
+    assert result[1]["content"] == MEMORY_CONTEXT_PREFIX + "m" * 16
+    assert result[-1] == {"role": "tool", "tool_call_id": "call", "content": "r" * 200}
+    assert result[-2] == messages[-2]
+    assert messages == snapshot
+
+
+def test_persona_floor_is_soft_when_mandatory_input_needs_the_space(monkeypatch):
+    from services.owner_dialogue import budget
+    monkeypatch.setattr(budget, "request_tokens", lambda messages, overrides: sum(
+        len(m["content"].removesuffix(BOUNDARY)) for m in messages))
+    messages = prompt("p" * 600)
+    messages[-1]["content"] = "q" * 2700
+    result = budget_dialogue_messages(messages, OVERRIDES, 4096)
+    assert result[0]["content"] == "p" * 116 + BOUNDARY
+    assert result[-1] == messages[-1]

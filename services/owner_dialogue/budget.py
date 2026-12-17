@@ -44,8 +44,9 @@ def budget_dialogue_messages(messages, overrides, context_window):
 
     Reserve up to six recent history messages (whole turns, at most half the
     input allowance). Evict older turns, then trim saved memory, recall and
-    persona before considering eviction of the reserved recent turns. System
-    memory labels and the complete trusted persona suffix survive. Tool arguments, IDs, signatures
+    persona (with a soft minimum) before evicting reserved recent turns. Refill
+    optional text after eviction, prioritizing persona. System memory labels
+    and the complete trusted persona suffix survive. Tool arguments, IDs, signatures
     and reasoning replay are never truncated to manufacture an invalid request.
     """
     budget = (context_window - dialogue_output_tokens(context_window)
@@ -113,30 +114,58 @@ def budget_dialogue_messages(messages, overrides, context_window):
         if persona["content"].endswith(PLATFORM_DIALOGUE_BOUNDARY):
             candidates.append((persona, "", PLATFORM_DIALOGUE_BOUNDARY, False))
 
+    # Snapshot originals before trimming: eviction may free space to restore them.
+    originals = []
+    persona_candidate = None
     for msg, prefix, suffix, keep_tail in candidates:
         text = msg["content"][len(prefix):]
         if suffix:
             text = text[:-len(suffix)]
-        def render(length):
-            part = (text[-length:] if keep_tail else text[:length]) if length else ""
-            msg["content"] = prefix + part + suffix
-        render(0)
-        if not fits():
-            continue
-        low, high = 0, len(text)
+        candidate = (msg, prefix, suffix, keep_tail, text)
+        originals.append(candidate)
+        if suffix == PLATFORM_DIALOGUE_BOUNDARY:
+            persona_candidate = candidate
+
+    def render(candidate, length):
+        msg, prefix, suffix, keep_tail, text = candidate
+        part = (text[-length:] if keep_tail else text[:length]) if length else ""
+        msg["content"] = prefix + part + suffix
+
+    def maximize(candidate, low):
+        # The caller has already established that retaining `low` fits.
+        high = len(candidate[-1])
+        render(candidate, high)
+        if fits():
+            return
         while low < high:
             mid = (low + high + 1) // 2
-            render(mid)
+            render(candidate, mid)
             if fits():
                 low = mid
             else:
                 high = mid - 1
-        render(low)
+        render(candidate, low)
+
+    for candidate in originals:
+        floor = (min(len(candidate[-1]), limits.DIALOGUE_MIN_PERSONA_CHARS)
+                 if candidate is persona_candidate else 0)
+        render(candidate, floor)
         if fits():
+            maximize(candidate, floor)
             return result
-    # Very small windows / large mandatory tool replay can defeat even the
-    # recent-history reservation. Only now sacrifice whole recent turns.
+    # Sacrifice whole recent turns before stripping the persona below its soft
+    # floor. Restore original optional text into the freed space, persona first.
     while evict_oldest():
         if fits():
+            for candidate in reversed(originals):
+                msg, prefix, suffix, _, _ = candidate
+                maximize(candidate, len(msg["content"]) - len(prefix) - len(suffix))
+            return result
+    # The floor is best-effort: mandatory input may still need its space after
+    # all history is gone. Never truncate the boundary or tool replay metadata.
+    if persona_candidate is not None:
+        render(persona_candidate, 0)
+        if fits():
+            maximize(persona_candidate, 0)
             return result
     raise ValueError("dialogue_input_budget_exceeded")
