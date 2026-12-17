@@ -3730,5 +3730,11 @@ test('16. R12 cloud-pr-review R3 fixes: roll-forward resumes paused PNGTuber ren
         } finally {
             gbVm.cleanup();
         }
+        // Sidebar return action must also clear _isInReturnState for MMD & VRM symmetrically alongside PNGTuber.
+        const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-buttons.js'), 'utf8');
+        assert.ok(
+            buttonsSrc.includes("if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm')"),
+            'handleReturnSessionAction must reset _isInReturnState symmetrically for pngtuber, mmd, and vrm'
+        );
     }
 });

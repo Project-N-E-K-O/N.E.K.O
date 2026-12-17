@@ -3631,10 +3631,10 @@
                 forEachAvatarManager(function (kind, manager) {
                     if (!manager) return;
                     manager._goodbyeClicked = false;
-                    if (kind === 'pngtuber') {
-                        // 侧栏返回不派发 return-click 事件，pngtuber 的 returnHandler
-                        // 没机会清 _isInReturnState；残留会让工具栏早退分支与锁图标
-                        // 守卫继续按"她还在离开态"处理，回来后半边 UI 不再出现。
+                    if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm') {
+                        // 侧栏返回不派发 return-click 事件，pngtuber / mmd / vrm 的 returnHandler
+                        // 没机会清 _isInReturnState；残留会让工具栏早退分支、锁图标守卫以及
+                        // vrm-init 跨类型交接继续按"她还在离开态"处理。
                         manager._isInReturnState = false;
                     }
                 });
