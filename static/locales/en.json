@@ -3752,6 +3752,7 @@
         "openRetainedTransaction": "Open staging and backups",
         "progressSourceMissing": "The original data directory, or data inside it, is missing. The migration is paused and data on both sides has been kept as it is. Restore the original data directory, then restart:",
         "progressPublishConflict": "Another program recreated a target entry during the migration. The migration is paused and both old and new data have been kept. The original data is in the backup folder of the transaction directory below; do not delete it, check it and then sort it out by hand:",
+        "progressHobbyStageReview": "The staged copy of your work differs from the original. Migration is paused. Keep the original and the transaction folder shown below. Ask support to check both before continuing.",
         "progressStageUnreadable": "The data staged for the migration cannot be read. The migration is paused and both old and new data have been kept as they are. The staged data is in the stage folder of the transaction directory below; do not delete it, check its read permissions and then restart the app:",
         "progressCommitAmbiguous": "Could not confirm whether the new storage location has taken effect (the storage policy file cannot be read or is damaged). The migration is paused and both old and new data have been kept as they are. Restart the app to try again; if this persists, check the storage policy file in the state folder of the data directory.",
         "progressPending": "Closing",
