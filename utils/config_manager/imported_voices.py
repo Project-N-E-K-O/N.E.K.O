@@ -10,8 +10,7 @@ from config import DEFAULT_CONFIG_DATA
 from utils.voice_config import is_imported_voice_ref
 
 from .mutation_service import (
-    VOICE_STORAGE_LOCK,  # noqa: F401  # re-exported for callers/tests
-    get_voice_storage_lock,
+    VOICE_STORAGE_LOCK,
     run_async_mutation,
 )
 
@@ -30,7 +29,7 @@ def voice_storage_transaction(function):
     """Serialize all read/modify/write operations in the voice library."""
     @wraps(function)
     def transaction(self, *args, **kwargs):
-        with get_voice_storage_lock():
+        with VOICE_STORAGE_LOCK:
             return function(self, *args, **kwargs)
     return transaction
 

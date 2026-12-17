@@ -84,7 +84,30 @@ def test_json_update_and_imported_voices_share_exact_lock_primitives():
     assert json_update._held is mutation_service._HELD_JSON_FILES
     assert imported_voices.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
     assert mutation_service.get_voice_storage_lock() is mutation_service.VOICE_STORAGE_LOCK
-    assert isinstance(mutation_service.VOICE_STORAGE_LOCK, type(threading.RLock()))
+
+    # VOICE_STORAGE_LOCK must be reentrant on the same thread and exclusive across threads.
+    cross_thread_acquired: list[bool] = []
+
+    def _probe_other_thread() -> None:
+        got = mutation_service.VOICE_STORAGE_LOCK.acquire(blocking=False)
+        if got:
+            mutation_service.VOICE_STORAGE_LOCK.release()
+        cross_thread_acquired.append(got)
+
+    with mutation_service.VOICE_STORAGE_LOCK:
+        with imported_voices.VOICE_STORAGE_LOCK:
+            probe = threading.Thread(target=_probe_other_thread)
+            probe.start()
+            probe.join(timeout=5)
+            assert not probe.is_alive()
+
+    assert cross_thread_acquired == [False]
+
+    # Guard locks must preserve threading.Lock.locked() semantics.
+    assert not mutation_service._JSON_FILE_LOCKS_GUARD.locked()
+    with mutation_service._JSON_FILE_LOCKS_GUARD:
+        assert mutation_service._JSON_FILE_LOCKS_GUARD.locked()
+    assert not mutation_service._JSON_FILE_LOCKS_GUARD.locked()
 
 
 # ---------------------------------------------------------------------------
@@ -696,3 +719,174 @@ async def test_package_facade_async_save_helpers_delegate_to_config_manager(tmp_
 
     assert _read_json(cm.config_dir / "facade_async.json") == {"ok": 1}
     assert _read_json(cm.config_dir / "workshop_config.json") == {"user_mod_folder": "/facade"}
+
+
+def test_reset_mutation_locks_after_fork_preserves_identity_and_cross_module_mutex():
+    """POSIX fork reset must replace inner locks in-place without splitting callers."""
+    from main_routers.characters_router import imported_voice_preview
+    from utils.voice_management import service as vm_service
+
+    # Pre-reset identity across every production module importing VOICE_STORAGE_LOCK by value.
+    assert vm_service.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+    assert imported_voice_preview.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+    assert imported_voices.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+    assert mutation_service.get_voice_storage_lock() is mutation_service.VOICE_STORAGE_LOCK
+
+    # Seed per-file locks and held-file state, and simulate another parent thread
+    # holding the pre-fork underlying locks when os.fork() occurs.
+    mutation_service.json_config_lock("fork_probe.json")
+    mutation_service._HELD_JSON_FILES.__dict__["filenames"] = {"stale.json"}
+    old_voice_raw = mutation_service.VOICE_STORAGE_LOCK._lock
+    old_guard_raw = mutation_service._JSON_FILE_LOCKS_GUARD._lock
+    old_init_raw = mutation_service._SERVICE_INIT_GUARD._lock
+
+    parent_holding = threading.Event()
+    release_parent = threading.Event()
+
+    def _simulate_parent_holder() -> None:
+        old_voice_raw.acquire()
+        old_guard_raw.acquire()
+        try:
+            parent_holding.set()
+            release_parent.wait(timeout=5)
+        finally:
+            old_guard_raw.release()
+            old_voice_raw.release()
+
+    parent_thread = threading.Thread(target=_simulate_parent_holder)
+    parent_thread.start()
+    try:
+        assert parent_holding.wait(timeout=5)
+
+        mutation_service._reset_mutation_locks_after_fork()
+
+        # Identity of every exported lock wrapper and container must be preserved.
+        assert vm_service.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+        assert imported_voice_preview.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+        assert imported_voices.VOICE_STORAGE_LOCK is mutation_service.VOICE_STORAGE_LOCK
+        assert mutation_service.get_voice_storage_lock() is mutation_service.VOICE_STORAGE_LOCK
+        assert json_update._LOCKS is mutation_service._JSON_FILE_LOCKS
+        assert json_update._LOCKS_GUARD is mutation_service._JSON_FILE_LOCKS_GUARD
+        assert json_update._held is mutation_service._HELD_JSON_FILES
+
+        # Containers cleared and underlying OS locks freshly recreated in-place.
+        assert mutation_service._JSON_FILE_LOCKS == {}
+        assert "filenames" not in mutation_service._HELD_JSON_FILES.__dict__
+        assert mutation_service.VOICE_STORAGE_LOCK._lock is not old_voice_raw
+        assert mutation_service._JSON_FILE_LOCKS_GUARD._lock is not old_guard_raw
+        assert mutation_service._SERVICE_INIT_GUARD._lock is not old_init_raw
+
+        # Child can immediately acquire the reset locks without deadlocking on the parent holder.
+        assert mutation_service.VOICE_STORAGE_LOCK.acquire(blocking=False) is True
+        mutation_service.VOICE_STORAGE_LOCK.release()
+        assert mutation_service._JSON_FILE_LOCKS_GUARD.acquire(blocking=False) is True
+        mutation_service._JSON_FILE_LOCKS_GUARD.release()
+    finally:
+        release_parent.set()
+        parent_thread.join(timeout=5)
+        assert not parent_thread.is_alive()
+
+    # Real cross-thread mutual exclusion across by-value importers after fork reset.
+    events: list[str] = []
+    a_entered = threading.Event()
+    allow_a_exit = threading.Event()
+    b_started = threading.Event()
+
+    def _holder_via_service() -> None:
+        with vm_service.VOICE_STORAGE_LOCK:
+            events.append("a_enter")
+            a_entered.set()
+            allow_a_exit.wait(timeout=5)
+            events.append("a_exit")
+
+    def _waiter_via_mutation_service() -> None:
+        b_started.set()
+        with mutation_service.get_voice_storage_lock():
+            events.append("b_enter")
+            events.append("b_exit")
+
+    t_a = threading.Thread(target=_holder_via_service)
+    t_b = threading.Thread(target=_waiter_via_mutation_service)
+    t_a.start()
+    try:
+        assert a_entered.wait(timeout=5)
+        assert mutation_service.get_voice_storage_lock().acquire(blocking=False) is False
+        assert imported_voice_preview.VOICE_STORAGE_LOCK.acquire(blocking=False) is False
+        assert imported_voices.VOICE_STORAGE_LOCK.acquire(blocking=False) is False
+
+        t_b.start()
+        assert b_started.wait(timeout=5)
+        t_b.join(timeout=0.05)
+        assert t_b.is_alive(), "get_voice_storage_lock() bypassed vm_service.VOICE_STORAGE_LOCK"
+    finally:
+        allow_a_exit.set()
+        t_a.join(timeout=5)
+        if t_b.ident is not None:
+            t_b.join(timeout=5)
+
+    assert events == ["a_enter", "a_exit", "b_enter", "b_exit"]
+
+
+def test_voice_storage_transaction_honors_imported_voices_lock_monkeypatch(monkeypatch):
+    """Monkeypatching ``imported_voices.VOICE_STORAGE_LOCK`` must still intercept decorated calls."""
+    trace: list[str] = []
+
+    class _TrackingLock:
+        def __enter__(self):
+            trace.append("enter")
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            trace.append("exit")
+            return False
+
+    monkeypatch.setattr(imported_voices, "VOICE_STORAGE_LOCK", _TrackingLock())
+
+    class _Dummy:
+        @imported_voices.voice_storage_transaction
+        def op(self):
+            trace.append("body")
+            return "ok"
+
+    assert _Dummy().op() == "ok"
+    assert trace == ["enter", "body", "exit"]
+
+
+def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
+    """Managers using ``__slots__`` without lock slots must still share one lock per domain."""
+
+    class _SlottedManager:
+        __slots__ = ("config_dir",)
+
+        def __init__(self, config_dir: Path):
+            self.config_dir = config_dir
+
+    svc = ConfigMutationService(_SlottedManager(tmp_path))
+    barrier = threading.Barrier(6)
+    reloads: list[object] = []
+    caches: list[object] = []
+    workshops: list[object] = []
+    last_goods: list[object] = []
+
+    def _grab() -> None:
+        barrier.wait(timeout=5)
+        reloads.append(svc.characters_reload_lock())
+        caches.append(svc.characters_cache_lock())
+        workshops.append(svc.workshop_config_lock())
+        last_goods.append(svc.workshop_last_good_lock())
+
+    threads = [threading.Thread(target=_grab) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert len({id(lock) for lock in reloads}) == 1
+    assert len({id(lock) for lock in caches}) == 1
+    assert len({id(lock) for lock in workshops}) == 1
+    assert len({id(lock) for lock in last_goods}) == 1
+    assert reloads[0] is svc.characters_reload_lock()
+    assert caches[0] is svc.characters_cache_lock()
+    assert workshops[0] is svc.workshop_config_lock()
+    assert last_goods[0] is svc.workshop_last_good_lock()

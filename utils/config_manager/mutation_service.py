@@ -69,37 +69,107 @@ LOCK_ORDER: tuple[str, ...] = (
     "root_state",
 )
 
+class _ForkSafeLock:
+    """Identity-preserving ``threading.Lock`` wrapper resettable in-place after POSIX ``fork()``."""
+
+    __slots__ = ("_lock",)
+
+    def __init__(self) -> None:
+        """Create an unlocked underlying ``threading.Lock``."""
+        self._lock = threading.Lock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        """Acquire the underlying lock."""
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        """Release the underlying lock."""
+        self._lock.release()
+
+    def locked(self) -> bool:
+        """Return whether the underlying lock is currently held."""
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        """Enter the context manager by acquiring the underlying lock."""
+        return self._lock.__enter__()
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Exit the context manager by releasing the underlying lock."""
+        self._lock.__exit__(exc_type, exc_val, exc_tb)
+
+    def _reset_after_fork(self) -> None:
+        """Replace the underlying lock in-place in a POSIX forked child."""
+        self._lock = threading.Lock()
+
+    def __repr__(self) -> str:
+        """Return a readable representation including the wrapped lock."""
+        return f"<_ForkSafeLock wrapping {self._lock!r}>"
+
+
+class _ForkSafeRLock:
+    """Identity-preserving ``threading.RLock`` wrapper resettable in-place after POSIX ``fork()``."""
+
+    __slots__ = ("_lock",)
+
+    def __init__(self) -> None:
+        """Create an unlocked underlying ``threading.RLock``."""
+        self._lock = threading.RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        """Acquire the underlying reentrant lock."""
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        """Release the underlying reentrant lock."""
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        """Enter the context manager by acquiring the underlying reentrant lock."""
+        return self._lock.__enter__()
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Exit the context manager by releasing the underlying reentrant lock."""
+        self._lock.__exit__(exc_type, exc_val, exc_tb)
+
+    def _reset_after_fork(self) -> None:
+        """Replace the underlying reentrant lock in-place in a POSIX forked child."""
+        self._lock = threading.RLock()
+
+    def __repr__(self) -> str:
+        """Return a readable representation including the wrapped reentrant lock."""
+        return f"<_ForkSafeRLock wrapping {self._lock!r}>"
+
+
 # Per-filename non-reentrant locks shared with json_update.py.
 _JSON_FILE_LOCKS: dict[str, threading.Lock] = {}
-_JSON_FILE_LOCKS_GUARD = threading.Lock()
+_JSON_FILE_LOCKS_GUARD = _ForkSafeLock()
 # Track filenames actively mutated by the current thread so nested update or
 # snapshot-read calls fail loudly instead of deadlocking or losing updates.
 _HELD_JSON_FILES = threading.local()
 
 # Guards lazy service attachment and lazy per-manager lock initialization on
 # bare __new__ instances that bypass ConfigManager.__init__.
-_SERVICE_INIT_GUARD = threading.Lock()
+_SERVICE_INIT_GUARD = _ForkSafeLock()
 
 # Single process-wide lock serializing voice_storage.json read-modify-write
 # operations (re-exported by imported_voices.py as VOICE_STORAGE_LOCK).
-VOICE_STORAGE_LOCK = threading.RLock()
+VOICE_STORAGE_LOCK = _ForkSafeRLock()
 
 
 def _reset_mutation_locks_after_fork() -> None:
-    """Recreate module-level mutation locks in a POSIX forked child."""
-    global _JSON_FILE_LOCKS_GUARD, _HELD_JSON_FILES, _SERVICE_INIT_GUARD, VOICE_STORAGE_LOCK
+    """Reset module-level mutation locks in-place in a POSIX forked child.
+
+    Preserves object identity for all exported lock primitives (notably
+    ``VOICE_STORAGE_LOCK``, ``_JSON_FILE_LOCKS``, ``_JSON_FILE_LOCKS_GUARD``,
+    and ``_HELD_JSON_FILES``) so callers that imported them by value never
+    split onto stale parent locks after ``os.fork()``.
+    """
     _JSON_FILE_LOCKS.clear()
-    _JSON_FILE_LOCKS_GUARD = threading.Lock()
-    _HELD_JSON_FILES = threading.local()
-    _SERVICE_INIT_GUARD = threading.Lock()
-    VOICE_STORAGE_LOCK = threading.RLock()
-    json_update_mod = sys.modules.get("utils.config_manager.json_update")
-    if json_update_mod is not None:
-        json_update_mod._LOCKS_GUARD = _JSON_FILE_LOCKS_GUARD
-        json_update_mod._held = _HELD_JSON_FILES
-    imported_voices_mod = sys.modules.get("utils.config_manager.imported_voices")
-    if imported_voices_mod is not None:
-        imported_voices_mod.VOICE_STORAGE_LOCK = VOICE_STORAGE_LOCK
+    _JSON_FILE_LOCKS_GUARD._reset_after_fork()
+    _HELD_JSON_FILES.__dict__.clear()
+    _SERVICE_INIT_GUARD._reset_after_fork()
+    VOICE_STORAGE_LOCK._reset_after_fork()
 
 
 if hasattr(os, "register_at_fork"):
@@ -114,7 +184,7 @@ class RetryMutationOutcome:
     result: Any = None
 
 
-def get_voice_storage_lock() -> threading.RLock:
+def get_voice_storage_lock() -> _ForkSafeRLock:
     """Return the process-wide reentrant lock guarding ``voice_storage.json`` RMW."""
     return VOICE_STORAGE_LOCK
 
@@ -245,6 +315,7 @@ class ConfigMutationService:
     def __init__(self, manager: Any) -> None:
         """Bind the mutation service to ``manager``."""
         self._manager = manager
+        self._fallback_locks: dict[str, Any] = {}
 
     @property
     def manager(self) -> Any:
@@ -284,14 +355,21 @@ class ConfigMutationService:
         lock = getattr(self._manager, attr_name, None)
         if lock is not None:
             return lock
+        fallback = self._fallback_locks.get(attr_name)
+        if fallback is not None:
+            return fallback
         with _SERVICE_INIT_GUARD:
             lock = getattr(self._manager, attr_name, None)
-            if lock is None:
-                lock = factory()
-                try:
-                    setattr(self._manager, attr_name, lock)
-                except (AttributeError, TypeError):
-                    pass
+            if lock is not None:
+                return lock
+            fallback = self._fallback_locks.get(attr_name)
+            if fallback is not None:
+                return fallback
+            lock = factory()
+            try:
+                setattr(self._manager, attr_name, lock)
+            except (AttributeError, TypeError):
+                self._fallback_locks[attr_name] = lock
         return lock
 
     def json_file_lock(self, filename: str) -> threading.Lock:
@@ -302,7 +380,7 @@ class ConfigMutationService:
         """Return a context manager holding ``filename``'s update lock for reads."""
         return json_config_read_lock(filename)
 
-    def voice_storage_lock(self) -> threading.RLock:
+    def voice_storage_lock(self) -> _ForkSafeRLock:
         """Return the process-wide reentrant lock for ``voice_storage.json``."""
         return get_voice_storage_lock()
 

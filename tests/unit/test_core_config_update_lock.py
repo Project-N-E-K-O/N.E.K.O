@@ -814,7 +814,8 @@ def test_startup_migration_leaves_a_corrupt_file_alone(config_manager, monkeypat
 
 
 _WRITE_HELPERS = {
-    "save_json_config", "atomic_write_json", "atomic_write_json_async",
+    "save_json_config", "asave_json_config", "write_json_atomic",
+    "atomic_write_json", "atomic_write_json_async",
     "atomic_write_text", "atomic_write_text_async", "atomic_write_bytes",
 }
 
@@ -831,9 +832,10 @@ def _core_config_writes(source: str) -> list[int]:
     """Line numbers of write-helper calls whose arguments point at core_config.json.
 
     A call counts when it is one of ``_WRITE_HELPERS`` (directly, or handed to
-    ``to_thread`` / ``run_in_executor``) and its arguments contain the
-    ``"core_config.json"`` literal or a name assigned that literal anywhere in
-    the module.  A path assembled from a loop variable is beyond a static scan.
+    ``to_thread`` / ``run_in_executor`` / ``run_async_mutation``) and its
+    arguments contain the ``"core_config.json"`` literal or a name assigned
+    that literal anywhere in the module.  A path assembled from a loop variable
+    is beyond a static scan.
     """
     tree = ast.parse(source)
     aliases = {
@@ -858,8 +860,8 @@ def _core_config_writes(source: str) -> list[int]:
             continue
         name = _call_name(call.func)
         args = [*call.args, *(kw.value for kw in call.keywords)]
-        if name in ("to_thread", "run_in_executor"):
-            fn_index = 0 if name == "to_thread" else 1
+        if name in ("to_thread", "run_in_executor", "run_async_mutation"):
+            fn_index = 1 if name == "run_in_executor" else 0
             if len(call.args) <= fn_index or _call_name(call.args[fn_index]) not in _WRITE_HELPERS:
                 continue
             args = args[fn_index + 1:]
@@ -873,12 +875,17 @@ def _core_config_writes(source: str) -> list[int]:
 @pytest.mark.parametrize("snippet,expected", [
     ("cm.save_json_config('core_config.json', data)", 1),
     ("CORE = 'core_config.json'; cm.save_json_config(CORE, data)", 1),
+    ("await cm.asave_json_config('core_config.json', data)", 1),
+    ("await asave_json_config('core_config.json', data)", 1),
+    ("cm.mutation_service.write_json_atomic(cfg_dir / 'core_config.json', data)", 1),
     ("atomic_write_json(cfg_dir / 'core_config.json', data)", 1),
     ("await asyncio.to_thread(cm.save_json_config, 'core_config.json', data)", 1),
+    ("await run_async_mutation(cm.save_json_config, 'core_config.json', data)", 1),
     ("loop.run_in_executor(None, atomic_write_json, path_for('core_config.json'), d)", 1),
     ("cm.load_json_config('core_config.json')", 0),
     ("cm.save_json_config('voice_storage.json', data)", 0),
     ("await asyncio.to_thread(cm.load_json_config, 'core_config.json')", 0),
+    ("await run_async_mutation(cm.load_json_config, 'core_config.json')", 0),
 ])
 def test_core_config_write_scanner_recognises_bypass_shapes(snippet, expected):
     """Keep the guard below honest: it must see the usual ways around the entry point."""
