@@ -477,7 +477,7 @@ def test_kept_work_does_not_overwrite_an_existing_folder(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted"])
+@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted", "withdrawal"])
 def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeypatch, event):
     """Exercise a filesystem that requires a writable directory for this move."""
     manager = _make_config_manager(tmp_path)
@@ -490,7 +490,7 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     transaction = Path(migration.migration_transaction_root(payload))
     withdrawn = transaction / "trash" / _ENTRY
     published = (target / _ENTRY).stat()
-    modes = {withdrawn: 0o550}
+    modes = {(target / _ENTRY if event == "withdrawal" else withdrawn): 0o550}
     lstat = Path.lstat
     publish = migration._publish_without_overwrite
     attempts = []
@@ -504,6 +504,13 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     def record_mode(path, mode):
         if path in modes:
             modes[path] = mode
+
+    def replace(original, destination):
+        os.replace(original, destination)
+        if event == "withdrawal" and destination == withdrawn:
+            modes[destination] = modes.pop(original)
+            assert modes[destination] == 0o750
+            raise _PowerLoss
 
     def retain(original, destination, **kwargs):
         if original != withdrawn:
@@ -523,9 +530,10 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
             raise _PowerLoss
 
     monkeypatch.setattr(Path, "lstat", read_mode)
-    monkeypatch.setattr(migration, "os", SimpleNamespace(**{**vars(os), "chmod": record_mode}))
+    fake_os = SimpleNamespace(**{**vars(os), "chmod": record_mode, "replace": replace})
+    monkeypatch.setattr(migration, "os", fake_os)
     monkeypatch.setattr(migration, "_publish_without_overwrite", retain)
-    if event == "interrupted":
+    if event in ("interrupted", "withdrawal"):
         with pytest.raises(_PowerLoss):
             migration.run_pending_storage_migration(manager)
     elif event == "failed":
@@ -603,9 +611,17 @@ def test_rollback_rechecks_the_restored_hobby_directory_on_restart(tmp_path, mon
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("number", ["zero", "changed"])
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monkeypatch, number, interrupted):
+@pytest.mark.parametrize(
+    ("number", "event"),
+    [
+        ("zero", "normal"),
+        ("changed", "normal"),
+        ("zero", "interrupted"),
+        ("changed", "interrupted"),
+        ("zero", "failed"),
+    ],
+)
+def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monkeypatch, number, event):
     manager = _make_config_manager(tmp_path)
     source = manager.app_docs_dir
     target = tmp_path / "target" / "N.E.K.O"
@@ -617,6 +633,7 @@ def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monke
     lstat = Path.lstat
     publish = migration._publish_without_overwrite
     moved = []
+    unavailable = event == "failed"
 
     def read_number(path):
         info = lstat(path)
@@ -627,15 +644,17 @@ def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monke
         return os.stat_result((info.st_mode, ino, *info[2:]))
 
     def retain(original, destination, **kwargs):
+        if original == withdrawn and unavailable:
+            raise OSError("temporary storage error before rename")
         publish(original, destination, **kwargs)
         if original == withdrawn:
             moved.append(destination)
-            if interrupted:
+            if event == "interrupted":
                 raise _PowerLoss
 
     monkeypatch.setattr(Path, "lstat", read_number)
     monkeypatch.setattr(migration, "_publish_without_overwrite", retain)
-    if interrupted:
+    if event == "interrupted":
         with pytest.raises(_PowerLoss):
             migration.run_pending_storage_migration(manager)
         for _ in range(2):
@@ -644,6 +663,13 @@ def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monke
             assert migration.is_storage_migration_pending(refusal["payload"])
             assert transaction.is_dir() and not refusal["payload"].get("retained_hobby_paths")
     else:
+        if event == "failed":
+            refusal = migration.run_pending_storage_migration(manager)
+            assert refusal["error_code"] == "migration_hobby_keep_failed"
+            assert migration.is_storage_migration_pending(refusal["payload"])
+            assert (withdrawn / _BOOK.name).read_bytes() == a and not moved
+            assert not list((target / "companion").glob("hobbies.neko-kept-*"))
+            unavailable = False
         result = migration.run_pending_storage_migration(manager)
         assert result["error_code"] == "migration_requires_newer_version"
         assert not transaction.exists() and _kept_book(manager, target).parent == moved[0]
@@ -652,3 +678,65 @@ def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monke
     assert Path(load_storage_policy(manager)["selected_root"]) == source
     assert (source / _BOOK).read_bytes() == (kept / _BOOK.name).read_bytes() == a
     assert (target / _BOOK).read_bytes() == b
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("event", ["cleanup", "same_bytes_replacement", "zero", "inside_move"])
+def test_restore_restarts_with_the_hobby_number_after_rename(tmp_path, monkeypatch, event):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    original = (target / _ENTRY).stat()
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    restored = target / _ENTRY
+    move = migration._move_entry_keeping_mode
+    lstat = Path.lstat
+    moved = False
+
+    def read_number(path):
+        info = lstat(path)
+        if moved and path == restored:
+            ino = 0 if event == "zero" else info.st_ino + 1
+            return os.stat_result((info.st_mode, ino, *info[2:]))
+        return info
+
+    def restore(entry, destination, **kwargs):
+        nonlocal moved
+        move(entry, destination, **kwargs)
+        if entry == transaction / "backup" / _ENTRY and destination == restored:
+            moved = True
+            if event == "inside_move":
+                raise _PowerLoss
+
+    def stop_at_cleanup(path):
+        assert path == transaction and moved and event != "inside_move"
+        raise _PowerLoss
+
+    monkeypatch.setattr(Path, "lstat", read_number)
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_move_entry_keeping_mode", restore)
+        stop.setattr(migration, "_remove_transaction", stop_at_cleanup)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    assert moved and os.path.samestat(original, restored.stat())
+    if event == "same_bytes_replacement":
+        restored.rename(tmp_path / "saved-B")
+        restored.mkdir()
+        (target / _BOOK).write_bytes(b)
+        assert not os.path.samestat(original, restored.stat())
+
+    result = migration.run_pending_storage_migration(manager)
+    if event == "cleanup":
+        assert result["error_code"] == "migration_requires_newer_version"
+        assert not transaction.exists() and _kept_book(manager, target).read_bytes() == a
+    else:
+        assert result["error_code"] == "migration_publish_conflict"
+        assert transaction.is_dir() and migration.is_storage_migration_pending(result["payload"])
+        if event == "same_bytes_replacement":
+            assert (tmp_path / "saved-B" / _BOOK.name).read_bytes() == b
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
