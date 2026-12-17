@@ -892,10 +892,12 @@ def test_nekobox_sim_loop_attributes_memory_server_loops_through_scheduler():
 
 @pytest.mark.asyncio
 async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks():
-    """Evicted tasks still finishing async cancel cleanup must be awaited by stop_loop/stop_all."""
+    """Evicted tasks already inside async cancel cleanup must be drained without a second cancel."""
     scheduler = BackgroundLoopScheduler()
     old_started = asyncio.Event()
+    old_in_cleanup = asyncio.Event()
     old_cleanup_done = False
+    cancelling_counts: list[int] = []
 
     async def _slow_cleanup_old() -> None:
         nonlocal old_cleanup_done
@@ -903,7 +905,11 @@ async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks():
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
+            old_in_cleanup.set()
             await asyncio.sleep(0.03)
+            task_self = asyncio.current_task()
+            assert task_self is not None
+            cancelling_counts.append(task_self.cancelling())
             old_cleanup_done = True
             raise
 
@@ -916,13 +922,114 @@ async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks():
 
     new_task = asyncio.create_task(_fast_replacement())
     scheduler.track_task("drain_slot", new_task)
+    # Wait until the evicted task has ACTUALLY entered async cleanup before stop_all().
+    await old_in_cleanup.wait()
 
     stopped = await scheduler.stop_all(timeout=2.0)
     assert stopped == 2
     assert old_task.done()
     assert new_task.done()
     assert old_cleanup_done is True
+    assert cancelling_counts == [1]
     assert scheduler.active_tasks() == {}
+
+
+@pytest.mark.asyncio
+async def test_r3_review_edge_cases_backoff_zero_prune_cancel_reset_standalone_and_interval_error():
+    """Cover zero-base backoff overflow, prune cancel retention, standalone reset_stats, and interval error isolation."""
+    # 1. Zero backoff base returns 0.0 even at >= 1025 consecutive failures (no OverflowError fallback to 86400s).
+    policy = BackoffPolicy(base_seconds=0.0, factor=2.0, max_seconds=None)
+    assert policy.compute_delay(1025, default_interval=5.0) == 0.0
+    assert BackoffPolicy(base_seconds=None, factor=2.0, max_seconds=None).compute_delay(2000, default_interval=0.0) == 0.0
+
+    # 2. Pruning an already-cancelled done task via get_stats() preserves cancelled=True.
+    scheduler = BackgroundLoopScheduler()
+    t = asyncio.create_task(asyncio.Event().wait())
+    scheduler.track_task("cancel_prune", t)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    snap = scheduler.get_stats("cancel_prune")
+    assert snap is not None and snap.running is False and snap.cancelled is True
+
+    # 3. reset_stats() preserves running=True for standalone untracked run_loop().
+    tick_started = asyncio.Event()
+    release_tick = asyncio.Event()
+
+    async def _standalone_tick() -> None:
+        tick_started.set()
+        await release_tick.wait()
+
+    scheduler.register(PollingLoopSpec(name="standalone", tick=_standalone_tick, interval=10.0))
+    standalone_task = asyncio.create_task(scheduler.run_loop("standalone"))
+    await tick_started.wait()
+    scheduler.reset_stats("standalone")
+    mid_snap = scheduler.get_stats("standalone")
+    assert mid_snap is not None and mid_snap.running is True
+    standalone_task.cancel()
+    release_tick.set()
+    with pytest.raises(asyncio.CancelledError):
+        await standalone_task
+
+    # 4. Dynamic interval resolution error does NOT mask the original tick error when reraise=True.
+    errors_seen: list[Exception] = []
+
+    async def _boom_tick() -> None:
+        raise ValueError("original tick failure")
+
+    def _bad_interval() -> float:
+        raise RuntimeError("broken dynamic interval")
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="bad_interval_slot",
+            tick=_boom_tick,
+            interval=_bad_interval,
+            on_error=lambda _n, exc, _c, _d: errors_seen.append(exc),
+        )
+    )
+    with pytest.raises(ValueError, match="original tick failure"):
+        await scheduler.run_tick("bad_interval_slot", reraise=True)
+    assert len(errors_seen) == 1 and isinstance(errors_seen[0], ValueError)
+
+    # 5. Evicted run_loop() task raising an ordinary Exception after replacement must not clobber replacement stats.
+    old_tick_entered = asyncio.Event()
+    release_old_err = asyncio.Event()
+    calls = 0
+
+    async def _err_on_evict() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            old_tick_entered.set()
+            try:
+                await release_old_err.wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("evicted cleanup error")
+
+    async def _stop_after_one(_delay: float) -> None:
+        raise StopAsyncIteration
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="evict_err",
+            tick=_err_on_evict,
+            interval=0.01,
+            sleep_fn=_stop_after_one,
+        )
+    )
+    old_err_task = asyncio.create_task(scheduler.run_loop("evict_err"))
+    scheduler.track_task("evict_err", old_err_task)
+    await old_tick_entered.wait()
+    replacement = asyncio.create_task(asyncio.sleep(0.01))
+    scheduler.track_task("evict_err", replacement)
+    await replacement
+    await asyncio.gather(old_err_task, return_exceptions=True)
+    err_snap = scheduler.get_stats("evict_err")
+    assert err_snap is not None
+    assert err_snap.ticks_failed == 0
+    assert err_snap.consecutive_failures == 0
+    assert err_snap.cancelled is False
 
 
 @pytest.mark.asyncio

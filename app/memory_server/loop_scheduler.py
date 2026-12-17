@@ -135,6 +135,8 @@ class BackoffPolicy:
         if consecutive_failures == 0:
             return base_interval
         base = base_interval if self.base_seconds is None else float(self.base_seconds)
+        if base == 0.0:
+            return 0.0
         try:
             factor_pow = float(self.factor) ** (consecutive_failures - 1)
             delay = base * factor_pow
@@ -243,9 +245,16 @@ def _is_task_live(task: Any) -> bool:
 
 
 def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | None = None) -> bool:
-    """Cancel ``task`` without raising on closed or foreign event loops."""
+    """Cancel ``task`` once without raising on closed or foreign event loops."""
     if not _is_task_live(task):
         return False
+    cancelling_fn = getattr(task, "cancelling", None)
+    if callable(cancelling_fn):
+        try:
+            if cancelling_fn() > 0:
+                return False
+        except RuntimeError:
+            return False
     cancel_fn = getattr(task, "cancel", None)
     if not callable(cancel_fn):
         return False
@@ -350,6 +359,16 @@ class BackgroundLoopScheduler:
             stats = self._stats.get(name)
             if stats is not None:
                 stats.running = False
+                done_fn = getattr(task, "done", None)
+                cancelled_fn = getattr(task, "cancelled", None)
+                if (
+                    callable(done_fn)
+                    and done_fn()
+                    and not _is_task_loop_closed(task)
+                    and callable(cancelled_fn)
+                    and cancelled_fn()
+                ):
+                    stats.cancelled = True
         return None
 
     def register(
@@ -433,9 +452,13 @@ class BackgroundLoopScheduler:
         """Reset observability counters in place for one loop or all loops."""
         targets = (name,) if name is not None else tuple(self._stats.keys())
         for target in targets:
+            self._prune_stale_task(target)
             stats = self._stats.get(target)
             if stats is not None:
-                stats.reset(running=self.is_running(target))
+                still_running = self.is_running(target) or (
+                    target not in self._tasks and stats.running
+                )
+                stats.reset(running=still_running)
 
     def track_task(
         self,
@@ -579,14 +602,11 @@ class BackgroundLoopScheduler:
                     name,
                 )
                 _cancel_task_safely(candidate, running_loop)
-                if is_primary and self._tasks.get(name) is candidate:
-                    self._tasks.pop(name, None)
-                    stats = self._stats.get(name)
-                    if stats is not None:
-                        stats.running = False
-                        stats.cancelled = True
-                elif not is_primary:
-                    self._discard_retiring_task(name, candidate)
+                if not _is_task_live(candidate):
+                    if is_primary:
+                        self._prune_stale_task(name)
+                    else:
+                        self._discard_retiring_task(name, candidate)
                 stopped_any = True
                 continue
             local_tasks.append(candidate)
@@ -595,7 +615,8 @@ class BackgroundLoopScheduler:
             return stopped_any
 
         for candidate in local_tasks:
-            _cancel_task_safely(candidate, running_loop)
+            if candidate is task:
+                _cancel_task_safely(candidate, running_loop)
 
         try:
             if timeout is None:
@@ -656,12 +677,8 @@ class BackgroundLoopScheduler:
                     name,
                 )
                 _cancel_task_safely(task, running_loop)
-                if self._tasks.get(name) is task:
-                    self._tasks.pop(name, None)
-                    stats = self._stats.get(name)
-                    if stats is not None:
-                        stats.running = False
-                        stats.cancelled = True
+                if not _is_task_live(task):
+                    self._prune_stale_task(name)
                 foreign_count += 1
                 continue
             local_items.append((name, task, True))
@@ -678,7 +695,8 @@ class BackgroundLoopScheduler:
                         name,
                     )
                     _cancel_task_safely(retiring_task, running_loop)
-                    self._discard_retiring_task(name, retiring_task)
+                    if not _is_task_live(retiring_task):
+                        self._discard_retiring_task(name, retiring_task)
                     foreign_count += 1
                     continue
                 local_items.append((name, retiring_task, False))
@@ -686,8 +704,9 @@ class BackgroundLoopScheduler:
         if not local_items:
             return foreign_count
 
-        for _, task, _ in local_items:
-            _cancel_task_safely(task, running_loop)
+        for _, task, is_primary in local_items:
+            if is_primary:
+                _cancel_task_safely(task, running_loop)
 
         tasks = [task for _, task, _ in local_items]
         try:
@@ -874,51 +893,79 @@ class BackgroundLoopScheduler:
             if isinstance(interval_override, _UnsetType)
             else interval_override
         )
-        stats.last_tick_started_at = time.monotonic()
+        def _generation_is_current() -> bool:
+            return (
+                run_generation is None
+                or self._slot_generations.get(spec.name) == run_generation
+            )
+
+        if _generation_is_current():
+            stats.last_tick_started_at = time.monotonic()
         try:
             result = await tick_fn()
         except asyncio.CancelledError:
             current_task = asyncio.current_task()
             tracked = self._tasks.get(spec.name)
-            generation_matches = (
-                run_generation is None
-                or self._slot_generations.get(spec.name) == run_generation
-            )
-            if generation_matches and (
+            if _generation_is_current() and (
                 tracked is None or tracked is current_task or tracked.done()
             ):
                 stats.cancelled = True
             raise
         except Exception as exc:
-            stats.ticks_total += 1
-            stats.ticks_failed += 1
-            stats.consecutive_failures += 1
-            stats.last_error_type = type(exc).__name__
-            stats.last_error_message = str(exc)
-            stats.last_tick_finished_at = time.monotonic()
-
-            base_interval = _resolve_delay(interval_spec, "interval")
-            if spec.backoff is not None:
-                next_delay = spec.backoff.compute_delay(
-                    stats.consecutive_failures,
-                    default_interval=base_interval,
-                )
-                stats.next_backoff_seconds = next_delay
+            current_gen = _generation_is_current()
+            if current_gen:
+                stats.ticks_total += 1
+                stats.ticks_failed += 1
+                stats.consecutive_failures += 1
+                stats.last_error_type = type(exc).__name__
+                stats.last_error_message = str(exc)
+                stats.last_tick_finished_at = time.monotonic()
+                failures_for_backoff = stats.consecutive_failures
             else:
-                next_delay = base_interval
-                stats.next_backoff_seconds = None
+                failures_for_backoff = 1
 
-            self._notify_error(spec, exc, stats.consecutive_failures, next_delay)
+            delay_exc: Exception | None = None
+            try:
+                base_interval = _resolve_delay(interval_spec, "interval")
+                if spec.backoff is not None:
+                    next_delay = spec.backoff.compute_delay(
+                        failures_for_backoff,
+                        default_interval=base_interval,
+                    )
+                    if current_gen:
+                        stats.next_backoff_seconds = next_delay
+                else:
+                    next_delay = base_interval
+                    if current_gen:
+                        stats.next_backoff_seconds = None
+            except Exception as resolve_err:
+                delay_exc = resolve_err
+                next_delay = 0.0
+                if current_gen:
+                    stats.next_backoff_seconds = None
+                logger.warning(
+                    "[LoopScheduler] failed to resolve retry interval for %r (%s: %s) after tick error %s: %s",
+                    spec.name,
+                    type(resolve_err).__name__,
+                    resolve_err,
+                    type(exc).__name__,
+                    exc,
+                )
+
+            self._notify_error(spec, exc, failures_for_backoff, next_delay)
             if reraise:
                 raise
+            if delay_exc is not None:
+                raise delay_exc from exc
             return None, next_delay
         else:
-            stats.ticks_total += 1
-            stats.ticks_succeeded += 1
-            if spec.backoff is None or spec.backoff.reset_on_success:
-                stats.consecutive_failures = 0
-            stats.next_backoff_seconds = None
-            stats.last_tick_finished_at = time.monotonic()
+            if _generation_is_current():
+                stats.ticks_total += 1
+                stats.ticks_succeeded += 1
+                if spec.backoff is None or spec.backoff.reset_on_success:
+                    stats.consecutive_failures = 0
+                stats.next_backoff_seconds = None
+                stats.last_tick_finished_at = time.monotonic()
             next_delay = _resolve_delay(interval_spec, "interval")
             return result, next_delay
 
