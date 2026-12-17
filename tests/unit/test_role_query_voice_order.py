@@ -26,7 +26,7 @@ from tests.unit.test_role_expression import _owner
 @pytest.mark.parametrize("order", [
     "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
     "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
-    "rotated_during", "rotated_sequential",
+    "rotated_during", "rotated_sequential", "interrupted_reply",
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -138,20 +138,45 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 assert manager.current_speech_id == sid
 
     receive = asyncio.create_task(client.handle_messages())
-    expected = order in {"before", "during", "after", "older", "sequential"}
+    expected = order in {"before", "during", "after", "older", "sequential", "interrupted_reply"}
     try:
         async with asyncio.timeout(4):
             if order in {"older", "corrected_then_older"}:
                 speech("A")
             if order == "duplicate_start":
                 speech("B")
+            if order == "interrupted_reply":
+                speech("A")
+                if provider == "raw":
+                    socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
+                prior_id = "response-a" if provider == "raw" else 0
+                socket.feed({"type": "response.created", "response": {"id": prior_id}})
+                pending = {
+                    "type": "response.function_call_arguments.delta", "call_id": "lookup-a",
+                    "response_id": prior_id, "name": QUERY_TOOL_NAME, "delta": '{"question":"old task"}',
+                }
+                socket.feed(pending)
             speech("B")
+            if order == "interrupted_reply":
+                # A's terminal is still outstanding. Neither a late completion
+                # nor another argument fragment belongs to B's fresh scope.
+                socket.feed({**pending, "type": "response.function_call_arguments.done"})
+                socket.feed({**pending, "call_id": "another-a"})
+                await transcript("B")
+                socket.feed({"type": "response.done", "response": {"id": prior_id, "status": "cancelled"}})
+                release.set()
+                await _wait_for_tool_tasks(client)
+                manager._post_to_task_system.assert_not_awaited()
+                assert not client._inflight_tool_args
+                socket.feed({"type": "response.created", "response": {"id": "response-1"}})
             if full_turn and provider == "raw":
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
             if order == "before":
                 await transcript("B")
             await query("lookup-b", "response-1")
-            if order == "sequential":
+            if order == "interrupted_reply":
+                socket.feed({"type": "response.done", "response": {"id": "response-1"}})
+            elif order == "sequential":
                 # A second tool call of the same utterance is not a retry of the first.
                 release.set()
                 await _wait_for_tool_tasks(client)

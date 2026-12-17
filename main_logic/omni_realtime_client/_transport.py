@@ -1157,6 +1157,15 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             del self._recent_response_terminal_ids[:-_RECENT_RESPONSE_TERMINAL_LIMIT]
                     tracked = self._current_response_id
                     tracked_text = None if tracked is None else str(tracked)
+                    # An interrupted reply keeps its ID until response.done. Its
+                    # buffered tool arguments must not acquire the new input's owner.
+                    if (
+                        self._interrupted and self._announces_responses
+                        and event_response_id is not None and event_response_id == tracked_text
+                        and event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
+                    ):
+                        self._inflight_tool_args.pop(event.get("call_id") or "", None)
+                        continue
                     # With a reused ID, a duplicate terminal can look identical
                     # to the successor's terminal. Let a matching ID finish.
                     if (
