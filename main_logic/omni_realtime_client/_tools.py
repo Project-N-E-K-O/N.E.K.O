@@ -725,7 +725,13 @@ class _ToolingMixin:
     ) -> None:
         results = await self._collect_tool_batch(batch, owner)
         if results:
-            await self._send_tool_results_openai_realtime(results, owner=owner)
+            # One continuation covers the whole batch. Sending an answer
+            # cannot turn an unverified parent into a known voice request.
+            await self._send_tool_results_openai_realtime(
+                results,
+                owner=owner,
+                announced_voice=all(entry.announced_voice for entry in batch.entries),
+            )
 
     def _start_gemini_tool_batch(
         self,
@@ -904,6 +910,7 @@ class _ToolingMixin:
         results: List[ToolResult],
         *,
         owner: _ToolTaskOwner | None = None,
+        announced_voice: bool = False,
     ) -> None:
         """OpenAI Realtime / GLM Realtime / StepFun / Qwen / Free —
         send every tool result of one provider response as
@@ -953,7 +960,7 @@ class _ToolingMixin:
             is_cancel = event.get("type") == "response.cancel"
             # An item-driven continuation can start before send_event returns.
             if not is_cancel and owner.scope_generation == self._identified_voice_scope:
-                self._pending_voice_origin = ("tool_result", owner.scope_generation)
+                self._pending_voice_origin = ("tool_result", owner.scope_generation) if announced_voice else None
             await self.send_event(
                 event,
                 send_guard=(

@@ -30,6 +30,7 @@ from tests.unit.test_role_expression import _owner
     "rotated_corrected_then_older", "rotated_session", "rotated_reload", "rotated_duplicate_start",
 ) for provider in ("proxy", "raw")] + [
     ("rotated_late_first", "raw"), ("rotated_overlap", "raw"),
+    ("unannounced_parent", "raw"), ("unannounced_parent", "proxy"),
     ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
@@ -42,6 +43,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     content_first = order == "content_first"
     content_interrupted = order == "content_interrupted"
     if content_first or content_interrupted:
+        order = "sequential"
+    unannounced_parent = order == "unannounced_parent"
+    if unannounced_parent:
         order = "sequential"
     pending_a = order in {"late_first", "overlap"}
     initial_sid = manager.current_speech_id
@@ -174,6 +178,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 socket.feed({"type": "response.done", "response": {"id": "previous"}})
             if order in {"older", "corrected_then_older", "prior_announcement", "late_unannounced"}:
                 speech("A")
+            if unannounced_parent:
+                speech("A")
             if pending_a:
                 # A stopped, but its reply was not announced before B spoke.
                 speech("A")
@@ -208,7 +214,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
             if order == "before":
                 await transcript("B")
-            await query("lookup-b", "from-a" if order == "late_unannounced" else "response-1")
+            await query("lookup-b", "from-a" if unannounced_parent or order == "late_unannounced" else "response-1")
             if order == "interrupted_reply":
                 socket.feed({"type": "response.done", "response": {"id": "response-1"}})
             elif order == "sequential":
@@ -273,7 +279,13 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     # The item itself starts the proxy's continuation. Raw GPT needs one explicit create.
     assert continuations == (len(outputs) if provider == "raw" else 0)
     assert sum(event["type"] == "conversation.item.create" for event in socket.sent) == len(outputs)
-    if expected:
+    if order == "sequential" and not full_turn:
+        # The first result completed before the transcript. Its continuation
+        # was announced, but the original call itself was never confirmed.
+        assert [item["call_id"] for item in outputs] == call_ids
+        assert outputs[0]["output"] == "progress on task B"
+        assert json.loads(outputs[1]["output"]) == {"error": "task_query_unavailable", "retry": False}
+    elif expected:
         assert [(item["call_id"], item["output"]) for item in outputs] == [
             (call_id, "progress on task B") for call_id in call_ids
         ]
