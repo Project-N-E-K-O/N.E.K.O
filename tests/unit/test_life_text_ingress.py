@@ -118,6 +118,49 @@ async def test_mixed_or_disabled_reads_remain_ordinary_text(chat, monkeypatch, c
     await chat.aclose()
 
 
+@pytest.mark.parametrize(
+    "sent,feedback,expected",
+    [
+        (True, "这次标题很好下次用蓝色", {"next_palette": "blue"}),
+        (True, "这次标题很好", {}),
+        (False, "这次标题很好下次用蓝色", {}),
+    ],
+)
+async def test_cover_feedback_requires_a_sent_card_and_a_color_request(chat, sent, feedback, expected):
+    """The server sees socket completion, not a client render acknowledgement."""
+    from starlette.websockets import WebSocketState
+
+    manager = chat.manager
+    life = chat.component("life")
+    ledger = HobbyLedger(*life.identity)
+    draft = ledger.visit(date(2026, 12, 12), choice="cover")
+    assert ledger.advance(draft.id, seconds=2700, event_id=draft.id, selection=draft.selection).complete
+
+    del manager.render_chat_blocks  # Exercise the real chat_blocks sender.
+    manager.send_status = AsyncMock(return_value=True)
+    cards = []
+
+    async def send_json(frame):
+        if frame["type"] == "chat_blocks":
+            cards.append(frame)
+            if not sent:
+                raise OSError("send failed")
+
+    manager.websocket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_json=send_json)
+    try:
+        await manager._process_stream_input(_input(data="/neko show cover"))
+        await life.settle()
+        card, = cards
+        assert card["blocks"][0]["type"] == "image"
+        assert ledger.preferences() == {}
+
+        await manager._process_stream_input(_input(data=feedback, request_id="feedback"))
+        await life.settle()
+        assert ledger.preferences() == expected
+    finally:
+        await chat.aclose()
+
+
 @pytest.mark.parametrize("new_input", [False, True])
 async def test_failed_artwork_card_keeps_command_local(chat, new_input):
     from utils.locale_text import get_locale_text
