@@ -2105,3 +2105,80 @@ def test_source_contract_errors_skip_futile_build_and_show_template_fix_hint(
     res_buildable = Pipeline(fail_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
     assert res_buildable.ok is True
     assert build_calls == [True]
+
+
+def test_relaunch_backend_stale_suppresses_child_strict_preflight_only_when_degraded(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    """Degraded stale relaunch must suppress child strict preflight (including .env); healthy relaunch must not."""
+    _make_healthy_repo(tmp_path)
+    (tmp_path / ".env").write_text(f"{fb.STRICT_CHECK_ENV}=1\n", encoding="utf-8")
+    monkeypatch.delenv(fb.STRICT_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.DEV_BUNDLES_ENV, raising=False)
+
+    captured_envs: list[dict[str, str]] = []
+    ready_responses: list[backend_mod.ReadyResult] = []
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        captured_envs.append(self._spawn_env())
+
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *_a, **_kw: ready_responses.pop(0),
+    )
+
+    cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="build", on_build_failure="fail"),
+    )
+
+    # 1. Healthy dist: relaunch must NOT suppress child preflight.
+    ready_responses.append(backend_mod.ReadyResult(ready=True, instance_id="relaunch-healthy"))
+    healthy_res = Pipeline(cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert healthy_res.ok is True
+    assert len(captured_envs) == 1
+    assert fb.STRICT_CHECK_ENV not in captured_envs[0]
+    assert fb.SKIP_CHECK_ENV not in captured_envs[0]
+    ok, failures = _run_preflight_in_child_env(tmp_path, captured_envs[0], monkeypatch)
+    assert ok is True
+    assert failures == []
+
+    # 2. In-run source edit (pure stale_bundle) + chained startup relaunch under .env STRICT=1:
+    #    both generations must suppress child strict preflight so the migrating backend stays online.
+    _write_timed(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", "export const edited = 1;\n", _NEW_NS)
+    captured_envs.clear()
+    ready_responses.extend(
+        [
+            backend_mod.ReadyResult(ready=False, relaunch=True),
+            backend_mod.ReadyResult(ready=True, instance_id="relaunch-stale-2"),
+        ]
+    )
+    stale_res = Pipeline(cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert stale_res.ok is True
+    assert stale_res.report.frontend_degraded is True
+    assert len(captured_envs) == 2
+    for env in captured_envs:
+        assert env[fb.STRICT_CHECK_ENV] == "0"
+        assert env[fb.SKIP_CHECK_ENV] == "1"
+        capsys.readouterr()
+        child_ok, child_failures = _run_preflight_in_child_env(tmp_path, env, monkeypatch)
+        assert child_ok is True
+        assert child_failures == []
+        assert capsys.readouterr().out == ""
+
+    # 3. Freshly corrupted domain-sources.json (both manifest_invalid and stale_bundle):
+    #    relaunch must abort under fail and guide fixing domain-sources.json, not rebuilding dist.
+    _write_timed(tmp_path / "frontend/app-shell/domain-sources.json", "{broken", _NEW_NS)
+    captured_envs.clear()
+    bad_res = Pipeline(cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert bad_res.ok is False
+    assert bad_res.kind == KIND_FRONTEND
+    assert captured_envs == []
+    detail = bad_res.failure.detail if bad_res.failure else ""
+    assert "domain-sources.json" in detail
+    assert fb.rebuild_command_hint() not in detail

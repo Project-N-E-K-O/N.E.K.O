@@ -773,6 +773,7 @@ class Pipeline:
         report = RunReport(repo=str(config.repo.path))
         self.stop_dev_servers()
         validation = self._validate_served_bundles()
+        degraded_stale_relaunch = False
         if validation.ok:
             for warning in validation.warnings:
                 self.bus.write(f"提示：{warning}")
@@ -783,13 +784,14 @@ class Pipeline:
             hint = rebuild_command_hint()
             hard_issues = tuple(issue for issue in validation.issues if issue.code not in STALE_ISSUE_CODES)
             if not hard_issues:
+                degraded_stale_relaunch = True
                 self.bus.write("警告：存储迁移重启前检测到前端静态产物落后于源码，将继续重启后端（页面仍沿用旧产物）：")
                 for line in issue_lines:
                     self.bus.write(f"  - {line}")
                 self.bus.write(f"提示：如需生效最新前端改动，请手动运行 {hint} 重新构建。")
             else:
                 only_source_contract = all(
-                    issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in validation.issues
+                    issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in hard_issues
                 )
                 remediation = (
                     "请检查并修正 templates/*.html 或 frontend/app-shell/domain-sources.json"
@@ -816,6 +818,8 @@ class Pipeline:
                     f"（{remediation}）"
                 )
         backend = backend_mod.Backend(config, self.bus)
+        if degraded_stale_relaunch:
+            backend.skip_bundle_preflight = True
         self.backend = backend
         self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
         self.bus.write("存储位置已变更，重新启动 N.E.K.O …")
@@ -862,7 +866,10 @@ class Pipeline:
                     relaunches += 1
                     self.bus.write("启动期间存储位置已变更，重新启动 N.E.K.O …")
                     self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+                    prev_skip_preflight = bool(getattr(backend, "skip_bundle_preflight", False))
                     backend = backend_mod.Backend(config, self.bus)
+                    if prev_skip_preflight:
+                        backend.skip_bundle_preflight = True
                     self.backend = backend
                     continue
                 result = backend_mod.ReadyResult(

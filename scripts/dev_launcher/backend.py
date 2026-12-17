@@ -283,6 +283,7 @@ class Backend:
         self.bus = bus
         self.process: subprocess.Popen | None = None
         self.attached = False
+        self.skip_bundle_preflight = False
         self.instance_id = ""
         self.ports: dict[str, int] = {}
         self.internal_ports: dict[str, int] = {}
@@ -340,7 +341,7 @@ class Backend:
         """Build child environment for ``launcher.py``, syncing dev-bundle and degraded settings."""
         env = {**os.environ, OWNER_RELAUNCH_ENV: "1"}
         env[DEV_BUNDLES_ENV] = ",".join(frontend_mod.excluded_dev_bundles(self.config))
-        if self.config.frontend.on_build_failure == "warn":
+        if self.config.frontend.on_build_failure == "warn" or self.skip_bundle_preflight:
             env[STRICT_CHECK_ENV] = "0"
             env[SKIP_CHECK_ENV] = "1"
         return env
