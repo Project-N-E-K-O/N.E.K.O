@@ -926,10 +926,14 @@ async def _messenger_candidate(
     partitioned = enabled()
 
     async def request():
-        # A partition schedules this callback after the payload was prepared.
-        # Recheck the same round before either charging or sending its visual material.
-        if partitioned and live_consent_check is not None and not live_consent_check():
-            raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY)
+        # Both saved preferences and the live choice can change while queued.
+        if partitioned and live_consent_check is not None:
+            try:
+                await _check_proactive_vision_consent(live_consent_check)
+            except Exception:
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY) from None
+            if preempted():
+                return None
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
             outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
