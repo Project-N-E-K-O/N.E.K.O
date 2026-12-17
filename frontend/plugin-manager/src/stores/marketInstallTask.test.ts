@@ -332,6 +332,39 @@ describe('market install task store — tracking', () => {
     await expect(p).resolves.toEqual({ ok: true })
   })
 
+  it.each(['http', 'transport', 'body'])('releases an unreachable handoff without reporting host failure: %s', async (fault) => {
+    vi.mocked(fetchBridge).mockImplementation(async (_, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      if (fault === 'transport') throw new TypeError('offline')
+      if (fault === 'body') return new Response('{')
+      return new Response(null, { status: 503 })
+    })
+    const store = useMarketInstallTaskStore()
+    store.reserve('handoff')
+    const result = store.track('a', context(), 'handoff')
+    for (let i = 0; i < 6; i++) await tick()
+    await expect(result).resolves.toEqual({ ok: false, unconfirmed: true })
+    expect(store.running).toBe(false)
+    expect(store.task).toBeNull()
+    expect(store.reserve('panel')).toBe(true)
+    expect(fetchBridge).toHaveBeenCalledTimes(5)
+  })
+
+  it('resets missed updates whenever the handoff is still progressing', async () => {
+    const store = useMarketInstallTaskStore()
+    const result = store.track('a', context(), 'handoff')
+    for (let i = 0; i < 10; i++) {
+      vi.mocked(fetchBridge).mockResolvedValueOnce(i % 5 === 4
+        ? Response.json({ task_id: 'a', status: 'downloading', stage: 'download' })
+        : new Response(null, { status: 503 }))
+      await tick()
+    }
+    expect(store.running).toBe(true)
+    vi.mocked(fetchBridge).mockResolvedValueOnce(Response.json({ task_id: 'a', status: 'completed' }))
+    await tick()
+    await expect(result).resolves.toEqual({ ok: true })
+  })
+
   it('keeps polling through transport failures without giving up', async () => {
     vi.mocked(fetchBridge).mockRejectedValue(new TypeError('Failed to fetch'))
 

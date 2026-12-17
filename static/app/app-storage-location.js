@@ -674,8 +674,9 @@
             || (!!bootstrapPayload.migration_pending && !bootstrapPayload.recovery_required);
     }
 
-    async function fetchSystemStatus() {
+    async function fetchSystemStatus(signal) {
         var response = await fetch('/api/system/status', {
+            signal: signal,
             cache: 'no-store',
             headers: {
                 'Accept': 'application/json'
@@ -686,7 +687,7 @@
         }
 
         var payload = await response.json();
-        if (!payload || payload.ok !== true) {
+        if (!payload || payload.ok !== true || payload.probe_failed === true) {
             throw new Error(
                 translate('storage.systemStatusUnexpected', '存储启动状态接口返回了未识别的结果。')
             );
@@ -729,16 +730,28 @@
     }
 
     async function waitForSystemStatus() {
-        var lastError = null;
+        // One deadline covers startup replies, transport retries and stalled requests.
+        var controller = new AbortController();
+        var timer = window.setTimeout(function () { controller.abort(); }, 180000);
+        try {
+            return await pollSystemStatus(controller.signal);
+        } finally {
+            window.clearTimeout(timer);
+        }
+    }
 
-        for (var attempt = 0; attempt < 20; attempt += 1) {
+    async function pollSystemStatus(signal) {
+        var failures = 0;
+        while (!signal.aborted) {
             try {
-                var payload = await fetchSystemStatus();
+                var payload = await fetchSystemStatus(signal);
                 if (payload.status !== 'starting') {
                     return payload;
                 }
-            } catch (error) {
-                lastError = error;
+                // A valid startup response is progress, not a transport failure.
+                failures = 0;
+            } catch {
+                if (signal.aborted || ++failures >= 20) break;
             }
 
             setLoadingCopy(
@@ -747,8 +760,7 @@
             );
             await sleep(250);
         }
-
-        throw lastError || new Error(
+        throw new Error(
             translate('storage.systemStatusUnavailable', '暂时无法确认本地服务状态，请重试。')
         );
     }

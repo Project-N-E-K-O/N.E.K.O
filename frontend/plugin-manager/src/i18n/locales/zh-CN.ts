@@ -557,7 +557,10 @@ export default {
     unsafeProfilePath: '记录的包 Profile 路径不安全。',
     packageIdentityMismatch: '插件包身份与目标插件不一致。',
     confirmationChanged: '确认后插件或安装包已变化，请检查新计划后重试。',
-    confirmationRequired: '安装前请确认当前升级计划。'
+    confirmationRequired: '安装前请确认当前升级计划。',
+    handoff: {
+      queued: '收到新的插件请求，处理完当前任务后将显示确认窗口。',
+    }
   },
   pluginUpdates: {
     button: '检查更新',

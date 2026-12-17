@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import tomllib
 from collections.abc import Mapping
@@ -846,6 +847,8 @@ def _market_release_request_error(payload: MarketInstallRequest) -> str | None:
 
     if not str(payload.plugin_id or "").strip() or not str(payload.version or "").strip():
         return "Market 安装需要市场插件 ID 和版本"
+    if ".." in payload.version or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", payload.version):
+        return "Invalid Market version"
     channel = str(payload.channel or "").strip()
     if channel and channel not in ("stable", "beta"):
         return "Market 安装的发布通道只能是 stable 或 beta"
@@ -905,7 +908,8 @@ async def _fetch_market_release(payload: MarketInstallRequest) -> dict[str, Any]
     market_id = str(payload.plugin_id or "").strip()
     version = str(payload.version or "").strip()
     channel = str(payload.channel or "").strip() or None
-    params = {"include_yanked": "false"}
+    # Bind the same historical release selected by the dashboard, even past page one.
+    params = {"include_yanked": "false", "version": version}
     if channel is not None:
         params["channel"] = channel
     httpx = await _mb.ensure_httpx()

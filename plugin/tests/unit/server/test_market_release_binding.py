@@ -72,6 +72,7 @@ async def test_catalog_hash_authorizes_proxy_and_legacy_release(monkeypatch):
     assert len(requests) == 1
     assert requests[0].url.path == "/api/v1/plugins/42/versions"
     assert requests[0].url.params["include_yanked"] == "false"
+    assert requests[0].url.params["version"] == request.version
 
 
 @pytest.mark.asyncio

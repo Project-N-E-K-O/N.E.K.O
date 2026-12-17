@@ -352,6 +352,9 @@ class MarketInstallRequest(BaseModel):
     evidence into lock entries.
     """
     package_url: str = Field(..., description="插件包下载 URL")
+    # Optional for older clients. A direct replacement can bind the version
+    # shown to the user without entering the separate upgrade preview flow.
+    expected_current_version: str | None = None
     canonical_package_url: str | None = Field(
         default=None,
         description="Market 提供的原始插件包 URL；镜像传输时用于保留安装来源记录",
@@ -366,7 +369,7 @@ class MarketInstallRequest(BaseModel):
     # v2 passes stable/beta channels to clients so lock entries retain complete evidence.
     channel: str | None = Field(
         default=None,
-        description="Market 上 latest_version.channel；None 时按 'stable' 处理",
+        description="Market 上 latest_version.channel；省略时按版本和摘要匹配发布记录",
     )
     published_at: str | None = Field(
         default=None,
@@ -1089,11 +1092,11 @@ async def market_upgrade_preview(
             status_code=400,
             detail={"code": "invalid_mode", "message": "An upgrade preview requires mode=upgrade"},
         )
-    return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
+    return await _queue_market_install(payload, preview=True)
 
 
 async def _queue_market_install(
-    payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+    payload: MarketInstallRequest, *, preview: bool = False,
 ) -> MarketInstallResponse:
     request_error = _market_release_request_error(payload)
     if request_error is not None:
@@ -1101,6 +1104,7 @@ async def _queue_market_install(
             status_code=400,
             detail={"code": "market_release_mismatch", "message": request_error},
         )
+    expected_current_version = payload.expected_current_version
     # ``exclude=True`` affects serialization only; Pydantic still accepts these
     # fields from request bodies. Strip all caller-provided server evidence and
     # add back only values verified during this request.
@@ -1142,11 +1146,29 @@ async def _queue_market_install(
     # Replacement requires one exact active user candidate. A manual
     # candidate is accepted only with confirmation bound to its current
     # ownership and replaceable content snapshot.
-    preview_fingerprint = None
+    base_fingerprint = None
     if payload.mode in ("upgrade", "reinstall"):
         mgr = get_install_source_manager()
         expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
         entry = _find_active_user_entry(mgr, expected_plugin_id) if mgr is not None else None
+        supplied_token = (payload.confirmation_token or "").strip()
+        if supplied_token and (entry is None or not is_manual_takeover_entry(entry)):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "manual_takeover_plan_changed", "message": "Plugin ownership changed"},
+            )
+        if expected_current_version is not None:
+            recorded_version = getattr(getattr(entry, "source_detail", None), "version", None)
+            if (
+                getattr(entry, "channel", None) != "market"
+                or recorded_version != expected_current_version
+                or not expected_current_version.strip()
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
+                )
+            base_fingerprint = _market_entry_fingerprint(entry)
         if entry is None:
             raise HTTPException(
                 status_code=400,
@@ -1159,8 +1181,7 @@ async def _queue_market_install(
                 },
             )
         if is_manual_takeover_entry(entry):
-            supplied_token = (payload.confirmation_token or "").strip()
-            if expected_current_version is not None or not supplied_token:
+            if not supplied_token:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -1168,10 +1189,14 @@ async def _queue_market_install(
                         "message": "confirm ownership transfer before replacing the manual plugin",
                     },
                 )
+            # Bind the worker to the same ownership snapshot as the confirmation.
+            base_fingerprint = _market_entry_fingerprint(entry)
             rebuilt = await _build_market_manual_takeover_confirmation(payload)
-            if not secrets.compare_digest(
-                supplied_token,
-                rebuilt.confirmation_token,
+            current = _find_active_user_entry(mgr, expected_plugin_id)
+            if (
+                current is None
+                or _market_entry_fingerprint(current) != base_fingerprint
+                or not secrets.compare_digest(supplied_token, rebuilt.confirmation_token)
             ):
                 raise HTTPException(
                     status_code=409,
@@ -1193,18 +1218,24 @@ async def _queue_market_install(
                     "message": "only Market or confirmed manual plugins can be replaced",
                 },
             )
-        if expected_current_version is not None:
-            recorded_version = getattr(entry.source_detail, "version", "")
-            if recorded_version != expected_current_version or not recorded_version.strip():
-                raise HTTPException(
-                    status_code=409,
-                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
-                )
-            preview_fingerprint = _market_entry_fingerprint(entry)
 
+    # Another submission can win the slot during an awaited confirmation.
+    # Recheck immediately before insertion, with no intervening await.
     _cleanup_tasks()
+    market_plugin_id = str(payload.plugin_id).strip()
+    for existing in _tasks.values():
+        if existing.get("_market_plugin_id") != market_plugin_id:
+            continue
+        if existing["status"] in {"completed", "failed", "canceled"}:
+            continue
+        # A task ID grants cancellation control, including while cancellation is pending.
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
+        )
     task_id = secrets.token_urlsafe(16)
     _tasks[task_id] = {
+        "_market_plugin_id": market_plugin_id,
         "task_id": task_id,
         "status": "pending",
         "stage": "pending",
@@ -1220,8 +1251,9 @@ async def _queue_market_install(
         "rollback": None,
         "cancel_requested": False,
     }
-    if preview_fingerprint is not None:
-        _tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
+    if base_fingerprint is not None:
+        _tasks[task_id]["_upgrade_base_fingerprint"] = base_fingerprint
+        _tasks[task_id]["_requires_upgrade_preview"] = preview
 
     # Run installation asynchronously.
     _task_workers[task_id] = asyncio.create_task(

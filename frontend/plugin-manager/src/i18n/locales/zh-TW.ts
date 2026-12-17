@@ -557,7 +557,10 @@ export default {
     unsafeProfilePath: '記錄的套件 Profile 路徑不安全。',
     packageIdentityMismatch: '套件身分與目標外掛不一致。',
     confirmationChanged: '確認後外掛或套件已變更，請檢查新計畫後再試。',
-    confirmationRequired: '安裝前請確認目前的升級計畫。'
+    confirmationRequired: '安裝前請確認目前的升級計畫。',
+    handoff: {
+      queued: '收到新的外掛請求，處理完目前的工作後將顯示確認視窗。',
+    }
   },
   pluginUpdates: {
     button: '檢查更新',

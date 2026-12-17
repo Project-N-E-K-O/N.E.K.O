@@ -557,7 +557,10 @@ export default {
     unsafeProfilePath: 'La ruta registrada del perfil del paquete no es segura.',
     packageIdentityMismatch: 'La identidad del paquete no coincide con el plugin de destino.',
     confirmationChanged: 'El plugin o el paquete cambió después de confirmar. Revisa el nuevo plan.',
-    confirmationRequired: 'Confirma el plan de actualización actual antes de instalar.'
+    confirmationRequired: 'Confirma el plan de actualización actual antes de instalar.',
+    handoff: {
+      queued: 'Cuando termine la tarea actual, podrás confirmar la siguiente solicitud de complemento.',
+    }
   },
   pluginUpdates: {
     button: 'Buscar actualizaciones',

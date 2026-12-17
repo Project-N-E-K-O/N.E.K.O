@@ -83,6 +83,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (typeof startupResponses[url] === 'function') return startupResponses[url](options);
     if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
@@ -92,7 +93,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
     }
     throw new Error(`unexpected request ${url} ${options && options.method}`);
   }
-  const context = vm.createContext({ window, document, console, fetch, setTimeout: () => 0, clearTimeout() {} });
+  const context = vm.createContext({ window, document, console, fetch, AbortController, setTimeout: () => 0, clearTimeout() {} });
   vm.runInContext(script, context);
   return { window, windowListeners, created, toasts, requests };
 }
@@ -152,6 +153,73 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   await openCardAndClickCleanup(env);
 
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
+});
+
+for (const failure of ['request', 'probe']) {
+  test(`repeated status ${failure} failures show a localized error and allow retry`, async () => {
+    const endpoint = '/api/system/status';
+    const responses = failure === 'probe'
+      ? { [endpoint]: { ok: true, ready: false, status: 'starting', probe_failed: true } }
+      : {};
+    const env = loadStorageLocation(null, responses);
+    let waits = 0;
+    env.window.setTimeout = (fn, delay) => {
+      if (delay === 250 && ++waits <= 20) queueMicrotask(fn);
+      return 1;
+    };
+    const initialized = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    assert.strictEqual(env.requests.filter(url => url === endpoint).length, 20);
+    assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
+    responses[endpoint] = { ok: true, ready: true, status: 'ready' };
+    const retry = env.created.find(element => element.tagName === 'BUTTON' && element.textContent === messages.common.retry);
+    retry.listeners.click[0]();
+    assert.strictEqual((await initialized).canContinue, true);
+  });
+}
+
+for (const stalled of [false, true]) {
+  test(`startup deadline covers ${stalled ? 'a stalled request' : 'starting responses'} and resets on retry`, async () => {
+    const endpoint = '/api/system/status';
+    const responses = {
+      [endpoint]: stalled
+        ? ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+        : { ok: true, ready: false, status: 'starting' },
+    };
+    const env = loadStorageLocation(null, responses);
+    const timers = new Map();
+    env.window.setTimeout = (fn, delay) => { timers.set(delay, fn); return delay; };
+    env.window.clearTimeout = id => timers.delete(id);
+    const initialized = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    timers.get(180000)();
+    if (!stalled) timers.get(250)();
+    await new Promise(setImmediate);
+    assert.ok(!timers.has(180000));
+    assert.ok(env.created.some(element => element.textContent === messages.storage.systemStatusUnavailable));
+    assert.strictEqual(env.requests.filter(url => url === endpoint).length, 1);
+    responses[endpoint] = { ok: true, ready: true, status: 'ready' };
+    const retry = env.created.find(element => element.tagName === 'BUTTON' && element.textContent === messages.common.retry);
+    retry.listeners.click[0]();
+    assert.strictEqual((await initialized).canContinue, true);
+    assert.ok(!timers.has(180000));
+  });
+}
+
+test('healthy initialization can outlast the transport retry budget', async () => {
+  let attempts = 0;
+  const responses = { '/api/system/status': { ok: true, ready: false, status: 'starting' } };
+  const env = loadStorageLocation(null, responses);
+  env.window.setTimeout = (fn, delay) => {
+    if (delay === 250) {
+      if (++attempts === 24) responses['/api/system/status'] = { ok: true, ready: true, status: 'ready' };
+      queueMicrotask(fn);
+    }
+    return 1;
+  };
+  const result = await env.window.appStorageLocation.init();
+  assert.strictEqual(result.canContinue, true);
+  assert.strictEqual(attempts, 24);
 });
 
 for (const fromStatus of [false, true]) {

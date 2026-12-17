@@ -557,7 +557,10 @@ export default {
     unsafeProfilePath: 'The recorded package profile path is unsafe.',
     packageIdentityMismatch: 'The package identity does not match the target plugin.',
     confirmationChanged: 'The plugin or package changed after confirmation. Review the new plan and try again.',
-    confirmationRequired: 'Confirm the current upgrade plan before installing.'
+    confirmationRequired: 'Confirm the current upgrade plan before installing.',
+    handoff: {
+      queued: 'Another plugin request will appear for confirmation after the current task.',
+    }
   },
   pluginUpdates: {
     button: 'Check for updates',
