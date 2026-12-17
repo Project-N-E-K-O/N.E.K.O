@@ -37,6 +37,7 @@ def say(owner, text):
 def desk(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
+    monkeypatch.setenv("NEKO_BROWSER_CAPTION_LIMIT", "360")
     monkeypatch.setenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", _ID)
     monkeypatch.delenv("NEKO_BEHIND_PROXY", raising=False)
     terminal_control.reset_for_tests()
@@ -112,7 +113,7 @@ async def test_local_pair_is_limited_to_the_explicit_caption_endpoint(desk, monk
     app.assert_not_awaited()
 
 
-@pytest.mark.parametrize("reason", ["no_invite", "game", "two", "expired", "quiet", "reconnect",
+@pytest.mark.parametrize("reason", ["no_invite", "game", "two", "expired", "quiet", "reconnect", "closing",
                                     "changed_role", "not_enabled", "no_budget", "no_analysis"])
 async def test_selection_requires_a_single_live_invitation(desk, reason, monkeypatch):
     alice, bob, host = desk
@@ -126,6 +127,8 @@ async def test_selection_requires_a_single_live_invitation(desk, reason, monkeyp
         alice.component("work").control("quiet", True)
     if reason == "reconnect":
         alice.manager.session = SimpleNamespace()
+    if reason == "closing":
+        terminal_control.current_viewing_controller(alice.manager).closing = True
     if reason == "changed_role":
         alice.revoke()
     if reason == "not_enabled":
@@ -139,16 +142,21 @@ async def test_selection_requires_a_single_live_invitation(desk, reason, monkeyp
     alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
 
 
-@pytest.mark.parametrize("outcome", ["pending", "expired", "declined", "no_model", "send_timeout", "ready"])
-async def test_only_a_ready_extension_replaces_the_builtin_video(desk, outcome):
+@pytest.mark.parametrize("outcome", ["pending", "expired", "declined", "no_model", "send_timeout",
+                                     "ready", "idle", "invalid", "playing"])
+async def test_only_an_observed_browser_player_replaces_the_builtin_video(desk, outcome):
     alice, _, host = desk
     view = alice.component("viewing")
     view.selected("movie")
     view.record("movie", "play", 10, time.monotonic())
     say(alice, "陪我看视频吧")
     sock = Socket()
-    if outcome == "ready":
+    if outcome in {"ready", "idle", "invalid", "playing"}:
         task = await sock.start(host)
+        if outcome == "idle":
+            sock.inbox.put_nowait({"kind": "idle"})
+        elif outcome in {"invalid", "playing"}:
+            sock.frame(-1 if outcome == "invalid" else 0, kind="resume")
         sock.inbox.put_nowait({"kind": "revoke"})
         await task
     elif outcome != "pending":
@@ -165,10 +173,53 @@ async def test_only_a_ready_extension_replaces_the_builtin_video(desk, outcome):
     # A successful handoff also rejects late reports from the old video.
     view.record("movie", "progress", 17, time.monotonic())
     read = say(alice, "看到哪了？")
-    if outcome == "ready":
+    if outcome == "playing":
         assert not read or "last_reported_video_position_s" not in (read() or "")
     else:
         assert read and json.loads(read())["character_activity"]["last_reported_video_position_s"] == 17
+
+
+async def test_delayed_mount_forwarding_does_not_shorten_a_real_reading(monkeypatch):
+    # Sent at 0, displayed at 10 ms, mount delivered at 90 ms, readable at 415 ms.
+    view = object.__new__(browser.Viewing)
+    item = SimpleNamespace(line="一")
+    view.pending = (1, item, 0.0)
+    view.player = SimpleNamespace(receipt=lambda _: True, still_welcome=lambda: True)
+    view.last_stamp = 0
+    view.budget = SimpleNamespace(readable=0)
+    view._remember = lambda window: None
+    view._retract = lambda: None
+    monkeypatch.setattr(browser, "reading_ms", lambda _: 360)
+    monkeypatch.setattr(browser, "time", SimpleNamespace(monotonic=lambda: 0.09, time_ns=lambda: 90_000_000))
+    await view._receipt({"kind": "shown", "seq": 1, "phase": "mounted"}, 1, 10)
+    assert not view._reading.confirms(310, 300, 0.415)
+    assert not view._reading.confirms(410, 400, 0.215)
+    assert not view._reading.confirms(410, 400, 1.1)
+    assert view._reading.confirms(410, 400, 0.415)
+
+
+@pytest.mark.parametrize("outcome", ["failure", "abstain", "invalid", "malformed"])
+async def test_spent_review_has_one_outcome(desk, monkeypatch, outcome):
+    alice, _, host = desk
+    llm = client(monkeypatch)
+    if outcome == "failure":
+        llm.ainvoke.side_effect = RuntimeError("synthetic service error")
+    else:
+        llm.ainvoke.return_value.content = {"abstain": "{}", "invalid": '{"line":"hi"}', "malformed": "!"}[outcome]
+    say(alice, "/neko watch")
+    sock = Socket()
+    task = await sock.start(host)
+    try:
+        pair(sock)
+        await until(lambda: host.budget.attempts and not host.budget._busy)
+        b = host.budget
+        assert (b.failed, b.abstained, b.rejected, b.malformed) == (
+            outcome == "failure", outcome == "abstain", outcome == "invalid", outcome == "malformed",
+        )
+        assert b.attempts == 1 and sock.outbox.empty()
+    finally:
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
 
 
 def pair(sock):

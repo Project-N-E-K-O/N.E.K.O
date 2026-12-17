@@ -74,7 +74,7 @@ def separate_rows(caption: str) -> tuple[tuple[str, set[str]], ...]:
     rows = caption.splitlines()
     if len(rows) != 2:
         return ()
-    left, right = map(_writing_systems, rows)
+    left, right = (_writing_systems(dialogue_body(row)) for row in rows)
     if not left or not right or not left.isdisjoint(right):
         return ()
     return ((rows[0], left), (rows[1], right))

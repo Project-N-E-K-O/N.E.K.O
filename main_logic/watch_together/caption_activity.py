@@ -180,6 +180,8 @@ class ReadingBudget:
             self.rejected += 1
         elif job.get("structured_output_failures"):
             self.malformed += 1
+        elif outcome == "failed":
+            self.failed += 1
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
@@ -282,7 +284,7 @@ class CaptionActivity:
         self._reaction: Reaction | None = None
         self._task: asyncio.Task | None = None
         self._reading: _Reading | None = None
-        self._handoff: tuple[Cue, float, float, tuple] | None = None
+        self._handoff: tuple[Cue, float, tuple] | None = None
         self._closed = False
 
     def _retire_fragment(self):
@@ -384,7 +386,7 @@ class CaptionActivity:
             # its opportunity. Other players and ordinary contention never queue.
             if (replacement_at is not None and self._task is not None
                     and self._budget.available() and self._welcome()):
-                self._handoff = (result, replacement_at, until_s, activity_stamp(self._manager))
+                self._handoff = (result, replacement_at, activity_stamp(self._manager))
             return None
         lines = self._window(result, until_s)
         if len(lines) < 2 or self._last == (result.key, result.start_s):
@@ -494,12 +496,12 @@ class CaptionActivity:
                     self._reaction = replace(item, evidence=evidence)
         if self._handoff is None:
             return
-        expected, start, deadline, stamp = self._handoff
-        if cue is not expected or until_s != deadline or stamp != activity_stamp(self._manager):
+        expected, start, stamp = self._handoff
+        if cue is not expected or until_s is None or stamp != activity_stamp(self._manager):
             self._handoff = None
         elif position > start and self._task is None:
             self._handoff = None
-            self.offer(expected, until_s=deadline)
+            self.offer(expected, until_s=until_s)
 
     def withdraw(self) -> None:
         """Cancel obsolete work. Only _finished may release the shared slot."""
@@ -590,6 +592,8 @@ class CaptionActivity:
                             before_request=before_request,
                             request_scope=lambda: nullcontext(partial(pool.record_usage, role, "caption_review")),
                         )
+                        if sent and not verdict and not job.get("structured_output_failures"):
+                            job.setdefault("caption_outcome", "failed")
             if not sent:
                 if job.get("caption_outcome") == "context_overflow":
                     self._budget.context_overflow += 1

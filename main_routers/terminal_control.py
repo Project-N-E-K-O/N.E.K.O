@@ -909,7 +909,7 @@ def current_viewing_controller(manager: Any) -> Terminal | None:
     if roster is None or roster.manager() is not manager:
         return None
     holder = roster.holder
-    if (holder is not None and holder.role == ROLE_CONTROLLER and not input_blocked(holder)
+    if (holder is not None and not holder.closing and holder.role == ROLE_CONTROLLER and not input_blocked(holder)
             and holder.websocket is manager.websocket):
         return holder
     return None

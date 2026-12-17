@@ -269,10 +269,9 @@ class Viewing:
             character=self.manager.lanlan_name, language=session_language(self.manager),
         )
         await self.send({"kind": "ready"})
-        if not self.current():
-            return
-        # Only a completed handoff may replace a playing built-in video.
-        self.view.clear_local_source()
+        # A ready socket does not prove the extension started observing.
+        # A changed source or a rejected frame must preserve built-in state.
+        observing = False
         first = True
         while self.current():
             body = await _receive(self.socket, 15 if first else 25 if self.paused else 2)
@@ -282,6 +281,9 @@ class Viewing:
             if self.paused and body == {"kind": "idle"}:
                 continue
             await self.accept(body)
+            if not observing and body["kind"] == "resume" and self.current():
+                self.view.clear_local_source()
+                observing = True
 
     async def send(self, body):
         # A user input can beat the return of send_json(line). Keep the
@@ -327,7 +329,10 @@ class Viewing:
             # but cannot authorize a follow-up or refresh an earlier one.
             self.budget.legacy_paints += 1
             return
-        self._reading = _ReadingWindow(seq, at, now, reading_ms(item.line), item.line)
+        # The two receipts can encounter different forwarding delays. Anchor
+        # the paint on our monotonic clock, never earlier than the offer.
+        delay = max(0, time.time_ns() // 1_000_000 - at) / 1000
+        self._reading = _ReadingWindow(seq, at, max(started, now - delay), reading_ms(item.line), item.line)
 
     async def accept(self, body):
         at = body.pop("at", None)

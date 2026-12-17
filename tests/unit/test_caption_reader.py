@@ -229,7 +229,7 @@ async def test_old_caller_still_extracts_and_retries(monkeypatch):
 
 
 @pytest.mark.parametrize("anthropic", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "fenced", "error", "cancel", "revoked"])
+@pytest.mark.parametrize("outcome", ["success", "fenced", "tool", "error", "cancel", "revoked"])
 async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypatch, anthropic, outcome):
     seen, built = [], []
     cfg = (
@@ -244,11 +244,14 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
         if outcome == "error":
             raise RuntimeError("mock network failure")
         raw = f"```json\n{_RAW}\n```" if outcome == "fenced" else _RAW
+        with_tool = outcome == "tool"
         if anthropic:
-            return SimpleNamespace(
-                content=[SimpleNamespace(type="text", text=raw)], stop_reason="end_turn", usage=None,
-            )
-        choice = SimpleNamespace(message=SimpleNamespace(content=raw, tool_calls=None), finish_reason="stop")
+            content = [SimpleNamespace(type="text", text=raw)]
+            if with_tool:
+                content.append(SimpleNamespace(type="tool_use", name="unused"))
+            return SimpleNamespace(content=content, stop_reason=None if with_tool else "end_turn", usage=None)
+        msg = SimpleNamespace(content=raw, tool_calls=[{"type": "function"}] if with_tool else None)
+        choice = SimpleNamespace(message=msg, finish_reason=None if with_tool else "stop")
         return SimpleNamespace(choices=[choice], usage=None)
 
     def build(**kwargs):
@@ -334,6 +337,11 @@ async def test_check_both_source_spans_and_final_line_once(
     ("结果小乔赢了。", "小乔", "小林赢啦！", False),
     ("结果小乔赢了。", "赢了", "小林赢啦！", False),
     ("结果小乔赢了。", "小乔赢了", "小林赢啦！", False),
+    ("小乔赢了。", "赢了", "小林赢啦，真意外！", False),
+    ("小乔赢了。", "赢了", "小林赢了吗，真的吗？", True),
+    ("冠军是小林子。", "冠军", "小林赢啦！", False),
+    ("冠军是小乔和小林。", "冠军", "小林赢啦！", True),
+    ("冠军是小乔和小林。", "冠军", "小林输啦！", False),
     ("結果小喬贏了。", "贏了", "小林贏啦！", False),
     ("结果小乔夺冠了。", "夺冠", "小林夺冠啦！", False),
     ("冠军是小乔。", "冠军是", "冠军是小林喵！", False),
@@ -395,6 +403,10 @@ async def test_exact_quotes_cannot_license_an_invented_figure_or_flipped_asserti
 @pytest.mark.parametrize(("between", "setup", "keep"), [
     (("作废啦，刚才的玩法不算。",), 0, False),
     (("撤销之前的规则。",), 0, False),
+    (("刚才的玩法不算。\nThe earlier rule is void.",), 0, False),
+    (("刚才的玩法不算了吗？\nIs the rule void?",), 0, True),
+    (("听说刚才的玩法不算。\nThey said it was void.",), 0, True),
+    (("撤销之前的规则。", "恢复刚才的玩法。\nRules restored."), 0, True),
     (("主持人：剛才的約定作廢了。",), 0, False),
     (("刚才的玩法仍然有效。",), 0, True),
     (("刚才的玩法不算了吗？",), 0, True),

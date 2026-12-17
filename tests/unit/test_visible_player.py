@@ -208,6 +208,32 @@ async def test_denied_first_frame_or_before_dispatch_never_calls_reader(player, 
     assert not p.calls and not p.budget.attempts
 
 
+@pytest.mark.parametrize("rate", [1, 2])
+async def test_replacement_uses_rate_of_first_advancing_sample(player, rate):
+    p = player
+    await pair(p, wait=True)
+    p.send(0.75, p.b)
+    changed = {"key": "3", "text": "结果又添了五碗", "start": 1, "end": 2}
+    p.send(1, changed)
+    await asyncio.wait_for(p.stopped.wait(), 1)
+    await asyncio.sleep(0)
+    p.release.set()
+    p.send(1.25, changed, rate=rate)
+    await asyncio.sleep(0)
+    assert len(p.calls) == 2 and p.calls[1][-1] == changed["text"]
+
+
+async def test_paired_reveal_uses_bodies_for_scripts_and_keeps_speakers():
+    from main_logic.watch_together.caption_text import paired_reveal
+
+    question = "冠军是谁？\nWho won?"
+    lead = "Mira: 冠军是……\nMira: The winner is..."
+    answer = "Mira: 小乔。\nMira: Qiao."
+    assert paired_reveal(question, lead, answer)
+    assert not paired_reveal(question, lead, answer.replace("Mira", "Anna", 1))
+    assert not paired_reveal(question, lead, "\n".join(reversed(answer.splitlines())))
+
+
 async def test_replaced_subtitle_is_not_a_setup(player):
     p = player
     p.send(0, {**p.a, "end": 2}, "resume")

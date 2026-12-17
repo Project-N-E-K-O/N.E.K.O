@@ -282,8 +282,6 @@ def _flips_assertion(
         if (len(other) >= 2 and other not in fact and other not in history[-1]
                 and any(other in cue for cue in history[:-1]) and not any(claim in cue for cue in history)):
             return True
-    if claim != quip:
-        return False
 
     # The setup quote may include an entire clause. Compare the actor
     # asserted by the quip, not the whole quote as if it were a name.
@@ -306,10 +304,14 @@ def _flips_assertion(
         return "", None
 
     actor, won = outcome(fact)
-    claimed, claimed_win = outcome(quip)
+    claimed, claimed_win = outcome(assertion(claim))
     if won is not None and claimed_win is not None and cited_actor(claimed):
-        if (won == claimed_win and claimed not in actor) or (won != claimed_win and claimed == actor):
+        # Only complete names count, including an explicitly shared result.
+        matches = claimed == actor or claimed in re.split("[和与與及]", actor)
+        if (won == claimed_win) != matches:
             return True
+    if claim != quip:
+        return False
     # Same predicate, but replacing the quoted winner with the setup's name.
     predicate = fact.removeprefix(now)
     if (len(fact) - len(now) >= 2 or predicate in {"赢", "贏", "输", "輸", "胜", "勝", "败", "敗"}) and (
@@ -338,7 +340,7 @@ def _parse(response):
     if metadata.get("finish_reason") not in (None, "stop"):
         raise ValueError("incomplete_caption_review")
     extra = getattr(response, "additional_kwargs", None) or {}
-    for field in ("tool_calls", "invalid_tool_calls", "function_call"):
+    for field in ("tool_calls", "invalid_tool_calls", "function_call", "has_tool_calls"):
         if getattr(response, field, None) or metadata.get(field) or extra.get(field):
             raise ValueError("unexpected_tool")
     raw = response.content
@@ -386,14 +388,16 @@ def _withdrawn_premise(lines: tuple[str, ...], index: int) -> bool:
     """
     original = lines[index].strip().rstrip("。.!！")
     for cue in reversed(lines[index + 1:-1]):
-        statement = cue.strip().rstrip("。.!！")
-        if statement == original:
-            return False
-        body = dialogue_body(statement)
-        if _WITHDRAWAL.fullmatch(body):
-            return True
-        if _REINSTATEMENT.fullmatch(body):
-            return False
+        rows = separate_rows(cue)
+        for row in [cue] + [text for text, _ in rows]:
+            statement = row.strip().rstrip("。.!！")
+            if statement == original:
+                return False
+            body = dialogue_body(statement)
+            if _WITHDRAWAL.fullmatch(body):
+                return True
+            if _REINSTATEMENT.fullmatch(body):
+                return False
     return False
 
 
