@@ -384,9 +384,12 @@ async def watch_together(request: Request):
 @router.get("/badminton_demo", response_class=HTMLResponse)
 async def badminton_demo(request: Request):
     """Badminton challenge mini-game."""
+    from main_logic.role_runtime import settings
+
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/badminton_demo.html", {
         "request": request,
+        "role_runtime_enabled": settings.enabled(),
         **_static_assets_ctx(),
     })
 

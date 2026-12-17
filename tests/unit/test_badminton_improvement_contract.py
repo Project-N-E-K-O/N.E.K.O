@@ -1915,6 +1915,67 @@ def test_badminton_reset_game_clears_game_over_line_gate():
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch, enabled):
+    from jinja2 import Template
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for the badminton fallback harness")
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    monkeypatch.setattr(pages_router, "get_templates", lambda: _FakeTemplates())
+    page = await pages_router.badminton_demo(_FakePageRequest())
+    html = Template(_badminton_html()).render(**page["context"])
+    flag = re.search(r'<body[^>]*data-role-runtime="([01])"', html)
+    assert flag and flag.group(1) == ("1" if enabled else "0")
+    language = html[html.index("function replaceUnexpectedChineseFallbackLine("):html.index("function pickLocalizedLine(")]
+    helpers = html[html.index("function shouldCallLLMDuel("):html.index("function buildBadmintonCurrentStatePayload(")]
+    send = html[html.index("function sendGameEvent("):html.index("function loadLocalLeaderboard(")]
+    script = language + helpers + send + textwrap.dedent(
+        """
+        const document = {body: {dataset: {roleRuntime: '__ROLE_FLAG__'}}};
+        const getRequestLanguage = () => 'en', normalizeRequestLanguagePrimary = value => value;
+        const isLikelyChineseFallbackLine = () => true;
+        const game = {}, currentMood = 'calm', currentMode = 'duel', lanlanName = 'A', sessionId = 'test';
+        const getDuelDifficultyName = () => 'normal', isDuelMode = () => false;
+        const getConversationLanguagePayload = () => ({}), _badmintonGameMemoryPolicyPayload = () => ({});
+        const autoAdjustMood = () => {}, emitCardEvent = () => {}, notifyBadmintonEventListeners = () => {};
+        const buildBadmintonCurrentStatePayload = () => ({}), shotTypeLabelKey = () => '';
+        const lines = [], pickLine = key => key, speakLine = line => lines.push(line), moodStyleLine = line => line;
+        let debugMode = false, reply;
+        const post = () => reply === 'error' ? Promise.reject(new Error('offline')) : Promise.resolve(reply);
+        async function play(kind, response, local = false) {
+            reply = response;
+            debugMode = local;
+            sendGameEvent({kind, aim_duration: kind === 'long_aim' ? 6.1 : 10.1});
+            await new Promise(setImmediate);
+            return lines.splice(0);
+        }
+        (async () => {
+            console.log(JSON.stringify([
+                await play('long_aim', {line: '', error: 'timeout'}),
+                await play('long_aim', 'error'),
+                await play('very_long_aim', 'error'),
+                await play('long_aim', null, true),
+                await play('long_aim', {line: 'Meow'}),
+                await play('shot_missed', {line: ''}),
+                await play('shot_missed', {suppress_fallback: true}),
+                replaceUnexpectedChineseFallbackLine('wrong locale', {kind: 'long_aim', aim_duration: 7}),
+                pickChatFallbackLine({}, {kind: 'long_aim', label: 'neko_duel_turn'}),
+            ]));
+        })();
+        """
+    ).replace("__ROLE_FLAG__", flag.group(1))
+    result = run_node_script(node, script, cwd=str(ROOT), capture_output=True, text=True, check=False, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    fallback = [] if enabled else ["long_aim"]
+    assert json.loads(result.stdout) == [fallback] * 4 + [
+        ["Meow"], ["shot_missed"], [], "" if enabled else "long_aim", "long_aim",
+    ]
+
+
+@pytest.mark.unit
 def test_badminton_chat_empty_or_inactive_response_uses_safe_fallback():
     html = BADMINTON_TEMPLATE.read_text(encoding="utf-8")
     helper_start = html.index("function shouldSuppressChatFallback(res) {")

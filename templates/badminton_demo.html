@@ -541,7 +541,7 @@
 </style>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body data-role-runtime="{{ '1' if role_runtime_enabled | default(false) else '0' }}">
 <div id="badminton-loading" role="status" aria-live="polite" aria-atomic="true">
   <div class="badminton-loading-panel">
     <div class="badminton-loading-progress" aria-hidden="true"><div id="badminton-loading-bar"></div></div>
@@ -2515,6 +2515,7 @@
     if (primary === 'ja' && isKnownJapaneseFallbackLine(text)) return text;
     if (primary === 'ja' && !isKnownChineseFallbackLine(text)) return text;
     if (!isLikelyChineseFallbackLine(text)) return text;
+    if (suppressPlayerAimFallback(event)) return '';
     var fallbackKey = getFallbackLineKey(event || {});
     var fallback = pickLine(fallbackKey, primary, { skipGenerated: true });
     return fallback || (primary === 'ja' ? 'もう一回やる？' : 'One more rally.');
@@ -3507,6 +3508,7 @@
   function speakLine(line, control, event) {
     if (shouldSuppressRepeatedGameOverLine(event || {})) return;
     line = replaceUnexpectedChineseFallbackLine(line, event);
+    if (!line) return;
     if (!shouldReadBadmintonVoice(event, control)) {
       lastVoiceRequest = {
         line: line,
@@ -4364,11 +4366,18 @@
     if (event.kind === 'very_long_aim') return 'long_aim';
     return shotTypeLabelKey(event.shot_type) || event.kind;
   }
+  function suppressPlayerAimFallback(event) {
+    // Only the server knows the current role's hint choice. Local aim lines
+    // can coach shot timing, so don't choose one without that decision.
+    return event && (event.kind === 'long_aim' || event.kind === 'very_long_aim')
+      && Number.isFinite(event.aim_duration) && document.body.dataset.roleRuntime === '1';
+  }
   function shouldSuppressChatFallback(res) {
     return !!(res && res.suppress_fallback);
   }
   function pickChatFallbackLine(res, event) {
     if (shouldSuppressChatFallback(res)) return '';
+    if (suppressPlayerAimFallback(event)) return '';
     return pickLine(getFallbackLineKey(event), null, {});
   }
   function buildBadmintonCurrentStatePayload() {
@@ -4424,7 +4433,8 @@
     var shouldCall = shouldCallLLMDuel(event);
     if (event.local_voice_already_spoken) return;
     if (debugMode) {
-      speakLine(pickLine(getFallbackLineKey(event)), {}, event);
+      var localLine = pickChatFallbackLine(null, event);
+      if (localLine) speakLine(localLine, {}, event);
       return;
     }
     if (!shouldCall) {
