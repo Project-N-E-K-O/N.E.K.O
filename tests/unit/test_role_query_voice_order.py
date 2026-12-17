@@ -1,0 +1,148 @@
+"""Voice lookup ownership from native events to the actual function_call_output."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+from main_logic import core
+from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.tool_calling import ToolRegistry
+from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager
+from tests.unit.test_realtime_tool_ownership import (
+    _QueueSocket,
+    _no_server_vad_client,
+    _raw_tool_event,
+    _wait_for_tool_tasks,
+)
+from tests.unit.test_role_expression import _owner
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["proxy", "raw"])
+@pytest.mark.parametrize("order", ["before", "during", "after", "older", "correction", "interrupt", "session", "reload"])
+async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager._fire_task = lambda coro: coro.close()
+    manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
+    manager._push_focus_thinking = AsyncMock()
+    manager._focus_inline_decision = AsyncMock()
+    manager._start_turn_context = Mock()
+    manager.user_language = "en"
+    manager.input_mode = "voice"
+    manager.tool_registry = ToolRegistry()
+    manager._register_task_tools()
+    started, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def answer(_route, _payload):
+        started.set()
+        await release.wait()
+        return {"text": "progress on task B"}, True
+
+    async def accept(text, **kwargs):
+        result = await manager.handle_input_transcript(text, **kwargs)
+        if result is not False:
+            observed.set()
+        return result
+
+    manager._post_to_task_system = AsyncMock(side_effect=answer)
+    callbacks = {
+        "get_host_turn_id": lambda: manager.current_speech_id,
+        "on_input_transcript_with_route": accept,
+        "on_input_transcript": accept,
+    }
+    if provider == "proxy":
+        client = _no_server_vad_client(**callbacks)
+    else:
+        client = OmniRealtimeClient(
+            "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt", **callbacks,
+        )
+    manager.session = client
+    owner = _owner(monkeypatch, manager)
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+
+    def speech(key):
+        socket.feed({"type": "input_audio_buffer.speech_started", "item_id": key})
+
+    async def transcript(key):
+        observed.clear()
+        transcripts = {
+            "A": "How was the earlier draft?",
+            "B": "Where are we with this task?",
+            "C": "Never mind, I meant the other task.",
+        }
+        socket.feed({
+            "type": "conversation.item.input_audio_transcription.completed", "item_id": key,
+            "transcript": transcripts[key],
+        })
+        await observed.wait()
+
+    receive = asyncio.create_task(client.handle_messages())
+    expected = order in {"before", "during", "after", "older"}
+    try:
+        async with asyncio.timeout(4):
+            if order == "older":
+                speech("A")
+            speech("B")
+            if order == "before":
+                await transcript("B")
+            # The tool question is a paraphrase, not a transcript identity.
+            socket.feed({
+                **_raw_tool_event("lookup-b"),
+                "name": QUERY_TOOL_NAME,
+                "arguments": json.dumps({"question": "task status", "id": "B"}),
+            })
+            await started.wait()
+            if order in {"during", "older"}:
+                await transcript("B" if order == "during" else "A")
+            elif order == "correction":
+                await transcript("C")
+            elif order == "interrupt":
+                previous = client._tool_scope_generation
+                speech("C")
+                while client._tool_scope_generation == previous:
+                    await asyncio.sleep(0)
+            elif order == "session":
+                manager.session = object()
+            elif order == "reload":
+                manager._reload_generation = owner.reload_generation + 1
+            release.set()
+            await _wait_for_tool_tasks(client)
+            if order == "after":
+                await transcript("B")
+            if any(event["type"] == "conversation.item.create" for event in socket.sent):
+                socket.feed({"type": "response.created", "response": {"id": "followup"}})
+                socket.feed({"type": "response.done", "response": {"id": "followup"}})
+                await client._response_arbiter.wait_until_idle(timeout=1)
+    finally:
+        release.set()
+        socket.finish()
+        await asyncio.wait_for(receive, 2)
+        await owner.aclose()
+
+    manager._post_to_task_system.assert_awaited_once()
+    manager._focus_inline_decision.assert_not_called()
+    manager._start_turn_context.assert_not_called()
+    outputs = [
+        event["item"] for event in socket.sent
+        if event["type"] == "conversation.item.create" and event["item"]["type"] == "function_call_output"
+    ]
+    continuations = sum(event["type"] == "response.create" for event in socket.sent)
+    # The item itself starts the proxy's continuation. Raw GPT needs one explicit create.
+    assert continuations == (len(outputs) if provider == "raw" else 0)
+    assert sum(event["type"] == "conversation.item.create" for event in socket.sent) == len(outputs)
+    if expected:
+        assert [(item["call_id"], item["output"]) for item in outputs] == [("lookup-b", "progress on task B")]
+    else:
+        assert len(outputs) <= 1
+        for item in outputs:
+            assert item["call_id"] == "lookup-b"
+            assert json.loads(item["output"]) == {"error": "task_query_unavailable", "retry": False}
