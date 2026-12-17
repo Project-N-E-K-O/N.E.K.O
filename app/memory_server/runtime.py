@@ -35,7 +35,9 @@ import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
+import inspect
 import sys
+import threading
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -44,6 +46,12 @@ from pydantic import BaseModel
 from memory import (
     CompressedRecentHistoryManager, ImportantSettingsManager, TimeIndexedMemory,
     FactStore, PersonaManager, ReflectionEngine,
+)
+from memory._store_state import (
+    FactStoreSharedState,
+    MemoryStoreStateContainer,
+    PersonaSharedState,
+    ReflectionSharedState,
 )
 from memory.cursors import CursorStore
 from memory.event_log import EventLog, Reconciler, EVT_LONG_TERM_MEMORY_REPLACED
@@ -334,6 +342,12 @@ _reload_lock = asyncio.Lock()
 _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
 _pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
+# Pure-memory lock synchronizing cross-thread reads/writes of _deferred_time_managers
+# between event-loop prune/reload/shutdown paths and worker-thread engine opens.
+# Never held across await or SQLite disposal I/O.
+# Lock order DAG: TimeIndexedMemory._get_engine_lock -> _deferred_time_managers_lock -> TimeIndexedMemory._state_guard.
+_deferred_time_managers_lock = threading.Lock()
+_store_state_container = MemoryStoreStateContainer()
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
 _memory_storage_blocked_after_init = False
@@ -341,53 +355,76 @@ _memory_background_tasks_started = False
 _recent_sync_wake_task: asyncio.Task | None = None
 
 
-def _share_subject_forget_state(old_component, new_component) -> None:
-    """Keep scoped-erasure fences alive across a component hot reload."""
-    if old_component is None:
-        return
-    for attr in (
-        "_subject_forget_generations",
-        "_subject_forget_epochs",
-        "_active_subject_forgets",
-        "_subject_forget_transaction_locks",
-    ):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _resolve_shared_state(
+    old_component,
+    expected_type: type,
+    fallback,
+):
+    """Prefer the active component's own shared state container during reload.
+
+    Tests frequently replace ``runtime.fact_store`` / ``persona_manager`` /
+    ``reflection_engine`` with isolated instances constructed without
+    ``_store_state_container``.  Checking ``isinstance`` avoids inheriting a
+    child ``MagicMock`` attribute while keeping replaced store locks, caches,
+    and forget fences intact across reload.
+    """
+    candidate = getattr(old_component, "_shared_state", None)
+    if isinstance(candidate, expected_type):
+        return candidate
+    return fallback
 
 
-def _share_fact_store_write_state(old_component, new_component) -> None:
-    """Keep full-file fact writers serialized and cache-coherent on reload."""
-    if old_component is None:
-        return
-    # _external_daily_call_gate: the courtesy call-start gate (last call time lives on the lock object),
-    # shared on hot replacement too; otherwise old and new imports cannot see each other's interval, breaking
-    # the global call-start pacing that spares free quotas / WAFs.
-    for attr in ("_locks", "_locks_guard", "_persist_alocks", "_facts",
-                 "_external_daily_call_gate"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _factory_accepts_kwarg(factory, kwarg_name: str) -> bool:
+    """Return whether ``factory`` accepts ``kwarg_name`` as a keyword argument."""
+    try:
+        sig = inspect.signature(factory)
+    except (TypeError, ValueError):
+        return False
+    for name, param in sig.parameters.items():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if name == kwarg_name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
 
 
-def _share_reflection_write_locks(old_component, new_component) -> None:
-    """Keep reflection and surfaced full-file writers serialized on reload."""
-    if old_component is None:
-        return
-    for attr in ("_alocks", "_alocks_guard"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _construct_with_shared_state(factory, *args, shared_state, **kwargs):
+    """Construct a store with ``shared_state`` when supported by ``factory``.
+
+    Falls back cleanly when unit tests monkeypatch ``FactStore``,
+    ``PersonaManager``, or ``ReflectionEngine`` with custom stubs whose
+    signature does not accept ``shared_state``.
+    """
+    if _factory_accepts_kwarg(factory, "shared_state"):
+        return factory(*args, shared_state=shared_state, **kwargs)
+    return factory(*args, **kwargs)
 
 
-def _share_persona_write_state(old_component, new_component) -> None:
-    """Keep persona writes and their cache coherent across a hot reload."""
-    if old_component is None:
-        return
-    for attr in ("_alocks", "_resolve_alocks", "_alocks_guard", "_personas"):
-        if hasattr(old_component, attr) and hasattr(new_component, attr):
-            setattr(new_component, attr, getattr(old_component, attr))
+def _retrack_deferred_time_manager(manager: TimeIndexedMemory) -> None:
+    """Re-register an evicted non-current TimeIndexedMemory via lifecycle_gate."""
+    lifecycle_gate.retrack_deferred_time_manager(manager)
+
+
+def _construct_time_indexed_memory(recent_mgr):
+    """Construct ``TimeIndexedMemory`` with admission and late-open tracking hooks."""
+    kwargs: dict[str, object] = {
+        "engine_admission_check": _is_character_engine_admitted,
+    }
+    if _factory_accepts_kwarg(TimeIndexedMemory, "on_engine_opened"):
+        kwargs["on_engine_opened"] = _retrack_deferred_time_manager
+    return TimeIndexedMemory(recent_mgr, **kwargs)
+
+
+def _prune_empty_deferred_time_managers() -> int:
+    """Evict empty deferred ``TimeIndexedMemory`` generations via lifecycle_gate."""
+    return lifecycle_gate.prune_empty_deferred_time_managers()
 
 
 def _defer_time_manager_cleanup(manager: TimeIndexedMemory | None) -> None:
-    """Defer cleanup of the old TimeIndexedMemory until process shutdown, so concurrent requests in the switchover window don't hit a released handle."""
+    """Defer cleanup of an old TimeIndexedMemory via lifecycle_gate."""
     lifecycle_gate.defer_time_manager_cleanup(manager)
 
 
@@ -404,14 +441,7 @@ def _is_character_engine_admitted(lanlan_name: str) -> bool:
 def _dispose_character_engines_across_generations(
     lanlan_name: str,
 ) -> tuple[int, int]:
-    """Release one character from the current and every deferred manager.
-
-    Hot reload deliberately keeps old managers alive for requests that already
-    captured them.  A character rename/delete must nevertheless close that
-    character's idle SQLite pools in every retained generation before touching
-    its files.  Other characters and the deferred-manager lifecycle are left
-    unchanged.
-    """
+    """Release one character from the current and every deferred manager via lifecycle_gate."""
     return lifecycle_gate.dispose_character_engines_across_generations(lanlan_name)
 
 
@@ -464,26 +494,44 @@ async def reload_memory_components(
                 experience_store = ExperienceStore(_config_manager)
             new_recent.experience_store = experience_store
             new_settings = ImportantSettingsManager()
-            new_time = TimeIndexedMemory(
-                new_recent,
-                engine_admission_check=_is_character_engine_admitted,
+            new_time = _construct_time_indexed_memory(new_recent)
+            # Requests may have captured the old managers before entering a
+            # long out-of-lock LLM call.  Injecting the typed shared state
+            # container at construction keeps per-character write locks,
+            # in-memory caches, rate-limit gates, and scoped-forget fences
+            # coherent across the swap without post-construction copying.
+            new_facts = _construct_with_shared_state(
+                FactStore,
+                time_indexed_memory=new_time,
+                shared_state=_resolve_shared_state(
+                    fact_store,
+                    FactStoreSharedState,
+                    _store_state_container.facts,
+                ),
             )
-            new_facts = FactStore(time_indexed_memory=new_time)
             # Reuse EventLog (retain per-character lock dict across reload),
             # but rebuild Reconciler so handlers point to new managers.
             new_event_log = event_log if event_log is not None else EventLog()
-            new_persona = PersonaManager(event_log=new_event_log)
-            new_reflection = ReflectionEngine(new_facts, new_persona, event_log=new_event_log)
-            # Requests may have captured the old managers before entering a
-            # long out-of-lock LLM call.  Sharing these process-local fences
-            # lets a forget on the replacement generation invalidate those
-            # late writes and keeps restore/forget mutually exclusive across
-            # the swap.
-            _share_subject_forget_state(fact_store, new_facts)
-            _share_subject_forget_state(reflection_engine, new_reflection)
-            _share_fact_store_write_state(fact_store, new_facts)
-            _share_reflection_write_locks(reflection_engine, new_reflection)
-            _share_persona_write_state(persona_manager, new_persona)
+            new_persona = _construct_with_shared_state(
+                PersonaManager,
+                event_log=new_event_log,
+                shared_state=_resolve_shared_state(
+                    persona_manager,
+                    PersonaSharedState,
+                    _store_state_container.persona,
+                ),
+            )
+            new_reflection = _construct_with_shared_state(
+                ReflectionEngine,
+                new_facts,
+                new_persona,
+                event_log=new_event_log,
+                shared_state=_resolve_shared_state(
+                    reflection_engine,
+                    ReflectionSharedState,
+                    _store_state_container.reflection,
+                ),
+            )
             new_cursor_store = CursorStore()
             new_outbox = Outbox()
             new_reconciler = Reconciler(new_event_log)
@@ -556,6 +604,7 @@ async def reload_memory_components(
 
             if old_time_manager is not None and old_time_manager is not new_time:
                 _defer_time_manager_cleanup(old_time_manager)
+            _prune_empty_deferred_time_managers()
 
             # /release_character retires old-name derived-task entry points before rename/delete publication.
             # Reopen only when reload actually sees a name in characters.json (rollback or later reuse);
@@ -1092,11 +1141,12 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         experience_store = ExperienceStore(_config_manager)
         recent_history_manager.experience_store = experience_store
         settings_manager = ImportantSettingsManager()
-        time_manager = TimeIndexedMemory(
-            recent_history_manager,
-            engine_admission_check=_is_character_engine_admitted,
+        time_manager = _construct_time_indexed_memory(recent_history_manager)
+        fact_store = _construct_with_shared_state(
+            FactStore,
+            time_indexed_memory=time_manager,
+            shared_state=_store_state_container.facts,
         )
-        fact_store = FactStore(time_indexed_memory=time_manager)
         # Queue erasure is part of the privacy runtime, not the optional
         # vector worker. Construct the lightweight resolver before ready so
         # scoped_forget remains available while embedding bootstrap is still
@@ -1106,8 +1156,18 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         # Reverse reference: FactStore Stage-2 near-duplicates enter this LLM arbitration queue.
         fact_store.attach_dedup_resolver(fact_dedup_resolver)
         event_log = EventLog()
-        persona_manager = PersonaManager(event_log=event_log)
-        reflection_engine = ReflectionEngine(fact_store, persona_manager, event_log=event_log)
+        persona_manager = _construct_with_shared_state(
+            PersonaManager,
+            event_log=event_log,
+            shared_state=_store_state_container.persona,
+        )
+        reflection_engine = _construct_with_shared_state(
+            ReflectionEngine,
+            fact_store,
+            persona_manager,
+            event_log=event_log,
+            shared_state=_store_state_container.reflection,
+        )
         from memory.pinned_facts import PinnedFactStore
         pinned_fact_store = PinnedFactStore(persona_manager=persona_manager)
         fact_store.attach_pinned_fact_store(pinned_fact_store)
@@ -1158,7 +1218,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         # and deliberately not hung off the runtime globals, so
         # ``reload_memory_components()`` does not touch it and no
         # ``_share_trust_write_state`` shim is needed (contrast
-        # ``_share_fact_store_write_state``).
+        # ``_store_state_container`` for reload-rebuilt stores).
         from memory import trust_store
         await trust_store.aload_pool()
 
@@ -1538,13 +1598,8 @@ async def shutdown_event_handler():
     from . import knowledge_routes
     knowledge_stop_task = asyncio.create_task(knowledge_routes.stop_knowledge_runtime())
 
-    managers_to_cleanup: list[TimeIndexedMemory] = []
     async with _reload_lock:
-        managers_to_cleanup.extend(_deferred_time_managers)
-        _deferred_time_managers.clear()
-        # time_manager is instantiated in startup; shutdown during startup may still see None.
-        if time_manager is not None and all(existing is not time_manager for existing in managers_to_cleanup):
-            managers_to_cleanup.append(time_manager)
+        managers_to_cleanup = lifecycle_gate.drain_time_managers_for_shutdown()
 
     async def _cleanup_one(m: TimeIndexedMemory) -> None:
         try:

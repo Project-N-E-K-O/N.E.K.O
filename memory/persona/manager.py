@@ -32,6 +32,7 @@ import threading
 
 
 from utils.config_manager import get_config_manager
+from memory._store_state import PersonaSharedState
 
 
 
@@ -64,22 +65,29 @@ class PersonaManager(
     FACT_ADDED = 'added'
     FACT_REJECTED_CARD = 'rejected_card'
     FACT_QUEUED_CORRECTION = 'queued'
-    def __init__(self, event_log=None):
+    def __init__(
+        self,
+        event_log=None,
+        *,
+        shared_state: PersonaSharedState | None = None,
+    ):
+        state = shared_state if shared_state is not None else PersonaSharedState()
+        self._shared_state = state
         self._config_manager = get_config_manager()
-        self._personas: dict[str, dict] = {}
+        self._personas: dict[str, dict] = state.personas
         # Per-character asyncio.Lock (P2.a.2). Protects load→mutate→save
         # sequences in add_fact / resolve_corrections / record_mentions /
         # queue_correction. Lazily created to avoid event-loop binding at
         # module-import time. threading.Lock guards the dict itself
         # (pure-Python block, no await inside).
-        self._alocks: dict[str, asyncio.Lock] = {}
-        self._alocks_guard = threading.Lock()
+        self._alocks: dict[str, asyncio.Lock] = state.alocks
+        self._alocks_guard = state.alocks_guard
         # Separate resolve_corrections serialization lock: prevents multiple entry points (IdleMaint subtask 2
         # and _run_post_turn_signals) from overlapping same-character LLM calls and applications,
         # processing the same corrections twice. Entirely separate from _alocks (data lock),
         # so aadd_fact / arecord_mentions / aapply_signal can still acquire _alocks
         # during LLM work without blocking the /process path.
-        self._resolve_alocks: dict[str, asyncio.Lock] = {}
+        self._resolve_alocks: dict[str, asyncio.Lock] = state.resolve_alocks
         # memory-evidence-rfc §3.3.3: evidence writes must use record_and_save,
         # preserving the event↔view contract. event_log is injected; None disables aapply_signal.
         self._event_log = event_log
