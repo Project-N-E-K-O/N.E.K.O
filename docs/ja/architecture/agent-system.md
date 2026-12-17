@@ -259,7 +259,7 @@ Manager と Agent Server は構築時にすべてオフです。ただし最初�
 | ZeroMQ ブリッジと ACK/再試行 | `main_logic/agent_event_bus.py` |
 | dispatch、query、ターン後チェック | `nekopower/host/task_brain.py` |
 | プラグインの選択と判断モデル | `nekopower/host/selection.py`、`decision.py` |
-| 台帳、outbox、報告、成長 | `nekopower/host/ledger.py`、`outbox.py`、`reports.py`、`growth.py` |
+| 台帳、outbox、報告、成長 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |
 | 新しい依頼の行き先、ファミリー、リーダーとメンバー | `nekopower/host/orchestrator.py`、`families.py`、`tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | ワークツリー、ブランチ/PR 納品、依存リンク、非 git コピー | `nekopower/host/worktrees.py`、`_copy_trees.py`、`tree_work.py` |
 | 役割プリセットとテンプレート、カード、ボード、使い魔を召喚するフォーム | `nekopower/host/templates.py`、`board.py`、`drafts.py`、`config/prompts/prompts_nekopower_presets.py` |

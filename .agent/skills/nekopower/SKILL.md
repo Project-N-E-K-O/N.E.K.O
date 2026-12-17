@@ -12,7 +12,7 @@ description: NekoPower（喵能力，`nekopower/`）的不变式、跨进程契�
 | 要动的 | 代码 | 设计稿 |
 |---|---|---|
 | 主对话的派发 / 查询工具、旁听、汇报回流 | `main_logic/core/tool_calling.py`、`callback_render.py`、`app/agent_server/`、`nekopower/host/task_brain.py` | 第 6 节；落地出入 6.9、6.10 |
-| 台账、任务偏好、能力清单 | `nekopower/host/ledger.py`、`preferences.py`、`capabilities.py` | 第 5 节、6.9 |
+| 台账、任务偏好、能力清单 | `nekopower/host/ledger/`、`preferences.py`、`capabilities.py` | 第 5 节、6.9 |
 | 角色、编制、使魔库、履历、等级与按需工具 | `nekopower/host/families.py`、`orchestrator.py`、`growth.py`、`task_agents/` | 第 17.19～17.24、18 节 |
 | 工作副本、分支/PR 交付与非 git 并行写 | `nekopower/host/worktrees.py`、`_copy_trees.py`、`tree_work.py` | 第 17.8、17.12、17.20 节 |
 | agent runtime（循环、缓存、压缩、Plan、Monitor） | `nekopower/runtime/`（含 `precompact.py`、`tools/plan.py`、`tools/monitor.py`） | 第 7、8 节；8.9 |
