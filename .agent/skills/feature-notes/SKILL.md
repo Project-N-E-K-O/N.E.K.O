@@ -43,7 +43,7 @@ description: 各功能域里读代码不容易看出来的既定规则和踩过�
 - `character_config_mutation_lock` 只保护 `characters.json` 的「读、改、存」事务。等客户端、等 connector、等 Steam 的 `await` 都不能放在锁里。
 - 会话的 `user_language` 是 `None` 表示「没有证据」，不能当成「语言变了」。
 - memory server 对语言偏好写入返回 409 是设计信号（因果序落败），不是故障。
-- 破冰教程的选项池是有意只写不读的。
+- 破冰教程的选项池是有意只写不读的；破冰 `ICEBREAKER` 独占租约默认带基于 `_last_activity_monotonic`（单调时钟）的空闲 TTL（`ICEBREAKER_IDLE_TTL_SECONDS = 1800.0` 秒，公开的墙钟 `last_activity` 仅用于展示、单改 `last_activity` 不会续期），各交互轮次接口在进入下游 `await` 前经 `touch_icebreaker_route()` 续期并校验续期结果，超时后惰性驱逐并在锁外释放绑定 `TakeoverToken`。
 - 详见 `references/config-and-characters.md`。
 
 ### 小游戏
@@ -55,6 +55,7 @@ description: 各功能域里读代码不容易看出来的既定规则和踩过�
 ### 小剧场
 - 发给模型的上下文是若干个 `======以下为X======` / `======以上为X======` 包起来的块，**不是一整段 JSON**；读回要用 `services/theater/prompt_data.py` 的 `prompt_data_block_payload`。
 - 现状：内置剧本的 `meta.language` 都是 `zh-CN`，市场路由不带语言参数，没有语言闸。
+- 小剧场活跃租约（`utils/takeover_lease.py` + `main_routers/numeric_theater_router.py`）里，**5×TTL 重放墓碑与改名谱系彻底解耦**：谱系生命周期锚定在活跃后继租约/claim 上，多角色同 claim 存在活跃围栏时关闭请求只按 `scope="character"` + 改名谱系精确释放路由自有角色，改名迁移只预清理实际写入的目标槽位且不缩短目标已有兼容有效期。
 - 详见 `references/minigames-and-theater.md`；设计文档见 `docs/design/neko-theater-*.md`。
 
 ### 卡片锻造
