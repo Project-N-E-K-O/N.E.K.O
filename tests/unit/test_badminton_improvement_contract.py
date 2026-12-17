@@ -1924,7 +1924,7 @@ async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch
     if not node:
         pytest.skip("node is required for the badminton fallback harness")
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
-    monkeypatch.setattr(pages_router, "get_templates", lambda: _FakeTemplates())
+    monkeypatch.setattr(pages_router, "get_templates", _FakeTemplates)
     page = await pages_router.badminton_demo(_FakePageRequest())
     html = Template(_badminton_html()).render(**page["context"])
     flag = re.search(r'<body[^>]*data-role-runtime="([01])"', html)

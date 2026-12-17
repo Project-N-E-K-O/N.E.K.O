@@ -61,13 +61,11 @@ import time
 import uuid
 from typing import Any
 from ..shared_state import get_session_manager
+from utils import game_route_state
 from utils.game_route_state import (
     _GAME_ROUTE_HEARTBEAT_TIMEOUT_SECONDS,
     _GAME_ROUTE_HIDDEN_HEARTBEAT_TIMEOUT_SECONDS,
     _game_route_states,
-    _route_heartbeat_expired as _route_heartbeat_expired,
-    _route_heartbeat_timeout_seconds as _route_heartbeat_timeout_seconds,
-    _route_liveness_at as _route_liveness_at,
     _route_state_key,
 )
 from utils.takeover_lease import (
@@ -76,6 +74,11 @@ from utils.takeover_lease import (
     get_takeover_lease_registry,
 )
 
+
+# Keep the original names imported by the route facade and drawing-guess sessions.
+_route_heartbeat_expired = game_route_state._route_heartbeat_expired
+_route_heartbeat_timeout_seconds = game_route_state._route_heartbeat_timeout_seconds
+_route_liveness_at = game_route_state._route_liveness_at
 
 _GAME_ROUTE_ACTIVATION_LOG_LIMIT = 32
 _GAME_WINDOW_STATE_CHANGE_PUSH_TIMEOUT_SECONDS = 2.0
