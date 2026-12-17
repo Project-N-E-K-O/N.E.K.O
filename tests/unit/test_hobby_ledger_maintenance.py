@@ -1,5 +1,6 @@
 """An installed studio observes the same writable root as the storage router."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -69,3 +70,57 @@ def test_open_ledger_rechecks_root_state_for_writes_but_keeps_reads(storage):
     set_root_mode(storage, ROOT_MODE_NORMAL)
     assert book.prefer("palette", "mint")
     assert book.preferences() == {"palette": "mint"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_busy", ["released", "readonly", "reselected"])
+async def test_credit_after_transient_root_contention(storage, monkeypatch, after_busy):
+    from utils.cloudsave_runtime import fence
+
+    owner = _role()
+    owner.manager._config_manager = storage
+    desk = owner.component("work")
+    desk.clock = lambda: 100.0
+    install_life.install(owner)
+    studio = owner.component("life")
+    book = HobbyLedger(*studio.identity, create=False)
+    ids = []
+    advance = HobbyLedger.advance_interval
+
+    def record_credit(self, *args, **kwargs):
+        ids.append(kwargs["event_id"])
+        return advance(self, *args, **kwargs)
+
+    monkeypatch.setattr(HobbyLedger, "advance_interval", record_credit)
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await studio.settle()
+        original = studio.work
+        assert original.kind == "cover"
+        desk.clock = lambda: 190.0
+        with monkeypatch.context() as busy:
+            busy.setattr(fence, "acquire_cloud_apply_lock", lambda *_: False)
+            _say(owner, "/neko leisure")
+            await asyncio.wait_for(asyncio.shield(studio._worker), 2)
+            assert book.read().seconds == 0
+            assert studio.pending_seconds() == 90
+
+        if after_busy == "readonly":
+            set_root_mode(storage, ROOT_MODE_MAINTENANCE_READONLY)
+        elif after_busy == "reselected":
+            book.visit(studio.today(), choice="journal")
+            assert book.visit(studio.today(), choice="cover").selection != original.selection
+
+        _say(owner, "/neko desk")
+        await studio.settle()
+        assert studio.pending_seconds() == 0
+        assert len(ids) == 2 and ids[0] == ids[1]
+        set_root_mode(storage, ROOT_MODE_NORMAL)
+        _say(owner, "/neko desk")
+        await studio.settle()
+        assert len(ids) == 2
+        assert book.read(original.id).seconds == (90 if after_busy == "released" else 0)
+    finally:
+        await owner.aclose()

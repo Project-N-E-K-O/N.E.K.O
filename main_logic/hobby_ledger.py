@@ -675,6 +675,10 @@ _stage_changes: WeakValueDictionary[Path, Event] = WeakValueDictionary()
 _stage_lock = Lock()
 
 
+class LedgerBusy(RuntimeError):
+    """The storage root is writable but this transaction has not started."""
+
+
 class HobbyLedger:
     """One SQLite file per role, with transactional drafts and portable originals."""
 
@@ -702,11 +706,22 @@ class HobbyLedger:
             # Bind the original root, but read its mode for each write. Keep the
             # storage transaction through SQLite commit, including retirement.
             if write and callable(getattr(self._config_manager, "load_root_state", None)):
-                from utils.cloudsave_runtime import cloudsave_writable_transaction
+                from utils.cloudsave_runtime import (
+                    ROOT_MODE_NORMAL,
+                    MaintenanceModeError,
+                    cloudsave_writable_transaction,
+                )
 
-                stack.enter_context(cloudsave_writable_transaction(
-                    self._config_manager, operation="save", target="companion/hobbies",
-                ))
+                try:
+                    stack.enter_context(cloudsave_writable_transaction(
+                        self._config_manager, operation="save", target="companion/hobbies",
+                    ))
+                except MaintenanceModeError as exc:
+                    # The shared fence also reports a failed nonblocking lock
+                    # acquisition. Only that case on a normal root can retry.
+                    if exc.mode == ROOT_MODE_NORMAL:
+                        raise LedgerBusy from exc
+                    raise
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
             db = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=0.25 if read_only else 5)))
