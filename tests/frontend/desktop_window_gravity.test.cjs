@@ -3092,12 +3092,14 @@ test('a fresh edge attachment lets all avatar providers start a second cat drag 
   }
 });
 
-test('a cat on a window edge can start a direct mouse or touch drag with edge locking enabled', () => {
+test('window edges and inherited Live2D anchors allow direct mouse and touch drags with edge locking enabled', () => {
   for (const model of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
-    for (const [mode, edge, visualClass] of [
+    const placements = [
       ['desktop-window', 'left', 'is-cat1-desktop-window-edge-peeking'],
       ['top-edge', 'top', 'is-cat1-desktop-window-top-edge-active'],
-    ]) {
+    ];
+    if (model === 'live2d') placements.push(['live2d-edge-peek', 'left']);
+    for (const [mode, edge, visualClass] of placements) {
       for (const input of ['mouse', 'touch']) {
         const r = runtime({ model });
         r.window.__NEKO_DESKTOP_RUNTIME__ = { platform: 'win32' };
@@ -3117,7 +3119,8 @@ test('a cat on a window edge can start a direct mouse or touch drag with edge lo
         r.window.NekoEdgePeekController.begin({
           button: r.button, container: r.container, mode, edge, phase: 'peeking',
         });
-        r.button.classList.add(visualClass);
+        if (visualClass) r.button.classList.add(visualClass);
+        else r.container.setAttribute('data-neko-live2d-peek-anchor', edge);
         const label = `${model}/${mode}/${input}`;
         if (input === 'mouse') drag.down(360, 260);
         else drag.touchDown(360, 260);
