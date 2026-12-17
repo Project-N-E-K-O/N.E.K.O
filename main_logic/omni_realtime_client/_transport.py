@@ -1476,29 +1476,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             event
                         )
                     )
+                    pending_vad = self._response_arbiter.server_vad_response_pending
                     expose_response = self._response_arbiter.notify_response_created(event)
                     self._response_created_total += 1
                     self._last_response_created_time = time.time()
-                    if not expose_response:
-                        # A delayed announcement for a content-started owner is
-                        # consumed without beginning host lifecycle twice, but
-                        # still proves that this connection announces.
-                        if confirms_started_owner:
-                            self._announces_responses = True
+                    if not expose_response and not confirms_started_owner:
                         continue
                     self._announces_responses = True
-                    self._begin_response_lifecycle(
-                        _response_id_text(
-                            (event.get("response") or {}).get("id")
-                            if isinstance(event.get("response"), dict)
-                            else None
-                        )
-                    )
-                    if (
-                        self._identified_voice_scope == self._tool_scope_generation
-                        and self._current_response_source in (None, "tool_result")
-                    ):
-                        self._announced_voice_epoch = self._current_turn_epoch
+                    response = event.get("response")
+                    response_id = _response_id_text(response.get("id") if isinstance(response, dict) else None)
+                    # Content can start a continuation before its announcement.
+                    # Confirm that owner without starting a second host lifecycle.
+                    if expose_response:
+                        self._begin_response_lifecycle(response_id)
+                    self._confirm_voice_response(response_id, pending_vad=pending_vad)
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":
@@ -1520,6 +1511,8 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # Match the raw scoped-item ledger, which treats falsey IDs as absent.
                     if event.get("item_id") and started_item_id not in self._raw_speech_started_scoped_item_ids:
                         self._identified_voice_scope = self._tool_scope_generation
+                        if not self._has_server_vad:
+                            self._pending_voice_origin = (None, self._tool_scope_generation)
                     self._note_raw_speech_started_scope(event.get("item_id"))
                     self._speech_started_total += 1
                     logger.info("Speech detected")
@@ -1550,9 +1543,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # server-VAD response.  Marking this at speech_started can
                     # steal an explicit response.created whose create was
                     # already accepted but whose echo is still in flight.
+                    already_pending = self._response_arbiter.server_vad_response_pending
                     self._response_arbiter.notify_server_vad_response_pending(
                         arm_timeout=False
                     )
+                    if self._response_arbiter.server_vad_response_pending:
+                        # The arbiter has one automatic slot. Two stops before
+                        # the first announcement cannot identify its speaker.
+                        self._pending_voice_origin = None
+                        if (
+                            not already_pending
+                            and self._identified_voice_scope is not None
+                            and event.get("item_id") == self._voice_handoff_server_item_id
+                        ):
+                            self._pending_voice_origin = (None, self._identified_voice_scope)
                     # The user's turn starts HERE on a server-VAD provider, not
                     # at response.created: on_new_message assigns the new
                     # speech id and fires USER_INPUT, and the provider's

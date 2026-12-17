@@ -1740,6 +1740,11 @@ class RealtimeResponseArbiter:
         )
         return True
 
+    @property
+    def server_vad_response_pending(self) -> bool:
+        """Whether an automatic response is still awaiting its announcement."""
+        return self._server_vad_response_pending
+
     def notify_server_vad_started(self) -> None:
         """Deliberately leave ownership unchanged until speech_stopped.
 

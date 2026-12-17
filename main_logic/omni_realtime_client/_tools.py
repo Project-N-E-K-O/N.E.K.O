@@ -383,6 +383,7 @@ class _ToolingMixin:
 
         self._tool_scope_generation = getattr(self, "_tool_scope_generation", 0) + 1
         self._identified_voice_scope = None
+        self._pending_voice_origin = None
         self._announced_voice_epoch = None
         self._scoped_transcript_task = None
         getattr(self, "_cancelled_tool_call_ids", set()).clear()
@@ -950,6 +951,9 @@ class _ToolingMixin:
 
         async def _send_owned_event(event: Dict[str, Any]) -> None:
             is_cancel = event.get("type") == "response.cancel"
+            # An item-driven continuation can start before send_event returns.
+            if not is_cancel and owner.scope_generation == self._identified_voice_scope:
+                self._pending_voice_origin = ("tool_result", owner.scope_generation)
             await self.send_event(
                 event,
                 send_guard=(
