@@ -192,14 +192,18 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
 
 @pytest.mark.unit
 @pytest.mark.parametrize("boundary", ["after_preflight", "after_withdrawal"])
+@pytest.mark.parametrize("during_scan", [False, True], ids=["before_hash", "during_hash"])
 def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollback(
-    tmp_path, monkeypatch, boundary,
+    tmp_path, monkeypatch, boundary, during_scan,
 ):
     manager = _make_config_manager(tmp_path)
     source = manager.app_docs_dir
     target = tmp_path / "target" / "N.E.K.O"
     a = _original(source, "journal A")
     b = _original(target, "cover B")
+    second = source / _ENTRY / "z.sqlite3"
+    if during_scan:
+        second.write_bytes(b"second work")
     _interrupt_publish(manager, source, target, monkeypatch, "published")
     checkpoint = migration.load_storage_migration(manager)
     transaction = Path(migration.migration_transaction_root(checkpoint))
@@ -210,17 +214,30 @@ def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollb
 
     check = migration._transaction_entries_diverged_from_source
     move = migration._move_entry_keeping_mode
+    hash_file = migration._hash_regular_file
+
+    def change_during_hash(path):
+        # The first file has already passed its own before/after check.
+        if path == second and not held.exists():
+            (source / _BOOK).rename(held)
+        return hash_file(path)
+
+    def change_source():
+        if during_scan:
+            sync.setattr(migration, "_hash_regular_file", change_during_hash)
+        else:
+            (source / _BOOK).rename(held)
 
     def change_after_check(**kwargs):
         missing = check(**kwargs)
         if not missing and not held.exists():
-            (source / _BOOK).rename(held)
+            change_source()
         return missing
 
     def change_after_move(previous, destination):
         move(previous, destination)
         if Path(destination) == withdrawn.parent:
-            (source / _BOOK).rename(held)
+            change_source()
 
     with monkeypatch.context() as sync:
         if boundary == "after_preflight":

@@ -1794,7 +1794,12 @@ def _source_matches_checkpoint(
                 return False
             if not expected["file_count"]:
                 return True
+        # A sync can change an already hashed file while another is being
+        # read. At disposal only, bind that one read to a stable inventory.
+        before = _metadata_fingerprint(entry) if require_manifest else None
         actual = _snapshot_path(entry)
+        if before is not None and _metadata_fingerprint(entry) != before:
+            return False
     except (StorageMigrationError, OSError):
         return False
     if lacks_manifest and actual["kind"] == "dir" and actual != expected:
