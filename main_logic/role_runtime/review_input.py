@@ -7,6 +7,7 @@ import json
 import os
 from contextlib import asynccontextmanager, suppress
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from . import settings
 from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
@@ -129,8 +130,14 @@ def _dedicated_config():
             return None
     elif not url or not key:
         return None
-    return dict(model=model, base_url=url, api_key=key, provider_type=provider,
-                api_protocol=os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None)
+    protocol = os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None
+    if provider == "anthropic" and not protocol:
+        try:
+            if urlsplit(url).hostname == "api.anthropic.com":
+                protocol = "anthropic"  # The shared client handles the SDK's /v1 prefix.
+        except ValueError:
+            return None
+    return dict(model=model, base_url=url, api_key=key, provider_type=provider, api_protocol=protocol)
 
 
 def _dedicated_reasoner(owner):
@@ -160,7 +167,8 @@ def _dedicated_reasoner(owner):
                 await asyncio.shield(setup)
             except asyncio.CancelledError:
                 cancelled = True
-        async with setup.result() as client:
+        client = setup.result()
+        try:
             if cancelled:
                 raise asyncio.CancelledError
             if _dedicated_config() != config:
@@ -174,6 +182,11 @@ def _dedicated_reasoner(owner):
                 return response.content
 
             yield MessageReasoner(review)
+        finally:
+            # A transport cleanup error must not discard an already returned
+            # response or hide the dispatch error. Cancellation still propagates.
+            with suppress(Exception):
+                await client.aclose()
 
     return PreparedReasoner(open_client)
 

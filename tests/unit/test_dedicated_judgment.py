@@ -45,7 +45,6 @@ def dedicated(monkeypatch):
         )
 
     client = AsyncMock()
-    client.__aenter__.return_value = client
     client.ainvoke.side_effect = answer
     factory = AsyncMock(return_value=client)
     monkeypatch.setattr(llm_client, "create_chat_llm_async", factory)
@@ -85,6 +84,46 @@ async def test_explicit_host_factory_remains_authoritative(dedicated, decline):
             await collect(host)
             callback.assert_awaited_once()
         dedicated[0].assert_not_called()
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.parametrize(("url", "override", "expected"), [
+    ("https://api.anthropic.com/v1", None, "https://api.anthropic.com"),
+    ("https://api.anthropic.com/v1", "custom", "https://api.anthropic.com/v1"),
+    ("https://example.invalid/v1", None, "https://example.invalid/v1"),
+])
+async def test_only_default_anthropic_dialect_normalizes_the_official_api(
+    dedicated, monkeypatch, url, override, expected,
+):
+    monkeypatch.setenv("NEKO_DELIBERATION_PROVIDER", "anthropic")
+    monkeypatch.setenv("NEKO_DELIBERATION_BASE_URL", url)
+    if override:
+        monkeypatch.setenv("NEKO_DELIBERATION_PROTOCOL", override)
+    owner = runtime.get_runtime(manager())
+    try:
+        say(owner, QUESTION)
+        await collect(owner.component("reviews"))
+        options = dedicated[0].await_args.kwargs
+        protocol = options["api_protocol"]
+        if override:
+            assert protocol == override
+        assert llm_client._normalize_anthropic_sdk_base_url(options["base_url"], protocol) == expected
+    finally:
+        await owner.aclose()
+
+
+async def test_close_failure_preserves_valid_advice(dedicated):
+    _, client = dedicated
+    client.aclose.side_effect = OSError("synthetic cleanup failure")
+    owner = runtime.get_runtime(manager())
+    try:
+        read = say(owner, QUESTION)
+        await collect(owner.component("reviews"))
+        assert json.loads(read())["advice"]["suggestion"] == "Wait"
+        client.aclose.assert_awaited_once()
+        row = resources.inference_budget.snapshot()["deliberation"]
+        assert (row["attempts"], row["usage_reports"], row["active"]) == (1, 1, 0)
     finally:
         await owner.aclose()
 
@@ -144,7 +183,7 @@ async def test_judgment_survives_chat_replacement_and_accounts_once(dedicated, m
         old.llm.ainvoke.assert_not_called()
         host.session.llm.ainvoke.assert_not_called()
         client.ainvoke.assert_awaited_once()
-        client.__aexit__.assert_awaited_once()
+        client.aclose.assert_awaited_once()
         row = pool.snapshot(owner.kernel.role_id)["deliberation"]
         assert (row["attempts"], row["usage_reports"], row["active"]) == (1, 1, 0)
         assert (row["input_tokens"], row["output_tokens"]) == (9, 4)
@@ -184,10 +223,14 @@ async def test_setup_rechecks_role_evidence_and_budget_before_sending(dedicated,
             monkeypatch.setenv("NEKO_DELIBERATION_MODEL", "another")
         else:
             monkeypatch.setattr(reviews._service, "_max_calls", 0)
+        if change in {"retire", "topic"}:
+            await asyncio.sleep(0)
+            assert pool.diagnostics()["deliberation_setup"]["active"] == 1
+            assert not any(task.done() for task in tasks)
         release.set()
         await asyncio.gather(*tasks)
         client.ainvoke.assert_not_called()
-        client.__aexit__.assert_awaited_once()
+        client.aclose.assert_awaited_once()
         assert pool.snapshot()["deliberation"]["attempts"] == 0
         assert pool.diagnostics()["deliberation_setup"]["active"] == 0
         if change == "retire":
@@ -288,6 +331,6 @@ async def test_model_failures_keep_local_facts_and_release_slots(dedicated, phas
         assert factory.await_count == int(phase != "limit")
         sent = int(phase not in {"limit", "setup"})
         assert pool.snapshot()["deliberation"]["attempts"] == sent
-        assert client.__aexit__.await_count == sent
+        assert client.aclose.await_count == sent
     finally:
         await owner.aclose()

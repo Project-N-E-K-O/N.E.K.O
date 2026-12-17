@@ -17,12 +17,13 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 | `NEKO_DELIBERATION_SESSION_MODEL` | 可选。填写当前文字会话的准确模型名，明确选择复用该实例。不默认回落到主聊 |
 | `NEKO_OFFLINE_REVIEW=1` | 关闭默认模型选择。离线测试只注入合成回调 |
 
-请在启动主服务的进程环境中设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_DELIBERATION=1`，然后从以下两种方式中选择一种。修改配置后重启服务。独立模型会收到这一题的约束、问题和相关事实，可能产生额外费用。请只在本机配置密钥。
+请在启动主服务的进程环境中设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_DELIBERATION=1`，然后从以下方式中选择一种。修改配置后重启服务。独立模型会收到这一题的约束、问题和相关事实，可能产生额外费用。请只在本机配置密钥。
 
-- **独立于主聊的实例**。设置专用模型名、服务地址和密钥，清除 `NEKO_DELIBERATION_SESSION_MODEL`。如果明确设置 `NEKO_DELIBERATION_PROVIDER=chatgpt`，沿用已有订阅适配器，无需另填服务地址和密钥。它无法保证硬性输出上限，要求 `NEKO_DELIBERATION_HARD_LIMIT=1` 时禁用该适配器。
+- **独立于主聊的实例**。设置专用模型名、服务地址和密钥，清除 `NEKO_DELIBERATION_SESSION_MODEL`。使用 Anthropic 官方服务并设置 `NEKO_DELIBERATION_PROVIDER=anthropic` 时，未指定协议会自动选用官方协议，服务地址可以带 `/v1`。
+- **使用 ChatGPT 订阅作为独立模型**。先登录订阅账户，设置专用模型名和 `NEKO_DELIBERATION_PROVIDER=chatgpt`。切换时清除 `NEKO_DELIBERATION_SESSION_MODEL`、旧服务地址 `NEKO_DELIBERATION_BASE_URL` 和旧密钥 `NEKO_DELIBERATION_API_KEY`。订阅适配器使用本机已登录的账户，残留的其他服务地址会让客户端创建失败。它无法保证硬性输出上限，要求 `NEKO_DELIBERATION_HARD_LIMIT=1` 时禁用该适配器。
 - **复用当前文字实例**。清除 `NEKO_DELIBERATION_MODEL`，把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名。文字会话变更时，尚未完成的这次调用不能把建议带到新会话。
 
-专用配置缺失必要字段或同时选了两种模型时，普通聊天照常工作，独立判断停用。关闭 `NEKO_DELIBERATION` 并重启即可停用两种方式。
+专用配置缺失必要字段或同时选了专用模型与当前文字实例时，普通聊天照常工作，独立判断停用。关闭 `NEKO_DELIBERATION` 并重启即可停用。
 
 宿主也可先调用 `settings.configure_reasoner_factory(factory)`。工厂可以返回 `MessageReasoner(invoke)`，其中 `await invoke(system, payload)` 接收两段已经按业务约束序列化的文字。也可返回异步函数，签名为 `async callback(question: str, facts: dict[str, str]) -> str`，在后台任务中返回建议 JSON。工厂本身必须只做本地装配，不随角色创建发起请求。传入 `None` 可以清除工厂。已注册工厂优先。工厂返回 `None` 会让本次角色没有判断服务，即使同时选了文字模型也不会回退。
 
@@ -31,6 +32,8 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 主动选择文字实例后，只有当前会话模型名与选择一致时才使用它的 `llm.ainvoke`。该调用单独发送约束与问题事实，不附带旧聊天、工具或角色档案。共用实例仍可能按供应商规则产生实际用量。本地测试用合成对象核对调用参数，没有向模型服务提交内容。
 
 调用次数与完整用量回执数分别统计。两种模型都按发起判断时的角色和资源池记账。每次调用先看 `response_metadata.token_usage`，再看 `usage_metadata`，只计入首份同时包含输入和输出数字的回执。两项都明确为零也算一份。仅有总数、单侧数字或缺少回执时，不增加 `usage_reports`。注入工厂只返回建议文本时，系统不会据此推算用量。
+
+本地次数按交给模型客户端的尝试统计。比如订阅账户尚未登录，客户端在调用时才报错，这次尝试也会占一个名额。实际费用请查看服务商账单。判断超时会让结果失效。如果客户端仍在创建，它会继续占用准备名额，直到后台创建结束。此时其他任务可能跳过这一轮。
 
 原生语音只观察到转写、没有本轮答复读取方时，用户开口仍使过时的判断失效，但不会为该观察启动新的答复推理。语音链路无需等待独立判断，也不会为迟到结果补一轮语音。
 
