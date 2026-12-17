@@ -1,8 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 
 function harness() {
     const listeners = new Map(), timers = new Map();
@@ -34,10 +36,16 @@ function harness() {
             disconnect() { observing = false; }
         },
     };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/avatar/avatar-ui-buttons/edge-peek-controller.js'), 'utf8'), {
-        window, setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
+    const context = vm.createContext({
+        window,
+        setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
         clearTimeout: id => timers.delete(id),
     });
+    runMigratedPartInContext(
+        'static/avatar/avatar-ui-buttons/edge-peek-controller.js',
+        context,
+        { repoRoot },
+    ).initEdgePeekController(window);
     return {
         window, button, container, artClasses, timers,
         controller: window.NekoEdgePeekController,

@@ -7,7 +7,14 @@ const vm = require('node:vm');
 // pytest 包装层把本文件内容写到临时路径再交给 node 跑，__dirname 不是仓库根。
 const fileRoot = path.resolve(__dirname, '..', '..');
 const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
-const read = (rel) => fs.readFileSync(path.join(PROJECT_ROOT, ...rel.split('/')), 'utf8');
+const {
+    loadDomainSourcesManifest,
+    readMigratedPartSource,
+} = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const MIGRATED_FILES = loadDomainSourcesManifest({ repoRoot: PROJECT_ROOT }).files;
+const read = (rel) => Object.prototype.hasOwnProperty.call(MIGRATED_FILES, rel)
+    ? readMigratedPartSource(rel, { repoRoot: PROJECT_ROOT, transpile: true })
+    : fs.readFileSync(path.join(PROJECT_ROOT, ...rel.split('/')), 'utf8');
 
 const FRAME_PACING_SRC = read('static/frame-pacing.js');
 const LIVE2D_CORE_SRC = read('static/live2d/live2d-core.js');
@@ -2215,12 +2222,13 @@ test('契约：PNGTuber / 猫形态游乐场 / VN Motion 的帧循环均已接�
     assert.match(dragSubactionsSrc, /typeof state\.syncFrame === 'function'/);
     assert.match(dragSubactionsSrc, /typeof state\.pairMoveFrame === 'function'/);
 
-    // 2b. idle-desktop-window-interactions.js 的 schedulePacedFrame/cancelPacedFrame 必须定义在调用它们的第二个 IIFE 内
+    // 2b. idle-desktop-window-interactions 的 schedulePacedFrame/cancelPacedFrame 必须定义在调用它们的 initDesktopWindowDoorWalk 函数作用域内
     const interactionsSrc = read('static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js');
-    const secondIifeStart = interactionsSrc.indexOf('(function () {', interactionsSrc.indexOf('(function () {') + 1);
-    assert.ok(secondIifeStart > 0);
-    assert.ok(interactionsSrc.indexOf('function schedulePacedFrame(', secondIifeStart) > secondIifeStart, 'schedulePacedFrame 须位于第二个 IIFE 作用域内');
-    assert.ok(interactionsSrc.indexOf('function cancelPacedFrame(', secondIifeStart) > secondIifeStart, 'cancelPacedFrame 须位于第二个 IIFE 作用域内');
+    const doorWalkMatch = /function\s+initDesktopWindowDoorWalk\s*\(/.exec(interactionsSrc);
+    assert.ok(doorWalkMatch && doorWalkMatch.index >= 0, '找不到 initDesktopWindowDoorWalk');
+    const doorWalkScope = interactionsSrc.slice(doorWalkMatch.index);
+    assert.match(doorWalkScope, /function\s+schedulePacedFrame\s*\(/, 'schedulePacedFrame 须位于 initDesktopWindowDoorWalk 作用域内');
+    assert.match(doorWalkScope, /function\s+cancelPacedFrame\s*\(/, 'cancelPacedFrame 须位于 initDesktopWindowDoorWalk 作用域内');
 
     // 2c. idle-playground.js 默认地面/空中水平阻尼须按 dt*60 缩放，低帧率调度下不改变滑行距离
     const pgSrc = read('static/avatar/avatar-ui-buttons/idle-playground.js');

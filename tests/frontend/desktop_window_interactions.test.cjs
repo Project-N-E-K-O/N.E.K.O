@@ -5,10 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const coordinatorPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js'
-);
+const { runMigratedPartInContext } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
 
 function createRuntime(options = {}) {
   const listeners = new Map();
@@ -50,7 +48,11 @@ function createRuntime(options = {}) {
     String,
     Date: { now: () => now },
   });
-  vm.runInContext(fs.readFileSync(coordinatorPath, 'utf8'), context);
+  runMigratedPartInContext(
+    coordinatorLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowInteractions();
   return {
     window,
     emit(value) {

@@ -5,14 +5,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const runnerPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js'
-);
-const coordinatorPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js'
-);
+const {
+  readMigratedPartSource,
+  runMigratedPartInContext,
+} = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const runnerLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js';
+const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
+const desktopWindowIndexPath = path.join(projectRoot, 'frontend/app-shell/src/avatar/desktop-window/index.ts');
 const templatePath = path.join(projectRoot, 'templates/index.html');
 const methodsReturnPath = path.join(
   projectRoot,
@@ -177,7 +176,11 @@ function createRuntime(options = {}) {
     },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(coordinatorPath, 'utf8'), context);
+  runMigratedPartInContext(
+    coordinatorLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowInteractions();
   if (window.NekoDesktopWindowInteractions) {
     window.NekoDesktopWindowInteractions.register({
       kind: 'desktop-window-edge-peek',
@@ -191,7 +194,11 @@ function createRuntime(options = {}) {
       cancel: () => false,
     });
   }
-  vm.runInContext(fs.readFileSync(runnerPath, 'utf8'), context);
+  runMigratedPartInContext(
+    runnerLegacyPath,
+    context,
+    { repoRoot: projectRoot }
+  ).initIdleDesktopWindowTopEdge();
   const startupCallbacks = Array.from(timers.values());
   timers.clear();
   startupCallbacks.forEach((callback) => callback());
@@ -256,13 +263,17 @@ function sensingResult(revision, rect, extra = {}) {
 
 test('desktop runner is loaded after the sole sensing owner and stays independent from compact', () => {
   const template = fs.readFileSync(templatePath, 'utf8');
-  const source = fs.readFileSync(runnerPath, 'utf8');
+  const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
+  const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
   const returnSource = fs.readFileSync(methodsReturnPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');
   const ownerIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
-  const runnerIndex = template.indexOf('/static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js');
+  const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
+  const selectorCallIndex = domainEntry.indexOf('initIdleDesktopWindowInteractions();');
+  const runnerCallIndex = domainEntry.indexOf('initIdleDesktopWindowTopEdge();');
 
-  assert.ok(ownerIndex >= 0 && runnerIndex > ownerIndex);
+  assert.ok(ownerIndex >= 0 && domainIndex > ownerIndex);
+  assert.ok(selectorCallIndex >= 0 && runnerCallIndex > selectorCallIndex);
   assert.match(source, /TRIGGER_DISTANCE_PX\s*=\s*200/);
   assert.doesNotMatch(source, /_stepNekoIdleCat1Walk|_finishNekoIdleCat1CompactTopEdgeWalk|_dropNekoIdleCat1FromCompactTopEdge/);
   assert.doesNotMatch(source, /COMPACT_TOP_EDGE_FOLLOW_DISTANCE|compact-mirror|compactTopEdgeRearm|is-cat1-on-compact-top-edge/);
@@ -279,7 +290,7 @@ test('desktop runner is loaded after the sole sensing owner and stays independen
 });
 
 test('desktop interaction start safety is renderer-owned rather than a Cat Mind gate', () => {
-  const source = fs.readFileSync(coordinatorPath, 'utf8');
+  const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
   const start = source.indexOf('function canStart');
   const end = source.indexOf('function reportRunnerFailure', start);
   assert.ok(start >= 0 && end > start);

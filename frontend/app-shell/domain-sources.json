@@ -16,6 +16,20 @@
       "requiresGlobals": [
         "appState"
       ]
+    },
+    "avatar-ui-buttons-home-extras": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "avatar-ui-buttons-desktop-window": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "_createNekoIdleDragSampleSession",
+        "_recordNekoIdleDragSample",
+        "_getNekoIdleDragReleaseVelocity"
+      ]
     }
   },
   "directories": {
@@ -68,6 +82,14 @@
     "static/app/app-ui/return-transitions.js": "frontend/app-shell/src/ui/return-transitions.ts",
     "static/app/app-ui/return-window-drag.js": "frontend/app-shell/src/ui/return-window-drag.ts",
     "static/app/app-ui/surface-floating-controls.js": "frontend/app-shell/src/ui/surface-floating-controls.ts",
-    "static/app/app-ui/wrapup-final-guards.js": "frontend/app-shell/src/ui/wrapup-final-guards.ts"
+    "static/app/app-ui/wrapup-final-guards.js": "frontend/app-shell/src/ui/wrapup-final-guards.ts",
+    "static/avatar/avatar-ui-buttons/cat-art-input.js": "frontend/app-shell/src/avatar/home-extras/cat-art-input.ts",
+    "static/avatar/avatar-ui-buttons/cat-edge-lift.js": "frontend/app-shell/src/avatar/home-extras/cat-edge-lift.ts",
+    "static/avatar/avatar-ui-buttons/collision-deformation.js": "frontend/app-shell/src/avatar/home-extras/collision-deformation.ts",
+    "static/avatar/avatar-ui-buttons/edge-peek-controller.js": "frontend/app-shell/src/avatar/home-extras/edge-peek-controller.ts",
+    "static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-edge-peek.ts",
+    "static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-gravity.ts",
+    "static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-interactions.ts",
+    "static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts"
   }
 }

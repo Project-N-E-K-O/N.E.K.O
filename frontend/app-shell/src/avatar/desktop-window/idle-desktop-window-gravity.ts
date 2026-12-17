@@ -1,12 +1,42 @@
 /**
+ * frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-gravity.ts
  * Gravity shared by every cat tier and action. The window is a moving box:
  * collisions use wall-relative velocity, while the cat keeps its own inertia.
  * Non-movement actions keep their art; walks resume after settling. Physics
  * owns motion and containment. The playground delegates its cat body here.
+ *
+ * Strictly zero top-level side effects: initialized only when
+ * `initIdleDesktopWindowGravity()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('avatar-ui-buttons-desktop-window')`.
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare global {
+    var _getActiveNekoIdleReturnTier: any;
+    var _getNekoGoodbyeIdleAppearance: any;
+    var _NEKO_GOODBYE_IDLE_APPEARANCE_CAT: any;
+    var _getNekoIdleReturnContainerFromButton: any;
+    var _syncNekoIdleCat1PlaygroundCatVisibleInsets: any;
+    var _getNekoIdleCat1PlaygroundViewportLeftPx: any;
+    var _getNekoIdleCat1PlaygroundViewportRightPx: any;
+    var _getNekoIdleCat1PlaygroundViewportTopPx: any;
+    var _getNekoIdleCat1PlaygroundViewportBottomPx: any;
+    var _startNekoIdleCat1PlaygroundPhysics: any;
+    var _setNekoIdleCat1PlaygroundBodyPosition: any;
+    var _createNekoIdleDragSampleSession: any;
+    var _recordNekoIdleDragSample: any;
+    var _getNekoIdleDragReleaseVelocity: any;
+
+    interface Window {
+        nekoDesktopWindowSensingContext?: any;
+        nekoFramePacing?: any;
+        NekoDesktopWindowGravity?: any;
+        nekoCatMind?: any;
+    }
+}
+
+export function initIdleDesktopWindowGravity(): void {
     const sensingContext = window.nekoDesktopWindowSensingContext;
     if (!sensingContext || typeof sensingContext.subscribe !== 'function') return;
 
@@ -26,10 +56,10 @@
     // Fallback for callers without a Playground body. Real bodies supply the
     // current asset's stable, frame-union hull through the resource registry.
     const insets = Object.freeze({ left: 89 / 512, top: 49 / 512, right: 118 / 512, bottom: 19 / 512 });
-    let current = null;
-    let latest = null;
+    let current: any = null;
+    let latest: any = null;
 
-    function schedulePacedFrame(callback) {
+    function schedulePacedFrame(callback: FrameRequestCallback): any {
         const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
         if (pacing && typeof pacing.requestPacedFrame === 'function') {
             return pacing.requestPacedFrame(callback);
@@ -37,7 +67,7 @@
         return window.requestAnimationFrame(callback);
     }
 
-    function cancelPacedFrame(handle) {
+    function cancelPacedFrame(handle: any): void {
         if (!handle) return;
         if (typeof handle === 'function') {
             try { handle(); } catch (_) {}
@@ -49,34 +79,34 @@
     // Only an explicit pointer release may hand the cat to a window.
     // A held drag is free, while a throw and a fresh native scene must never
     // claim a stationary cat.
-    let pendingAdmission = null;
+    let pendingAdmission: any = null;
     let sceneUnavailable = false;
     let playgroundActive = false;
     let disposed = false;
-    let removalObserver = null;
-    let dragMotions = new WeakMap();
-    let cachedBorders = null;
+    let removalObserver: MutationObserver | null = null;
+    let dragMotions = new WeakMap<object, any>();
+    let cachedBorders: { key: string; borders: any[] } | null = null;
     // A stationary press sets body.dragging, so a window that disappears during
     // the press cannot drop the cat until the pointer is released.
-    let lostDesktopSupport = new WeakSet();
+    const lostDesktopSupport = new WeakSet<object>();
 
-    function now() {
+    function now(): number {
         return typeof performance !== 'undefined' && typeof performance.now === 'function'
             ? performance.now() : Date.now();
     }
 
-    function prefersReducedMotion() {
+    function prefersReducedMotion(): boolean {
         return !!(window.matchMedia
             && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     }
 
-    function refreshReducedMotion(state) {
+    function refreshReducedMotion(state: any): boolean {
         if (!state || !state.button) return !!(state && state.reduceMotion);
         state.reduceMotion = prefersReducedMotion();
         return state.reduceMotion;
     }
 
-    function rect(value) {
+    function rect(value: any): { x: number; y: number; width: number; height: number } | null {
         if (!value) return null;
         const x = Number(value.x === undefined ? value.left : value.x);
         const y = Number(value.y === undefined ? value.top : value.y);
@@ -86,18 +116,18 @@
         return { x, y, width, height };
     }
 
-    function clampSpeed(value) {
+    function clampSpeed(value: number): number {
         return Math.max(-MAX_SPEED, Math.min(MAX_SPEED, value));
     }
 
-    function screenOrigin() {
+    function screenOrigin(): { x: number; y: number } {
         return {
-            x: Number(window.screenX ?? window.screenLeft) || 0,
-            y: Number(window.screenY ?? window.screenTop) || 0,
+            x: Number(window.screenX ?? (window as any).screenLeft) || 0,
+            y: Number(window.screenY ?? (window as any).screenTop) || 0,
         };
     }
 
-    function boundsFor(windowRect, size, body = null, origin = null) {
+    function boundsFor(windowRect: any, size: any, body: any = null, origin: any = null): any {
         const target = rect(windowRect);
         const viewportWidth = Number(window.innerWidth);
         const viewportHeight = Number(window.innerHeight);
@@ -117,7 +147,7 @@
         return bounds.right - bounds.left >= 2 && bounds.bottom - bounds.top >= 2 ? bounds : null;
     }
 
-    function isCat(button, container) {
+    function isCat(button: any, container: any): boolean {
         return !!(button && container && button.isConnected !== false && container.isConnected !== false
             && container.style.display !== 'none'
             && ['cat1', 'cat2', 'cat3'].includes(button.getAttribute('data-neko-idle-tier'))
@@ -125,7 +155,7 @@
             && _getNekoGoodbyeIdleAppearance() === _NEKO_GOODBYE_IDLE_APPEARANCE_CAT);
     }
 
-    function isReturning(button) {
+    function isReturning(button: any): boolean {
         const container = _getNekoIdleReturnContainerFromButton(button);
         // The general return/action guard also includes the drag click guard,
         // which remains set briefly after mouseup. That guard must not discard
@@ -133,7 +163,7 @@
         return container?.getAttribute('data-neko-model-cat-transitioning') === 'cat-to-model';
     }
 
-    function getBody(button, synchronize = true) {
+    function getBody(button: any, synchronize = true): any {
         const playground = button && button.__nekoIdleCat1PlaygroundDropState;
         const body = playground && playground.active && !playground.released
             && playground.bodies && playground.bodies.get('cat') || null;
@@ -143,13 +173,13 @@
         return body;
     }
 
-    function contains(bounds, position) {
+    function contains(bounds: any, position: any): boolean {
         return !!(bounds && position && position.x >= bounds.left - CONTACT_EPSILON
             && position.x <= bounds.right + CONTACT_EPSILON
             && position.y >= bounds.top - CONTACT_EPSILON && position.y <= bounds.bottom + CONTACT_EPSILON);
     }
 
-    function desktopBounds(size, hull, origin) {
+    function desktopBounds(size: any, hull: any, origin: any): any {
         const left = typeof _getNekoIdleCat1PlaygroundViewportLeftPx === 'function'
             ? _getNekoIdleCat1PlaygroundViewportLeftPx() : 0;
         const right = typeof _getNekoIdleCat1PlaygroundViewportRightPx === 'function'
@@ -163,7 +193,7 @@
         }, size, { visibleInsetRatios: hull }, origin);
     }
 
-    function sceneFor(result) {
+    function sceneFor(result: any): any[] {
         if (!result || result.status === 'unavailable') return [];
         // Legacy sensing has only the focused-window rect and is not a gravity
         // scene. Treating it as a synthetic container makes Playground gravity
@@ -171,22 +201,22 @@
         return Array.isArray(result.windows) ? result.windows : [];
     }
 
-    function sceneSignature(scene) {
+    function sceneSignature(scene: any[]): string {
         return scene.map(item => `${item.key}:${item.collisionOnly === true}:${item.rect.x},${item.rect.y},${item.rect.width},${item.rect.height}`).join('|');
     }
 
-    function localRect(value, origin = screenOrigin()) {
+    function localRect(value: any, origin = screenOrigin()): { x: number; y: number; width: number; height: number } {
         return { x: value.x - origin.x, y: value.y - origin.y, width: value.width, height: value.height };
     }
 
-    function rayInterval(position, direction, low, high) {
+    function rayInterval(position: number, direction: number, low: number, high: number): [number, number] | null {
         if (!direction) return position > low && position < high ? [-Infinity, Infinity] : null;
         const a = (low - position) / direction;
         const b = (high - position) / direction;
         return [Math.min(a, b), Math.max(a, b)];
     }
 
-    function closestUncoveredPosition(position, obstacles, bounds) {
+    function closestUncoveredPosition(position: any, obstacles: any[], bounds: any): { x: number; y: number } | null {
         // Between vertical edges the same windows block the column. A closest
         // point must lie at the cat's current x, a window edge, or a screen edge.
         const columns = new Set([
@@ -197,13 +227,13 @@
             if (right > bounds.left && right < bounds.right) columns.add(right);
         }
         const y = Math.max(bounds.top, Math.min(bounds.bottom, position.y));
-        let closest = null;
+        let closest: { x: number; y: number } | null = null;
         let bestDistance = Infinity;
         for (const x of columns) {
             if (Math.abs(x - position.x) >= bestDistance) continue;
-            const spans = obstacles.filter(r => x > r.left && x < r.right)
-                .map(r => [r.top, r.bottom]).sort((a, b) => a[0] - b[0]);
-            const covered = [];
+            const spans: [number, number][] = obstacles.filter(r => x > r.left && x < r.right)
+                .map((r): [number, number] => [r.top, r.bottom]).sort((a, b) => a[0] - b[0]);
+            const covered: [number, number][] = [];
             for (const [top, bottom] of spans) {
                 const last = covered[covered.length - 1];
                 if (last && top < last[1]) last[1] = Math.max(last[1], bottom);
@@ -221,10 +251,10 @@
         return closest;
     }
 
-    function pinnedWindowExit(state, scene, origin) {
+    function pinnedWindowExit(state: any, scene: any[], origin: any): any {
         const { x, y, size, hull } = state;
-        const obstacles = [];
-        let covered;
+        const obstacles: any[] = [];
+        let covered: any;
         for (const item of scene) {
             if (item.collisionOnly !== true) continue;
             const r = localRect(item.rect, origin);
@@ -245,8 +275,8 @@
         const bounds = desktopBounds(size, hull, origin);
         if (!bounds) return null;
 
-        function exitAlong(dx, dy) {
-            const spans = [];
+        function exitAlong(dx: number, dy: number): any {
+            const spans: [number, number][] = [];
             for (const obstacle of obstacles) {
                 const horizontal = rayInterval(x, dx, obstacle.left, obstacle.right);
                 const vertical = rayInterval(y, dy, obstacle.top, obstacle.bottom);
@@ -281,7 +311,11 @@
         return { ...closest, dx: (closest.x - x) / distance, dy: (closest.y - y) / distance, bounds };
     }
 
-    function ejectFromPinnedWindow(state, scene, exit = pinnedWindowExit(state, scene, screenOrigin())) {
+    function ejectFromPinnedWindow(
+        state: any,
+        scene: any[],
+        exit: any = pinnedWindowExit(state, scene, screenOrigin()),
+    ): boolean {
         if (!exit) return false;
         const speed = prefersReducedMotion() ? 0 : PINNED_WINDOW_EJECT_SPEED;
         Object.assign(state, {
@@ -297,25 +331,26 @@
         return true;
     }
 
-    function buildBorders(scene, ownerKey) {
+    function buildBorders(scene: any[], ownerKey: any): any[] {
         const origin = screenOrigin();
         const cacheKey = `${ownerKey == null ? '\0' : ownerKey}|${origin.x},${origin.y}|${window.innerWidth},${window.innerHeight}|${sceneSignature(scene)}`;
         if (cachedBorders && cachedBorders.key === cacheKey) return cachedBorders.borders;
-        const borders = [];
+        const borders: any[] = [];
         const windows = scene.map(item => ({ ...item, rect: localRect(item.rect, origin) }));
         windows.forEach((item, index) => {
             if (item.key === ownerKey) return;
             const r = item.rect;
-            for (const [side, axis, line, low, high] of [
+            const sides: [string, string, number, number, number][] = [
                 ['left', 'x', r.x, r.y, r.y + r.height],
                 ['right', 'x', r.x + r.width, r.y, r.y + r.height],
                 ['top', 'y', r.y, r.x, r.x + r.width],
                 ['bottom', 'y', r.y + r.height, r.x, r.x + r.width],
-            ]) {
+            ];
+            for (const [side, axis, line, low, high] of sides) {
                 const axisLimit = axis === 'x' ? window.innerWidth : window.innerHeight;
                 const tangentLimit = axis === 'x' ? window.innerHeight : window.innerWidth;
                 if (line < 0 || line > axisLimit) continue;
-                let spans = [[Math.max(0, low), Math.min(tangentLimit, high)]];
+                let spans: [number, number][] = [[Math.max(0, low), Math.min(tangentLimit, high)]];
                 // Only painted foreground rectangles obscure a border. App
                 // carriers are absent, so transparent gaps remain traversable.
                 for (const foreground of windows.slice(0, index)) {
@@ -328,8 +363,8 @@
                     if (line < min || line > max) continue;
                     const a = axis === 'x' ? f.y : f.x;
                     const b = a + (axis === 'x' ? f.height : f.width);
-                    spans = spans.flatMap(([start, end]) => b <= start || a >= end ? [[start, end]]
-                        : [[start, Math.min(end, a)], [Math.max(start, b), end]].filter(([s, e]) => e > s));
+                    spans = spans.flatMap(([start, end]): [number, number][] => b <= start || a >= end ? [[start, end]]
+                        : ([[start, Math.min(end, a)], [Math.max(start, b), end]] as [number, number][]).filter(([s, e]) => e > s));
                 }
                 for (const [start, end] of spans) {
                     if (end > start) borders.push({
@@ -342,13 +377,19 @@
         return borders;
     }
 
-    function borderLine(item, side) {
+    function borderLine(item: any, side: string): number {
         const r = localRect(item.rect);
         return side === 'left' ? r.x : side === 'right' ? r.x + r.width
             : side === 'top' ? r.y : r.y + r.height;
     }
 
-    function collideBorders(state, previous, dt, previousScene = null, moving = false) {
+    function collideBorders(
+        state: any,
+        previous: any,
+        dt: number,
+        previousScene: any[] | null = null,
+        moving = false,
+    ): void {
         refreshReducedMotion(state);
         const hull = state.hull;
         const offsets = { left: state.size.width * hull.left, right: state.size.width * (1 - hull.right),
@@ -357,7 +398,7 @@
         // Swept body/segment crossings prevent tunnelling through thin borders,
         // including a wall moved across the entire cat between native samples.
         for (let pass = 0; pass < 4; pass++) {
-            let first = null;
+            let first: any = null;
             for (const edge of state.borders) {
                 const oldWindow = oldWindows && oldWindows.get(edge.key);
                 const oldLine = oldWindow ? borderLine(oldWindow, edge.side) : edge.line;
@@ -382,7 +423,7 @@
             if (!first) break;
             const { edge, direction, offset, oldLine } = first;
             const velocity = edge.axis === 'x' ? 'vx' : 'vy';
-            const wallSpeed = moving && oldWindows.has(edge.key) && dt >= 1 / 240 && dt <= MAX_SAMPLE_SECONDS
+            const wallSpeed = moving && oldWindows && oldWindows.has(edge.key) && dt >= 1 / 240 && dt <= MAX_SAMPLE_SECONDS
                 ? clampSpeed((edge.line - oldLine) / dt) : 0;
             const implied = dt > 0 ? (state[edge.axis] - previous[edge.axis] - edge.line + oldLine) / dt : 0;
             const speed = Math.max(0, (state[velocity] - wallSpeed) * direction, implied * direction);
@@ -411,7 +452,7 @@
         if (state.x < b.left || state.x > b.right || state.y < b.top || state.y > b.bottom) collide(state);
     }
 
-    function getCandidate(admission) {
+    function getCandidate(admission: any): any {
         if (disposed || !playgroundActive || current || !latest || !admission) return null;
         const button = admission.button;
         const container = button && _getNekoIdleReturnContainerFromButton(button);
@@ -448,7 +489,7 @@
         return exit && { ...candidate, windowKey: '', bounds: exit.bounds, borders: buildBorders(scene, ''), exit };
     }
 
-    function render(state, options = {}) {
+    function render(state: any, options: Record<string, any> = {}): void {
         settleWindowImpacts(state);
         refreshReducedMotion(state);
         // Identical writes still notify MutationObservers in Chromium. Avoid
@@ -473,18 +514,18 @@
         publishMovementState(state);
     }
 
-    function canWalk(button) {
+    function canWalk(button?: any): boolean {
         return !current || (button && current.button !== button)
             || (current.grounded && current.vx === 0 && !current.deformationActive && !paused(current));
     }
 
-    function isMoving(button) {
+    function isMoving(button?: any): boolean {
         return !!(current && (!button || current.button === button) && !paused(current)
             && isCat(current.button, current.container) && !isReturning(current.button)
             && (!current.grounded || current.vx !== 0 || current.vy !== 0 || current.deformationActive));
     }
 
-    function publishMotionState(state) {
+    function publishMotionState(state: any): void {
         const moving = isMoving(state.button);
         if (state.motionActive === moving) return;
         state.motionActive = moving;
@@ -493,7 +534,7 @@
         }));
     }
 
-    function publishMovementState(state) {
+    function publishMovementState(state: any): void {
         publishMotionState(state);
         const allowed = canWalk(state.button);
         if (state.walkAllowed === allowed) return;
@@ -503,18 +544,18 @@
         }));
     }
 
-    function usesContinuousDrag(container) {
+    function usesContinuousDrag(container: any): boolean {
         // Keep the Windows carrier fixed during Playground physics. Native shrink/restore
         // hides both the DOM and BrowserWindow while awaiting IPC/resize, leaving
         // a visible gap before a throw. All avatar providers have a DOM drag path.
-        if (disposed || !playgroundActive || window.__NEKO_DESKTOP_RUNTIME__?.platform !== 'win32') return false;
+        if (disposed || !playgroundActive || (window as any).__NEKO_DESKTOP_RUNTIME__?.platform !== 'win32') return false;
         return [...document.querySelectorAll('.neko-idle-return-btn')].some(button =>
             _getNekoIdleReturnContainerFromButton(button) === container && isCat(button, container));
     }
 
     // Only committed physical owners report impacts. Position probes used by
     // providers and walks never own a contact. Keep substeps in one result.
-    function settleWindowImpacts(state) {
+    function settleWindowImpacts(state: any): void {
         const owner = state.impactBody || state;
         const contacts = owner.catWindowContacts;
         if (!contacts) return;
@@ -527,7 +568,15 @@
         }
     }
 
-    function impact(state, impactVelocityChange, direction, windowKey, axis, position, realImpact = true) {
+    function impact(
+        state: any,
+        impactVelocityChange: number,
+        direction: string,
+        windowKey: string,
+        axis: string,
+        position: number,
+        realImpact = true,
+    ): void {
         const playground = state.button?.__nekoIdleCat1PlaygroundDropState;
         if (realImpact && (state === current || state.impactBody) && !playground?.entryFall &&
             !state.pointerHeld && impactVelocityChange > 0) {
@@ -551,7 +600,7 @@
         }) || state.deformationActive;
     }
 
-    function collide(state, walls = {}) {
+    function collide(state: any, walls: Record<string, number> = {}): void {
         refreshReducedMotion(state);
         const b = state.bounds;
         for (const axis of [
@@ -579,7 +628,7 @@
             }
         }
         const foot = state.y + state.size.height * (1 - state.hull.bottom);
-        const support = state.borders.find(edge => edge.axis === 'y' && Math.abs(foot - edge.line) <= CONTACT_EPSILON
+        const support = state.borders.find((edge: any) => edge.axis === 'y' && Math.abs(foot - edge.line) <= CONTACT_EPSILON
             && state.x + state.size.width * (1 - state.hull.right) > edge.start
             && state.x + state.size.width * state.hull.left < edge.end);
         const floor = support ? support.line - state.size.height * (1 - state.hull.bottom) : b.bottom;
@@ -590,7 +639,7 @@
         }
     }
 
-    function step(state, dt) {
+    function step(state: any, dt: number): void {
         const previous = { x: state.x, y: state.y };
         state.vy = clampSpeed(state.vy + GRAVITY * dt);
         state.vx *= Math.exp(-(state.grounded ? 7 : 0.35) * dt);
@@ -601,13 +650,13 @@
         if (state.grounded && Math.abs(state.vx) < 2) state.vx = 0;
     }
 
-    function paused(state) {
+    function paused(state: any): boolean {
         const dragging = state.container.getAttribute('data-dragging');
         const body = getBody(state.button, false);
         return state.pointerHeld || dragging === 'pending' || dragging === 'true' || !!(body && body.dragging);
     }
 
-    function requestFrame(state) {
+    function requestFrame(state: any): void {
         if (current !== state || state.frame || paused(state)) return;
         if (getBody(state.button)) {
             if (typeof _startNekoIdleCat1PlaygroundPhysics === 'function') {
@@ -618,7 +667,7 @@
         state.frame = schedulePacedFrame((timestamp) => tick(state, timestamp));
     }
 
-    function advancePhysics(state, timestamp) {
+    function advancePhysics(state: any, timestamp: number): void {
         // Native facts and RAF callbacks share one monotonic simulation clock.
         // A fact can arrive after a RAF timestamp was assigned but before its
         // callback runs; never move the clock backwards or integrate twice.
@@ -638,7 +687,7 @@
         }
     }
 
-    function tick(state, timestamp) {
+    function tick(state: any, timestamp: number): void {
         state.frame = 0;
         if (current !== state) return;
         if (!isCat(state.button, state.container) || isReturning(state.button)) {
@@ -655,7 +704,7 @@
         if (!state.grounded || state.vx !== 0 || state.deformationActive) requestFrame(state);
     }
 
-    function finishDesktopLanding(state) {
+    function finishDesktopLanding(state: any): boolean {
         if (state.windowKey || !state.grounded || state.y !== state.bounds.bottom
             || state.vx !== 0 || state.deformationActive) return false;
         // An interrupted window interaction ends at the desktop floor.
@@ -663,7 +712,7 @@
         return true;
     }
 
-    function cancel(button) {
+    function cancel(button?: any): boolean {
         const state = current;
         if (!state || (button && state.button !== button)) return false;
         current = null;
@@ -690,7 +739,7 @@
         return true;
     }
 
-    function resumePendingAdmission(admission) {
+    function resumePendingAdmission(admission: any): void {
         if (!admission || !playgroundActive) return;
         const body = getBody(admission.button);
         if (admission.body && body !== admission.body) return;
@@ -699,14 +748,14 @@
         }
     }
 
-    function clearPendingAdmission(resume = true) {
+    function clearPendingAdmission(resume = true): any {
         const admission = pendingAdmission;
         pendingAdmission = null;
         if (resume) resumePendingAdmission(admission);
         return admission;
     }
 
-    function attemptPendingAdmission() {
+    function attemptPendingAdmission(): boolean {
         const admission = pendingAdmission;
         if (!admission || !playgroundActive || !latest) return false;
         if (admission.kind === 'drag') {
@@ -732,7 +781,7 @@
         return started;
     }
 
-    function requestAdmission(button, body = null, options = {}) {
+    function requestAdmission(button: any, body: any = null, options: Record<string, any> = {}): boolean {
         if (disposed || !playgroundActive || current || !button) return false;
         // A release after a confirmed empty scene is a completed failed
         // handoff, not a promise to retry when a future window appears. A new
@@ -758,7 +807,7 @@
         return true;
     }
 
-    function requestContainerAdmission(container, options = {}) {
+    function requestContainerAdmission(container: any, options: Record<string, any> = {}): boolean {
         if (!container) return false;
         for (const button of document.querySelectorAll('.neko-idle-return-btn')) {
             if (_getNekoIdleReturnContainerFromButton(button) !== container) continue;
@@ -767,7 +816,7 @@
         return false;
     }
 
-    function dragBody(button, body) {
+    function dragBody(button: any, body: any): boolean {
         if (!body || !body.dragging || body !== getBody(button)) return false;
         // Playground owns every pointer position while the pointer is held.
         // Gravity must not inspect the start point, path, or current window
@@ -779,12 +828,12 @@
         return false;
     }
 
-    function startCandidate(expected, admission) {
+    function startCandidate(expected: any, admission: any): boolean {
         const candidate = getCandidate(admission);
         if (!candidate || (expected && (candidate.sessionId !== expected.sessionId
             || candidate.revision !== expected.revision || expected.targetKind !== KIND))) return false;
         const { exit, ...geometry } = candidate;
-        const state = {
+        const state: any = {
             ...geometry, x: geometry.size.x, y: geometry.size.y, vx: 0, vy: 0,
             grounded: false, deformationActive: false, frame: 0, pointerHeld: false,
             origin: screenOrigin(),
@@ -832,7 +881,7 @@
         return true;
     }
 
-    function containerAt(scene, state, size = null, origin = null) {
+    function containerAt(scene: any[], state: any, size: any = null, origin: any = null): any {
         const measured = size || state.size;
         for (const target of scene) {
             if (target.collisionOnly === true) continue;
@@ -843,7 +892,7 @@
         return null;
     }
 
-    function adoptWindow(state) {
+    function adoptWindow(state: any): boolean {
         const container = containerAt(state.scene, state);
         if (!container) return false;
         state.windowKey = container.target.key;
@@ -854,7 +903,7 @@
         return true;
     }
 
-    function continueAfterWindowClosed(state, result) {
+    function continueAfterWindowClosed(state: any, result: any): void {
         if (!isCat(state.button, state.container) || isReturning(state.button)) {
             cancel(state.button);
             return;
@@ -864,7 +913,7 @@
         const body = getBody(state.button);
         const hull = body && body.visibleInsetRatios || insets;
         const bounds = desktopBounds(size, hull, origin);
-        if (!bounds) { cancel(state.button); return; }
+        if (!bounds || !size) { cancel(state.button); return; }
         const scene = sceneFor(result);
         const signature = sceneSignature(scene);
         state.revision = result.revision;
@@ -896,7 +945,7 @@
         requestFrame(state);
     }
 
-    function updateBounds(state, result) {
+    function updateBounds(state: any, result: any): void {
         const sampleAt = now();
         // Time spent at rest belongs to the old support. It must not become
         // accumulated falling time when that support is removed or replaced.
@@ -924,7 +973,7 @@
             state.windowKey = target.key;
         }
         const next = ownerChanged ? front.bounds : boundsFor(target.rect, size, getBody(state.button), origin);
-        if (!next || !isCat(state.button, state.container) || isReturning(state.button)) {
+        if (!next || !size || !isCat(state.button, state.container) || isReturning(state.button)) {
             cancel(state.button);
             return;
         }
@@ -942,7 +991,7 @@
         const geometryChanged = coordinateChange || Object.keys(next).some((side) => next[side] !== previous[side]);
         if (sceneChanged) {
             const remainingKeys = new Set(scene.map(item => item.key));
-            const borders = state.borders.filter(edge => remainingKeys.has(edge.key));
+            const borders = state.borders.filter((edge: any) => remainingKeys.has(edge.key));
             if (borders.length !== state.borders.length) {
                 state.borders = borders;
                 if (!paused(state)) {
@@ -983,7 +1032,7 @@
         if (sceneChanged || ownerChanged) state.borders = buildBorders(scene, state.windowKey);
         if (paused(state)) return;
         if (!geometryChanged && !sceneChanged) return;
-        const walls = {};
+        const walls: Record<string, number> = {};
         for (const side of Object.keys(next)) {
             // A delayed reader or monitor/DPI jump is a bounds correction, never
             // a huge throw. Repeated unchanged samples cannot inject energy.
@@ -1002,7 +1051,7 @@
         requestFrame(state);
     }
 
-    function handleSensingResult(result) {
+    function handleSensingResult(result: any): boolean {
         if (disposed) return false;
         if (result && latest && result.sessionId === latest.sessionId
             && Number(result.revision) <= latest.revision) return false;
@@ -1081,11 +1130,11 @@
         return false;
     }
 
-    function recordDragPoint(drag, detail) {
+    function recordDragPoint(drag: any, detail: any): void {
         _recordNekoIdleDragSample(drag, detail);
     }
 
-    function releaseVelocity(drag, detail) {
+    function releaseVelocity(drag: any, detail: any): any {
         if (!drag || !drag.moved || detail.reason !== 'return-ball-drag-end' || detail.dragCancelled) return null;
         // Completion can wait for RAFs or native viewport restoration. Measure
         // the throw at pointer release, not when that asynchronous work finishes.
@@ -1093,7 +1142,7 @@
         return _getNekoIdleDragReleaseVelocity(drag, releasedAt, false);
     }
 
-    function reconcilePausedOwner(state) {
+    function reconcilePausedOwner(state: any): boolean {
         if (!state || !Array.isArray(state.scene)) return false;
         const body = getBody(state.button);
         const probe = body && !body.dragging ? { ...state, x: body.x, y: body.y } : state;
@@ -1110,7 +1159,7 @@
         return true;
     }
 
-    function handleManualMove(event) {
+    function handleManualMove(event: any): void {
         const detail = event && event.detail;
         if (!detail || !detail.container) return;
         if (detail.source === 'cat1-playground') return;
@@ -1174,7 +1223,7 @@
         }
     }
 
-    function handlePlayground(event) {
+    function handlePlayground(event: any): void {
         const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
         const wasActive = playgroundActive;
         playgroundActive = detail.active === true;
@@ -1200,7 +1249,7 @@
         else attemptPendingAdmission();
     }
 
-    function handleLifecycle() {
+    function handleLifecycle(): void {
         if (_getNekoGoodbyeIdleAppearance() !== _NEKO_GOODBYE_IDLE_APPEARANCE_CAT || !playgroundActive) {
             dragMotions = new WeakMap();
         }
@@ -1211,7 +1260,7 @@
 
     // A pinned app panel also blocks ordinary desktop walks. This is a position
     // constraint only: no gravity body, animation change, velocity or RAF starts.
-    function constrainObstaclePosition(container, left, top) {
+    function constrainObstaclePosition(container: any, left: number, top: number): any {
         if (current || disposed || !latest || ![left, top].every(Number.isFinite)) return null;
         const scene = sceneFor(latest);
         const obstacles = new Set(scene.filter(item => item.collisionOnly === true).map(item => item.key));
@@ -1229,8 +1278,8 @@
         return { left: probe.x, top: probe.y, distance: Math.hypot(probe.x - size.x, probe.y - size.y) };
     }
 
-    function playgroundOwner(container) {
-        const button = current && current.container === container ? current.button
+    function playgroundOwner(container: any): any {
+        const button: any = current && current.container === container ? current.button
             : [...document.querySelectorAll('.neko-idle-return-btn')]
                 .find(item => _getNekoIdleReturnContainerFromButton(item) === container);
         const playground = button && button.__nekoIdleCat1PlaygroundDropState;
@@ -1239,7 +1288,7 @@
             : null;
     }
 
-    function constrainPlaygroundTarget(container, target, owner) {
+    function constrainPlaygroundTarget(container: any, target: any, owner: any): any {
         const { button, playground, body } = owner;
         if (!target || !body || playground.released || body.dragging || playground.pointerBodyId === 'cat' ||
             !body.grounded || Math.abs(body.vx) > CONTACT_EPSILON || Math.abs(body.vy) > CONTACT_EPSILON ||
@@ -1270,7 +1319,7 @@
         const leftOffset = size.width * hull.left;
         const rightOffset = size.width * (1 - hull.right);
         const foot = body.y + size.height * (1 - hull.bottom);
-        const intervals = [];
+        const intervals: [number, number][] = [];
         if (Math.abs(body.y - bounds.bottom) <= CONTACT_EPSILON) {
             intervals.push([bounds.left, bounds.right]);
         }
@@ -1281,7 +1330,7 @@
             if (left <= right) intervals.push([left, right]);
         }
         intervals.sort((a, b) => a[0] - b[0]);
-        const connected = [];
+        const connected: [number, number][] = [];
         for (const interval of intervals) {
             const previous = connected[connected.length - 1];
             if (previous && interval[0] <= previous[1]) previous[1] = Math.max(previous[1], interval[1]);
@@ -1303,7 +1352,7 @@
         return { ...target, left: probe.x, top: body.y, distance: Math.abs(probe.x - body.x) };
     }
 
-    function applyPosition(container, left, top) {
+    function applyPosition(container: any, left: number, top: number): boolean {
         const state = current;
         if (!state) {
             const position = constrainObstaclePosition(container, left, top);
@@ -1324,7 +1373,7 @@
         return true;
     }
 
-    function constrainTarget(container, target) {
+    function constrainTarget(container: any, target: any): any {
         const owner = playgroundOwner(container);
         if (owner) return constrainPlaygroundTarget(container, target, owner);
         const state = current;
@@ -1355,7 +1404,7 @@
 
     // Playground body collisions and throws retain their impulses; its normal
     // gravity integrator is skipped for this body while window physics owns it.
-    function stepBody(button, body, timestamp) {
+    function stepBody(button: any, body: any, timestamp: number): boolean {
         if (!playgroundActive) return false;
         const state = current;
         if (!state || state.button !== button || body !== getBody(button) || paused(state)) return false;
@@ -1376,7 +1425,7 @@
         return true;
     }
 
-    function syncBody(body) {
+    function syncBody(body: any): boolean {
         const state = current;
         if (!state || body !== getBody(state.button)) return false;
         if (body.dragging) return false;
@@ -1396,7 +1445,13 @@
 
     // A cat resting on the desktop still meets window edges. Crossing one
     // bounces the body; it does not hand the cat to that window.
-    function collideDesktopBody(button, body, dt, previous, previousScene = null) {
+    function collideDesktopBody(
+        button: any,
+        body: any,
+        dt?: any,
+        previous?: any,
+        previousScene: any[] | null = null,
+    ): boolean {
         if (!playgroundActive || disposed || !body || body.dragging || body.id !== 'cat') return false;
         if (current && current.button === button) return false;
         if (!latest || !Array.isArray(latest.windows)) return false;
@@ -1437,7 +1492,7 @@
         return true;
     }
 
-    function supportedByScene(body, scene) {
+    function supportedByScene(body: any, scene: any[]): boolean {
         const width = Number(body.width);
         const height = Number(body.height);
         if (!(width > 0) || !(height > 0)) return false;
@@ -1453,7 +1508,7 @@
     // A desktop cat can rest on a window without being admitted into it.
     // Minimizing that window removes the edge; grounded must not keep the cat
     // suspended above the work-area floor.
-    function releaseUnsupportedDesktopCats() {
+    function releaseUnsupportedDesktopCats(): void {
         if (!playgroundActive || current || typeof document === 'undefined'
             || typeof document.querySelectorAll !== 'function') return;
         const scene = latest && Array.isArray(latest.windows) ? sceneFor(latest) : [];
@@ -1464,7 +1519,7 @@
         });
     }
 
-    function releaseUnsupportedDesktopCat(button, body, scene) {
+    function releaseUnsupportedDesktopCat(button: any, body: any, scene: any[]): void {
         const floor = Number(body.floorY);
         const unsupported = Number.isFinite(floor) && body.y < floor - CONTACT_EPSILON
             && !supportedByScene(body, scene);
@@ -1483,7 +1538,7 @@
         }
     }
 
-    function releaseDeferredDesktopSupport(button, body) {
+    function releaseDeferredDesktopSupport(button: any, body: any): void {
         if (!body || body.dragging || !lostDesktopSupport.has(body)) return;
         lostDesktopSupport.delete(body);
         if (!body.grounded) return;
@@ -1497,7 +1552,7 @@
         }
     }
 
-    function collideFreeDesktopCats(previousScene) {
+    function collideFreeDesktopCats(previousScene: any[] | null): void {
         if (!playgroundActive || current || typeof document === 'undefined'
             || typeof document.querySelectorAll !== 'function') return;
         const sampleAt = now();
@@ -1509,7 +1564,12 @@
         });
     }
 
-    function applyDesktopBodyCollision(button, body, elapsed, previousScene) {
+    function applyDesktopBodyCollision(
+        button: any,
+        body: any,
+        elapsed?: any,
+        previousScene?: any[] | null,
+    ): void {
         if (!collideDesktopBody(button, body, elapsed, null, previousScene)) return;
         if (typeof _setNekoIdleCat1PlaygroundBodyPosition === 'function') {
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: true });
@@ -1519,7 +1579,7 @@
         }
     }
 
-    function releaseBody(button, body, options = {}) {
+    function releaseBody(button: any, body: any, options: Record<string, any> = {}): boolean {
         if (!playgroundActive || body !== getBody(button)) return false;
         let releaseBounds = current && current.bounds;
         if (current && current.button === button && body.visibleInsetRatios &&
@@ -1527,7 +1587,7 @@
             // Releasing a stationary press may anchor a newly loaded art hull.
             // Test that same hull before syncBody updates the owner; advancing
             // physics here would clamp a genuinely outside release back inside.
-            const owner = current.scene.find(item => item.key === current.windowKey);
+            const owner = current.scene.find((item: any) => item.key === current.windowKey);
             releaseBounds = owner && boundsFor(owner.rect, rect(current.container.getBoundingClientRect()), body);
         }
         if (current && current.button === button
@@ -1552,20 +1612,20 @@
         return syncBody(body);
     }
 
-    function getBounds(container) {
+    function getBounds(container: any): any {
         return current && current.container === container ? { ...current.bounds } : null;
     }
 
-    function isDesktopSupported(body) {
+    function isDesktopSupported(body: any): boolean | null {
         if (!body || !latest || !Array.isArray(latest.windows)) return null;
         return supportedByScene(body, sceneFor(latest));
     }
 
-    function isActive(button) {
+    function isActive(button?: any): boolean {
         return !!(current && (!button || current.button === button));
     }
 
-    function getState() {
+    function getState(): any {
         if (!current) return Object.freeze({ phase: 'idle', targetKind: KIND });
         return Object.freeze({
             phase: current.grounded ? 'resting' : 'falling', targetKind: KIND,
@@ -1595,14 +1655,14 @@
     window.addEventListener('pagehide', dispose);
     window.addEventListener('beforeunload', dispose);
 
-    function cancelAll() {
+    function cancelAll(): void {
         dragMotions = new WeakMap();
         sceneUnavailable = false;
         clearPendingAdmission(false);
         cancel(null);
     }
 
-    function dispose() {
+    function dispose(): void {
         if (disposed) return;
         disposed = true;
         cancelAll();
@@ -1617,4 +1677,4 @@
         window.removeEventListener('beforeunload', dispose);
         delete window.NekoDesktopWindowGravity;
     }
-})();
+}

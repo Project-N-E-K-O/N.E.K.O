@@ -7,7 +7,7 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect
 
-from tests.static_app_parts import add_js_parts
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1147,7 +1147,7 @@ def _point_at_return_cat(page: Page) -> tuple[float, float]:
 
 def test_window_top_cat_can_retry_drag_after_a_cancelled_press(playground_lifecycle_page: Page):
     page = playground_lifecycle_page
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "edge-peek-controller.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         window.edgePeekLockEnabled = true;
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
@@ -1810,7 +1810,7 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
             _reclampActiveNekoIdleCat1PlaygroundBodies();
         }""")
         page.wait_for_function("catBody.grounded && session.frame === 0")
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "cat-art-input.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         container.setAttribute('data-neko-return-visible', 'true');
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
@@ -1863,7 +1863,7 @@ def test_cat_pixel_hit_area_tracks_reaction_and_hiss(playground_lifecycle_page: 
         route.fulfill(path=str(asset), content_type="application/octet-stream")
 
     page.route("https://neko.test/static/assets/cat-resources/**/*.webp*", serve_webp)
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "cat-art-input.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         container.setAttribute('data-neko-return-visible', 'true');
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
