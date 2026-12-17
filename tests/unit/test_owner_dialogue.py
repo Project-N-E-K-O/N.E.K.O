@@ -433,3 +433,43 @@ async def test_first_owner_grant_does_not_authorize_colinked_accounts(identity_p
         trust_store.reset_for_tests()
         await trust_store.aload_pool()
     assert (await trust_store.abind_owner_account("example:other"))["is_owner"]
+
+
+async def test_pairing_cannot_promote_identity_linked_ungranted_account(identity_pool):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    owner = await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    await trust_store.abind_account("example:linked", owner["owner_entity_id"], bound_by="user_ui")
+    before = identity_pool.read_bytes()
+    assert stored_owner_account(identity_pool, "example:linked")["owner_scope"] is None
+    for _ in range(2):
+        with pytest.raises(trust_store.TrustIdentityError, match="user_ui") as error:
+            await trust_store.abind_owner_account("example:linked", bound_by="user_pairing_code")
+        assert error.value.status_code == 409
+        assert identity_pool.read_bytes() == before
+        snap = trust_store.trust_snapshot()
+        assert snap.entity_of("example:linked") == snap.entity_of("example:owner")
+        assert not snap.is_owner_account("example:linked")
+        assert not snap.is_owner_dm_account("example:linked")
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+    # Explicit UI consent still promotes without losing the identity link.
+    assert (await trust_store.abind_owner_account("example:linked", bound_by="user_ui"))["is_owner"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_pairing_preserves_existing_global_grant(identity_pool, legacy):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    if legacy:
+        pool = json.loads(identity_pool.read_text(encoding="utf-8"))
+        pool["entities"][pool["owner_entity_id"]]["accounts"]["example:owner"].pop("owner_scope")
+        identity_pool.write_text(json.dumps(pool), encoding="utf-8")
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+    entity = trust_store.trust_snapshot().entity_of("example:owner")
+    result = await trust_store.abind_owner_account("example:owner", bound_by="user_pairing_code")
+    assert result["is_owner"] and result["is_owner_dm"]
+    assert result["owner_entity_id"] == entity and result["added_accounts"] == []
+    assert stored_owner_account(identity_pool)["owner_scope"] == "global"

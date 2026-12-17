@@ -155,6 +155,10 @@ async def test_content_filter_aborts_before_return_or_tool_execution(monkeypatch
     ("<thinking>private reasoning", "length", "empty_dialogue_reply"),
     ("answer<think>private reasoning", "length", None),
     ("answer<thinking>private reasoning", "length", None),
+    ("<think >private reasoning", "length", "empty_dialogue_reply"),
+    ("<thinking\n>private reasoning", "length", "empty_dialogue_reply"),
+    ("answer<think >private reasoning", "length", None),
+    ("answer<thinking\n>private reasoning", "length", None),
 ])
 async def test_dialogue_only_caches_successful_sanitized_reply(monkeypatch, text, status, error):
     from services.owner_dialogue import OwnerDialogue, OwnerRequest
@@ -182,7 +186,7 @@ async def test_dialogue_only_caches_successful_sanitized_reply(monkeypatch, text
     client.aclose.assert_awaited_once()
 
 
-@pytest.mark.parametrize("tag", ["think", "thinking", "THINK"])
+@pytest.mark.parametrize("tag", ["think", "thinking", "THINK", "think ", "thinking\n"])
 @pytest.mark.parametrize("prefix", ["", "你好"])
 async def test_unclosed_reasoning_removed_from_reply_and_recall_turn(monkeypatch, tag, prefix):
     parts = [chunk(prefix + "<" + tag[:3]), chunk(tag[3:] + ">private reasoning")]
@@ -257,14 +261,16 @@ async def test_revalidate_authorization_before_plain_text_retry(monkeypatch):
     client.aclose.assert_awaited_once()
 
 
-async def test_every_model_round_is_budgeted_including_large_recall(monkeypatch):
+@pytest.mark.parametrize("window", [2048, 4096, 8192, 32768])
+async def test_every_model_round_is_budgeted_including_large_recall(monkeypatch, window):
     from config.prompts.character_dialogue import PLATFORM_DIALOGUE_BOUNDARY
-    from services.owner_dialogue.budget import MEMORY_CONTEXT_PREFIX, request_tokens
-    window = 4096
+    from services.owner_dialogue.budget import (
+        MEMORY_CONTEXT_PREFIX, dialogue_input_margin, dialogue_output_tokens, request_tokens,
+    )
     client = Client([[chunk(calls=[call()])], [chunk("answer")]])
     def factory(**config):
         assert "context_window" not in config
-        assert config["max_completion_tokens"] == generation.limits.DIALOGUE_MAX_OUTPUT_TOKENS
+        assert config["max_completion_tokens"] == dialogue_output_tokens(window)
         return client
     monkeypatch.setattr(generation, "create_chat_llm", factory)
     messages = [
@@ -276,13 +282,15 @@ async def test_every_model_round_is_budgeted_including_large_recall(monkeypatch)
     assert await generation.generate_reply({"context_window": window}, messages,
                                            recall=recall, check=AsyncMock()) == "answer"
     for sent, overrides in client.requests:
-        assert (request_tokens(sent, overrides) + generation.limits.DIALOGUE_MAX_OUTPUT_TOKENS
-                + generation.limits.DIALOGUE_INPUT_MARGIN_TOKENS <= window)
+        assert (request_tokens(sent, overrides) + dialogue_output_tokens(window)
+                + dialogue_input_margin(window) <= window)
         assert sent[0]["content"].endswith(PLATFORM_DIALOGUE_BOUNDARY)
         assert {"role": "user", "content": "current input"} in sent
     assistant, tool = client.requests[1][0][-2:]
     assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"] == "call-1"
-    assert 0 < len(tool["content"]) < len(recall.return_value)
+    assert 0 < len(tool["content"]) <= len(recall.return_value)
+    if window <= 8192:
+        assert len(tool["content"]) < len(recall.return_value)
     recall.assert_awaited_once()
     client.aclose.assert_awaited_once()
 
@@ -311,3 +319,21 @@ async def test_recall_round_cannot_bypass_budget_with_reasoning_metadata(monkeyp
     assert len(client.requests) == client.closed_streams == 1
     recall.assert_awaited_once()
     client.aclose.assert_awaited_once()
+
+
+async def test_small_window_scales_output_and_can_stream(monkeypatch):
+    from config.prompts.character_dialogue import PLATFORM_DIALOGUE_BOUNDARY
+    from services.owner_dialogue.budget import request_tokens
+    client = Client([[chunk("answer")]])
+    factory_args = {}
+    def factory(**kwargs):
+        factory_args.update(kwargs)
+        return client
+    monkeypatch.setattr(generation, "create_chat_llm", factory)
+    assert await generation.generate_reply({"context_window": 2048}, [
+        {"role": "system", "content": "persona" + PLATFORM_DIALOGUE_BOUNDARY},
+        {"role": "user", "content": "hello"},
+    ], recall=AsyncMock(), check=AsyncMock()) == "answer"
+    assert 0 < factory_args["max_completion_tokens"] < 2048
+    sent, overrides = client.requests[0]
+    assert request_tokens(sent, overrides) + factory_args["max_completion_tokens"] < 2048

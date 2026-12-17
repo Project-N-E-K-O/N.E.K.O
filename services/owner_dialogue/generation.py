@@ -8,7 +8,7 @@ from utils.llm_client import create_chat_llm, ChatOpenAI
 from utils.llm_client.generation import GenerationStream
 from utils.llm_client.thinking import strip_thinking_segments
 from utils.llm_client.tool_support import classify_tools_refusal
-from .budget import budget_dialogue_messages, dialogue_context_window
+from .budget import budget_dialogue_messages, dialogue_context_window, dialogue_output_tokens
 
 _RECALL = {"type": "function", "function": {
     "name": "recall_memory", "description": "查找主人与当前角色已保存的记忆。只读，不执行任务。",
@@ -20,7 +20,7 @@ async def generate_reply(config, messages, *, recall, check):
     context_window = dialogue_context_window(config)
     client_config = {key: value for key, value in config.items() if key != "context_window"}
     client = create_chat_llm(**client_config, streaming=True, max_retries=0,
-                             max_completion_tokens=limits.DIALOGUE_MAX_OUTPUT_TOKENS,
+                             max_completion_tokens=dialogue_output_tokens(context_window),
                              timeout=limits.DIALOGUE_TIMEOUT_SECONDS)
     try:
         # At most one recall round and one final text request. No plugins/tasks.
@@ -65,7 +65,7 @@ async def generate_reply(config, messages, *, recall, check):
             content = strip_thinking_segments("".join(text))
             # The shared desktop stripper intentionally keeps unmatched opens.
             # Buffered independent replies must not publish a length-cut thought.
-            content = re.split(r"<think(?:ing)?>", content, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+            content = re.split(r"<think(?:ing)?\s*>", content, maxsplit=1, flags=re.IGNORECASE)[0].strip()
             calls = ChatOpenAI.collect_tool_calls(deltas)
             if not calls:
                 return content

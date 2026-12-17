@@ -9,7 +9,7 @@ from config import platform_settings as limits
 from config.prompts.character_dialogue import PLATFORM_DIALOGUE_BOUNDARY as BOUNDARY
 from services.owner_dialogue.budget import (
     MEMORY_CONTEXT_PREFIX, budget_dialogue_messages, dialogue_context_window,
-    request_tokens,
+    dialogue_input_margin, dialogue_output_tokens, request_tokens,
 )
 from services.owner_dialogue.generation import _RECALL
 
@@ -26,7 +26,7 @@ def prompt(persona="persona", memory=""):
 
 
 def assert_fits(messages, overrides=OVERRIDES, window=8192):
-    assert request_tokens(messages, overrides) + RESERVED <= window
+    assert request_tokens(messages, overrides) + dialogue_output_tokens(window) + dialogue_input_margin(window) <= window
     assert messages[0]["content"].endswith(BOUNDARY)
     assert messages[0]["content"].count(BOUNDARY) == 1
 
@@ -105,7 +105,7 @@ def test_mandatory_material_that_cannot_fit_fails_closed(kind):
     elif kind == "schema":
         overrides["tools"][0]["function"]["description"] = "schema " * 12000
     else:
-        window = RESERVED + 1
+        window = 256
     with pytest.raises(ValueError, match="^dialogue_input_budget_exceeded$"):
         budget_dialogue_messages(messages, overrides, window)
 
@@ -116,10 +116,10 @@ def test_invalid_context_window_is_not_silently_ignored(window):
         dialogue_context_window({"context_window": window})
 
 
-def test_context_window_cannot_exceed_local_ceiling():
+def test_configured_context_window_overrides_unknown_model_fallback():
     assert dialogue_context_window({}) == limits.DIALOGUE_CONTEXT_WINDOW_TOKENS
     assert dialogue_context_window({"context_window": 4096}) == 4096
-    assert dialogue_context_window({"context_window": 1000000}) == limits.DIALOGUE_CONTEXT_WINDOW_TOKENS
+    assert dialogue_context_window({"context_window": 32768}) == 32768
 
 
 async def test_character_model_projection_retains_optional_local_window(monkeypatch):
@@ -132,3 +132,71 @@ async def test_character_model_projection_retains_optional_local_window(monkeypa
     )
     monkeypatch.setattr(config_manager, "get_config_manager", lambda **kwargs: manager)
     assert (await configured_character_model())["context_window"] == 4096
+
+
+@pytest.mark.parametrize("persona_chars,memory_chars", [(1500, 6000), (3000, 12000), (6000, 20000)])
+def test_long_saved_context_does_not_erase_recent_conversation(persona_chars, memory_chars):
+    messages = prompt(("角色人设。" * persona_chars)[:persona_chars],
+                      ("过去的记忆。" * memory_chars)[:memory_chars])
+    history = [{"role": role, "content": f"第{i}轮：" + "我们刚才在讨论旅行安排。" * 8}
+               for i in range(10) for role in ("user", "assistant")]
+    messages[-1:-1] = history
+    result = budget_dialogue_messages(messages, OVERRIDES, 8192)
+    assert result[-7:-1] == history[-6:]
+    assert result[-1] == messages[-1]
+    assert_fits(result)
+
+
+@pytest.mark.parametrize("window", [None, 2048, 4096, 32768, 0, -1, True, "4096", 4096.5])
+@pytest.mark.parametrize("enabled,provider", [(False, "custom"), (True, "custom"), (True, "follow_assist")])
+async def test_real_custom_config_window_reaches_dialogue_budget(tmp_path, monkeypatch, window, enabled, provider):
+    import json
+    from utils import config_manager
+    from utils.dialogue_model import configured_character_model
+    manager = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
+    manager.config_dir = manager.project_config_dir = manager.anchor_root = tmp_path
+    manager.app_name, manager._verbose, manager._core_config_cache = "N.E.K.O", False, None
+    saved = {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": enabled, "conversationModelProvider": provider,
+        "conversationModelId": "local-test", "conversationModelUrl": "http://localhost:1234/v1",
+        "conversationModelApiKey": "test-key",
+    }
+    if window is not None:
+        saved["conversationModelContextWindow"] = window
+    (tmp_path / "core_config.json").write_text(json.dumps(saved), encoding="utf-8")
+    # Only regional networking is stubbed; file loading and model resolution are real.
+    manager.aensure_region_resolved = AsyncMock()
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda **kwargs: manager)
+    resolved = await manager.aget_model_api_config("conversation")
+    projected = await configured_character_model()
+    if enabled and provider == "custom" and window is not None:
+        assert resolved["context_window"] == projected["context_window"] == window
+        if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+            with pytest.raises(ValueError, match="invalid_dialogue_context_window"):
+                dialogue_context_window(projected)
+        else:
+            assert dialogue_context_window(projected) == window
+    else:
+        assert "context_window" not in resolved and "context_window" not in projected
+        assert dialogue_context_window(projected) == limits.DIALOGUE_CONTEXT_WINDOW_TOKENS
+
+    assert "context_window" not in await manager.aget_model_api_config("memory")
+
+
+@pytest.mark.parametrize("window,output,margin", [(2048, 512, 128), (4096, 1024, 256),
+                                                  (8192, 2048, 256), (32768, 2048, 256)])
+def test_output_and_framing_reservations_scale_with_window(window, output, margin):
+    assert dialogue_output_tokens(window) == output
+    assert dialogue_input_margin(window) == margin
+
+
+def test_oversized_newest_history_turn_is_never_replaced_by_older_context():
+    messages = prompt(memory="memory " * 10000)
+    messages[1:1] = [{"role": "user", "content": "old question"},
+                     {"role": "assistant", "content": "old answer"},
+                     {"role": "user", "content": "huge question " * 10000},
+                     {"role": "assistant", "content": "newest answer"}]
+    result = budget_dialogue_messages(messages, OVERRIDES, 8192)
+    assert [m for m in result if m["role"] in {"user", "assistant"}] == [messages[-1]]
+    assert_fits(result)

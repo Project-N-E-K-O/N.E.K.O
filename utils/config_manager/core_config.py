@@ -1675,6 +1675,11 @@ class CoreConfigMixin:
         # Map custom API configuration using uppercase underscore internal keys, retaining existing defaults for omitted fields.
         enable_custom_api = _as_bool(core_cfg.get('enableCustomApi', False))
         config['ENABLE_CUSTOM_API'] = enable_custom_api
+        # Optional persisted custom-conversation window (tokens). Keep it raw
+        # for dialogue admission to validate; do not apply it to other slots or
+        # to the fallback model when the custom route is disabled.
+        if 'conversationModelContextWindow' in core_cfg:
+            config['CONVERSATION_MODEL_CONTEXT_WINDOW'] = core_cfg['conversationModelContextWindow']
 
         # GPT-SoVITS enablement uses ttsModelProvider as the single source of truth (see
         # docs/design/tts-voice-source-unification.md §3/§4). Derive it at this choke point;
@@ -2811,6 +2816,10 @@ class CoreConfigMixin:
         # is an identity function because free-agent-model deliberately pins the CN text endpoint. The former comment
         # claimed lanlan.app normalization, contradicting implementation and already misleading a review.
         def _finalize_model_config(result: dict) -> dict:
+            if (model_type == 'conversation' and treat_as_custom and result.get('is_custom')
+                    and core_config.get('conversationModelProvider') == 'custom'
+                    and 'CONVERSATION_MODEL_CONTEXT_WINDOW' in core_config):
+                result = {**result, 'context_window': core_config['CONVERSATION_MODEL_CONTEXT_WINDOW']}
             if model_type != 'decision':
                 return result
             from utils.decision_client.schema import (

@@ -2082,7 +2082,7 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
 async def abind_owner_account(
     account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
-    """Human owner grant; DM-only promotion requires explicit ``user_ui`` consent."""
+    """Human owner grant; promoting existing ungranted members requires ``user_ui``."""
     source_tag = str(bound_by or "").strip()
     if source_tag not in _OWNER_BOUND_BY_VALUES:
         raise TrustIdentityError("invalid bound_by for owner binding")
@@ -2210,9 +2210,12 @@ async def _abind_owner_account(
                     "changed": False, "bound_by": record.get("bound_by"),
                     "added_accounts": [],
                 }
-            if source_tag == "user_pairing_code" and record.get("owner_scope") == "dm_only":
+            # Pairing rollback treats existing entity members as pre-authorized.
+            # Never grant a new scope to such a member: a lost bind response
+            # could otherwise leave an untracked grant after code rejection.
+            if source_tag == "user_pairing_code" and record.get("owner_scope", "global") != "global":
                 raise TrustIdentityError(
-                    "account is DM-only; global authorization requires explicit user_ui binding",
+                    "account lacks a global grant; global authorization requires explicit user_ui binding",
                     status_code=409,
                 )
         changed, value = _mutator(draft)

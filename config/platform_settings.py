@@ -8,7 +8,9 @@ DIALOGUE_MAX_PENDING = 128
 
 DIALOGUE_MAX_CONCURRENT = 4
 
-# Total request ceiling, not an independent allowance per context component.
-# Model config may supply a smaller context_window; reserve completion + framing.
+# Fallback only when the model window is unknown, not a cap on configured models.
+# Reserve completion + framing from the single shared input allowance.
 DIALOGUE_CONTEXT_WINDOW_TOKENS = 8192
 DIALOGUE_INPUT_MARGIN_TOKENS = 256
+
+DIALOGUE_RECENT_HISTORY_MESSAGES = 6
