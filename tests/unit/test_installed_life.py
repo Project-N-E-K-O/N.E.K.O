@@ -1201,6 +1201,84 @@ async def test_committed_credit_owns_the_clock_even_if_view_refresh_fails(desk, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/neko prefer palette orange", "/neko cover blue"])
+@pytest.mark.parametrize("committed", [False, True])
+async def test_preference_failure_neither_stops_the_draft_clock_nor_replays_the_edit(
+    desk, monkeypatch, command, committed,
+):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    book = HobbyLedger(*studio.identity)
+    calls = []
+    prefer = HobbyLedger.prefer
+
+    def write(ledger, *args, **kwargs):
+        calls.append(args)
+        if not committed:
+            raise install_life.LedgerBusy()
+        return prefer(ledger, *args, **kwargs)
+
+    def unreadable(*args, **kwargs):
+        raise OSError("view unavailable")
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        draft = studio.work
+        now[0] = 30
+        with monkeypatch.context() as fault:
+            fault.setattr(HobbyLedger, "prefer", write)
+            if committed:
+                fault.setattr(HobbyLedger, "snapshot", unreadable)
+            result = _say(owner, command)
+            await studio.settle()
+            assert json.loads(result()) == {"studio": "unavailable"}
+        assert studio._timer is not None and studio._retry is None
+        now[0] += 30
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert len(calls) == 1
+        key, value = calls[0]
+        assert book.preferences().get(key) == (value if committed else None)
+        assert book.read(draft.id).seconds == 60
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_busy_manual_choice_continues_only_the_confirmed_draft_after_the_refusal(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    book = HobbyLedger(*studio.identity)
+    attempts = []
+
+    def busy(*args, **kwargs):
+        attempts.append(kwargs["choice"])
+        now[0] += 5
+        raise install_life.LedgerBusy()
+
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await studio.settle()
+        original = studio.work
+        now[0] = 10
+        with monkeypatch.context() as fault:
+            fault.setattr(HobbyLedger, "visit", busy)
+            result = _say(owner, "/neko journal")
+            await studio.settle()
+            assert json.loads(result()) == {"studio": "unavailable"}
+        assert studio._since == 15 and studio._retry is None
+        now[0] += 30
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert attempts == ["journal"]
+        assert book.read().id == original.id and book.read().seconds == 40
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_switch_on_last_credit_keeps_the_new_artwork_running(desk):
     open_role, _, now, _ = desk
     owner, life = open_role()

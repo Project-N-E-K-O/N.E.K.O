@@ -28,15 +28,15 @@ _BUSY_RETRIES = (1.0, 4.0, 15.0)
 _BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
-_READS = _SHOW | {"read", "hobby_book", "hobby_preferences"}
+_CLOCK_WRITES = {*_CHOOSE, "credit", "visit"}
 
 
 class _WriteBusy(Exception):
-    """An automatic opening or interval could not commit yet."""
+    """A write that affects the clock did not commit."""
 
 
 @contextmanager
-def _retryable_write(enabled=True):
+def _detect_busy(enabled=True):
     """Classify only the write itself. A failed later read must not repeat it."""
     try:
         yield
@@ -189,7 +189,11 @@ class Studio:
             self._submit(change)
 
     def _stop_clock(self):
-        self._target = self._since = None
+        self._target = None
+        self._pause_clock()
+
+    def _pause_clock(self):
+        self._since = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -207,7 +211,7 @@ class Studio:
             self._target = (*key, work.seconds)
         elif work.seconds > self._target[2]:
             self._target = (*key, work.seconds)
-        self._resume_clock(confirmed=change)
+        self._resume_clock(resolved=change)
 
     def transition(self, until: float, working: bool, deadline: float | None):
         if self._closed or not self.owner.current():
@@ -238,11 +242,11 @@ class Studio:
         elif self._queue:
             self._start_writer()
 
-    def _resume_clock(self, *, confirmed: _Change | None = None):
-        # A prior save can return while a selection is waiting. Only the last
-        # confirmed choice can restart the clock, including on timer transitions.
-        if any(item is not confirmed and item.command in _CHOOSE for item in self._queue):
-            self._stop_clock()
+    def _resume_clock(self, *, resolved: _Change | None = None):
+        # Pause while a selection is unresolved. Preserve the last confirmed
+        # target in case the write is refused before changing the draft.
+        if any(item is not resolved and item.command in _CHOOSE for item in self._queue):
+            self._pause_clock()
             return
         # Mode alone is not a draft. A quick re-entry can continue an already
         # confirmed selection while its earlier credit is still in the queue.
@@ -320,7 +324,7 @@ class Studio:
         if command in _CHOOSE:
             self._visit = None
             self._accrue(self.desk.clock())
-            self._stop_clock()
+            self._pause_clock()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
         self._submit(_Change(command, self.today(), turn=turn, sample=sample,
@@ -380,10 +384,6 @@ class Studio:
     def _apply(self, change):
         """Single writer. Only the ledger chooses, renders and advances the active draft."""
         command = change.command
-        # A failed credit clears the published work. Do not open an older
-        # ledger snapshot and apply an edit over that missing settlement.
-        if command in ("credit", "stage") and self.work is None and change.credit_for is None:
-            return None
         # Classify the write once. A next-cover colour is a preference, not
         # a request to open a draft. Queries and clears need no new ledger.
         preference = desk_intent.PREFERENCE_INTENTS.get(command)
@@ -396,7 +396,7 @@ class Studio:
             creating = command in _CHOOSE or command == "visit" or (
                 preference is not None and preference[1] is not None
             )
-            with _retryable_write(command == "visit"):
+            with _detect_busy(command in _CLOCK_WRITES):
                 ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
                 if command == "hobby_preferences" or preference is not None or feedback:
@@ -410,7 +410,7 @@ class Studio:
             if change.edit is None or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
-            with _retryable_write(command == "visit"):
+            with _detect_busy():
                 committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
                     authorized=(lambda: self._can_open(change)) if command == "visit" else None,
@@ -418,7 +418,7 @@ class Studio:
         elif command == "credit":
             if change.credit_for is not None:
                 work_id, selection, previous = change.credit_for
-                with _retryable_write():
+                with _detect_busy():
                     committed, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, WORK_SECONDS), credit_day=change.day, event_id=change.event_id,
@@ -473,6 +473,12 @@ class Studio:
         return [{"type": "text", "plain_text": True, "text": text}]
 
     async def _perform(self, change):
+        if change.edit is not None:
+            # A failed refresh does not invalidate the settled draft, and
+            # a stale edit must not clear a successor's current view.
+            expected = change.edit.expected
+            if self._target is None or self._target[:2] != (expected.id, expected.selection):
+                return
         if (change.credit_for is not None and self._target is not None
                 and change.credit_for[:2] != self._target[:2]):
             # A newer selection was already confirmed. An obsolete interval
@@ -485,7 +491,7 @@ class Studio:
             # original selection until the queue can recheck the setting.
             if change.credit_for is not None:
                 raise _WriteBusy
-            self._clear("unavailable", keep_clock=change.command in _READS)
+            self._write_failed(change, refused=True)
             if local and not change.receipt.done():
                 change.receipt.set_result(_BUSY_CARD)
             return
@@ -519,7 +525,7 @@ class Studio:
                 self._confirm_clock(change, state.work)
                 return
             if state is None:
-                self._clear("unavailable")
+                self._write_failed(change)
             else:
                 self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
                 self._confirm_clock(change, self.work)
@@ -532,6 +538,12 @@ class Studio:
             if not parts:
                 self._outcome = "no_matching_original"
                 parts = await asyncio.to_thread(self._unavailable, change.command)
+        except _WriteBusy:
+            if change.command not in _CHOOSE:
+                raise
+            # A failed manual edit must never be replayed as a new choice.
+            self._write_failed(change, refused=True)
+            return
         except (OSError, sqlite3.Error, ValueError):
             if not local:
                 raise
@@ -552,6 +564,15 @@ class Studio:
                 # The server sent this cover. The client does not acknowledge rendering.
                 # Retain only a text-free anchor for the next input.
                 self._shown = replace(change.turn, text=""), sample
+
+    def _write_failed(self, change, *, refused=False):
+        # Preferences, stage edits and views cannot replace the running draft.
+        # A selection known not to have committed can resume the previous one
+        # from this instant, never including the unconfirmed wait.
+        resume = refused and change.command in _CHOOSE
+        self._clear("unavailable", keep_clock=resume or change.command not in _CLOCK_WRITES)
+        if resume:
+            self._resume_clock(resolved=change)
 
     def _clear(self, status, *, keep_clock=False):
         if not keep_clock:
@@ -600,10 +621,10 @@ class Studio:
                     self._defer_write(writer)
                     self._retry_writer(attempt)
                     break
-                except (OSError, sqlite3.Error, ValueError):
-                    self._clear("unavailable", keep_clock=change.command in _READS)
+                except (OSError, sqlite3.Error, ValueError, LedgerBusy):
+                    self._write_failed(change)
                 except Exception:
-                    self._clear("unavailable", keep_clock=change.command in _READS)
+                    self._write_failed(change)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
                 if change is self._visit:
