@@ -267,7 +267,7 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [
     "fresh", "model_only", "legacy", "old_after_setup", "on", "off", "runtime_off", "process_off",
-    "ui_first", "flags_first",
+    "ui_first", "flags_first", "invalid_hobby_with_language",
 ])
 async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, monkeypatch, profile):
     from types import SimpleNamespace
@@ -298,6 +298,8 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
     patch = {"userLanguage": "zh-CN"}
     if profile in ("on", "off"):
         patch["companionHobbies"] = profile == "on"
+    elif profile == "invalid_hobby_with_language":
+        patch["companionHobbies"] = "invalid"
     with monkeypatch.context() as saved:
         if profile == "runtime_off":
             saved.setenv("NEKO_ROLE_RUNTIME", "0")
@@ -305,7 +307,7 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
             saved.setenv("NEKO_HOBBIES", "0")
         result = preferences.save_global_conversation_settings_versioned(patch)
     assert result.success
-    expected = profile in ("fresh", "model_only", "on", "ui_first", "flags_first")
+    expected = profile in ("fresh", "model_only", "on", "ui_first", "flags_first", "invalid_hobby_with_language")
     drafts = []
     for _ in range(2):
         config.migrate_config_files()
@@ -325,6 +327,7 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
     assert drafts[0] == drafts[1]
     stored = preferences.load_global_conversation_settings(strict=True)
     assert stored == result.snapshot.settings
+    assert stored["userLanguage"] == "zh-CN"
     assert stored.get("companionHobbies") is (
         None if profile in ("legacy", "old_after_setup", "runtime_off", "process_off") else expected
     )

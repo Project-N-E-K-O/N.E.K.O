@@ -1062,7 +1062,7 @@ def save_global_conversation_settings_versioned(
                         success=False, conflict=True, snapshot=current
                     )
 
-            global_pref, changed = _global_for_update(data, settings, has_update=bool(validated))
+            global_pref, changed = _global_for_update(data, validated, has_update=bool(validated))
             if global_pref is None:
                 return ConversationSettingsWriteResult(
                     success=True, conflict=False, snapshot=current, previous=current
