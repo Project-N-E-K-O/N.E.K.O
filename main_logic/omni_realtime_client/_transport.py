@@ -1476,7 +1476,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             event
                         )
                     )
-                    pending_vad = self._response_arbiter.server_vad_response_pending
+                    unique_vad = self._response_arbiter.identifies_vad_response(event)
                     expose_response = self._response_arbiter.notify_response_created(event)
                     self._response_created_total += 1
                     self._last_response_created_time = time.time()
@@ -1489,7 +1489,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # Confirm that owner without starting a second host lifecycle.
                     if expose_response:
                         self._begin_response_lifecycle(response_id)
-                    self._confirm_voice_response(response_id, pending_vad=pending_vad)
+                    self._confirm_voice_response(response_id, unique_vad=unique_vad)
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":
@@ -1543,17 +1543,13 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # server-VAD response.  Marking this at speech_started can
                     # steal an explicit response.created whose create was
                     # already accepted but whose echo is still in flight.
-                    already_pending = self._response_arbiter.server_vad_response_pending
                     self._response_arbiter.notify_server_vad_response_pending(
                         arm_timeout=False
                     )
                     if self._response_arbiter.server_vad_response_pending:
-                        # The arbiter has one automatic slot. Two stops before
-                        # the first announcement cannot identify its speaker.
                         self._pending_voice_origin = None
                         if (
-                            not already_pending
-                            and self._identified_voice_scope is not None
+                            self._identified_voice_scope is not None
                             and event.get("item_id") == self._voice_handoff_server_item_id
                         ):
                             self._pending_voice_origin = (None, self._identified_voice_scope)

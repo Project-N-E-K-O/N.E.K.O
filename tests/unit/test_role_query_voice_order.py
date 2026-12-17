@@ -30,6 +30,9 @@ from tests.unit.test_role_expression import _owner
     "rotated_corrected_then_older", "rotated_session", "rotated_reload", "rotated_duplicate_start",
 ) for provider in ("proxy", "raw")] + [
     ("rotated_late_first", "raw"), ("rotated_overlap", "raw"),
+    ("rotated_timeout", "raw"), ("rotated_timeout_reset", "raw"),
+    ("rotated_timeout_late", "raw"), ("rotated_timeout_unresolved", "raw"),
+    ("rotated_timeout_pair", "raw"), ("rotated_timeout_duplicate", "raw"),
     ("unannounced_parent", "raw"), ("unannounced_parent", "proxy"),
     ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
 ])
@@ -48,6 +51,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     if unannounced_parent:
         order = "sequential"
     pending_a = order in {"late_first", "overlap"}
+    expired = order.startswith("timeout")
+    third = order in {"timeout_pair", "timeout_duplicate", "timeout_unresolved"}
+    current_item = "C" if third else "B"
     initial_sid = manager.current_speech_id
     manager._fire_task = lambda coro: coro.close()
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
@@ -168,7 +174,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     unproven = pending_a or order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
         not full_turn and order in {"during", "older"}
     )
-    expected = order in {"before", "after", "sequential", "interrupted_reply"} or (
+    if expired:
+        unproven = order in {"timeout", "timeout_unresolved", "timeout_duplicate"}
+    expected = (expired and not unproven) or order in {"before", "after", "sequential", "interrupted_reply"} or (
         full_turn and order in {"during", "older"}
     )
     try:
@@ -180,10 +188,29 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 speech("A")
             if unannounced_parent:
                 speech("A")
-            if pending_a:
+            if pending_a or expired:
                 # A stopped, but its reply was not announced before B spoke.
                 speech("A")
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
+            if expired:
+                arbiter = client._response_arbiter
+                while arbiter._server_vad_pending_handle is None:
+                    await asyncio.sleep(0)
+                arbiter._server_vad_pending_handle.cancel()
+                arbiter._server_vad_pending_expired()
+                assert not arbiter.is_busy
+                if order == "timeout_reset":
+                    arbiter.reset_connection_state()
+                if third:
+                    speech("B")
+                    socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
+                if third or order == "timeout_late":
+                    socket.feed({"type": "response.created", "response": {"id": "first"}})
+                    socket.feed({"type": "response.done", "response": {"id": "first"}})
+                if order in {"timeout_pair", "timeout_duplicate"}:
+                    extra = "another" if order == "timeout_pair" else "first"
+                    socket.feed({"type": "response.created", "response": {"id": extra}})
+                    socket.feed({"type": "response.done", "response": {"id": extra}})
             if order == "duplicate_start":
                 speech("B")
             if order == "interrupted_reply":
@@ -197,7 +224,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                     "response_id": prior_id, "name": QUERY_TOOL_NAME, "delta": '{"question":"old task"}',
                 }
                 socket.feed(pending)
-            speech("B")
+            speech(current_item)
             if order == "interrupted_reply":
                 # A's terminal is still outstanding. Neither a late completion
                 # nor another argument fragment belongs to B's fresh scope.
@@ -211,7 +238,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 assert not client._inflight_tool_args
                 socket.feed({"type": "response.created", "response": {"id": "response-1"}})
             if full_turn and provider == "raw" and order != "late_first":
-                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
+                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": current_item})
             if order == "before":
                 await transcript("B")
             await query("lookup-b", "from-a" if unannounced_parent or order == "late_unannounced" else "response-1")
@@ -238,8 +265,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 await transcript("C" if content_interrupted else "B")
                 if not full_turn:
                     socket.feed({"type": "response.done", "response": {"id": "second"}})
-            elif unproven or order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
-                await transcript("A" if pending_a or order == "older" else "B")
+            elif expired or unproven or order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
+                await transcript("A" if pending_a or order == "older" else current_item)
             elif order in {"correction", "corrected_then_older"}:
                 await transcript("C")
                 if order == "corrected_then_older":

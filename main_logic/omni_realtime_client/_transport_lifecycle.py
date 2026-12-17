@@ -337,7 +337,7 @@ class _TransportLifecycleMixin:
         self._interrupted = False
 
 
-    def _confirm_voice_response(self, response_id: str | None, *, pending_vad: bool) -> None:
+    def _confirm_voice_response(self, response_id: str | None, *, unique_vad: bool) -> None:
         """Confirm one response against the input that could have started it."""
         # An interrupted continuation can still get its delayed confirmation.
         # Leave the newer input's evidence for its own response.
@@ -348,7 +348,7 @@ class _TransportLifecycleMixin:
         if (
             response_id is not None
             and origin == (source, self._tool_scope_generation)
-            and (source == "tool_result" or not self._has_server_vad or pending_vad)
+            and (source == "tool_result" or not self._has_server_vad or unique_vad)
         ):
             self._announced_voice_epoch = self._current_turn_epoch
 

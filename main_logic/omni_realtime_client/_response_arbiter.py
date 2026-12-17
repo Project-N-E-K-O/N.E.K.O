@@ -388,6 +388,10 @@ class RealtimeResponseArbiter:
         # is not sufficient: an already-sent explicit create can still emit
         # the next response.created while the user is only beginning to speak.
         self._server_vad_response_pending = False
+        # Dispatch may reopen after a timeout, but that doesn't account for
+        # the missing announcement. Keep provenance separate from scheduling.
+        self._unmatched_vad_stops = 0
+        self._late_vad_response_id: str | None = None
         self._server_vad_pending_handle: asyncio.TimerHandle | None = None
         # Bounded insertion-ordered map of live server-initiated response ids
         # to their creation loop time; see _SERVER_RESPONSE_ID_LIMIT and
@@ -1596,9 +1600,12 @@ class RealtimeResponseArbiter:
                 self._trace_created(event, owner, "retired_owner_ignored")
             self._release_lane_if_clear()
             return False
+        fresh_id = response_id is not None and response_id not in self._seen_response_ids
         if self._server_vad_response_pending:
             self._cancel_server_vad_pending_timer()
             self._server_vad_response_pending = False
+            if fresh_id:
+                self._unmatched_vad_stops -= 1
             self._remember_seen_response_id(response_id)
             if response_id is not None:
                 self._remember_server_response_id(response_id)
@@ -1641,6 +1648,19 @@ class RealtimeResponseArbiter:
         # server-initiated response. Remember its id so its terminal event is
         # recognized as an orphan even when the owner's own response.created
         # carried no id.
+        # An extra server response may close a gap left by a missing start.
+        # An echo of a local item/create, duplicate or id-less announcement
+        # cannot do that. Require an independent terminal for this same ID.
+        if (
+            self._unmatched_vad_stops
+            and fresh_id
+            and owner is None
+            and self._current is None
+            and not self._protocol_capabilities.responds_to_conversation_items
+            and not self._server_response_ids
+            and self._idless_server_response_at is None
+        ):
+            self._late_vad_response_id = response_id
         self._remember_seen_response_id(response_id)
         if response_id is not None:
             self._remember_server_response_id(response_id)
@@ -1745,6 +1765,16 @@ class RealtimeResponseArbiter:
         """Whether an automatic response is still awaiting its announcement."""
         return self._server_vad_response_pending
 
+    def identifies_vad_response(self, event: dict[str, Any]) -> bool:
+        """Only a single outstanding stop can identify a new announcement."""
+        response_id = self._event_response_id(event)
+        return (
+            self._server_vad_response_pending
+            and self._unmatched_vad_stops == 1
+            and response_id is not None
+            and response_id not in self._seen_response_ids
+        )
+
     def notify_server_vad_started(self) -> None:
         """Deliberately leave ownership unchanged until speech_stopped.
 
@@ -1794,6 +1824,7 @@ class RealtimeResponseArbiter:
                     )
                 )
         self._server_vad_response_pending = True
+        self._unmatched_vad_stops += 1
         self._bump_vad_epoch()
         self._server_response_active = True
         self._idle.clear()
@@ -1988,6 +2019,10 @@ class RealtimeResponseArbiter:
                     )
                 return False
         elif response_id is not None:
+            if response_id == self._late_vad_response_id:
+                self._late_vad_response_id = None
+                if self._current is None and response_id in self._server_response_ids:
+                    self._unmatched_vad_stops -= 1
             # No owner: a server-initiated response reached its terminal
             # state, so its id no longer holds the lane.
             if response_id == self._adoptable_announcement:
@@ -2307,6 +2342,8 @@ class RealtimeResponseArbiter:
         self._adoptable_announcement = None
         self._adoptable_terminal_status = None
         self._server_vad_response_pending = False
+        self._unmatched_vad_stops = 0
+        self._late_vad_response_id = None
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()
         self._server_response_active = False
