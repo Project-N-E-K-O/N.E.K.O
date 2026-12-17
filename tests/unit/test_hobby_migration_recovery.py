@@ -28,6 +28,12 @@ def _original(root, title):
     return path.read_bytes()
 
 
+def _edit_journal(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE works SET title = 'journal C'")
+    return path.read_bytes()
+
+
 def _schedule(manager, source, target):
     return migration.create_pending_storage_migration(
         manager, source_root=source, target_root=target,
@@ -180,6 +186,8 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
         assert not migration.is_storage_migration_pending(result["payload"])
         assert Path(load_storage_policy(manager)["selected_root"]) == source
 
+    kept = _kept_book(manager, target)
+    assert kept.read_bytes() == a
     # A new, explicit overwrite decision may now replace B with A.
     monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", writer)
     assert _schedule(manager, source, target)["txid"] != scheduled["txid"]
@@ -187,6 +195,7 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
     assert result["completed"] and _ENTRY in result["payload"]["copied_entries"]
     assert Path(load_storage_policy(manager)["selected_root"]) == target
     assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a
+    assert kept.read_bytes() == a
     assert sibling.read_text(encoding="utf-8") == "stay"
 
 
@@ -264,6 +273,7 @@ def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollb
     assert (source / _BOOK).read_bytes() == a
     assert (target / _BOOK).read_bytes() == b
     assert not transaction.exists()
+    assert _kept_book(manager, target).read_bytes() == a
 
 
 @pytest.mark.unit
@@ -282,74 +292,182 @@ def test_hobby_rollback_keeps_a_target_only_edit_across_restarts(tmp_path, monke
     withdrawn = transaction / "trash" / _BOOK
     assert published.read_bytes() == a and backup.read_bytes() == b
 
-    def edit(path):
-        assert path.read_bytes() == a
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute("UPDATE works SET title = 'journal C'")
-        data = path.read_bytes()
-        assert data not in (a, b)
-        return data
-
     c = None
-    expected = "migration_hobby_stage_review"
-    if update == "before_withdrawal":
-        original_check = migration._source_matches_checkpoint
+    check = migration._source_matches_checkpoint
+    move = migration._move_entry_keeping_mode
 
-        def edit_during_recheck(payload, source_root, name, **kwargs):
-            nonlocal c
-            if name == _ENTRY and kwargs.get("require_manifest") and c is None:
-                c = edit(published)
-            return original_check(payload, source_root, name, **kwargs)
+    def edit_during_recheck(payload, source_root, name, **kwargs):
+        nonlocal c
+        if name == _ENTRY and kwargs.get("require_manifest") and c is None:
+            c = _edit_journal(published)
+        return check(payload, source_root, name, **kwargs)
 
-        with monkeypatch.context() as sync:
-            sync.setattr(migration, "_source_matches_checkpoint", edit_during_recheck)
-            result = migration.run_pending_storage_migration(manager)
-        expected = "migration_publish_conflict"
-    elif update == "after_withdrawal":
-        move = migration._move_entry_keeping_mode
-
-        def edit_after_move(previous, destination):
-            nonlocal c
-            move(previous, destination)
-            if Path(destination) == withdrawn.parent:
-                c = edit(withdrawn)
-
-        with monkeypatch.context() as sync:
-            sync.setattr(migration, "_move_entry_keeping_mode", edit_after_move)
-            result = migration.run_pending_storage_migration(manager)
-    else:
-        # Stop after restoring B, before discarding the withdrawn copy of A.
-        def stop_at_cleanup(path):
-            assert path == transaction
+    def after_move(previous, destination):
+        nonlocal c
+        move(previous, destination)
+        if Path(destination) == withdrawn.parent and update == "after_withdrawal":
+            c = _edit_journal(withdrawn)
+        if Path(previous) == backup.parent and update in ("while_stopped", "unchanged"):
+            # B was restored but the withdrawn copy has not been set aside yet.
             assert published.read_bytes() == b and withdrawn.read_bytes() == a
             raise _PowerLoss
 
-        with monkeypatch.context() as interrupt:
-            interrupt.setattr(migration, "_remove_transaction", stop_at_cleanup)
+    with monkeypatch.context() as sync:
+        if update == "before_withdrawal":
+            sync.setattr(migration, "_source_matches_checkpoint", edit_during_recheck)
+        else:
+            sync.setattr(migration, "_move_entry_keeping_mode", after_move)
+        if update in ("while_stopped", "unchanged"):
             with pytest.raises(_PowerLoss):
                 migration.run_pending_storage_migration(manager)
+            if update == "while_stopped":
+                c = _edit_journal(withdrawn)
+        else:
+            migration.run_pending_storage_migration(manager)
 
-        if update == "unchanged":
-            retry = migration.run_pending_storage_migration(manager)
-            assert retry["error_code"] == "migration_requires_newer_version"
-            assert (source / _BOOK).read_bytes() == a and published.read_bytes() == b
-            assert not transaction.exists()
-            return
-
-        c = edit(withdrawn)
+    if update != "unchanged":
+        assert c not in (None, a, b)
+    for _ in range(2):
         result = migration.run_pending_storage_migration(manager)
-
-    assert c is not None
-    for attempt in range(2):
-        if attempt:
-            result = migration.run_pending_storage_migration(manager)
         assert (source / _BOOK).read_bytes() == a
         assert Path(load_storage_policy(manager)["selected_root"]) == source
         if update == "before_withdrawal":
             assert published.read_bytes() == c and backup.read_bytes() == b
+            assert result["error_code"] == "migration_publish_conflict"
+            assert migration.is_storage_migration_pending(result["payload"])
         else:
-            assert published.read_bytes() == b and withdrawn.read_bytes() == c
-            assert not migration.can_accept_paused_migration_target(result["payload"])
-        assert not result["completed"] and result["error_code"] == expected
-        assert result["payload"]["txid"] == checkpoint["txid"]
-        assert migration.is_storage_migration_pending(result["payload"])
+            assert published.read_bytes() == b
+            assert _kept_book(manager, target).read_bytes() == (a if c is None else c)
+            assert result["payload"]["error_code"] == "migration_requires_newer_version"
+            assert not migration.is_storage_migration_pending(result["payload"])
+            assert not transaction.exists()
+        assert not result["completed"] and result["payload"]["txid"] == checkpoint["txid"]
+
+
+def _kept_book(manager, target):
+    saved, = migration.load_storage_migration(manager)["retained_hobby_paths"]
+    folder = Path(saved)
+    assert folder.is_absolute() and folder.parent == target / "companion"
+    assert folder.name.startswith("hobbies.neko-kept-")
+    assert folder.stat().st_dev == target.stat().st_dev
+    return folder / _BOOK.name
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("window", ["final_edit", "cleanup_interrupted", "after_keep", "move_failed"])
+def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, monkeypatch, window):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    extra = "other-role.sqlite3"
+    (source / _ENTRY / extra).write_bytes(b"other role")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    checkpoint = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    withdrawn = transaction / "trash" / _ENTRY
+    cleanup = migration._remove_transaction
+    publish = migration._publish_without_overwrite
+    changed = None
+
+    def cleanup_boundary(path):
+        nonlocal changed
+        assert path == transaction
+        # A late file update must survive even at the last point before cleanup.
+        current = withdrawn / _BOOK.name if withdrawn.exists() else _kept_book(manager, target)
+        if window == "final_edit":
+            changed = _edit_journal(current)
+            return cleanup(path)
+        # Simulate a cleanup interrupted after just one file has gone.
+        fragment = withdrawn / extra if withdrawn.exists() else path / "cleanup-progress"
+        if not fragment.exists():
+            fragment.write_bytes(b"unrelated progress")
+        fragment.rename(tmp_path / "cleaned-file")
+        raise _PowerLoss
+
+    def keep(staged, destination, **kwargs):
+        nonlocal changed
+        if Path(staged) == withdrawn:
+            changed = _edit_journal(withdrawn / _BOOK.name)
+            if window == "move_failed":
+                raise OSError("cannot retain copy")
+        publish(staged, destination, **kwargs)
+        if Path(staged) == withdrawn:
+            raise _PowerLoss
+
+    with monkeypatch.context() as intercept:
+        if window in ("after_keep", "move_failed"):
+            intercept.setattr(migration, "_publish_without_overwrite", keep)
+        else:
+            intercept.setattr(migration, "_remove_transaction", cleanup_boundary)
+        if window in ("cleanup_interrupted", "after_keep"):
+            with pytest.raises(_PowerLoss):
+                migration.run_pending_storage_migration(manager)
+        else:
+            result = migration.run_pending_storage_migration(manager)
+            if window == "move_failed":
+                assert result["error_code"] == "migration_hobby_keep_failed"
+                assert migration.is_storage_migration_pending(result["payload"])
+                assert (withdrawn / _BOOK.name).read_bytes() == changed
+                assert (withdrawn / extra).read_bytes() == b"other role"
+
+    if window != "cleanup_interrupted":
+        assert changed not in (None, a, b)
+    expected = changed if changed is not None else a
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert [p.read_bytes() for p in target.rglob(_BOOK.name)].count(expected) == 1
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert not migration.is_storage_migration_pending(result["payload"])
+        kept = _kept_book(manager, target)
+        assert result["payload"]["retained_hobby_paths"] == [str(kept.parent)]
+        assert kept.read_bytes() == expected
+        assert (kept.parent / extra).read_bytes() == b"other role"
+        assert list((target / "companion").glob("hobbies.neko-kept-*")) == [kept.parent]
+        assert not transaction.exists()
+
+
+@pytest.mark.unit
+def test_hobby_migration_without_rollback_creates_no_kept_copy(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    _original(target, "cover B")
+    names = migration.MIGRATED_RUNTIME_ENTRY_NAMES
+    if _ENTRY not in names:
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", (*names, _ENTRY))
+    _schedule(manager, source, target)
+    assert migration.run_pending_storage_migration(manager)["completed"]
+    assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a
+    assert not migration.load_storage_migration(manager).get("retained_hobby_paths")
+    assert not list((target / "companion").glob("hobbies.neko-kept-*"))
+
+
+@pytest.mark.unit
+def test_kept_work_does_not_overwrite_an_existing_folder(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "backed_up")
+    publish = migration._publish_without_overwrite
+    other = None
+
+    def occupy_first_destination(staged, destination, **kwargs):
+        nonlocal other
+        if other is None and Path(destination).name.startswith("hobbies.neko-kept-"):
+            other = Path(destination)
+            other.mkdir()
+            (other / _BOOK.name).write_bytes(b"older work")
+        return publish(staged, destination, **kwargs)
+
+    monkeypatch.setattr(migration, "_publish_without_overwrite", occupy_first_destination)
+    migration.run_pending_storage_migration(manager)
+    kept = _kept_book(manager, target)
+    assert other is not None and kept.parent != other
+    assert (other / _BOOK.name).read_bytes() == b"older work"
+    assert kept.read_bytes() == a
