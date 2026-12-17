@@ -908,6 +908,49 @@ def test_unavailable_retained_hobby_notice_does_not_block_original_root(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("selection", ["legacy", "recovered"])
+@pytest.mark.parametrize("has_config", [False, True], ids=["empty-config", "user-config"])
+def test_recovery_launcher_distinguishes_hobby_confirmation_from_config_reuse(
+    monkeypatch, hobby_launch_roots, selection, has_config,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _ENTRY, _original
+    from utils import storage_migration as migration
+
+    # Keep exercising the recovery-only release after the writer ships.
+    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    manager, source, target = hobby_launch_roots
+    config = Path("config/characters.json")
+    current = b'{"current":"A"}'
+    previous = b'{"current":"B"}'
+    (source / config).write_bytes(current)
+    (target / config.parent).mkdir(parents=True)
+    if has_config:
+        (target / config).write_bytes(previous)
+    work = _original(target, "cover")
+
+    request = {"selected_root": str(target), "selection_source": selection}
+    with _build_client(manager, request_app_shutdown=lambda: None) as api:
+        preview = api.post("/api/storage/location/preflight", json=request).json()
+        assert preview["requires_existing_target_confirmation"]
+        assert api.post("/api/storage/location/select", json=request).json()["result"] == "restart_required"
+        refused = api.post("/api/storage/location/restart", json=request)
+        assert refused.status_code == 409 and refused.json()["error_code"] == "target_confirmation_required"
+        confirmed = {**request, "confirm_existing_target_content": True}
+        started = api.post("/api/storage/location/restart", json=confirmed)
+        assert started.json()["result"] == "restart_initiated"
+
+    assert launcher._resolve_storage_layout_for_launch()["migration_result"]["completed"]
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    selected = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert Path(selected.app_docs_dir) == target
+    assert (target / config).read_bytes() == (previous if has_config else current)
+    assert (target / _BOOK).read_bytes() == work
+    assert (source / config).read_bytes() == current
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("scenario", "selection", "reader_error", "writer_error"),
     [
