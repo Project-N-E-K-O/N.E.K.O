@@ -93,7 +93,7 @@ _AIR_BASKETBALL = {
 }
 
 _PAGES = {
-    game: {question: topic for topic, questions in topics.items() for question in questions}
+    game: {game_hint.normalize(question): topic for topic, questions in topics.items() for question in questions}
     for game, topics in (("soccer", _SOCCER), ("badminton", _BADMINTON), ("air-basketball", _AIR_BASKETBALL))
 }
 

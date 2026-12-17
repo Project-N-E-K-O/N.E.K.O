@@ -219,6 +219,17 @@ def test_local_tutorial_is_scoped_to_the_game(matches, monkeypatch, lang, line):
     assert _read(owner, line) is None
 
 
+def test_russian_duel_question_matches_with_or_without_a_space_after_the_comma(matches, monkeypatch):
+    monkeypatch.setattr(game_handbook, "_READY", {"ru": game_handbook._load("ru")})
+    manager, state = matches("A", lang="ru")
+    owner = runtime.get_runtime(manager)
+    question = "Сколько очков нужно набрать, чтобы выиграть дуэль в бадминтоне?"
+    for line in (question, question.replace(", ", ",")):
+        assert _read(owner, line)["gameTutorial"]["source"] == "badminton.startTutorial.duel11"
+    state["mode"] = "practice"
+    assert _read(owner, question) is None
+
+
 @pytest.mark.asyncio
 async def test_bootstrap_and_cold_read_do_not_wait_for_the_guide(matches, monkeypatch):
     monkeypatch.setattr(game_handbook, "_READY", {})
