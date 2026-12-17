@@ -1116,6 +1116,91 @@ async def test_confirmed_draft_keeps_time_while_card_is_in_flight(desk):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resume", ["same", "disabled", "changed"])
+async def test_credit_waits_for_readable_settings_before_its_first_write(desk, monkeypatch, resume):
+    from utils import preferences
+
+    open_role, options, now, day = desk
+    owner, studio = open_role()
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        draft = studio.work
+        book = HobbyLedger(*studio.identity, create=False)
+        now[0] = 90
+        with monkeypatch.context() as fault:
+            fault.setattr(preferences, "aload_global_conversation_settings", AsyncMock(side_effect=OSError()))
+            studio._timer._run()
+            await asyncio.shield(studio._worker)
+            assert studio._retry is not None and studio.pending_seconds() == 90
+            interval = studio._queue[0]
+            assert interval.credit_for == (draft.id, draft.selection, 0)
+            assert book.read().seconds == 0
+        if resume == "disabled":
+            options["companionHobbies"] = False
+        elif resume == "changed":
+            book.visit(day[0], choice="cover" if draft.kind == "journal" else "journal")
+
+        studio._retry._run()
+        await asyncio.shield(studio._worker)
+        assert book.read(draft.id).seconds == (90 if resume == "same" else 0)
+        assert not studio.writing and studio._retry is None
+        if resume == "same":
+            # Using the original receipt again must not grant another interval.
+            assert book.advance(draft.id, seconds=90, event_id=interval.event_id).seconds == 90
+            now[0] = 120
+            _say(owner, "/neko desk")
+            await studio.settle()
+            now[0] = 130
+            _say(owner, "/neko leisure")
+            await studio.settle()
+            assert book.read().seconds == 130
+        else:
+            assert book.read().seconds == 0 and studio._timer is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", [False, True])
+async def test_committed_credit_owns_the_clock_even_if_view_refresh_fails(desk, monkeypatch, finish):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    book = HobbyLedger(*studio.identity)
+    draft = book.visit(day[0], choice="cover")
+    if finish:
+        book.advance(draft.id, seconds=2695, event_id="seed")
+
+    refreshed = []
+
+    def unavailable(*args, **kwargs):
+        refreshed.append(book.read().seconds)
+        raise OSError("view unavailable after commit")
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        now[0] = 90
+        with monkeypatch.context() as fault:
+            fault.setattr(HobbyLedger, "snapshot", unavailable)
+            studio._timer._run()
+            await studio.settle()
+        assert refreshed == [2700 if finish else 90]
+        assert studio.work is None and studio.settled_draft() is None
+        assert not studio.writing and studio._retry is None
+        assert (studio._timer is None) == finish
+        now[0] = 120
+        _say(owner, "/neko desk")
+        await studio.settle()
+        now[0] = 130
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert book.read().seconds == (2700 if finish else 130)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_switch_on_last_credit_keeps_the_new_artwork_running(desk):
     open_role, _, now, _ = desk
     owner, life = open_role()

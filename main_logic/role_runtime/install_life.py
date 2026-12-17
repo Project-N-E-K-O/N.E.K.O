@@ -66,6 +66,13 @@ class _StageEdit:
         return self.committed
 
 
+@dataclass(frozen=True, slots=True)
+class _CommittedWithoutView:
+    """A committed draft still controls its clock if the display refresh fails."""
+
+    work: Work
+
+
 @dataclass(frozen=True)
 class _Change:
     command: str
@@ -187,19 +194,19 @@ class Studio:
             self._timer.cancel()
             self._timer = None
 
-    def _confirm_clock(self, change):
+    def _confirm_clock(self, change, work: Work | None):
         # Start at confirmation, even if displaying a card takes much longer.
         if change is self._visit:
             self._visit = None
-        if self.work is None or self.work.complete:
+        if work is None or work.complete:
             self._stop_clock()
             return
-        key = self.work.id, self.work.selection
+        key = work.id, work.selection
         if self._target is None or self._target[:2] != key:
             self._stop_clock()
-            self._target = (*key, self.work.seconds)
-        elif self.work.seconds > self._target[2]:
-            self._target = (*key, self.work.seconds)
+            self._target = (*key, work.seconds)
+        elif work.seconds > self._target[2]:
+            self._target = (*key, work.seconds)
         self._resume_clock(confirmed=change)
 
     def transition(self, until: float, working: bool, deadline: float | None):
@@ -397,13 +404,14 @@ class Studio:
                 return None
             self._ledger = ledger
         ledger = self._ledger
+        committed = None
         outcome = "ready"
         if command == "stage":
             if change.edit is None or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             with _retryable_write(command == "visit"):
-                ledger.visit(
+                committed = ledger.visit(
                     change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
                     authorized=(lambda: self._can_open(change)) if command == "visit" else None,
                 )
@@ -411,11 +419,11 @@ class Studio:
             if change.credit_for is not None:
                 work_id, selection, previous = change.credit_for
                 with _retryable_write():
-                    advanced, _ = ledger.advance_interval(
+                    committed, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, WORK_SECONDS), credit_day=change.day, event_id=change.event_id,
                     )
-                if advanced is None:
+                if committed is None:
                     return None
         elif preference is not None:
             ledger.prefer(*preference)
@@ -425,9 +433,16 @@ class Studio:
                 target = target.next_color(*desk_intent.COVER_FEEDBACK[command])
             if not target or not ledger.prefer("next_palette", target.chosen, cover_target=target):
                 outcome = "not_applied"
-        changed = ledger.watch_stage_budget()
-        work, skills, prefs, _ = ledger.snapshot(include_draft=True, include_stage_result=True)
-        return work, skills, prefs, ledger.latest_stage_result(), outcome, changed
+        # The write transaction has ended. A read failure here must never
+        # replay its event or undo a confirmed selection or completion.
+        try:
+            changed = ledger.watch_stage_budget()
+            work, skills, prefs, _ = ledger.snapshot(include_draft=True, include_stage_result=True)
+            return work, skills, prefs, ledger.latest_stage_result(), outcome, changed
+        except Exception:
+            if committed is None:
+                raise
+            return _CommittedWithoutView(committed)
 
     def _card(self, command: str):
         if command == "show_book":
@@ -465,13 +480,16 @@ class Studio:
             return
         enabled = await install_work.selected("hobbies")
         local = change.command in _SHOW
-        if enabled is None and change.command in _READS:
-            # An unavailable read cannot change the user's creation setting.
-            self._clear("unavailable", keep_clock=True)
+        if enabled is None:
+            # No write has started. Keep an earned interval bound to its
+            # original selection until the queue can recheck the setting.
+            if change.credit_for is not None:
+                raise _WriteBusy
+            self._clear("unavailable", keep_clock=change.command in _READS)
             if local and not change.receipt.done():
                 change.receipt.set_result(_BUSY_CARD)
             return
-        if not enabled:
+        if enabled is False:
             # The desk can stay in work mode while its studio is switched off.
             # Discard the open slice, never the progress already on disk.
             self._clear("off")
@@ -496,11 +514,15 @@ class Studio:
             change.receipt.set_result(True)
         try:
             state = await asyncio.to_thread(self._apply, change)
+            if isinstance(state, _CommittedWithoutView):
+                self._clear("unavailable", keep_clock=True)
+                self._confirm_clock(change, state.work)
+                return
             if state is None:
                 self._clear("unavailable")
             else:
                 self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
-                self._confirm_clock(change)
+                self._confirm_clock(change, self.work)
             if not local or self._closed or not change.card_current():
                 return
             if state is None and change.command != "show_book":
