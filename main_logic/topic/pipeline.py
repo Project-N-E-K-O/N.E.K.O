@@ -968,7 +968,7 @@ class TopicHookPool:
                 logger.debug("[%s] topic material trigger waiting: delivery gate closed", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
-            await self._deepen_material(name, current_material, lang)
+            preparation = await self._deepen_material(name, current_material, lang)
             current_after = self._materials.get(name) or []
             if not current_after or current_after[0] is not current_material:
                 return
@@ -976,8 +976,10 @@ class TopicHookPool:
                 return
             if not await self._check_trigger_usage_gates(name, current_material, lang):
                 return
-            if not self._delivery_available_now(name):
-                logger.debug("[%s] topic material trigger waiting: delivery gate closed after prepare", name)
+            # A brief user turn may already be over. Never deliver the shallow
+            # topic from that interrupted attempt, even if the gate reopened.
+            if not self._delivery_available_now(name) or preparation == "interrupted":
+                logger.debug("[%s] topic material trigger deferred after prepare", name)
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
             report_owner = current_material.get("_research_role_id")
