@@ -919,7 +919,7 @@ async def _finalize_messenger_phase2_output(
 
 async def _messenger_candidate(
     mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None,
-    live_consent_check: Callable[[], bool] | None = None,
+    recheck_consent: Callable[[], Awaitable[None]] | None = None,
 ):
     from main_logic.role_runtime.settings import enabled
 
@@ -927,9 +927,9 @@ async def _messenger_candidate(
 
     async def request():
         # Both saved preferences and the live choice can change while queued.
-        if partitioned and live_consent_check is not None:
+        if partitioned and recheck_consent is not None:
             try:
-                await _check_proactive_vision_consent(live_consent_check)
+                await recheck_consent()
             except Exception:
                 raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY) from None
             if preempted():
@@ -1140,13 +1140,15 @@ async def _run_phase2_generation(
         except Exception:
             privacy_active = True
 
+        has_desktop_context = prompt_context is not None and bool(
+            prompt_context.state_section
+            or prompt_context.screen_section
+            or (window_source_active and prompt_context.external_section)
+        )
+
         def _apply_privacy_degradation() -> None:
             nonlocal pending_degraded_system_prompt, use_vision, screenshot_b64
-            if prompt_context is not None and (
-                prompt_context.state_section
-                or prompt_context.screen_section
-                or (window_source_active and prompt_context.external_section)
-            ):
+            if has_desktop_context:
                 from dataclasses import replace as _dc_replace
                 from config.prompts.prompts_proactive import (
                     get_proactive_format_sections,
@@ -1256,13 +1258,19 @@ async def _run_phase2_generation(
                 on_model_reply()
                 on_model_reply = None
 
+        recheck_consent = None
+        has_screen = vision_consent_required or bool(messenger_payload.get("images"))
+        if has_screen or (has_desktop_context and not privacy_active):
+            # Activity-only drafts still require the saved setting but not live screen sharing.
+            recheck_consent = partial(
+                _check_proactive_vision_consent, live_consent_check if has_screen or vision_allowed else None,
+            )
+
         try:
             messenger_outcome = await _messenger_candidate(
                 mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
                 preempted=_messenger_preempted, dispatch=dispatch, on_model_reply=_mark_messenger_reply,
-                live_consent_check=(
-                    live_consent_check if vision_consent_required or messenger_payload.get("images") else None
-                ),
+                recheck_consent=recheck_consent,
             )
         except DispatchSkipped as skipped:
             if skipped.reason == PROACTIVE_REASON_PASS_PRIVACY:
