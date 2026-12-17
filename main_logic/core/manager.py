@@ -279,6 +279,7 @@ class LLMSessionManager(
             name=self.lanlan_name,
             can_release=self._can_release_proactive,
         )
+        self._task_outcome = self._init_task_outcome_coordinator()
         self.lifecycle_bus.subscribe("voice_play_start", self.proactive_manager.on_playback_start)
         self.lifecycle_bus.subscribe("voice_play_end", self.proactive_manager.on_playback_end)
         self.lifecycle_bus.subscribe("text_start", self.proactive_manager.on_text_start)

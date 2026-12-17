@@ -25,6 +25,9 @@ import path ``main_logic.core`` is unchanged):
   voice-swap injection strings.
 - ``notices``: the prominent-notice buffer pool (single owner of the queue
   state).
+- ``task_outcome``: composed collaborator owning companion-card staging,
+  idempotent commit/withdraw framing, reconnect retry flushing, and deferred
+  voice-reply attach waiters.
 - ``manager``: ``LLMSessionManager`` -- ``__init__`` (the single home of
   every instance attribute) assembled from the domain mixin modules
   (``context_append``, ``focus``, ``tts_runtime``, ``turn``,
@@ -253,6 +256,11 @@ from .notices import (  # noqa: F401
     remove_prominent_notices_by_codes,
     _notified_legacy_voices,
     enqueue_voice_migration_notice,
+)
+from .task_outcome import (  # noqa: F401
+    ManagerTaskOutcomeHost,
+    TaskOutcomeCoordinator,
+    TaskOutcomeHost,
 )
 
 
