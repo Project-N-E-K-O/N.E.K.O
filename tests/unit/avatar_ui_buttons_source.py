@@ -1,8 +1,14 @@
 from pathlib import Path
 
+from tests.static_app_parts import read_path_or_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AVATAR_UI_BUTTONS_DIR = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
+_AVATAR_UI_BUTTON_SHARED_SOURCES = (
+    PROJECT_ROOT / "frontend" / "app-shell" / "src" / "avatar" / "floating-controls" / "constants.ts",
+    PROJECT_ROOT / "frontend" / "app-shell" / "src" / "avatar" / "floating-controls" / "state.ts",
+)
 AVATAR_UI_BUTTON_PART_NAMES = (
     "cat-resource-registry.js",
     "core.js",
@@ -19,9 +25,11 @@ AVATAR_UI_BUTTON_PART_NAMES = (
 )
 
 
+def read_avatar_ui_button_part(part_name: str) -> str:
+    return read_path_or_parts(AVATAR_UI_BUTTONS_DIR / part_name)
+
+
 def read_avatar_ui_buttons_source() -> str:
-    part_paths = tuple(AVATAR_UI_BUTTONS_DIR / name for name in AVATAR_UI_BUTTON_PART_NAMES)
-    assert all(path.is_file() for path in part_paths), (
-        f"avatar UI button parts not found: {AVATAR_UI_BUTTONS_DIR}"
-    )
-    return "\n".join(path.read_text(encoding="utf-8") for path in part_paths)
+    parts = [path.read_text(encoding="utf-8") for path in _AVATAR_UI_BUTTON_SHARED_SOURCES]
+    parts.extend(read_avatar_ui_button_part(name) for name in AVATAR_UI_BUTTON_PART_NAMES)
+    return "\n".join(parts)

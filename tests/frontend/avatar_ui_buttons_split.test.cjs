@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const PARTS_DIR = path.join(PROJECT_ROOT, 'static', 'avatar', 'avatar-ui-buttons');
 const { loadDomainSourcesManifest } = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 const PART_NAMES = [
     'cat-resource-registry.js',
     'core.js',
@@ -84,10 +85,7 @@ function loadMixin() {
         requestAnimationFrame() { return 1; },
     });
 
-    for (const name of PART_NAMES) {
-        const source = fs.readFileSync(path.join(PARTS_DIR, name), 'utf8');
-        vm.runInContext(source, context, { filename: name });
-    }
+    loadAvatarBasePartsIntoContext(context, PART_NAMES);
     vm.runInContext('globalThis.__avatarButtonMixin = AvatarButtonMixin;', context);
     return { mixin: context.__avatarButtonMixin, cancelledAnimationFrames, window, listeners, context };
 }
@@ -127,13 +125,11 @@ test('provider itself rejects busy CAT1 presentation and allows it again after s
 });
 
 test('avatar button parts install the unchanged method contract for every backend', () => {
-    const discoveredParts = fs.readdirSync(PARTS_DIR)
-        .filter((name) => name.endsWith('.js'))
-        .sort();
-    assert.deepEqual(discoveredParts, [...PART_NAMES].sort());
+    assert.equal(fs.existsSync(PARTS_DIR), false, `legacy directory should be completely removed: ${PARTS_DIR}`);
 
     const manifest = loadDomainSourcesManifest({ repoRoot: PROJECT_ROOT });
-    for (const migratedName of MIGRATED_STANDALONE_PART_NAMES) {
+    assert.ok(manifest.directories['static/avatar/avatar-ui-buttons'], 'missing directory mapping for static/avatar/avatar-ui-buttons');
+    for (const migratedName of [...PART_NAMES, ...MIGRATED_STANDALONE_PART_NAMES]) {
         const legacyRel = `static/avatar/avatar-ui-buttons/${migratedName}`;
         assert.equal(fs.existsSync(path.join(PARTS_DIR, migratedName)), false, `legacy file should be deleted: ${legacyRel}`);
         const mappedTs = manifest.files[legacyRel];

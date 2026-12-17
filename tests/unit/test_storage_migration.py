@@ -413,7 +413,8 @@ def test_run_pending_storage_migration_requires_confirmation_for_existing_target
 @pytest.mark.unit
 @pytest.mark.parametrize("confirmed", [False, True])
 @pytest.mark.parametrize("arrival", ["staged", "published"])
-def test_recovery_reader_rechecks_target_work_before_switch(tmp_path, monkeypatch, arrival, confirmed):
+@pytest.mark.parametrize("writer", [False, True], ids=["reader", "writer"])
+def test_recheck_target_work_before_switch(tmp_path, monkeypatch, arrival, confirmed, writer):
     from utils import storage_migration as migration
     from utils.storage_policy import save_storage_policy
 
@@ -432,8 +433,9 @@ def test_recovery_reader_rechecks_target_work_before_switch(tmp_path, monkeypatc
 
     # The target is empty at preflight. A sync adds work only after the
     # ordinary config has been staged or has just gone live.
-    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
-    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    if not writer:
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
     book = target / "companion/hobbies/book.sqlite3"
     hook = "_copy_and_verify_entry" if arrival == "staged" else "_publish_without_overwrite"
     original = getattr(migration, hook)
@@ -449,12 +451,61 @@ def test_recovery_reader_rechecks_target_work_before_switch(tmp_path, monkeypatc
     result = run_pending_storage_migration(manager)
     assert (source / config).read_bytes() == current
     assert book.read_bytes() == b"arrived"
-    assert Path(load_storage_policy(manager)["selected_root"]) == (target if confirmed else source)
-    if confirmed:
+    # A writer can replace work, so confirmation of an empty workbench
+    # cannot cover an independent arrival. The reader never publishes work.
+    accepted = confirmed and not writer
+    assert Path(load_storage_policy(manager)["selected_root"]) == (target if accepted else source)
+    if accepted:
         assert result["completed"] and (target / config).read_bytes() == current
     else:
         assert result["error_code"] == "target_confirmation_required"
         assert not (target / "config").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("change", ["filled", "replaced"])
+def test_reused_work_must_still_be_the_one_seen_before_staging(tmp_path, monkeypatch, change):
+    from utils import storage_migration as migration
+    from utils.storage_policy import save_storage_policy
+
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    config = Path("config/characters.json")
+    (source / config).parent.mkdir(parents=True)
+    (source / config).write_bytes(b'{"current":"A"}')
+    # Existing content makes this a reusable legacy target even with an
+    # empty workbench. A different directory may have byte-identical work.
+    (target / "memory").mkdir(parents=True)
+    (target / "memory/recent.json").write_bytes(b"{}")
+    book = target / "companion/hobbies/book.sqlite3"
+    book.parent.mkdir(parents=True)
+    if change == "replaced":
+        book.write_bytes(b"B")
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="legacy",
+        confirmed_existing_target_content=change == "replaced",
+    )
+    copy = migration._copy_and_verify_entry
+
+    def change_during_staging(entry, destination, **kwargs):
+        result = copy(entry, destination, **kwargs)
+        if destination.name == "config":
+            if change == "replaced":
+                book.parent.rename(tmp_path / "saved")
+                book.parent.mkdir()
+            book.write_bytes(b"B")
+        return result
+
+    monkeypatch.setattr(migration, "_copy_and_verify_entry", change_during_staging)
+    result = run_pending_storage_migration(manager)
+    assert result["error_code"] == "target_changed_during_migration"
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert not (target / config).exists()
+    assert book.read_bytes() == b"B"
+    if change == "replaced":
+        assert (tmp_path / "saved" / book.name).read_bytes() == b"B"
 
 
 @pytest.mark.unit
@@ -1676,38 +1727,77 @@ def test_file_publish_without_hard_links_refuses_an_existing_target(tmp_path, mo
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("confirmation", [None, False, True], ids=["absent", "unconfirmed", "confirmed"])
-def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypatch, confirmation):
+@pytest.mark.parametrize("confirmation", ["absent", "unconfirmed", "old-flag", "confirmed"])
+@pytest.mark.parametrize("mode", ["reader", "writer", "writer-same-role", "writer-retry"])
+def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypatch, confirmation, mode):
     """Only an explicit confirmation on this request covers the target's own work."""
     from utils import storage_migration as migration
 
-    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
-    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    if mode == "reader":
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
     manager, target = _start_migration_into_empty_target(tmp_path, memory_as_file=True)
     source = manager.app_docs_dir
-    pending = load_storage_migration(manager)
-    pending.update(version=1, status="copying")
-    if confirmation is None:
-        pending.pop("confirmed_existing_target_content", None)
-    else:
-        pending["confirmed_existing_target_content"] = confirmation
-    save_storage_migration(manager, pending)
-
+    same_role = mode in ("writer-same-role", "writer-retry")
+    original = source / "companion/hobbies/book.sqlite3"
     # v1 left its own partial copy. The work arrived during downtime.
     book = target / "companion/hobbies/book.sqlite3"
     book.parent.mkdir(parents=True)
     book.write_bytes(b"target work")
+    if same_role:
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"source work")
     (target / "memory").write_bytes(b"partial")
+
+    pending = load_storage_migration(manager)
+    if confirmation == "confirmed":
+        pending = create_pending_storage_migration(
+            manager, source_root=source, target_root=target, selection_source="custom",
+            confirmed_existing_target_content=True,
+        )
+    elif confirmation == "absent":
+        pending.pop("confirmed_existing_target_content", None)
+    else:
+        pending["confirmed_existing_target_content"] = confirmation == "old-flag"
+    pending.update(version=1, status="copying")
+    if mode == "writer-retry":
+        pending.update(version=2, resuming_v1_copy=True)
+    save_storage_migration(manager, pending)
 
     result = run_pending_storage_migration(manager)
     assert (source / "memory").read_bytes() == b"memory file"
-    assert book.read_bytes() == b"target work"
-    if confirmation:
+    if same_role:
+        assert original.read_bytes() == b"source work"
+    # Only the reader cannot replace any work, even with an older broad flag.
+    accepted = confirmation == "confirmed" or (confirmation == "old-flag" and mode == "reader")
+    assert book.read_bytes() == (b"source work" if accepted and same_role else b"target work")
+    if accepted:
         assert result["completed"]
         assert (target / "memory").read_bytes() == b"memory file"
     else:
         assert not result["completed"] and result["error_code"] == "target_confirmation_required"
         assert (target / "memory").read_bytes() == b"partial"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retry", [False, True])
+def test_resuming_v1_accepts_only_work_just_published_by_this_writer(tmp_path, retry):
+    manager, target = _start_migration_into_empty_target(tmp_path, memory_as_file=True)
+    source = manager.app_docs_dir
+    book = Path("companion/hobbies/book.sqlite3")
+    (source / book).parent.mkdir(parents=True)
+    (source / book).write_bytes(b"source work")
+    pending = load_storage_migration(manager)
+    pending.update(version=2 if retry else 1, status="copying", resuming_v1_copy=retry)
+    target.mkdir(parents=True, exist_ok=True)
+    save_storage_migration(manager, pending)
+    (target / "memory").write_bytes(b"partial")
+
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    assert (source / book).read_bytes() == (target / book).read_bytes() == b"source work"
+    assert (target / "memory").read_bytes() == b"memory file"
+    assert not run_pending_storage_migration(manager)["attempted"]
 
 
 @pytest.mark.unit

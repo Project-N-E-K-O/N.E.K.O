@@ -16,68 +16,145 @@ import {
     initCatResourceRegistry,
 } from '../cat-resource-registry';
 import {
+    _NEKO_CAT_MIND_ACTION_IDS,
     _NEKO_GOODBYE_IDLE_APPEARANCE_CAT,
+    _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE,
+    _NEKO_IDLE_RETURN_DRAG_PENDING_CLASS,
+    _NEKO_IDLE_RETURN_TRANSITION_MS,
+    _NEKO_IDLE_THOUGHT_BUBBLE_CATNIP_POUCH_URL,
+    _NEKO_IDLE_THOUGHT_BUBBLE_FISH_COOKIE_URL,
     _NEKO_IDLE_TIER_CAT1,
 } from './constants';
+import { avatarBaseState } from './state';
 import {
     AvatarButtonMixin,
     _cleanupFloatingButtonsEntrance,
     _getActiveNekoIdleReturnTier,
+    _getNekoCatAppearanceUrls,
+    _getNekoCatVoiceUrl,
     _getNekoDesktopVirtualElementRect,
     _getNekoDesktopVirtualRect,
     _getNekoDesktopVirtualViewportSize,
+    _nekoIdleCat1AmbientSoundState,
+    _nekoIdleCat1QuestionMarkKeyboardState,
+    _nekoIdleSleepSoundState,
     _removeFloatingButtonsElement,
     getNekoYuiGuideLockIconMaxTop,
     initCore,
     isNekoYuiGuideFloatingToolbarSuppressed,
     isNekoYuiGuideLockSpotlightSafeAreaActive,
+    setNekoIdleCatAudioEnabled,
 } from './core';
 import {
+    _getNekoCatMindActionResultEventName,
     _getNekoGoodbyeIdleAppearance,
+    _getNekoIdleCat1StretchAssetUrl,
+    _getNekoIdleCat1VisualActionAssetUrlForSlot,
     _getNekoIdleCat1WalkingAssetUrl,
+    _getNekoIdleReturnAssetUrl,
+    _getNekoIdleReturnClickAssetUrl,
+    _getNekoIdleThoughtBubbleItemAssetUrl,
     _isAnyNekoIdleReturnDragActionBlocking,
     _isAnyNekoIdleReturnPending,
+    _isNekoCatMindResting,
     _isNekoIdleCat1PositionPresentationBusy,
     _isNekoIdlePresentationTransitionActive,
     _isNekoIdleReturnDragActionBlocking,
     _isNekoIdleReturnPending,
     _normalizeNekoIdleReturnTier,
+    _playNekoCatMindIdleRandomVisualAction,
+    _playNekoCatMindVisualAction,
+    _playNekoIdleSound,
+    _storeNekoIdleCat1PlaygroundQuestionBlockClone,
     initIdleAssetsAndQuestion,
 } from '../cat-playground/idle-assets-and-question';
 import {
+    _applyNekoIdleCat1PlaygroundWorkArea,
+    _attachNekoIdleCat1PlaygroundYarnBody,
+    _createNekoIdleCat1PlaygroundPhysicsBody,
+    _createNekoIdleCat1PlaygroundQuestionBlockClone,
     _createNekoIdleDragSampleSession,
+    _getNekoIdleCat1PlaygroundMoveTarget,
+    _getNekoIdleCat1PlaygroundPairMoveTarget,
     _getNekoIdleCat1PlaygroundViewportBottomPx,
     _getNekoIdleCat1PlaygroundViewportLeftPx,
     _getNekoIdleCat1PlaygroundViewportRightPx,
     _getNekoIdleCat1PlaygroundViewportTopPx,
+    _getNekoIdleCat1PlaygroundYarnTarget,
     _getNekoIdleDragReleaseVelocity,
+    _handleNekoIdleCat1PlaygroundCatClick,
     _isAnyNekoIdleCat1PlaygroundDropActive,
+    _isNekoIdleCat1PlaygroundCatPresentationStable,
     _isNekoIdleCat1PlaygroundEntryOrDropActive,
     _isNekoIdleReturnCatDragMovement,
+    _reclampActiveNekoIdleCat1PlaygroundBodies,
     _recordNekoIdleDragSample,
+    _registerNekoIdleCat1PlaygroundPhysicsBodies,
+    _releaseAllNekoIdleCat1PlaygroundDropLifecycles,
+    _releaseNekoIdleCat1PlaygroundDropLifecycle,
+    _removeNekoIdleCat1PlaygroundYarnBody,
     _setNekoIdleCat1PlaygroundBodyPosition,
+    _startNekoIdleCat1PlaygroundDrop,
     _startNekoIdleCat1PlaygroundPhysics,
+    _switchNekoIdleCat1PlaygroundToVisitMode,
     _syncNekoIdleCat1PlaygroundCatVisibleInsets,
+    _updateNekoIdleCat1PlaygroundBodyBounds,
     initIdlePlayground,
 } from '../cat-playground/idle-playground';
 import {
+    _cancelNekoIdleCat1VisualAction,
+    _clearNekoIdleThoughtBubble,
+    _getNekoIdleCat1EatActionAssetUrl,
+    _getNekoIdleCat1EatActionState,
+    _getNekoIdleCat1PlayActionState,
+    _getNekoIdleCat1StretchActionState,
+    _getNekoIdleCat1VisualActionAssetUrl,
+    _getNekoIdleCat1VisualActionProfile,
+    _getNekoIdleCat1VisualActionState,
+    _getNekoIdleVisualActionTier,
     _isAnyNekoIdleCat1IndependentActionActive,
+    _isNekoIdleCat1EatActionActive,
+    _isNekoIdleCat1PlayActionActive,
+    _isNekoIdleCat1PlaygroundMoveActive,
+    _isNekoIdleCat1StretchActionActive,
+    _isNekoIdleCat1VisualActionActive,
+    _playNekoIdleCat1AmbientSound,
+    _playNekoIdleCat1EatAction,
+    _playNekoIdleCat1PlayAction,
+    _playNekoIdleCat1SoundReaction,
+    _playNekoIdleCat1StretchAction,
+    _playNekoIdleCat1VisualAction,
+    _playNekoIdleSleepSound,
+    _requestNekoIdleCat1HissStretchPresentation,
+    _showNekoIdleThoughtBubbleForSound,
+    _stopNekoIdleCat1AmbientSound,
     initIdleActionsAndAudio,
 } from '../cat-playground/idle-actions-and-audio';
 import {
+    _cancelNekoIdleCat1Journey,
     _clearNekoIdleCat1EdgePeek,
+    _getNekoIdleAnimationDurationMs,
+    _getNekoIdleCat1Journey,
     _getNekoIdleReturnContainerFromButton,
     _getNekoIdleReturnCurrentArtUrl,
+    _isNekoIdleAnimationRestartUrlForSource,
     _isNekoIdleCat1EdgePeekActive,
     _isNekoIdleCompactSurfaceDragging,
+    _isNekoIdleReturnDragActionActive,
     initIdleDragAndSubactions,
 } from '../cat-playground/idle-drag-and-subactions';
 import {
+    _applyNekoIdleReturnPresentation,
     _dispatchNekoIdleReturnBallManualMove,
+    _finishNekoIdleCat1Walk,
+    _playNekoIdleHoverArt,
     _recordNekoDesktopCatWalkStep,
     _setNekoIdleCat1ContainerPosition,
     _setNekoIdleReturnArtSource,
     _settleNekoDesktopCatWalk,
+    _startNekoIdleCat1PairMove,
+    _syncNekoIdleCat1Journey,
+    _syncNekoIdleCat1PlaygroundJourney,
     initIdleJourneyAndPresentation,
 } from '../cat-playground/idle-journey-and-presentation';
 import { initIdleCatMindObservations } from '../cat-playground/idle-cat-mind-observations';
@@ -158,6 +235,119 @@ function publishAvatarUiButtonsBaseGlobals(win: any): void {
     win._settleNekoDesktopCatWalk = _settleNekoDesktopCatWalk;
 }
 
+/**
+ * Opt-in white-box bridge for Chromium browser tests. Never populated in
+ * production (strictly gated on `win.__NEKO_ENABLE_AVATAR_BASE_TEST_BRIDGE__ === true`).
+ */
+function publishAvatarUiButtonsBaseTestBridge(win: any): void {
+    if (!win || win.__NEKO_ENABLE_AVATAR_BASE_TEST_BRIDGE__ !== true) {
+        return;
+    }
+    const bridge: Record<string, unknown> = {
+        avatarBaseState,
+        // floating-controls/constants.ts
+        _NEKO_CAT_MIND_ACTION_IDS,
+        _NEKO_IDLE_RETURN_TRANSITION_MS,
+        _NEKO_IDLE_CAT1_TARGET_KIND_COMPACT_TOP_EDGE,
+        _NEKO_IDLE_RETURN_DRAG_PENDING_CLASS,
+        _NEKO_IDLE_THOUGHT_BUBBLE_CATNIP_POUCH_URL,
+        _NEKO_IDLE_THOUGHT_BUBBLE_FISH_COOKIE_URL,
+        // floating-controls/core.ts
+        _removeFloatingButtonsElement,
+        _getNekoCatVoiceUrl,
+        _getNekoCatAppearanceUrls,
+        _nekoIdleSleepSoundState,
+        _nekoIdleCat1AmbientSoundState,
+        _nekoIdleCat1QuestionMarkKeyboardState,
+        setNekoIdleCatAudioEnabled,
+        // cat-playground/idle-actions-and-audio.ts
+        _getNekoIdleCat1EatActionState,
+        _getNekoIdleCat1EatActionAssetUrl,
+        _isNekoIdleCat1EatActionActive,
+        _playNekoIdleCat1EatAction,
+        _getNekoIdleCat1VisualActionProfile,
+        _getNekoIdleVisualActionTier,
+        _getNekoIdleCat1VisualActionState,
+        _isNekoIdleCat1VisualActionActive,
+        _getNekoIdleCat1VisualActionAssetUrl,
+        _cancelNekoIdleCat1VisualAction,
+        _playNekoIdleCat1VisualAction,
+        _getNekoIdleCat1StretchActionState,
+        _isNekoIdleCat1StretchActionActive,
+        _playNekoIdleCat1StretchAction,
+        _requestNekoIdleCat1HissStretchPresentation,
+        _getNekoIdleCat1PlayActionState,
+        _isNekoIdleCat1PlayActionActive,
+        _isNekoIdleCat1PlaygroundMoveActive,
+        _playNekoIdleCat1PlayAction,
+        _clearNekoIdleThoughtBubble,
+        _showNekoIdleThoughtBubbleForSound,
+        _playNekoIdleSleepSound,
+        _playNekoIdleCat1AmbientSound,
+        _stopNekoIdleCat1AmbientSound,
+        _playNekoIdleCat1SoundReaction,
+        // cat-playground/idle-assets-and-question.ts
+        _getNekoIdleReturnAssetUrl,
+        _getNekoIdleReturnClickAssetUrl,
+        _getNekoIdleCat1StretchAssetUrl,
+        _getNekoIdleCat1VisualActionAssetUrlForSlot,
+        _getNekoIdleThoughtBubbleItemAssetUrl,
+        _playNekoIdleSound,
+        _getNekoCatMindActionResultEventName,
+        _playNekoCatMindVisualAction,
+        _playNekoCatMindIdleRandomVisualAction,
+        _isNekoCatMindResting,
+        _storeNekoIdleCat1PlaygroundQuestionBlockClone,
+        // cat-playground/idle-drag-and-subactions.ts
+        _getNekoIdleAnimationDurationMs,
+        _isNekoIdleAnimationRestartUrlForSource,
+        _isNekoIdleReturnDragActionActive,
+        _getNekoIdleCat1Journey,
+        _cancelNekoIdleCat1Journey,
+        // cat-playground/idle-journey-and-presentation.ts
+        _syncNekoIdleCat1PlaygroundJourney,
+        _finishNekoIdleCat1Walk,
+        _startNekoIdleCat1PairMove,
+        _syncNekoIdleCat1Journey,
+        _playNekoIdleHoverArt,
+        _applyNekoIdleReturnPresentation,
+        // cat-playground/idle-playground.ts
+        _releaseNekoIdleCat1PlaygroundDropLifecycle,
+        _removeNekoIdleCat1PlaygroundYarnBody,
+        _switchNekoIdleCat1PlaygroundToVisitMode,
+        _releaseAllNekoIdleCat1PlaygroundDropLifecycles,
+        _isNekoIdleCat1PlaygroundCatPresentationStable,
+        _applyNekoIdleCat1PlaygroundWorkArea,
+        _reclampActiveNekoIdleCat1PlaygroundBodies,
+        _createNekoIdleCat1PlaygroundPhysicsBody,
+        _createNekoIdleCat1PlaygroundQuestionBlockClone,
+        _attachNekoIdleCat1PlaygroundYarnBody,
+        _registerNekoIdleCat1PlaygroundPhysicsBodies,
+        _getNekoIdleCat1PlaygroundMoveTarget,
+        _getNekoIdleCat1PlaygroundYarnTarget,
+        _getNekoIdleCat1PlaygroundPairMoveTarget,
+        _updateNekoIdleCat1PlaygroundBodyBounds,
+        _handleNekoIdleCat1PlaygroundCatClick,
+        _startNekoIdleCat1PlaygroundDrop,
+    };
+    Object.defineProperties(bridge, {
+        _nekoIdleCompactSurfaceDragging: {
+            enumerable: true,
+            configurable: true,
+            get: () => avatarBaseState.compactSurfaceDragging,
+            set: (value: boolean) => {
+                avatarBaseState.compactSurfaceDragging = Boolean(value);
+            },
+        },
+        _NEKO_IDLE_CAT1_PLAY_ASSET_URL: {
+            enumerable: true,
+            configurable: true,
+            get: () => avatarBaseState.playAssetUrl,
+        },
+    });
+    win.__NEKO_AVATAR_BASE_TEST_INTERNALS__ = bridge;
+}
+
 export function initAvatarUiButtonsBaseDomain(): void {
     const win: any = typeof window !== 'undefined' ? window : globalThis;
     if (win && typeof win === 'object' && initializedWindows.has(win)) {
@@ -177,6 +367,7 @@ export function initAvatarUiButtonsBaseDomain(): void {
     initMethodsReturn();
     initMethodsStateAndCleanup();
     publishAvatarUiButtonsBaseGlobals(win);
+    publishAvatarUiButtonsBaseTestBridge(win);
 
     if (win && typeof win === 'object') {
         initializedWindows.add(win);

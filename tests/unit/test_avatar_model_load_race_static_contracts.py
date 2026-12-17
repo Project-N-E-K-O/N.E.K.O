@@ -210,7 +210,7 @@ def test_vrm_cleanup_ui_is_restored_and_delegates_to_mixin():
 
     # The mixin's cleanupFloatingButtons must remove the return button's document-level drag listeners
     mixin_source = read_avatar_ui_buttons_source()
-    cleanup_section = mixin_source.split("ManagerPrototype.cleanupFloatingButtons = function() {", 1)[1]
+    cleanup_section = mixin_source.split("ManagerPrototype.cleanupFloatingButtons = function(this: any) {", 1)[1]
     assert "this._returnButtonDragHandlers = null;" in cleanup_section
 
 

@@ -83,6 +83,7 @@ function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (typeof startupResponses[url] === 'function') return startupResponses[url](JSON.parse(options.body));
     if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
@@ -349,3 +350,87 @@ for (const reason of ['recovery_required', 'selection_required', 'external resta
     assert.strictEqual(started, false);
   });
 }
+
+async function launchPreview(revision, requiresConfirmation) {
+  const target = 'E:/new/N.E.K.O';
+  const preview = { ok: true, result: 'restart_required', target_root: target, target_work_revision: revision,
+    requires_existing_target_confirmation: requiresConfirmation };
+  const posts = [];
+  const replies = [];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': {
+      blocking_reason: 'recovery_required', recovery_required: true, current_root: 'D:/old/N.E.K.O', recommended_root: target,
+    },
+    '/api/storage/location/select': preview,
+    '/api/storage/location/restart': (body) => {
+      posts.push(body);
+      return replies.shift() || { ok: true, json: async () => ({ ok: true, result: 'restart_initiated' }) };
+    },
+    '/api/storage/location/status': new Promise(() => {}),
+  });
+  const button = label => env.created.find(el => el.tagName === 'BUTTON' && el.textContent === label);
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  button(messages.storage.useRecommended).listeners.click[0]();
+  await new Promise(setImmediate);
+  return {
+    window: env.window, posts,
+    click: () => button(messages.storage.confirmRestart).listeners.click[0](),
+    conflict: (options = {}) => replies.push({ ok: false, status: 409, json: async () => ({
+      ...preview, ok: false, error_code: 'target_confirmation_required',
+      requires_existing_target_confirmation: true, target_work_revision: 'changed', ...options,
+    }) }),
+  };
+}
+
+for (const existing of [true, false]) {
+  test('startup sends the selected work revision, existing=' + existing, async () => {
+    const page = await launchPreview('seen', existing);
+    await page.click();
+    assert.equal(page.posts[0].target_work_revision, 'seen');
+    assert.equal(page.posts[0].confirm_existing_target_content, existing);
+  });
+}
+
+test('an empty legacy preview needs a new confirmation for work that arrived later', async () => {
+  const page = await launchPreview(undefined, false);
+  page.conflict();
+  let asks = 0;
+  page.window.confirm = () => { asks++; return true; };
+  await page.click();
+  assert.equal(asks, 1);
+  assert.ok(!('target_work_revision' in page.posts[0]));
+  assert.equal(page.posts[1].target_work_revision, 'changed');
+  assert.equal(page.posts[1].confirm_existing_target_content, true);
+});
+
+test('a blocked refresh cannot lead to a second restart submission', async () => {
+  const page = await launchPreview('empty', false);
+  page.conflict({ blocking_error_code: 'target_confirmation_required', target_work_revision: '' });
+  await page.click();
+  assert.equal(page.posts.length, 1);
+});
+
+test('a stale confirmation is not reused after a conflict or a newer selection', async () => {
+  const page = await launchPreview('old', true);
+  page.conflict();
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => false;
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  page.window.confirm = () => true;
+  await page.click();
+  assert.deepEqual(page.posts.map(p => p.target_work_revision), ['old', 'changed']);
+});
+
+test('a different window taking over during confirmation cancels this restart', async () => {
+  const page = await launchPreview('seen', true);
+  page.window.confirm = () => {
+    page.window.appStorageLocation.enterExternalMaintenanceMode({ selected_root: 'F:/elsewhere' });
+    return true;
+  };
+  await page.click();
+  assert.deepEqual(page.posts, []);
+});

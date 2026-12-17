@@ -225,7 +225,8 @@ class Triage:
     choice: str | None = None
     keyword_hit_ids: list[str] = field(default_factory=list)
     candidate_ids: list[str] = field(default_factory=list)
-    # What the coarse screen returned, when this round had to run it.
+    # Cached coarse candidates, including the visible catalog after a failed
+    # screen. The second round reuses these instead of asking twice.
     coarse_ids: list[str] | None = None
     model_calls: int = 0
     # What the sentence does with the work there is could not be read (the
@@ -1009,6 +1010,14 @@ def belongs_answer_from(answer: Any, candidates: int) -> str | None:
     return json.dumps({"goes_to": best, "relation": relation})
 
 
+class _CoarseScreenError(Exception):
+    """Raised when coarse screening fails or returns an invalid ID list, carrying its request count."""
+
+    def __init__(self, message: str, *, calls: int) -> None:
+        super().__init__(message)
+        self.calls = calls
+
+
 class LexicalDecisionModel:
     """Keyword patterns, BM25, the small-model coarse screen and one fine selection."""
 
@@ -1756,7 +1765,17 @@ class LexicalDecisionModel:
             return Triage(kind="unsure")
         # Nothing matched by its words and there is no task agent to fall back
         # on. Before saying it cannot be done, let the small model look once.
-        coarse, coarse_calls = await self._coarse_screen(match_text, plugins, request.lang)
+        try:
+            coarse, coarse_calls = await self._coarse_screen(match_text, plugins, request.lang)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - failure is not an empty selection
+            cause = exc.__cause__ if isinstance(exc, _CoarseScreenError) and exc.__cause__ is not None else exc
+            logger.warning("coarse screen failed, keeping every plugin: %s", type(cause).__name__)
+            # Let the fine model decide, and cache this fallback so a large
+            # catalog does not pay for the failed screen a second time.
+            coarse = [str(plugin["id"]) for plugin in plugins if plugin.get("id")]
+            coarse_calls = exc.calls if isinstance(exc, _CoarseScreenError) else 1
         known = {str(plugin.get("id")) for plugin in plugins}
         picked = [plugin_id for plugin_id in coarse if plugin_id in known]
         if picked:
@@ -1831,21 +1850,24 @@ class LexicalDecisionModel:
         calls = 2 if sent else 1
         system = _loc(TASK_BRAIN_COARSE_SCREEN_PROMPT, lang).format(
             plugin_summaries="\n".join(summaries),
-            user_text=user_text,
         )
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
-        try:
-            from utils.file_utils import robust_json_loads
+        from utils.file_utils import robust_json_loads
 
+        try:
             raw = await self._llm.complete(TIER_COARSE, messages)
             ids = robust_json_loads(_strip_fences(raw))
-            if isinstance(ids, list):
-                return [str(item) for item in ids if isinstance(item, (str, int))], calls
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - keyword and BM25 matches still stand
-            logger.warning("coarse screen failed: %s", type(exc).__name__)
-        return [], calls
+        except Exception as exc:
+            raise _CoarseScreenError(f"{type(exc).__name__}: {exc}", calls=calls) from exc
+        if isinstance(ids, list) and all(
+            isinstance(item, (str, int)) and not isinstance(item, bool) for item in ids
+        ):
+            return [str(item) for item in ids], calls
+        # Both callers distinguish an explicit [] from a screen that could
+        # not decide. Exceptions, including cancellation, stay distinguishable.
+        raise _CoarseScreenError("Plugin coarse screening did not return an ID array", calls=calls)
 
     # -- turn check -------------------------------------------------------
 
@@ -1912,11 +1934,24 @@ class LexicalDecisionModel:
                     coarse_ids = list(triage.coarse_ids)
                     kept, _ = await asyncio.to_thread(stage1_filter, match_text, all_plugins)
                 else:
-                    (kept, _), (coarse_ids, coarse_calls) = await asyncio.gather(
+                    stage1_res, coarse_res = await asyncio.gather(
                         asyncio.to_thread(stage1_filter, match_text, all_plugins),
                         self._coarse_screen(match_text, all_plugins, request.lang),
+                        return_exceptions=True,
                     )
+                    if isinstance(coarse_res, asyncio.CancelledError):
+                        raise coarse_res
+                    if isinstance(stage1_res, asyncio.CancelledError):
+                        raise stage1_res
+                    if isinstance(coarse_res, BaseException):
+                        if isinstance(coarse_res, Exception):
+                            calls += coarse_res.calls if isinstance(coarse_res, _CoarseScreenError) else 1
+                        raise coarse_res
+                    coarse_ids, coarse_calls = coarse_res
                     calls += coarse_calls
+                    if isinstance(stage1_res, BaseException):
+                        raise stage1_res
+                    kept, _ = stage1_res
                 selected = {plugin.get("id") for plugin in kept} | set(coarse_ids) | set(hits)
                 shown = [plugin for plugin in all_plugins if plugin.get("id") in selected]
                 lines = build_desc_lines(shown)
@@ -1924,7 +1959,8 @@ class LexicalDecisionModel:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - as before: fall back to the full list
-                logger.warning("first stage failed, showing every plugin: %s", type(exc).__name__)
+                cause = exc.__cause__ if isinstance(exc, _CoarseScreenError) and exc.__cause__ is not None else exc
+                logger.warning("first stage failed, showing every plugin: %s", type(cause).__name__)
                 shown = list(all_plugins)
 
         shown_ids = [str(plugin.get("id")) for plugin in shown if plugin.get("id")]

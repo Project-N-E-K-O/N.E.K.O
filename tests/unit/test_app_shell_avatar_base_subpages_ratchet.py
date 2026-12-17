@@ -1,4 +1,4 @@
-"""Ratchet guards for Track 1B-C4b (avatar base 12 slices TS migration + 6 subpages & chat.html cutover)."""
+"""Ratchet guards for Track 1B-C4c (complete deletion of legacy avatar-ui-buttons JS + unified app-shell cutover)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from launcher_core.frontend_bundles import validate_frontend_bundles
+from main_routers import pages_router
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_AVATAR_DIR = REPO_ROOT / "static" / "avatar" / "avatar-ui-buttons"
@@ -16,25 +17,42 @@ DOMAIN_SOURCES_PATH = REPO_ROOT / "frontend" / "app-shell" / "domain-sources.jso
 AVATAR_BASE_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "avatar-buttons-base.ts"
 CHAT_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "chat-shell.ts"
 PET_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "pet-shell.ts"
+PAGES_ROUTER_PATH = REPO_ROOT / "main_routers" / "pages_router.py"
 DIST_APP_SHELL_DIR = REPO_ROOT / "static" / "dist" / "app-shell"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 INDEX_TEMPLATE = TEMPLATES_DIR / "index.html"
 CHAT_TEMPLATE = TEMPLATES_DIR / "chat.html"
 
-RETAINED_BASE_JS_PARTS = (
-    "cat-resource-registry.js",
-    "core.js",
-    "idle-assets-and-question.js",
-    "idle-playground.js",
-    "idle-actions-and-audio.js",
-    "idle-drag-and-subactions.js",
-    "idle-journey-and-presentation.js",
-    "idle-cat-mind-observations.js",
-    "methods-setup.js",
-    "methods-buttons.js",
-    "methods-return.js",
-    "methods-state-and-cleanup.js",
-)
+DELETED_BASE_JS_MAP: dict[str, str] = {
+    "cat-resource-registry.js": "frontend/app-shell/src/avatar/cat-resource-registry/cat-resource-registry.ts",
+    "core.js": "frontend/app-shell/src/avatar/floating-controls/core.ts",
+    "idle-assets-and-question.js": "frontend/app-shell/src/avatar/cat-playground/idle-assets-and-question.ts",
+    "idle-playground.js": "frontend/app-shell/src/avatar/cat-playground/idle-playground.ts",
+    "idle-actions-and-audio.js": "frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts",
+    "idle-drag-and-subactions.js": "frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts",
+    "idle-journey-and-presentation.js": "frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts",
+    "idle-cat-mind-observations.js": "frontend/app-shell/src/avatar/cat-playground/idle-cat-mind-observations.ts",
+    "methods-setup.js": "frontend/app-shell/src/avatar/floating-controls/methods-setup.ts",
+    "methods-buttons.js": "frontend/app-shell/src/avatar/floating-controls/methods-buttons.ts",
+    "methods-return.js": "frontend/app-shell/src/avatar/floating-controls/methods-return.ts",
+    "methods-state-and-cleanup.js": "frontend/app-shell/src/avatar/floating-controls/methods-state-and-cleanup.ts",
+}
+
+DELETED_HOME_DESKTOP_JS_MAP: dict[str, str] = {
+    "collision-deformation.js": "frontend/app-shell/src/avatar/home-extras/collision-deformation.ts",
+    "edge-peek-controller.js": "frontend/app-shell/src/avatar/home-extras/edge-peek-controller.ts",
+    "cat-edge-lift.js": "frontend/app-shell/src/avatar/home-extras/cat-edge-lift.ts",
+    "cat-art-input.js": "frontend/app-shell/src/avatar/home-extras/cat-art-input.ts",
+    "idle-desktop-window-gravity.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-gravity.ts",
+    "idle-desktop-window-interactions.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-interactions.ts",
+    "idle-desktop-window-top-edge.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts",
+    "idle-desktop-window-edge-peek.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-edge-peek.ts",
+}
+
+ALL_DELETED_AVATAR_JS_MAP: dict[str, str] = {
+    **DELETED_BASE_JS_MAP,
+    **DELETED_HOME_DESKTOP_JS_MAP,
+}
 
 EXPECTED_NEW_TS_MODULES = (
     "frontend/app-shell/src/avatar/cat-resource-registry/cat-resource-registry.ts",
@@ -72,16 +90,19 @@ ALL_TRANSITION_TEMPLATES = (
 
 CAT_REGISTRY_DOMAIN = "cat-resource-registry"
 AVATAR_BASE_DOMAIN = "avatar-ui-buttons-base"
+HOME_EXTRAS_DOMAIN = "avatar-ui-buttons-home-extras"
+DESKTOP_WINDOW_DOMAIN = "avatar-ui-buttons-desktop-window"
 
 
-def test_legacy_12_base_js_files_preserved_for_index_transition():
-    """Verify all 12 legacy base JS slices remain on disk during 1B-C4b so index.html has zero 404s."""
-    remaining_js = sorted(path.name for path in LEGACY_AVATAR_DIR.glob("*.js"))
-    assert remaining_js == sorted(RETAINED_BASE_JS_PARTS)
+def test_legacy_avatar_ui_buttons_directory_is_completely_deleted():
+    """Ratchet: static/avatar/avatar-ui-buttons/ must not exist or resurrect any legacy JS files."""
+    assert not LEGACY_AVATAR_DIR.exists(), (
+        f"Legacy directory must be completely removed after 1B-C4c: {LEGACY_AVATAR_DIR}"
+    )
 
 
 def test_new_avatar_base_ts_modules_exist_and_stay_strictly_erasable():
-    """Verify all 16 new TS modules exist, ban eval/Function/ts-ignore, and stay strictly erasable."""
+    """Verify all 16 avatar base TS modules exist, ban eval/Function/ts-ignore, and stay strictly erasable."""
     actual_rels: list[str] = []
     for subdir in ("cat-resource-registry", "floating-controls", "cat-playground"):
         target_dir = TS_AVATAR_DIR / subdir
@@ -109,8 +130,8 @@ def test_new_avatar_base_ts_modules_exist_and_stay_strictly_erasable():
         )
 
 
-def test_domain_sources_and_entries_register_base_domains_without_pulling_pet_shell():
-    """Verify domain-sources.json and all three shell entrypoints follow Track 1B-C4b contracts."""
+def test_domain_sources_and_entries_register_complete_avatar_directory_and_20_files():
+    """Verify domain-sources.json maps static/avatar/avatar-ui-buttons directory and all 20 deleted JS files."""
     manifest = json.loads(DOMAIN_SOURCES_PATH.read_text(encoding="utf-8"))
     assert manifest["version"] == 1
 
@@ -133,11 +154,30 @@ def test_domain_sources_and_entries_register_base_domains_without_pulling_pet_sh
     assert base_entry["initScript"] == "static/dist/app-shell/init.js"
     assert base_entry["requiresGlobals"] == []
 
-    assert "static/avatar/avatar-ui-buttons" not in manifest["directories"]
-    for part_name in RETAINED_BASE_JS_PARTS:
-        assert f"static/avatar/avatar-ui-buttons/{part_name}" not in manifest["files"], (
-            f"Coexisting legacy JS file {part_name} must not be mapped in files during 1B-C4b"
+    dir_entry = manifest["directories"]["static/avatar/avatar-ui-buttons"]
+    assert dir_entry["domain"] == AVATAR_BASE_DOMAIN
+    assert dir_entry["bundle"] == "static/dist/app-shell/neko-avatar-buttons-base.iife.js"
+    assert dir_entry["initScript"] == "static/dist/app-shell/init.js"
+    assert dir_entry["requiresGlobals"] == []
+
+    all_avatar_ts = sorted(
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in TS_AVATAR_DIR.rglob("*.ts")
+        if not path.name.endswith(".test.ts")
+    )
+    assert sorted(dir_entry["sources"]) == all_avatar_ts
+    for source_rel in dir_entry["sources"]:
+        assert (REPO_ROOT / source_rel).is_file(), f"Missing TS source: {source_rel}"
+
+    for legacy_name, ts_rel in ALL_DELETED_AVATAR_JS_MAP.items():
+        legacy_key = f"static/avatar/avatar-ui-buttons/{legacy_name}"
+        assert manifest["files"][legacy_key] == ts_rel, (
+            f"Missing or mismatched domain-sources file mapping for {legacy_key}"
         )
+        assert ts_rel in dir_entry["sources"], (
+            f"Mapped target {ts_rel} must be listed in directories['static/avatar/avatar-ui-buttons'].sources"
+        )
+        assert (REPO_ROOT / ts_rel).is_file()
 
     base_entry_src = AVATAR_BASE_ENTRY.read_text(encoding="utf-8")
     assert "registerCatResourceRegistryDomain(registry)" in base_entry_src
@@ -156,10 +196,70 @@ def test_domain_sources_and_entries_register_base_domains_without_pulling_pet_sh
     assert "registerAvatarUiButtonsBaseDomain(registry)" in pet_entry_src
 
 
-def test_chat_and_six_subpage_templates_use_lightweight_zero_inline_app_shell_tags():
-    """Verify chat.html and all 6 subpages have zero legacy base script tags and zero inline init."""
+def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
+    """Verify pages_router.py removed _AVATAR_UI_BUTTON_ASSET_PATHS and versions all 5 app-shell outputs."""
+    router_src = PAGES_ROUTER_PATH.read_text(encoding="utf-8")
+    assert "_AVATAR_UI_BUTTON_ASSET_PATHS" not in router_src
+    assert "static/avatar/avatar-ui-buttons" not in router_src
+    assert not hasattr(pages_router, "_AVATAR_UI_BUTTON_ASSET_PATHS")
+
+    expected_app_shell_paths = {
+        REPO_ROOT / "static/dist/app-shell/neko-pet-shell.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+        REPO_ROOT / "static/dist/app-shell/init.js",
+    }
+    assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == expected_app_shell_paths
+    assert expected_app_shell_paths <= set(pages_router._YUI_GUIDE_ASSET_VERSION_PATHS)
+    assert expected_app_shell_paths <= set(pages_router._REACT_CHAT_ASSET_VERSION_PATHS)
+    assert set(pages_router._CHARACTER_CARD_MANAGER_JS_PATHS) <= set(
+        pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+    )
+
+
+def test_all_templates_ban_legacy_avatar_ui_buttons_and_use_zero_inline_app_shell_tags():
+    """Verify zero /static/avatar/avatar-ui-buttons/ references across all templates and exact init order."""
+    for template_path in sorted(TEMPLATES_DIR.glob("*.html")):
+        html = template_path.read_text(encoding="utf-8")
+        assert "/static/avatar/avatar-ui-buttons/" not in html, (
+            f"Legacy avatar-ui-buttons script tag leaked in {template_path.name}"
+        )
+
+    index_html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    assert "__NEKO_APP_SHELL__" not in index_html
+    assert "initDomain(" not in index_html
+    pet_bundle_tag = (
+        '<script src="/static/dist/app-shell/neko-pet-shell.iife.js'
+        '?v={{ static_asset_version }}"></script>'
+    )
+    reg_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{CAT_REGISTRY_DOMAIN}"></script>'
+    )
+    home_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{HOME_EXTRAS_DOMAIN}"></script>'
+    )
+    base_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{AVATAR_BASE_DOMAIN}"></script>'
+    )
+    desktop_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{DESKTOP_WINDOW_DOMAIN}"></script>'
+    )
+    for tag in (pet_bundle_tag, reg_init_tag, home_init_tag, base_init_tag, desktop_init_tag):
+        assert index_html.count(tag) == 1, f"Expected exact once in index.html: {tag}"
+    assert (
+        index_html.index(pet_bundle_tag)
+        < index_html.index(reg_init_tag)
+        < index_html.index(home_init_tag)
+        < index_html.index(base_init_tag)
+        < index_html.index(desktop_init_tag)
+    )
+
     chat_html = CHAT_TEMPLATE.read_text(encoding="utf-8")
-    assert "/static/avatar/avatar-ui-buttons/" not in chat_html
     assert "__NEKO_APP_SHELL__" not in chat_html
     assert "initDomain(" not in chat_html
     assert "/static/dist/app-shell/neko-avatar-buttons-base.iife.js" not in chat_html
@@ -178,9 +278,6 @@ def test_chat_and_six_subpage_templates_use_lightweight_zero_inline_app_shell_ta
 
     for tpl_name, version_expr in SUBPAGE_VERSION_CONTRACTS.items():
         html = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
-        assert "/static/avatar/avatar-ui-buttons/" not in html, (
-            f"Legacy avatar-ui-buttons script tag leaked in {tpl_name}"
-        )
         assert "__NEKO_APP_SHELL__" not in html, f"Inline registry access leaked in {tpl_name}"
         assert "initDomain(" not in html, f"Inline initDomain() leaked in {tpl_name}"
         assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in html, (

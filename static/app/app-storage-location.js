@@ -538,6 +538,7 @@
             warning_codes: normalizeWarningCodes(payload.warning_codes),
             restart_mode: String(payload.restart_mode || 'migrate_after_shutdown').trim(),
             target_has_existing_content: payload.target_has_existing_content === true,
+            target_work_revision: typeof payload.target_work_revision === 'string' ? payload.target_work_revision : '',
             requires_existing_target_confirmation: payload.requires_existing_target_confirmation === true,
             existing_target_confirmation_message: String(payload.existing_target_confirmation_message || '').trim(),
             blocking_error_code: String(payload.blocking_error_code || '').trim(),
@@ -1985,7 +1986,14 @@
     }
 
     async function requestRestart() {
-        if (!state.pendingSelection.path) {
+        var selection = state.pendingSelection;
+        var targetPath = selection.path;
+        var source = selection.source;
+        function isCurrent(preflight) {
+            return state.pendingSelection === selection && selection.preflight === preflight
+                && selection.path === targetPath && selection.source === source;
+        }
+        if (!targetPath || !selection.preflight) {
             setSelectionStatusByKey('storage.selectPathRequired', '请先提供目标路径。', true);
             return;
         }
@@ -1994,15 +2002,11 @@
         setSelectionStatus('', false);
 
         try {
-            var confirmExistingTargetContent = false;
             while (true) {
-                var preflight = state.pendingSelection.preflight || {};
-                if (!confirmExistingTargetContent && preflight.requires_existing_target_confirmation === true) {
-                    if (!confirmExistingTargetContentForRestart(preflight)) {
-                        return;
-                    }
-                    confirmExistingTargetContent = true;
-                }
+                var preflight = selection.preflight;
+                var needsConfirmation = preflight.requires_existing_target_confirmation === true;
+                if (needsConfirmation && !confirmExistingTargetContentForRestart(preflight)) return;
+                if (!isCurrent(preflight)) return;
 
                 var response = await fetch('/api/storage/location/restart', {
                     method: 'POST',
@@ -2011,9 +2015,10 @@
                         'Content-Type': 'application/json'
                     },
                     body: JSON.stringify({
-                        selected_root: state.pendingSelection.path,
-                        selection_source: state.pendingSelection.source || 'user_selected',
-                        confirm_existing_target_content: confirmExistingTargetContent
+                        selected_root: targetPath,
+                        selection_source: source || 'user_selected',
+                        target_work_revision: preflight.target_work_revision || undefined,
+                        confirm_existing_target_content: needsConfirmation
                     })
                 });
 
@@ -2023,22 +2028,19 @@
                 } catch (_) {}
 
                 if (!response.ok) {
+                    if (!isCurrent(preflight)) return;
                     if (payload && state.previewPanel) {
-                        state.pendingSelection.preflight = extractPreflightDetails(payload, state.pendingSelection.path);
-                        updateRestartPreviewPreflight(state.pendingSelection.preflight);
-                        state.previewPanel.hidden = false;
-                    }
-                    if (
-                        payload
-                        && payload.error_code === 'target_confirmation_required'
-                        && !confirmExistingTargetContent
-                        && state.pendingSelection.preflight.requires_existing_target_confirmation === true
-                    ) {
-                        if (!confirmExistingTargetContentForRestart(state.pendingSelection.preflight)) {
-                            return;
+                        var updated = extractPreflightDetails(payload, targetPath);
+                        if (pathEquals(updated.target_root, targetPath)) {
+                            updateRestartPreviewPreflight(updated);
+                            state.previewPanel.hidden = false;
+                            if (payload.error_code === 'target_confirmation_required') {
+                                // A changed preview needs its own answer. Never repeat an accepted request.
+                                selection.preflight = updated;
+                                if (!needsConfirmation && !updated.blocking_error_code
+                                    && updated.requires_existing_target_confirmation) continue;
+                            }
                         }
-                        confirmExistingTargetContent = true;
-                        continue;
                     }
                     throw new Error(
                         extractResponseError(

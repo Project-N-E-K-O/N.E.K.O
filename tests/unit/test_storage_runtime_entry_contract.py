@@ -23,6 +23,9 @@ _SKIPPED_PARTS = {"tests", ".venv", "node_modules", ".git", ".claude", "dist", "
 # Directories that are deliberately neither migrated nor regenerable, with
 # the reason. Keep this list short and explained.
 DELIBERATELY_UNMIGRATED = {
+    # Only explicitly listed children move. The companion scan below checks
+    # those children, including the root passed into the hobby modules.
+    "companion",
     # At the anchor root this holds the storage policy and the migration
     # checkpoint itself, so it can never move as a whole; what the code keeps
     # below it under the runtime root is checked one level down instead.
@@ -341,6 +344,9 @@ def test_every_runtime_top_level_dir_is_migrated_or_regenerable():
     # it proves nothing: a literal (config), a module constant through
     # os.path.join (embedding_models), and a variable holding the root (state).
     assert {"config", "pngtuber", "logs", "embedding_models", "state", "theater"} <= set(found)
+    assert "companion" not in MIGRATED_RUNTIME_ENTRY_NAMES
+    assert "companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES
+    assert {"main_logic/hobby_ledger.py", "main_logic/hobby_preview.py"} <= set(found["companion/hobbies"])
 
     known = (
         set(MIGRATED_RUNTIME_ENTRY_NAMES)

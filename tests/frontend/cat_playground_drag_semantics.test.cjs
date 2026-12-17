@@ -5,13 +5,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
-const read = name => fs.readFileSync(path.join(avatar, name), 'utf8');
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+  installLegacyStateAliases,
+} = require('./_avatar_base_vm_helper.cjs');
+const read = name => readAvatarPartSource(name, { repoRoot: root });
 
 function functionSource(source, name) {
-  const start = source.indexOf(`function ${name}(`);
-  assert.ok(start >= 0, `${name} is present`);
-  return source.slice(start, source.indexOf('\n}', start) + 2);
+  return extractFunctionSource(source, name);
 }
 
 function classes() {
@@ -124,11 +126,16 @@ async function harness(tier = 'cat1') {
   for (const name of ['Eat', 'Visual', 'Stretch', 'Play']) {
     context[`_cancelNekoIdleCat1${name}Action`] = () => cancellations.push(name.toLowerCase());
   }
-  for (const match of read('core.js').matchAll(/^const (_NEKO_IDLE_(?:TIER|RETURN_(?:DRAG|BUTTON_SELECTOR)|CAT1_RAPID_DRAG|CAT1_RECHECK_MOVE_DISTANCE_PX|CAT1_PLAYGROUND)[A-Z0-9_]*) = (.+);$/gm)) {
+  const constantsSource = readAvatarPartSource('frontend/app-shell/src/avatar/floating-controls/constants.ts', { repoRoot: root });
+  for (const match of constantsSource.matchAll(/^(?:const|var) (_NEKO_IDLE_(?:TIER|RETURN_(?:DRAG|BUTTON_SELECTOR)|CAT1_RAPID_DRAG|CAT1_RECHECK_MOVE_DISTANCE_PX|CAT1_PLAYGROUND)[A-Z0-9_]*) = (.+);$/gm)) {
     vm.runInContext(match[0], context);
   }
+  vm.runInContext(readAvatarPartSource('frontend/app-shell/src/avatar/floating-controls/state.ts', { repoRoot: root }), context);
+  vm.runInContext("if (typeof avatarBaseState !== 'undefined') { this.avatarBaseState = avatarBaseState; }", context);
+  installLegacyStateAliases(context);
+  context.avatarBaseState.rapidDragAssetUrl = context._getNekoCatAppearanceUrl('drag.rapid', { random: false }) || '';
   const playground = read('idle-playground.js');
-  vm.runInContext(playground.slice(0, playground.lastIndexOf("if (typeof window !== 'undefined')")), context);
+  vm.runInContext(playground.slice(0, playground.indexOf('function initIdlePlayground(')), context);
   const assets = read('idle-assets-and-question.js');
   for (const name of ['_isNekoIdleThoughtBubbleEventTarget', '_isNekoIdleThoughtBubbleEventHit',
     '_isNekoIdlePresentationTransitionActive', '_isNekoIdleReturnPending', '_getNekoIdleSleepSoundConfig']) {
@@ -168,8 +175,10 @@ async function harness(tier = 'cat1') {
   vm.runInContext(functionSource(journey, '_dispatchNekoIdleReturnBallManualMove'), context);
   vm.runInContext(functionSource(journey, '_getNekoIdleVisibleElementRect'), context);
   vm.runInContext(functionSource(journey, '_normalizeNekoIdleScreenRect'), context);
-  const consumerStart = journey.indexOf("    window.addEventListener('neko:return-ball-manual-move'");
-  vm.runInContext(journey.slice(consumerStart, journey.indexOf('\n    });', consumerStart) + 8), context);
+  const consumerMatch = journey.match(/window\.addEventListener\(['"]neko:return-ball-manual-move['"]/);
+  const consumerEndMatch = journey.match(/window\.addEventListener\(['"]neko:idle-chat-minimized-state['"]/);
+  assert.ok(consumerMatch && consumerEndMatch && consumerEndMatch.index > consumerMatch.index, 'manual-move consumer slice not found');
+  vm.runInContext(journey.slice(consumerMatch.index, consumerEndMatch.index), context);
   // Avoid integration or geometry stubs swallowing the real gesture contract.
   Object.assign(context, {
     _isNekoIdleCat1EdgePeekActive: () => false,

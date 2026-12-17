@@ -1696,8 +1696,10 @@ def test_authoritative_credit_refresh_cannot_be_overwritten_by_queued_animation(
 @pytest.mark.unit
 def test_hide_community_entry_toggle_only_hides_the_social_button():
     """The hide-nekoverse-entry toggle only hides the social button and is also offered in the web settings popup."""
-    methods = (PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons" / "methods-buttons.js").read_text(
-        encoding="utf-8"
+    from tests.static_app_parts import read_path_or_parts
+
+    methods = read_path_or_parts(
+        PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons" / "methods-buttons.js"
     )
     popup = AVATAR_UI_POPUP_PATH.read_text(encoding="utf-8")
     overlay = FORGE_DROP_OVERLAY_PATH.read_text(encoding="utf-8")
@@ -1709,7 +1711,7 @@ def test_hide_community_entry_toggle_only_hides_the_social_button():
     # 社交按钮包装器打标，创建时和响应式重排时都按偏好显隐
     assert "btnWrapper.dataset.communityEntry = 'true';" in methods
     sync = _extract_js_function(
-        methods, "ManagerPrototype.syncResponsiveButtonVisibility = function(buttonsContainer)"
+        methods, "ManagerPrototype.syncResponsiveButtonVisibility = function(buttonsContainer?: any)"
     )
     assert '[data-community-entry="true"]' in sync
     assert "window.nekoCommunityEntry.isHidden()" in sync

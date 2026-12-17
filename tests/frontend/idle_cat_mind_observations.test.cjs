@@ -5,13 +5,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const SOURCE_PATH = path.join(
-    PROJECT_ROOT,
-    'static',
-    'avatar',
-    'avatar-ui-buttons',
-    'idle-cat-mind-observations.js'
-);
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
+const SOURCE_PART = 'idle-cat-mind-observations.js';
 
 function createHarness(button = {}) {
     const listeners = new Map();
@@ -90,7 +85,14 @@ function createHarness(button = {}) {
             throw new Error('observation geometry must not call the mutating journey target helper');
         },
     });
-    vm.runInContext(fs.readFileSync(SOURCE_PATH, 'utf8'), context, { filename: SOURCE_PATH });
+    vm.runInContext(
+        readAvatarPartSource(SOURCE_PART, { repoRoot: PROJECT_ROOT }),
+        context,
+        { filename: SOURCE_PART }
+    );
+    if (typeof context.initIdleCatMindObservations === 'function') {
+        context.initIdleCatMindObservations();
+    }
 
     function emit(type, detail) {
         window.dispatchEvent(new CustomEvent(type, { detail }));

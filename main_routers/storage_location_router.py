@@ -79,6 +79,7 @@ from utils.storage_migration import (
     classify_entry_no_follow,
     copy_evidence_entries,
     create_pending_storage_migration,
+    target_work_revision,
     ensure_entry_parents,
     entry_parents_are_real_directories,
     delete_storage_migration,
@@ -157,6 +158,7 @@ class StorageLocationSelectionRequest(BaseModel):
     selected_root: str = Field(..., min_length=1, max_length=4096)
     selection_source: str = Field(default="user_selected", min_length=1, max_length=64)
     confirm_existing_target_content: bool = False
+    target_work_revision: str = Field(default="", max_length=64)
 
     @field_validator("selected_root", "selection_source")
     @classmethod
@@ -698,6 +700,8 @@ async def _apply_storage_mutation_writes_or_rollback(
         # reject inside the transaction. Only a successful rollback may report
         # that latter conflict as a retryable model-workshop error.
         if not snapshot_out or snapshot_out.get("_write_outcome") == "rolled_back":
+            if isinstance(exc, StorageMigrationError) and exc.error_code == "target_confirmation_required":
+                return None, {"ok": False, "error_code": exc.error_code, "error": exc.message}
             blocked = _model_workshop_migration_error(exc)
             if blocked is not None:
                 return None, blocked
@@ -1041,8 +1045,17 @@ def _build_restart_preflight(
         blocking_error_code = "insufficient_space"
         blocking_error_message = "目标卷剩余空间不足，无法安全执行关闭后的迁移。"
 
+    revision = ""
+    if not blocking_error_code and not allow_existing_target_content:
+        try:
+            revision = target_work_revision(target_root)
+        except (OSError, StorageMigrationError):
+            blocking_error_code = "target_confirmation_required"
+            blocking_error_message = "无法核对目标作品，请刷新页面并重新选择目录后确认。"
+
     return {
         "target_root": str(target_root),
+        "target_work_revision": revision,
         "estimated_required_bytes": estimated_required_bytes,
         "target_free_bytes": target_free_bytes,
         "permission_ok": permission_ok,
@@ -2790,6 +2803,7 @@ async def _post_storage_location_restart_locked(
             selection_source=payload.selection_source,
             anchor_root=anchor_root,
             confirmed_existing_target_content=bool(payload.confirm_existing_target_content),
+            expected_work_revision=payload.target_work_revision,
         )
         set_root_mode(
             config_manager,
@@ -2805,7 +2819,12 @@ async def _post_storage_location_restart_locked(
         write_guard=partial(model_workshop.prepare_migration, current_root, normalized_selected_root),
     )
     if write_error is not None:
-        response.status_code = 409 if write_error.get("error_code", "").startswith("model_workshop_") else 500
+        reason = write_error.get("error_code", "")
+        response.status_code = 409 if reason.startswith("model_workshop_") or reason == "target_confirmation_required" else 500
+        if reason == "target_confirmation_required":
+            restart_preflight = await asyncio.to_thread(
+                _build_restart_preflight, current_root, normalized_selected_root, config_manager=config_manager,
+            )
         return _restart_write_error(
             write_error, restart_mode="migrate_after_shutdown", preflight=restart_preflight,
         )
