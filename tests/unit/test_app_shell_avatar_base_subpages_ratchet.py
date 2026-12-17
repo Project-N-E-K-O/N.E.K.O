@@ -1,0 +1,263 @@
+"""Ratchet guards for Track 1B-C4b (avatar base 12 slices TS migration + 6 subpages & chat.html cutover)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from urllib.parse import unquote
+
+from launcher_core.frontend_bundles import validate_frontend_bundles
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LEGACY_AVATAR_DIR = REPO_ROOT / "static" / "avatar" / "avatar-ui-buttons"
+TS_AVATAR_DIR = REPO_ROOT / "frontend" / "app-shell" / "src" / "avatar"
+DOMAIN_SOURCES_PATH = REPO_ROOT / "frontend" / "app-shell" / "domain-sources.json"
+AVATAR_BASE_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "avatar-buttons-base.ts"
+CHAT_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "chat-shell.ts"
+PET_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "pet-shell.ts"
+DIST_APP_SHELL_DIR = REPO_ROOT / "static" / "dist" / "app-shell"
+TEMPLATES_DIR = REPO_ROOT / "templates"
+INDEX_TEMPLATE = TEMPLATES_DIR / "index.html"
+CHAT_TEMPLATE = TEMPLATES_DIR / "chat.html"
+
+RETAINED_BASE_JS_PARTS = (
+    "cat-resource-registry.js",
+    "core.js",
+    "idle-assets-and-question.js",
+    "idle-playground.js",
+    "idle-actions-and-audio.js",
+    "idle-drag-and-subactions.js",
+    "idle-journey-and-presentation.js",
+    "idle-cat-mind-observations.js",
+    "methods-setup.js",
+    "methods-buttons.js",
+    "methods-return.js",
+    "methods-state-and-cleanup.js",
+)
+
+EXPECTED_NEW_TS_MODULES = (
+    "frontend/app-shell/src/avatar/cat-resource-registry/cat-resource-registry.ts",
+    "frontend/app-shell/src/avatar/cat-resource-registry/index.ts",
+    "frontend/app-shell/src/avatar/floating-controls/constants.ts",
+    "frontend/app-shell/src/avatar/floating-controls/core.ts",
+    "frontend/app-shell/src/avatar/floating-controls/index.ts",
+    "frontend/app-shell/src/avatar/floating-controls/methods-buttons.ts",
+    "frontend/app-shell/src/avatar/floating-controls/methods-return.ts",
+    "frontend/app-shell/src/avatar/floating-controls/methods-setup.ts",
+    "frontend/app-shell/src/avatar/floating-controls/methods-state-and-cleanup.ts",
+    "frontend/app-shell/src/avatar/floating-controls/state.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-assets-and-question.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-cat-mind-observations.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts",
+    "frontend/app-shell/src/avatar/cat-playground/idle-playground.ts",
+)
+
+SUBPAGE_VERSION_CONTRACTS: dict[str, str] = {
+    "card_maker.html": "{{ static_asset_version | default('0') }}",
+    "character_card_manager.html": "{{ static_asset_version | default('0') }}",
+    "drawing_guess.html": "{{ static_asset_version }}",
+    "live2d_parameter_editor.html": "{{ static_asset_version | default('0') }}",
+    "model_manager.html": "{{ static_asset_version | default('0') }}",
+    "soccer_demo.html": "{{ static_asset_version | default('0') }}",
+}
+
+ALL_TRANSITION_TEMPLATES = (
+    "index.html",
+    "chat.html",
+    *SUBPAGE_VERSION_CONTRACTS.keys(),
+)
+
+CAT_REGISTRY_DOMAIN = "cat-resource-registry"
+AVATAR_BASE_DOMAIN = "avatar-ui-buttons-base"
+
+
+def test_legacy_12_base_js_files_preserved_for_index_transition():
+    """Verify all 12 legacy base JS slices remain on disk during 1B-C4b so index.html has zero 404s."""
+    remaining_js = sorted(path.name for path in LEGACY_AVATAR_DIR.glob("*.js"))
+    assert remaining_js == sorted(RETAINED_BASE_JS_PARTS)
+
+
+def test_new_avatar_base_ts_modules_exist_and_stay_strictly_erasable():
+    """Verify all 16 new TS modules exist, ban eval/Function/ts-ignore, and stay strictly erasable."""
+    actual_rels: list[str] = []
+    for subdir in ("cat-resource-registry", "floating-controls", "cat-playground"):
+        target_dir = TS_AVATAR_DIR / subdir
+        assert target_dir.is_dir(), f"Missing avatar TS directory: {target_dir}"
+        for path in target_dir.rglob("*.ts"):
+            if not path.name.endswith(".test.ts"):
+                actual_rels.append(path.relative_to(REPO_ROOT).as_posix())
+
+    assert sorted(actual_rels) == sorted(EXPECTED_NEW_TS_MODULES)
+
+    for rel_path in EXPECTED_NEW_TS_MODULES:
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        assert not re.search(r"\beval\s*\(", text), f"eval() forbidden in {rel_path}"
+        assert not re.search(r"\bnew\s+Function\s*\(", text), (
+            f"new Function() forbidden in {rel_path}"
+        )
+        assert not re.search(r"@ts-(?:ignore|nocheck|expect-error)\b", text), (
+            f"TS suppression directive forbidden in {rel_path}"
+        )
+        assert not re.search(r"^\s*(?:export\s+)?(?:const\s+)?enum\s+", text, re.MULTILINE), (
+            f"Non-erasable TS enum forbidden for Tier-4 compatibility in {rel_path}"
+        )
+        assert not re.search(r"^\s*(?:export\s+)?namespace\s+", text, re.MULTILINE), (
+            f"Non-erasable TS namespace forbidden for Tier-4 compatibility in {rel_path}"
+        )
+
+
+def test_domain_sources_and_entries_register_base_domains_without_pulling_pet_shell():
+    """Verify domain-sources.json and all three shell entrypoints follow Track 1B-C4b contracts."""
+    manifest = json.loads(DOMAIN_SOURCES_PATH.read_text(encoding="utf-8"))
+    assert manifest["version"] == 1
+
+    reg_entry = manifest["domains"][CAT_REGISTRY_DOMAIN]
+    assert reg_entry["bundle"] == "static/dist/app-shell/neko-avatar-buttons-base.iife.js"
+    assert reg_entry["bundles"] == [
+        "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+    ]
+    assert reg_entry["initScript"] == "static/dist/app-shell/init.js"
+    assert reg_entry["requiresGlobals"] == []
+
+    base_entry = manifest["domains"][AVATAR_BASE_DOMAIN]
+    assert base_entry["bundle"] == "static/dist/app-shell/neko-avatar-buttons-base.iife.js"
+    assert base_entry["bundles"] == [
+        "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+    ]
+    assert base_entry["initScript"] == "static/dist/app-shell/init.js"
+    assert base_entry["requiresGlobals"] == []
+
+    assert "static/avatar/avatar-ui-buttons" not in manifest["directories"]
+    for part_name in RETAINED_BASE_JS_PARTS:
+        assert f"static/avatar/avatar-ui-buttons/{part_name}" not in manifest["files"], (
+            f"Coexisting legacy JS file {part_name} must not be mapped in files during 1B-C4b"
+        )
+
+    base_entry_src = AVATAR_BASE_ENTRY.read_text(encoding="utf-8")
+    assert "registerCatResourceRegistryDomain(registry)" in base_entry_src
+    assert "registerAvatarUiButtonsBaseDomain(registry)" in base_entry_src
+    for forbidden in ("interpage", "wrapup-final-guards", "home-extras", "desktop-window"):
+        assert forbidden not in base_entry_src, (
+            f"Lightweight avatar-buttons-base entry must not import {forbidden!r}"
+        )
+
+    chat_entry_src = CHAT_SHELL_ENTRY.read_text(encoding="utf-8")
+    assert "registerCatResourceRegistryDomain(registry)" in chat_entry_src
+    assert "registerAvatarUiButtonsBaseDomain" not in chat_entry_src
+
+    pet_entry_src = PET_SHELL_ENTRY.read_text(encoding="utf-8")
+    assert "registerCatResourceRegistryDomain(registry)" in pet_entry_src
+    assert "registerAvatarUiButtonsBaseDomain(registry)" in pet_entry_src
+
+
+def test_chat_and_six_subpage_templates_use_lightweight_zero_inline_app_shell_tags():
+    """Verify chat.html and all 6 subpages have zero legacy base script tags and zero inline init."""
+    chat_html = CHAT_TEMPLATE.read_text(encoding="utf-8")
+    assert "/static/avatar/avatar-ui-buttons/" not in chat_html
+    assert "__NEKO_APP_SHELL__" not in chat_html
+    assert "initDomain(" not in chat_html
+    assert "/static/dist/app-shell/neko-avatar-buttons-base.iife.js" not in chat_html
+    assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in chat_html
+
+    chat_bundle_tag = (
+        '<script src="/static/dist/app-shell/neko-chat-shell.iife.js'
+        '?v={{ static_asset_version }}"></script>'
+    )
+    chat_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{CAT_REGISTRY_DOMAIN}"></script>'
+    )
+    assert chat_html.count(chat_init_tag) == 1
+    assert chat_html.index(chat_bundle_tag) < chat_html.index(chat_init_tag)
+
+    for tpl_name, version_expr in SUBPAGE_VERSION_CONTRACTS.items():
+        html = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
+        assert "/static/avatar/avatar-ui-buttons/" not in html, (
+            f"Legacy avatar-ui-buttons script tag leaked in {tpl_name}"
+        )
+        assert "__NEKO_APP_SHELL__" not in html, f"Inline registry access leaked in {tpl_name}"
+        assert "initDomain(" not in html, f"Inline initDomain() leaked in {tpl_name}"
+        assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in html, (
+            f"Subpage {tpl_name} must NOT pull in full neko-pet-shell.iife.js"
+        )
+        assert "/static/dist/app-shell/neko-chat-shell.iife.js" not in html, (
+            f"Subpage {tpl_name} must NOT pull in neko-chat-shell.iife.js"
+        )
+
+        expected_bundle = (
+            '<script src="/static/dist/app-shell/neko-avatar-buttons-base.iife.js'
+            f'?v={version_expr}"></script>'
+        )
+        expected_init = (
+            f'<script src="/static/dist/app-shell/init.js?v={version_expr}" '
+            f'data-init-domain="{AVATAR_BASE_DOMAIN}"></script>'
+        )
+        assert html.count(expected_bundle) == 1, f"Missing or duplicate base bundle tag in {tpl_name}"
+        assert html.count(expected_init) == 1, f"Missing or duplicate base init tag in {tpl_name}"
+        assert html.index(expected_bundle) < html.index(expected_init), (
+            f"Base bundle must load before init.js in {tpl_name}"
+        )
+
+
+def test_lightweight_base_bundle_size_and_zero_404_assets_across_all_8_templates():
+    """Verify all 8 templates have zero missing /static scripts and built base bundle stays lightweight."""
+    has_built_app_shell = (DIST_APP_SHELL_DIR / "neko-avatar-buttons-base.iife.js").is_file()
+
+    if has_built_app_shell:
+        base_bundle = DIST_APP_SHELL_DIR / "neko-avatar-buttons-base.iife.js"
+        pet_bundle = DIST_APP_SHELL_DIR / "neko-pet-shell.iife.js"
+        init_script = DIST_APP_SHELL_DIR / "init.js"
+        assert base_bundle.stat().st_size > 0
+        assert pet_bundle.is_file() and pet_bundle.stat().st_size > 0
+        assert init_script.is_file() and init_script.stat().st_size > 0
+
+        # Lightweight subpage bundle must stay significantly smaller than full pet-shell.
+        assert base_bundle.stat().st_size < pet_bundle.stat().st_size * 0.65, (
+            f"neko-avatar-buttons-base.iife.js ({base_bundle.stat().st_size}B) grew too close "
+            f"to neko-pet-shell.iife.js ({pet_bundle.stat().st_size}B)"
+        )
+
+        base_text = base_bundle.read_text(encoding="utf-8")
+        for forbidden_domain in (
+            "avatar-ui-buttons-home-extras",
+            "avatar-ui-buttons-desktop-window",
+            "neko-interpage",
+        ):
+            assert forbidden_domain not in base_text, (
+                f"Unexpected pet-shell token {forbidden_domain!r} found in lightweight base bundle"
+            )
+
+        # Verify launcher_core frontend bundle validator reports zero app-shell issues.
+        report = validate_frontend_bundles(
+            REPO_ROOT,
+            exclude_bundles=("react-neko-chat", "plugin-manager"),
+        )
+        assert not report.issues, f"app-shell bundle validation issues: {report.issues}"
+
+    # Every tracked static <script src="/static/..."> across all 8 transition templates must exist on disk.
+    # Separately built gitignored bundles (/static/react/neko-chat/, and /static/dist/app-shell/ on pure-Python CI)
+    # are excluded only when not built in the current checkout.
+    static_script_re = re.compile(r'<script\b[^>]*\bsrc="(/static/[^"?#]+)')
+    missing_assets: list[str] = []
+    for tpl_name in ALL_TRANSITION_TEMPLATES:
+        html = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
+        for match in static_script_re.finditer(html):
+            raw_src = match.group(1)
+            if "{{" in raw_src or "{%" in raw_src:
+                continue
+            src_path = unquote(raw_src)
+            if src_path.startswith("/static/react/neko-chat/"):
+                continue
+            if not has_built_app_shell and src_path.startswith("/static/dist/app-shell/"):
+                continue
+            disk_path = REPO_ROOT / src_path.lstrip("/")
+            if not disk_path.is_file():
+                missing_assets.append(f"{tpl_name} -> {src_path}")
+
+    assert not missing_assets, f"Missing static script assets (404 risk): {missing_assets}"

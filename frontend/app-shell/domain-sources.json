@@ -17,6 +17,25 @@
         "appState"
       ]
     },
+    "cat-resource-registry": {
+      "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "avatar-ui-buttons-base": {
+      "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
     "avatar-ui-buttons-home-extras": {
       "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
       "initScript": "static/dist/app-shell/init.js",

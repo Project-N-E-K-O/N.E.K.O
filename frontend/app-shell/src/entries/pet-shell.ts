@@ -1,4 +1,6 @@
 import { ensureAppShellRegistry } from '../runtime-registry';
+import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
+import { registerAvatarUiButtonsBaseDomain } from '../avatar/floating-controls';
 import { registerAvatarUiButtonsDesktopWindowDomain } from '../avatar/desktop-window';
 import { registerAvatarUiButtonsHomeExtrasDomain } from '../avatar/home-extras';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
@@ -9,6 +11,8 @@ import { registerUiDomain } from '../ui/wrapup-final-guards';
 // domain factories onto `window.__NEKO_APP_SHELL__` without reading DOM,
 // network, timers, or upstream classic-script globals.
 const registry = ensureAppShellRegistry();
+registerCatResourceRegistryDomain(registry);
+registerAvatarUiButtonsBaseDomain(registry);
 registerAvatarUiButtonsHomeExtrasDomain(registry);
 registerAvatarUiButtonsDesktopWindowDomain(registry);
 registerInterpageDomain(registry);

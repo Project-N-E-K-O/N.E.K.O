@@ -56,11 +56,16 @@ DESKTOP_WINDOW_REQUIRED_GLOBALS = [
 
 
 def _production_ts_files() -> list[Path]:
-    return sorted(
-        path
-        for path in TS_AVATAR_DIR.rglob("*.ts")
-        if not path.name.endswith(".test.ts")
-    )
+    result: list[Path] = []
+    for subdir in ("home-extras", "desktop-window"):
+        target_dir = TS_AVATAR_DIR / subdir
+        if target_dir.is_dir():
+            result.extend(
+                path
+                for path in target_dir.rglob("*.ts")
+                if not path.name.endswith(".test.ts")
+            )
+    return sorted(result)
 
 
 def test_migrated_legacy_files_removed_and_12_base_parts_preserved():

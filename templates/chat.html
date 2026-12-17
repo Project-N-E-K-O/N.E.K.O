@@ -555,7 +555,7 @@
          mutation 共用 window.nekoLocalMutationSecurity 拿 X-CSRF-Token；必须
          在 app-react-chat-window 之前加载，与 index.html 同序。 -->
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cat-resource-registry"></script>
     <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
     <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>

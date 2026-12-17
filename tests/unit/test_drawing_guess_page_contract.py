@@ -403,8 +403,12 @@ def test_drawing_guess_static_route_contract():
     assert 'id="model-y-control"' not in html
     assert 'id="model-reset-control"' in html
     assert "/static/live2d/live2d-core.js" in html
-    assert html.index('/static/avatar/avatar-ui-buttons/core.js') < html.index('/static/vrm/vrm-init.js')
-    assert html.index('/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js') < html.index('/static/mmd/mmd-init.js')
+    assert (
+        html.index("/static/dist/app-shell/neko-avatar-buttons-base.iife.js")
+        < html.index('data-init-domain="avatar-ui-buttons-base"')
+        < html.index("/static/vrm/vrm-init.js")
+    )
+    assert html.index('data-init-domain="avatar-ui-buttons-base"') < html.index("/static/mmd/mmd-init.js")
     assert "/static/app/app-state.js" in html
     assert "/static/app/app-audio-playback.js" in html
     assert "/static/live2d/live2d-emotion.js" in html

@@ -55,8 +55,10 @@ def _non_background_bbox(page: Page, background: tuple[int, int, int]) -> tuple[
     return box
 
 
-AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
+LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/index.html",
+)
+SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/card_maker.html",
     PROJECT_ROOT / "templates/character_card_manager.html",
     PROJECT_ROOT / "templates/drawing_guess.html",
@@ -66,7 +68,7 @@ AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
 )
 
 
-@pytest.mark.parametrize("template_path", AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+@pytest.mark.parametrize("template_path", LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
 def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     template = template_path.read_text(encoding="utf-8")
     script_positions = [
@@ -74,6 +76,71 @@ def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
         for part_name in AVATAR_UI_BUTTON_PART_NAMES
     ]
     assert script_positions == sorted(script_positions)
+
+
+@pytest.mark.parametrize("template_path", SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+def test_subpage_avatar_buttons_base_bundle_loads_before_domain_init(template_path: Path):
+    template = template_path.read_text(encoding="utf-8")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        assert f"/static/avatar/avatar-ui-buttons/{part_name}" not in template
+    bundle_pos = template.index("/static/dist/app-shell/neko-avatar-buttons-base.iife.js")
+    init_pos = template.index('data-init-domain="avatar-ui-buttons-base"')
+    assert bundle_pos < init_pos
+    assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in template
+
+
+@pytest.mark.parametrize("viewport", VIEWPORTS)
+@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
+def test_avatar_buttons_base_bundle_smoke_each_backend(
+    page: Page,
+    viewport: dict[str, int],
+    prefix: str,
+    manager_name: str,
+    backend_script: Path,
+):
+    page.set_viewport_size(viewport)
+    page.set_content("<main id='smoke-root'></main>")
+    page.evaluate(
+        """
+        () => {
+            window.APP_VERSION = 'base-bundle-smoke';
+            window.t = (key) => key;
+            window.__NEKO_MULTI_WINDOW__ = true;
+        }
+        """
+    )
+    page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
+
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-base")
+    page.add_script_tag(path=str(backend_script))
+
+    result = page.evaluate(
+        """
+        ({ prefix, managerName }) => {
+            const Manager = window[managerName];
+            const manager = new Manager();
+            const toolbar = manager.setupFloatingButtonsBase(null);
+            const config = manager.getDefaultButtonConfigs()[0];
+            const buttonData = manager.createButtonElement(config, toolbar, 0);
+            toolbar.appendChild(buttonData.btnWrapper);
+            buttonData.btnWrapper.appendChild(buttonData.btn);
+            toolbar.style.display = 'flex';
+            const returnContainer = manager.createReturnButton();
+            returnContainer.style.display = 'block';
+            return {
+                hasRegistry: Boolean(window.NekoCatResourceRegistry),
+                hasMixin: Boolean(window.AvatarButtonMixin),
+                toolbarId: toolbar.id,
+                returnId: returnContainer.id,
+            };
+        }
+        """,
+        {"prefix": prefix, "managerName": manager_name},
+    )
+    assert result["hasRegistry"] is True
+    assert result["hasMixin"] is True
+    assert result["toolbarId"] == f"{prefix}-floating-buttons"
+    assert result["returnId"] == f"{prefix}-return-button-container"
 
 
 @pytest.mark.parametrize("viewport", VIEWPORTS)
