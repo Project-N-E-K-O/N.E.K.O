@@ -1002,10 +1002,19 @@
                 if (typeof previousDocumentTitle === 'string') {
                     document.title = previousDocumentTitle;
                 }
+                const pipeline = window.AssistantTurnPipeline;
+                const hasNewTurnState = !!(
+                    pipeline
+                    && typeof pipeline.hasActiveTurnState === 'function'
+                    && pipeline.hasActiveTurnState()
+                );
+                const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
                         && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
-                    window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot);
+                    window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot, {
+                        rescheduleGalgame: socketStillBelongsToOldSession && !hasNewTurnState,
+                    });
                 } else if (Array.isArray(previousReactMessages) && window.reactChatWindowHost) {
                     const currentReactState = (typeof window.reactChatWindowHost.getState === 'function')
                         ? window.reactChatWindowHost.getState()
@@ -1035,20 +1044,12 @@
                         });
                     }
                 }
-                const hasNewTurnState = !!(
-                    window.currentGeminiMessage
-                    || window._geminiTurnFullText
-                    || window._geminiTurnEndSealed
-                    || (Array.isArray(window.currentTurnGeminiBubbles) && window.currentTurnGeminiBubbles.length > 0)
-                    || (Array.isArray(window.currentTurnGeminiAttachments) && window.currentTurnGeminiAttachments.length > 0)
-                );
-                const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
-                if (previousChatTurnState && !hasNewTurnState && socketStillBelongsToOldSession) {
-                    window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
-                    window._geminiTurnFullText = previousChatTurnState._geminiTurnFullText;
-                    window._geminiTurnEndSealed = previousChatTurnState._geminiTurnEndSealed;
-                    window.currentTurnGeminiBubbles = previousChatTurnState.currentTurnGeminiBubbles;
-                    window.currentTurnGeminiAttachments = previousChatTurnState.currentTurnGeminiAttachments;
+                if (previousChatTurnState
+                        && !hasNewTurnState
+                        && socketStillBelongsToOldSession
+                        && pipeline
+                        && typeof pipeline.restoreSwitchSnapshot === 'function') {
+                    pipeline.restoreSwitchSnapshot(previousChatTurnState);
                 }
             } catch (chatRestoreErr) {
                 console.warn('[猫娘切换] 恢复聊天 UI 失败:', chatRestoreErr);
@@ -1534,39 +1535,22 @@
             previousReactMessages = (reactState && Array.isArray(reactState.messages))
                 ? reactState.messages.slice()
                 : null;
-            previousChatTurnState = {
-                currentGeminiMessage: window.currentGeminiMessage ?? null,
-                _geminiTurnFullText: window._geminiTurnFullText ?? '',
-                _geminiTurnEndSealed: !!window._geminiTurnEndSealed,
-                currentTurnGeminiBubbles: Array.isArray(window.currentTurnGeminiBubbles)
-                    ? window.currentTurnGeminiBubbles.slice()
-                    : [],
-                currentTurnGeminiAttachments: Array.isArray(window.currentTurnGeminiAttachments)
-                    ? window.currentTurnGeminiAttachments.slice()
-                    : [],
-            };
+            const turnPipeline = window.AssistantTurnPipeline;
+            previousChatTurnState = (turnPipeline && typeof turnPipeline.captureSwitchSnapshot === 'function')
+                ? turnPipeline.captureSwitchSnapshot()
+                : null;
             chatUiClearedForSwitch = true;
 
-            // 清空聊天记录和相关全局状态
+            // 清空聊天记录和相关全局状态（流式状态统一走 AssistantTurnPipeline）
             if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
                 window.reactChatWindowHost.clearMessages();
             }
             if (typeof window._resetReactChatSwitchState === 'function') {
                 window._resetReactChatSwitchState();
+            } else if (turnPipeline && typeof turnPipeline.reset === 'function') {
+                turnPipeline.reset('character-switch');
             }
-            // 重置聊天相关的全局状态
-            window.currentGeminiMessage = null;
-            window._geminiTurnFullText = '';
-            window._geminiTurnEndSealed = false;
-            window.currentTurnGeminiBubbles = [];
-            window.currentTurnGeminiAttachments = [];
-            // 清空realistic synthesis队列和缓冲区，防止旧角色的语音继续播放
-            window._realisticGeminiQueue = [];
-            window._realisticGeminiBuffer = '';
-            window._pendingMusicCommand = '';
             window._realisticGeminiTimestamp = null;
-            window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-            window._isProcessingRealisticQueue = false;
             window.realisticGeminiCurrentTurnId = null;
             // 重置语音模式用户转录合并追踪
             S.lastVoiceUserMessage = null;
@@ -3004,19 +2988,11 @@
         }
         if (typeof window._resetReactChatSwitchState === 'function') {
             window._resetReactChatSwitchState();
+        } else if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.reset === 'function') {
+            window.AssistantTurnPipeline.reset('character-switch');
         }
 
-        window.currentGeminiMessage = null;
-        window._geminiTurnFullText = '';
-        window._geminiTurnEndSealed = false;
-        window.currentTurnGeminiBubbles = [];
-        window.currentTurnGeminiAttachments = [];
-        window._realisticGeminiQueue = [];
-        window._realisticGeminiBuffer = '';
-        window._pendingMusicCommand = '';
         window._realisticGeminiTimestamp = null;
-        window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-        window._isProcessingRealisticQueue = false;
         window.realisticGeminiCurrentTurnId = null;
 
         console.info('[cloudsave] 角色 ' + character_name + ' 数据已从云端重新加载，聊天 UI 已刷新');

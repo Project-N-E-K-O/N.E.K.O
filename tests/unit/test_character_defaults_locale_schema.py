@@ -128,7 +128,7 @@ def test_app_chat_js_resolves_localized_master_nicknames():
     node_path = shutil.which("node")
     if node_path is None:
         pytest.skip("node executable not available")
-    js_path = REPO_ROOT / "static" / "app" / "app-chat.js"
+    js_path = REPO_ROOT / "static" / "app" / "app-chat-adapter.js"
     script = (
         "const fs = require('fs');\n"
         "const vm = require('vm');\n"
@@ -147,9 +147,12 @@ def test_app_chat_js_resolves_localized_master_nicknames():
         "    [{ '档案名': 'FallbackProfile' }, 'FallbackProfile', ''],\n"
         "  ]) {\n"
         "    const ctx = {\n"
-        "      window: { appState: {}, addEventListener: () => {} },\n"
+        "      window: { appState: {}, location: { pathname: '/' }, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true },\n"
+        "      document: { readyState: 'loading', body: null, addEventListener: () => {} },\n"
         "      localStorage: { getItem: () => null },\n"
-        "      console,\n"
+        "      console: { log: () => {}, warn: () => {}, error: () => {} },\n"
+        "      setTimeout: () => 0,\n"
+        "      clearTimeout: () => {},\n"
         "      fetch: async () => ({ ok: true, json: async () => ({ '主人': profile }) }),\n"
         "    };\n"
         "    ctx.window.window = ctx.window;\n"

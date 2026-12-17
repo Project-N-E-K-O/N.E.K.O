@@ -7,6 +7,8 @@ from tests.unit.websocket_static._scenarios import (
 
 APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
+APP_CHAT_ADAPTER_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js"
+
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
 
 pytestmark = pytest.mark.frontend_contract
@@ -91,6 +93,7 @@ def test_goodbye_blocks_stale_audio_session_started():
 
 def test_session_ended_by_server_stops_assistant_text_output():
     source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    adapter_source = APP_CHAT_ADAPTER_PATH.read_text(encoding="utf-8")
     app_state = APP_STATE_PATH.read_text(encoding="utf-8")
 
     assert "suppressAssistantStreamUntilNextSession: false," in app_state
@@ -99,16 +102,22 @@ def test_session_ended_by_server_stops_assistant_text_output():
         1,
     )[0]
     assert "S.suppressAssistantStreamUntilNextSession = true;" in helper_block
-    assert "window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;" in helper_block
-    assert "window._realisticGeminiQueue = [];" in helper_block
-    assert "window._realisticGeminiBuffer = '';" in helper_block
-    assert "window._geminiTurnFullText = '';" in helper_block
-    assert "window._isProcessingRealisticQueue = false;" in helper_block
-    assert "window._realisticProcessingOwner = null;" in helper_block
-    assert "window.setReactMessageStatus(bubble, 'assistant', 'sent');" in helper_block
-    assert "window._clearPendingHostMessagesByIds(currentBubbleIds);" in helper_block
-    assert "window.currentGeminiMessage = null;" in helper_block
-    assert "window.currentTurnGeminiBubbles = [];" in helper_block
+    assert "window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'session_end');" in helper_block
+
+    pipeline_stop_block = adapter_source.split("function stopOutputOnSessionEnd(source)", 1)[1].split(
+        "function discardCurrentTurn(",
+        1,
+    )[0]
+    assert "_state.version += 1;" in pipeline_stop_block
+    assert "_state.queue = [];" in pipeline_stop_block
+    assert "_state.buffer = '';" in pipeline_stop_block
+    assert "_state.fullText = '';" in pipeline_stop_block
+    assert "_state.isProcessingQueue = false;" in pipeline_stop_block
+    assert "_state.processingOwner = null;" in pipeline_stop_block
+    assert "setReactMessageStatus(bubble, 'assistant', 'sent');" in pipeline_stop_block
+    assert "_clearPendingHostMessagesByIds(currentBubbleIds);" in pipeline_stop_block
+    assert "_state.activeBubble = null;" in pipeline_stop_block
+    assert "_state.turnBubbles = [];" in pipeline_stop_block
 
     rollback_helper = source.split("function clearPendingRollbackForRequest(requestId)", 1)[1].split(
         "function isNewUserIcebreakerMirrorTurnEnd(response)",
@@ -154,7 +163,7 @@ def test_session_ended_by_server_stops_assistant_text_output():
         "emitAssistantSpeechCancel('response_discarded');"
     )
     assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
-        "window.currentTurnGeminiBubbles"
+        "window.AssistantTurnPipeline.discardCurrentTurn"
     )
     assert "// Fallback: clear trailing gemini bubbles not tracked" not in discard_block
     assert "return;" in discard_block.split("if (S.suppressAssistantStreamUntilNextSession)", 1)[1].split(

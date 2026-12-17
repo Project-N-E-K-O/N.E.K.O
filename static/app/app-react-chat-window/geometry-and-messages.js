@@ -908,7 +908,12 @@
         if (I.state.galgameModeEnabled) {
             var seqAtReveal = I.state._galgameRequestSeq;
             I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
-                if (drainResult && drainResult.cancelled === true) return;
+                if (drainResult && drainResult.cancelled === true) {
+                    if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                        I.handleCancelledGalgameBubbleWait(seqAtReveal);
+                    }
+                    return;
+                }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtReveal) return;
                 var overlayNow = I.getOverlay();

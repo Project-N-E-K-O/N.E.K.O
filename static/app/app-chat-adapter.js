@@ -1,7 +1,7 @@
 /**
  * app-chat-adapter.js — React-first chat adapter & AssistantTurnPipeline
  *
- * Loaded AFTER app-chat.js. Owns the single authoritative AssistantTurnPipeline
+ * Loaded AFTER app-music-dispatch.js. Owns the single authoritative AssistantTurnPipeline
  * state machine for assistant streaming turns, exposes bidirectional
  * Object.defineProperty shims for all 16 external legacy streaming globals
  * (returning live array references so in-place .push() callers stay intact),
@@ -98,6 +98,18 @@
             return false;
         }
         _state.turnId = _suspendedSwitchSnapshot.turnId;
+        if (!_state.captionSegmentTurnId && _suspendedSwitchSnapshot.captionSegmentTurnId) {
+            _state.captionSegmentTurnId = _suspendedSwitchSnapshot.captionSegmentTurnId;
+        }
+        if (!_state.captionSegmentSeq && _suspendedSwitchSnapshot.captionSegmentSeq) {
+            _state.captionSegmentSeq = _suspendedSwitchSnapshot.captionSegmentSeq;
+        }
+        if (!_state.captionSegmentId && _suspendedSwitchSnapshot.captionSegmentId) {
+            _state.captionSegmentId = _suspendedSwitchSnapshot.captionSegmentId;
+        }
+        if (!_state.spokenAwaitingBubble && _suspendedSwitchSnapshot.spokenAwaitingBubble) {
+            _state.spokenAwaitingBubble = true;
+        }
         _suspendedSwitchSnapshot = null;
         return true;
     }
@@ -222,7 +234,7 @@
         _drainWaiters = remaining;
         for (var j = 0; j < toResolve.length; j++) {
             try {
-                toResolve[j].resolve(result);
+                toResolve[j].settle(result);
             } catch (_) {}
         }
     }
@@ -245,24 +257,67 @@
         _resolveDrainWaiters({ drained: false, cancelled: true }, predicate);
     }
 
-    function whenDrained(turnId) {
-        var requestedTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
-            ? String(turnId).trim()
+    function _attachNoopCancel(promise) {
+        promise.cancel = function () { return false; };
+        return promise;
+    }
+
+    function whenDrained(turnId, options) {
+        var resolvedTurnIdArg = turnId;
+        var resolvedOptions = options;
+        if (turnId && typeof turnId === 'object') {
+            resolvedOptions = turnId;
+            resolvedTurnIdArg = resolvedOptions.turnId !== undefined ? resolvedOptions.turnId : null;
+        }
+        var signal = (resolvedOptions && resolvedOptions.signal) ? resolvedOptions.signal : null;
+        if (signal && signal.aborted) {
+            return _attachNoopCancel(Promise.resolve({ drained: false, cancelled: true }));
+        }
+        var requestedTurnId = (resolvedTurnIdArg !== undefined && resolvedTurnIdArg !== null && String(resolvedTurnIdArg).trim())
+            ? String(resolvedTurnIdArg).trim()
             : null;
         if (requestedTurnId && _state.turnId !== requestedTurnId) {
-            return Promise.resolve({ drained: false, cancelled: true });
+            return _attachNoopCancel(Promise.resolve({ drained: false, cancelled: true }));
         }
         if (_isQueueDrained()) {
-            return Promise.resolve({ drained: true, cancelled: false });
+            return _attachNoopCancel(Promise.resolve({ drained: true, cancelled: false }));
         }
         var capturedVersion = _state.version;
-        return new Promise(function (resolve) {
-            _drainWaiters.push({
-                resolve: resolve,
+        var cancelWaiter = function () { return false; };
+        var promise = new Promise(function (resolve) {
+            var settled = false;
+            var onAbort = null;
+            var waiter = {
                 turnId: requestedTurnId,
-                version: capturedVersion
-            });
+                version: capturedVersion,
+                settle: function (result) {
+                    if (settled) return false;
+                    settled = true;
+                    var idx = _drainWaiters.indexOf(waiter);
+                    if (idx >= 0) _drainWaiters.splice(idx, 1);
+                    if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+                        try {
+                            signal.removeEventListener('abort', onAbort);
+                        } catch (_) {}
+                    }
+                    onAbort = null;
+                    resolve(result);
+                    return true;
+                }
+            };
+            cancelWaiter = function () {
+                return waiter.settle({ drained: false, cancelled: true });
+            };
+            if (signal && typeof signal.addEventListener === 'function') {
+                onAbort = function () {
+                    cancelWaiter();
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            _drainWaiters.push(waiter);
         });
+        promise.cancel = cancelWaiter;
+        return promise;
     }
 
     function _recordLegacyGlobalWrite(propName) {
@@ -469,6 +524,11 @@
             _recordLegacyGlobalWrite('_geminiTurnSpokenText');
             var prev = _state.spokenText;
             _state.spokenText = val == null ? '' : String(val);
+            if (_suspendedSwitchSnapshot
+                && _suspendedSwitchSnapshot.spokenText
+                && _state.spokenText === _suspendedSwitchSnapshot.spokenText) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             if (_state.spokenText !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: '_geminiTurnSpokenText' });
             }
@@ -541,19 +601,182 @@
         }
     );
 
-    // ======================== 工具函数（从 app-chat.js 私有函数复刻） ========================
+    // ======================== 工具函数与首次对话成就（原 app-chat.js 合并） ========================
 
     var _reactMessageSeq = 0;
+    var _userDisplayNamePromise = null;
+    var _isFirstUserInput = true;
+    var _isFirstAIResponse = true;
+    var _firstDialogueUnlockPending = false;
+    var _firstDialogueUnlockInFlight = false;
+    var _firstDialogueUnlocked = false;
+    var MASTER_NICKNAME_KEYS = ['昵称', '暱稱', 'Nickname', 'ニックネーム', '닉네임', 'Прозвище', 'Apodo', 'Apelido'];
 
     function getCurrentTimeString() {
-        return window.getCurrentTimeString
-            ? window.getCurrentTimeString()
-            : new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        return new Date().toLocaleTimeString('en-US', {
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+        });
     }
 
     function sanitizeDisplayName(value) {
         if (value == null) return '';
         return String(value).trim();
+    }
+
+    function getProfileNickname(profile) {
+        if (!profile || typeof profile !== 'object') return '';
+        for (var i = 0; i < MASTER_NICKNAME_KEYS.length; i += 1) {
+            var val = sanitizeDisplayName(profile[MASTER_NICKNAME_KEYS[i]]);
+            if (val) return val;
+        }
+        var keys = Object.keys(profile);
+        var folded = {};
+        for (var j = 0; j < keys.length; j += 1) {
+            var rawKey = keys[j];
+            var foldedKey = String(rawKey).toLowerCase();
+            var candidate = sanitizeDisplayName(profile[rawKey]);
+            if (candidate && !Object.prototype.hasOwnProperty.call(folded, foldedKey)) {
+                folded[foldedKey] = candidate;
+            }
+        }
+        for (var m = 0; m < MASTER_NICKNAME_KEYS.length; m += 1) {
+            var targetKey = MASTER_NICKNAME_KEYS[m].toLowerCase();
+            if (Object.prototype.hasOwnProperty.call(folded, targetKey)) {
+                return folded[targetKey];
+            }
+        }
+        return '';
+    }
+
+    function resolveMasterDisplayNameFromProfile(masterProfile) {
+        if (!masterProfile || typeof masterProfile !== 'object') return '';
+        var nickname = getProfileNickname(masterProfile);
+        if (nickname) {
+            var firstNickname = nickname.split(',')[0].split('，')[0].trim();
+            if (firstNickname) return firstNickname;
+        }
+        return sanitizeDisplayName(masterProfile['档案名']);
+    }
+
+    async function ensureUserDisplayName() {
+        if (getCurrentUserName() !== 'You') {
+            return getCurrentUserName();
+        }
+        if (_userDisplayNamePromise) {
+            return _userDisplayNamePromise;
+        }
+        _userDisplayNamePromise = (async function () {
+            try {
+                var response = await fetch('/api/characters?language=zh-CN', {
+                    credentials: 'same-origin'
+                });
+                if (!response.ok) {
+                    throw new Error('HTTP ' + response.status);
+                }
+                var data = await response.json();
+                var masterProfile = data && data['主人'];
+                var displayName = resolveMasterDisplayNameFromProfile(masterProfile);
+                var profileName = masterProfile && sanitizeDisplayName(masterProfile['档案名']);
+                var nickname = masterProfile && getProfileNickname(masterProfile);
+
+                if (displayName) {
+                    window.master_display_name = displayName;
+                    window.master_name = profileName || displayName;
+                    window.master_profile_name = profileName || '';
+                    window.master_nickname = nickname || '';
+                    window.lanlan_config = window.lanlan_config || {};
+                    window.lanlan_config.master_display_name = displayName;
+                    window.lanlan_config.master_name = profileName || displayName;
+                    window.lanlan_config.master_profile_name = profileName || '';
+                    window.lanlan_config.master_nickname = nickname || '';
+                }
+                return displayName || getCurrentUserName();
+            } catch (error) {
+                console.warn('[Chat] ensureUserDisplayName failed:', error);
+                return getCurrentUserName();
+            } finally {
+                _userDisplayNamePromise = null;
+            }
+        })();
+        return _userDisplayNamePromise;
+    }
+
+    /**
+     * 检查并解锁首次对话成就。
+     * 只由 AI 可见回复路径触发；用户输入路径只负责标记 _isFirstUserInput。
+     */
+    async function checkAndUnlockFirstDialogueAchievement() {
+        if (_isFirstUserInput || _firstDialogueUnlockInFlight || _firstDialogueUnlocked) return;
+
+        if (!window.unlockAchievement) {
+            if (!_firstDialogueUnlockPending) {
+                _firstDialogueUnlockPending = true;
+                var retryAttempts = 0;
+                var maxRetryAttempts = 10;
+                var retryDelayMs = 500;
+                var slowRetryDelayMs = 5000;
+                setTimeout(function retryFirstDialogueUnlock() {
+                    if (!_firstDialogueUnlockPending || _firstDialogueUnlocked) {
+                        _firstDialogueUnlockPending = false;
+                        return;
+                    }
+                    retryAttempts += 1;
+                    if (!window.unlockAchievement) {
+                        if (retryAttempts >= maxRetryAttempts) {
+                            retryAttempts = 0;
+                            console.warn('[Achievement] unlockAchievement not ready; continuing first dialogue retry at a slower interval');
+                            setTimeout(retryFirstDialogueUnlock, slowRetryDelayMs);
+                            return;
+                        }
+                        setTimeout(retryFirstDialogueUnlock, retryDelayMs);
+                        return;
+                    }
+                    checkAndUnlockFirstDialogueAchievement();
+                }, retryDelayMs);
+            }
+            return;
+        }
+
+        _firstDialogueUnlockPending = false;
+        _firstDialogueUnlockInFlight = true;
+        var firstDialogueUnlockMessage = (window.t && window.t('console.firstConversationUnlockAchievement')) || 'First conversation detected, unlocking achievement';
+        console.log(firstDialogueUnlockMessage);
+        try {
+            await window.unlockAchievement('ACH_FIRST_DIALOGUE');
+            _firstDialogueUnlocked = true;
+        } catch (error) {
+            var achievementUnlockErrorMessage = (window.t && window.t('console.achievementUnlockError')) || 'Achievement unlock error';
+            console.error(achievementUnlockErrorMessage, error);
+        } finally {
+            _firstDialogueUnlockInFlight = false;
+        }
+    }
+
+    function markAssistantVisibleResponse() {
+        if (_firstDialogueUnlocked) return;
+        if (_isFirstAIResponse) {
+            _isFirstAIResponse = false;
+            var aiFirstReplyDetectedMessage = (window.t && window.t('console.aiFirstReplyDetected')) || 'AI first reply detected';
+            console.log(aiFirstReplyDetectedMessage);
+        }
+        checkAndUnlockFirstDialogueAchievement();
+    }
+
+    function markFirstUserInput() {
+        if (_isFirstUserInput) {
+            _isFirstUserInput = false;
+        }
+    }
+
+    function isFirstUserInput() {
+        return _isFirstUserInput;
+    }
+
+    function isFirstAIResponse() {
+        return _isFirstAIResponse;
     }
 
     function getCurrentAssistantName() {
@@ -887,18 +1110,39 @@
         };
     }
 
-    function emitCompactCaptionUpdate(text) {
+    function _syncCompactCaptionToHost(caption) {
+        var host = getHost();
+        if (host && typeof host.setCompactCaption === 'function') {
+            try {
+                host.setCompactCaption(caption);
+                return true;
+            } catch (_) {}
+        }
+        return false;
+    }
+
+    function emitCompactCaptionUpdate(text, options) {
+        var opts = options || {};
         var cleanText = String(text || '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
             .replace(/\s+/g, ' ')
             .trim();
         var turnId = _state.turnId ? String(_state.turnId) : '';
         if (!turnId || !cleanText) return;
+        var segmentId = _state.captionSegmentId || '';
+        var isEnded = opts.isEnded === true;
+        var syncedToStore = _syncCompactCaptionToHost({
+            turnId: turnId,
+            segmentId: segmentId || null,
+            text: cleanText,
+            isEnded: isEnded
+        });
         window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
             detail: {
                 turnId: turnId,
-                segmentId: _state.captionSegmentId || '',
-                text: cleanText
+                segmentId: segmentId,
+                text: cleanText,
+                __syncedToStore: syncedToStore
             }
         }));
     }
@@ -1295,19 +1539,10 @@
     }
 
     function _resetReactChatSwitchState() {
-        // app-character.js calls this BEFORE socket teardown and only snapshots
-        // five display fields for rollback; stash pre-switch turnId + display identity
-        // so ONLY an exact failed-switch rollback restores turnId & compact captions,
-        // without reviving cancelled queue work or resurrecting turnId after a succeeded switch.
-        var priorSnapshot = _state.turnId
-            ? {
-                turnId: _state.turnId,
-                activeBubble: _state.activeBubble || null,
-                fullText: typeof _state.fullText === 'string' ? _state.fullText : '',
-                turnBubbles: Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [],
-                turnAttachments: Array.isArray(_state.turnAttachments) ? _state.turnAttachments.slice() : []
-            }
-            : null;
+        // app-character.js calls this BEFORE socket teardown; stash pre-switch
+        // turn identity + display/spoken/caption state so ONLY an exact failed-switch
+        // rollback restores turnId & compact captions without reviving cancelled queue work.
+        var priorSnapshot = _state.turnId ? captureSwitchSnapshot() : null;
         pipelineReset('character-switch');
         _suspendedSwitchSnapshot = priorSnapshot;
     }
@@ -1349,6 +1584,7 @@
                 _pendingFlushTimer = null;
             }
             _clearTaskOutcomeQueues();
+            _syncCompactCaptionToHost(null);
         }
 
         _cancelDrainWaiters();
@@ -1363,7 +1599,9 @@
     function markAssistantVisibleResponseForAchievement() {
         if (window.appChat && typeof window.appChat.markAssistantVisibleResponse === 'function') {
             window.appChat.markAssistantVisibleResponse();
+            return;
         }
+        markAssistantVisibleResponse();
     }
 
     function appendHostMessageSafely(host, message, context) {
@@ -2339,6 +2577,322 @@
             return true;
         }
         return false;
+    }
+
+    function getVersion() {
+        return _state.version;
+    }
+
+    function getActiveBubble() {
+        return _state.activeBubble;
+    }
+
+    function getTurnBubbles() {
+        return Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [];
+    }
+
+    function getTurnAttachments() {
+        return Array.isArray(_state.turnAttachments) ? _state.turnAttachments.slice() : [];
+    }
+
+    function hasPendingOutputBacklog() {
+        if (_state.isProcessingQueue) return true;
+        if (Array.isArray(_state.queue) && _state.queue.length > 0) return true;
+        return typeof _state.buffer === 'string' && _state.buffer.trim().length > 0;
+    }
+
+    function hasActiveTurnState() {
+        return Boolean(
+            _state.activeBubble
+            || _state.fullText
+            || _state.spokenText
+            || _state.endSealed
+            || _state.turnId
+            || (Array.isArray(_state.turnBubbles) && _state.turnBubbles.length > 0)
+            || (Array.isArray(_state.turnAttachments) && _state.turnAttachments.length > 0)
+        );
+    }
+
+    function setTurnId(turnId) {
+        var prev = _state.turnId;
+        var next = (turnId !== undefined && turnId !== null && String(turnId).trim())
+            ? String(turnId).trim()
+            : null;
+        _suspendedSwitchSnapshot = null;
+        _state.turnId = next;
+        if (next !== prev) {
+            _cancelDrainWaiters(function (w) {
+                return Boolean(w.turnId && w.turnId !== next);
+            });
+            _notifySubscribers({ type: 'turn-id', turnId: next });
+        }
+        return next;
+    }
+
+    function clearPendingMusicCommand() {
+        if (_state.pendingMusicCommand === '') return;
+        _state.pendingMusicCommand = '';
+        _notifySubscribers({ type: 'clear-pending-music' });
+    }
+
+    function clearActiveBubble() {
+        if (_state.activeBubble === null) return;
+        _state.activeBubble = null;
+        _notifySubscribers({ type: 'clear-active-bubble' });
+    }
+
+    function setTurnBubbles(bubbles) {
+        _state.turnBubbles = Array.isArray(bubbles) ? bubbles.slice() : [];
+        _notifySubscribers({ type: 'set-turn-bubbles' });
+    }
+
+    function clearSpokenState() {
+        var changed = Boolean(_state.spokenText || _state.spokenSplit || _state.spokenAwaitingBubble);
+        _state.spokenText = '';
+        _state.spokenSplit = false;
+        _state.spokenAwaitingBubble = false;
+        if (changed) {
+            _notifySubscribers({ type: 'clear-spoken-state' });
+        }
+    }
+
+    function flushAndSealTurnEnd(explicitTurnId) {
+        var resolvedTurnId = (explicitTurnId !== undefined && explicitTurnId !== null && String(explicitTurnId).trim())
+            ? String(explicitTurnId).trim()
+            : getCurrentAssistantTurnId();
+        var bubblesToFinalize = Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [];
+        if (_state.activeBubble && bubblesToFinalize.indexOf(_state.activeBubble) === -1) {
+            bubblesToFinalize.push(_state.activeBubble);
+        }
+        for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
+            setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+        }
+        _state.endSealed = true;
+        _state.turnVersionFresh = false;
+        _state.pendingMusicCommand = '';
+        if (_state.structuredStreaming) {
+            _state.buffer = '';
+            _state.structuredStreaming = false;
+        } else {
+            var rest = typeof _state.buffer === 'string'
+                ? _state.buffer.replace(/\[play_music:[^\]]*(\]|$)/g, '')
+                : '';
+            _state.buffer = '';
+            var trimmed = rest.replace(/^\s+/, '').replace(/\s+$/, '');
+            if (trimmed) {
+                if (!Array.isArray(_state.queue)) _state.queue = [];
+                _state.queue.push(createRealisticQueueItem(trimmed, resolvedTurnId || null));
+                processRealisticQueue(_state.version || 0);
+            }
+        }
+        _maybeResolveDrainedWaiters();
+        _notifySubscribers({
+            type: 'turn-sealed',
+            turnId: resolvedTurnId || null
+        });
+        return true;
+    }
+
+    function stopOutputOnSessionEnd(source) {
+        _suspendedSwitchSnapshot = null;
+        _state.version += 1;
+        _state.turnVersionFresh = false;
+        _state.syncFlushTokens = [];
+        _state.queue = [];
+        _state.buffer = '';
+        _state.fullText = '';
+        _state.spokenText = '';
+        _state.spokenSplit = false;
+        _state.spokenAwaitingBubble = false;
+        _state.pendingMusicCommand = '';
+        _state.structuredStreaming = false;
+        _state.isProcessingQueue = false;
+        _state.processingOwner = null;
+        _state.endSealed = true;
+
+        var currentBubbles = Array.isArray(_state.turnBubbles)
+            ? _state.turnBubbles.slice()
+            : [];
+        if (currentBubbles.length === 0 && _state.activeBubble) {
+            currentBubbles = [_state.activeBubble];
+        }
+        var currentBubbleIds = [];
+        currentBubbles.forEach(function (bubble) {
+            if (!bubble) return;
+            setReactMessageStatus(bubble, 'assistant', 'sent');
+            var id = bubble.dataset && bubble.dataset.reactChatMessageId;
+            if (id) currentBubbleIds.push(id);
+        });
+        if (currentBubbleIds.length > 0) {
+            _clearPendingHostMessagesByIds(currentBubbleIds);
+        }
+        _state.activeBubble = null;
+        _state.turnBubbles = [];
+
+        _cancelDrainWaiters();
+        if (window.nekoReplyTail) window.nekoReplyTail.changed();
+        _notifySubscribers({
+            type: 'session-end',
+            source: source ? String(source) : '',
+            version: _state.version
+        });
+    }
+
+    function discardCurrentTurn() {
+        _suspendedSwitchSnapshot = null;
+        _state.turnId = null;
+        _state.version += 1;
+        _state.turnVersionFresh = false;
+        _state.syncFlushTokens = [];
+        _state.queue = [];
+        _state.buffer = '';
+        _state.pendingMusicCommand = '';
+        _state.isProcessingQueue = false;
+        _state.processingOwner = null;
+
+        var hadTrackedBubbles = Array.isArray(_state.turnBubbles) && _state.turnBubbles.length > 0;
+        if (hadTrackedBubbles) {
+            var reactMessageIds = [];
+            _state.turnBubbles.forEach(function (bubble) {
+                var id = bubble && bubble.dataset && bubble.dataset.reactChatMessageId;
+                if (id) reactMessageIds.push(id);
+            });
+            if (reactMessageIds.length > 0) {
+                _clearPendingHostMessagesByIds(reactMessageIds);
+                var host = getHost();
+                if (host && typeof host.removeMessages === 'function') {
+                    host.removeMessages(reactMessageIds);
+                } else if (host && typeof host.removeMessage === 'function') {
+                    reactMessageIds.forEach(function (id) {
+                        host.removeMessage(id);
+                    });
+                }
+            }
+            _state.turnBubbles.forEach(function (bubble) {
+                if (bubble && bubble.parentNode) {
+                    bubble.parentNode.removeChild(bubble);
+                }
+            });
+        }
+        _state.turnBubbles = [];
+        _state.activeBubble = null;
+
+        if (Array.isArray(_state.turnAttachments) && _state.turnAttachments.length > 0) {
+            _state.turnAttachments.forEach(function (attachment) {
+                if (attachment && attachment.parentNode) {
+                    attachment.parentNode.removeChild(attachment);
+                }
+            });
+        }
+        _state.turnAttachments = [];
+        _state.fullText = '';
+        _state.spokenText = '';
+        _state.spokenSplit = false;
+        _state.spokenAwaitingBubble = false;
+        _state.isStructured = false;
+        _state.structuredStreaming = false;
+        _state.endSealed = false;
+        _state.captionSegmentTurnId = '';
+        _state.captionSegmentSeq = 0;
+        _state.captionSegmentId = '';
+
+        _syncCompactCaptionToHost(null);
+        _cancelDrainWaiters();
+        if (window.nekoReplyTail) window.nekoReplyTail.changed();
+        _notifySubscribers({
+            type: 'turn-discarded',
+            version: _state.version
+        });
+        return { hadTrackedBubbles: hadTrackedBubbles };
+    }
+
+    function resetForRecordingStop() {
+        _suspendedSwitchSnapshot = null;
+        _state.activeBubble = null;
+        _state.queue = [];
+        _state.buffer = '';
+        _state.fullText = '';
+        _state.endSealed = false;
+        _state.pendingMusicCommand = '';
+        _state.version += 1;
+        _state.turnVersionFresh = false;
+        _state.syncFlushTokens = [];
+        _state.turnBubbles = [];
+        _state.isProcessingQueue = false;
+        _state.processingOwner = null;
+
+        _cancelDrainWaiters();
+        if (window.nekoReplyTail) window.nekoReplyTail.changed();
+        _notifySubscribers({
+            type: 'recording-stop',
+            version: _state.version
+        });
+    }
+
+    function captureSwitchSnapshot() {
+        return {
+            turnId: _state.turnId || null,
+            activeBubble: _state.activeBubble || null,
+            fullText: typeof _state.fullText === 'string' ? _state.fullText : '',
+            endSealed: Boolean(_state.endSealed),
+            turnBubbles: Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [],
+            turnAttachments: Array.isArray(_state.turnAttachments) ? _state.turnAttachments.slice() : [],
+            spokenText: typeof _state.spokenText === 'string' ? _state.spokenText : '',
+            spokenSplit: Boolean(_state.spokenSplit),
+            spokenAwaitingBubble: Boolean(_state.spokenAwaitingBubble),
+            isStructured: Boolean(_state.isStructured),
+            structuredStreaming: Boolean(_state.structuredStreaming),
+            captionSegmentTurnId: typeof _state.captionSegmentTurnId === 'string' ? _state.captionSegmentTurnId : '',
+            captionSegmentSeq: typeof _state.captionSegmentSeq === 'number' && !isNaN(_state.captionSegmentSeq)
+                ? _state.captionSegmentSeq
+                : 0,
+            captionSegmentId: typeof _state.captionSegmentId === 'string' ? _state.captionSegmentId : ''
+        };
+    }
+
+    function restoreSwitchSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return false;
+        if (hasActiveTurnState()) return false;
+        var appState = window.appState;
+        var activeAppTurnId = (appState && appState.assistantTurnId)
+            ? String(appState.assistantTurnId).trim()
+            : '';
+        if (activeAppTurnId && snapshot.turnId && activeAppTurnId !== snapshot.turnId) {
+            return false;
+        }
+        _suspendedSwitchSnapshot = null;
+        _state.turnId = snapshot.turnId ? String(snapshot.turnId) : null;
+        _state.activeBubble = snapshot.activeBubble || null;
+        _state.fullText = typeof snapshot.fullText === 'string' ? snapshot.fullText : '';
+        _state.endSealed = Boolean(snapshot.endSealed);
+        _state.turnBubbles = Array.isArray(snapshot.turnBubbles) ? snapshot.turnBubbles.slice() : [];
+        _state.turnAttachments = Array.isArray(snapshot.turnAttachments) ? snapshot.turnAttachments.slice() : [];
+        _state.spokenText = typeof snapshot.spokenText === 'string' ? snapshot.spokenText : '';
+        _state.spokenSplit = Boolean(snapshot.spokenSplit);
+        _state.spokenAwaitingBubble = Boolean(snapshot.spokenAwaitingBubble);
+        _state.isStructured = Boolean(snapshot.isStructured);
+        _state.structuredStreaming = Boolean(snapshot.structuredStreaming);
+        _state.captionSegmentTurnId = typeof snapshot.captionSegmentTurnId === 'string' ? snapshot.captionSegmentTurnId : '';
+        _state.captionSegmentSeq = typeof snapshot.captionSegmentSeq === 'number' && !isNaN(snapshot.captionSegmentSeq)
+            ? snapshot.captionSegmentSeq
+            : 0;
+        _state.captionSegmentId = typeof snapshot.captionSegmentId === 'string' ? snapshot.captionSegmentId : '';
+
+        // Restore compact caption for pure-spoken (ui_enabled=false) or visible replies
+        // so rollback immediately recovers the interrupted caption segment.
+        var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
+        if (_state.turnId && restoredCaptionText) {
+            emitCompactCaptionUpdate(restoredCaptionText, { isEnded: _state.endSealed });
+        }
+        _notifySubscribers({
+            type: 'switch-rollback-restored',
+            turnId: _state.turnId
+        });
+        return true;
+    }
+
+    function getPendingDrainWaiterCount() {
+        return _drainWaiters.length;
     }
 
     // ======================== setReactMessageStatus（覆盖） ========================
@@ -3423,6 +3977,24 @@
         isInFlight: isInFlight,
         subscribe: subscribe,
         whenDrained: whenDrained,
+        getPendingDrainWaiterCount: getPendingDrainWaiterCount,
+        getVersion: getVersion,
+        getActiveBubble: getActiveBubble,
+        getTurnBubbles: getTurnBubbles,
+        getTurnAttachments: getTurnAttachments,
+        hasPendingOutputBacklog: hasPendingOutputBacklog,
+        hasActiveTurnState: hasActiveTurnState,
+        setTurnId: setTurnId,
+        clearPendingMusicCommand: clearPendingMusicCommand,
+        clearActiveBubble: clearActiveBubble,
+        setTurnBubbles: setTurnBubbles,
+        clearSpokenState: clearSpokenState,
+        flushAndSealTurnEnd: flushAndSealTurnEnd,
+        stopOutputOnSessionEnd: stopOutputOnSessionEnd,
+        discardCurrentTurn: discardCurrentTurn,
+        resetForRecordingStop: resetForRecordingStop,
+        captureSwitchSnapshot: captureSwitchSnapshot,
+        restoreSwitchSnapshot: restoreSwitchSnapshot,
         beginTurn: beginTurn,
         ingestTextChunk: ingestTextChunk,
         ingestSpokenStreamText: ingestSpokenStreamText,
@@ -3455,6 +4027,8 @@
     window.createGeminiBubble = createGeminiBubble;
     window.processRealisticQueue = processRealisticQueue;
     window.setReactMessageStatus = setReactMessageStatus;
+    window.getCurrentTimeString = getCurrentTimeString;
+    window.checkAndUnlockFirstDialogueAchievement = checkAndUnlockFirstDialogueAchievement;
     window._tryFlushPendingHostMessages = _tryFlushPendingHostMessages;
     window._clearPendingHostMessagesByIds = _clearPendingHostMessagesByIds;
     window._resetReactChatSwitchState = _resetReactChatSwitchState;
@@ -3468,25 +4042,32 @@
     window.openReactPowerDetail = openReactPowerDetail;
     window.getGeminiTurnSpokenText = getGeminiTurnSpokenText;
 
-    // 覆盖 appChat 上的方法
-    if (window.appChat) {
-        window.appChat.appendMessage = appendMessage;
-        window.appChat.createGeminiBubble = createGeminiBubble;
-        window.appChat.processRealisticQueue = processRealisticQueue;
-        window.appChat.appendReactUserMessage = appendReactUserMessage;
-        window.appChat.upsertReactUserStickerMessage = upsertReactUserStickerMessage;
-        window.appChat.appendReactChatBlocks = appendReactChatBlocks;
-        window.appChat.appendReactTopicHint = appendReactTopicHint;
-        window.appChat.removeReactTopicHint = removeReactTopicHint;
-        window.appChat.stageReactTaskOutcome = stageReactTaskOutcome;
-        window.appChat.commitReactTaskOutcome = commitReactTaskOutcome;
-        window.appChat.handleTaskOutcomeStage = stageReactTaskOutcome;
-        window.appChat.handleTaskOutcomeCommit = commitReactTaskOutcome;
-        window.appChat.openPowerDetail = openReactPowerDetail;
-        window.appChat.getGeminiTurnSpokenText = getGeminiTurnSpokenText;
-        window.appChat.setReactMessageStatus = setReactMessageStatus;
-        window.appChat.renderVisitLine = renderVisitLine;
-    }
+    // 统一收口 window.appChat（原 app-chat.js 物理删除后由本模块无条件初始化/合并）
+    window.appChat = Object.assign(window.appChat || {}, {
+        getCurrentTimeString: getCurrentTimeString,
+        ensureUserDisplayName: ensureUserDisplayName,
+        checkAndUnlockFirstDialogueAchievement: checkAndUnlockFirstDialogueAchievement,
+        markAssistantVisibleResponse: markAssistantVisibleResponse,
+        markFirstUserInput: markFirstUserInput,
+        isFirstUserInput: isFirstUserInput,
+        isFirstAIResponse: isFirstAIResponse,
+        appendMessage: appendMessage,
+        createGeminiBubble: createGeminiBubble,
+        processRealisticQueue: processRealisticQueue,
+        appendReactUserMessage: appendReactUserMessage,
+        upsertReactUserStickerMessage: upsertReactUserStickerMessage,
+        appendReactChatBlocks: appendReactChatBlocks,
+        appendReactTopicHint: appendReactTopicHint,
+        removeReactTopicHint: removeReactTopicHint,
+        stageReactTaskOutcome: stageReactTaskOutcome,
+        commitReactTaskOutcome: commitReactTaskOutcome,
+        handleTaskOutcomeStage: stageReactTaskOutcome,
+        handleTaskOutcomeCommit: commitReactTaskOutcome,
+        openPowerDetail: openReactPowerDetail,
+        getGeminiTurnSpokenText: getGeminiTurnSpokenText,
+        setReactMessageStatus: setReactMessageStatus,
+        renderVisitLine: renderVisitLine
+    });
 
     // 头像更新事件
     window.addEventListener('chat-avatar-display-updated', refreshReactAssistantAvatars);

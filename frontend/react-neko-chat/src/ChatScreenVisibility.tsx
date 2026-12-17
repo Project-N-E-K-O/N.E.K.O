@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { ChatCaptionSlice } from './chat-store';
 import { i18n } from './i18n';
 import { hasVisibleMessageContent, type ChatMessage } from './message-schema';
 
@@ -40,13 +41,24 @@ export function isConversationResetEvent(event: Event) {
     && (detail?.historyRestore === true || detail?.keepClearedScreen === true));
 }
 
-export function ChatScreenVisibilityProvider({ messages, children }: {
+export function ChatScreenVisibilityProvider({
+  messages,
+  storeCaption = null,
+  captionManagedByStore = false,
+  children,
+}: {
   messages: ChatMessage[];
+  storeCaption?: Readonly<ChatCaptionSlice> | null;
+  captionManagedByStore?: boolean;
   children: ReactNode;
 }) {
-  const captionTurnRef = useRef('');
+  const captionTurnRef = useRef(captionManagedByStore && storeCaption?.turnId ? String(storeCaption.turnId) : '');
   const [hiddenMessageIds, setHiddenMessageIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   const [hiddenTurnIds, setHiddenTurnIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
+  useEffect(() => {
+    if (!captionManagedByStore) return;
+    captionTurnRef.current = storeCaption?.turnId ? String(storeCaption.turnId) : '';
+  }, [captionManagedByStore, storeCaption]);
   useEffect(() => {
     // A real host reset starts a new conversation; a visual clear never emits it.
     const reset = (event: Event) => {
@@ -62,24 +74,31 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
     };
     CONVERSATION_RESET_EVENTS.forEach(name => window.addEventListener(name, reset));
     window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
-    window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
+    if (!captionManagedByStore) {
+      window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
+    }
     return () => {
       CONVERSATION_RESET_EVENTS.forEach(name => window.removeEventListener(name, reset));
       window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
-      window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
+      if (!captionManagedByStore) {
+        window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
+      }
     };
-  }, []);
+  }, [captionManagedByStore]);
   const isMessageHidden = useCallback(
     (message: ChatMessage) => isHiddenMessage(message, hiddenMessageIds, hiddenTurnIds),
     [hiddenMessageIds, hiddenTurnIds],
   );
+  const activeStoreCaptionTurnId = captionManagedByStore && storeCaption?.turnId
+    ? String(storeCaption.turnId)
+    : '';
   const value = useMemo(() => ({
     hiddenMessageIds,
     isMessageHidden,
     canClearScreen: messages.some(message => !isMessageHidden(message) && hasVisibleMessageContent(message)),
     // Keep host messages intact, including streaming IDs and export metadata.
     clearScreen: () => {
-      const captionTurnId = captionTurnRef.current;
+      const captionTurnId = activeStoreCaptionTurnId || captionTurnRef.current;
       setHiddenMessageIds(previous => new Set([
         ...previous,
         ...messages.map(message => message.id),
@@ -91,7 +110,7 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
         ...(captionTurnId ? [captionTurnId] : []),
       ]));
     },
-  }), [hiddenMessageIds, isMessageHidden, messages]);
+  }), [activeStoreCaptionTurnId, hiddenMessageIds, isMessageHidden, messages]);
   return <ChatScreenVisibilityContext.Provider value={value}>{children}</ChatScreenVisibilityContext.Provider>;
 }
 

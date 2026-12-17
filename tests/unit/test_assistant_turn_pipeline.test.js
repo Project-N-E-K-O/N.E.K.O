@@ -7,13 +7,15 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const APP_CHAT_PATH = path.join(ROOT, 'static', 'app', 'app-chat.js');
+const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
+const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
 const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
 const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'message-bundle-actions-and-prompts.js');
 
-const APP_CHAT_SOURCE = fs.readFileSync(APP_CHAT_PATH, 'utf8');
+const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
+const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
 const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
@@ -166,7 +168,7 @@ function createPipelineHarness(options = {}) {
         vm.runInContext(TEXT_UTILS_SOURCE, context, { filename: 'app-chat-text-utils.js' });
     }
     if (options.loadAppChat !== false) {
-        vm.runInContext(APP_CHAT_SOURCE, context, { filename: 'app-chat.js' });
+        vm.runInContext(APP_MUSIC_DISPATCH_SOURCE, context, { filename: 'app-music-dispatch.js' });
     }
     if (options.loadAdapter !== false) {
         vm.runInContext(ADAPTER_SOURCE, context, { filename: 'app-chat-adapter.js' });
@@ -542,7 +544,7 @@ test('whenDrained resolves on normal drain, flushNow, and cancels on external ve
     assert.equal(mismatchResult.cancelled, true);
 });
 
-test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 18 live symbols and safely degrades', async () => {
+test('split app-music-dispatch.js and app-chat-adapter.js preserve all live symbols and standalone music dispatch', async () => {
     const fetchedUrls = [];
     const unlocked = [];
     const playedTracks = [];
@@ -570,26 +572,10 @@ test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 1
     });
 
     assert.equal(h.window.AssistantTurnPipeline, undefined);
-    assert.equal(typeof h.window.getCurrentTimeString, 'function');
-    assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
     assert.equal(h.window._musicSearchEpoch, 0);
+    assert.ok(h.window.appMusicDispatch);
 
-    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
-    const name = await h.window.appChat.ensureUserDisplayName();
-    assert.equal(name, '星辉');
-    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
-
-    // Achievement tracking works standalone
-    assert.equal(h.window.appChat.isFirstUserInput(), true);
-    assert.equal(h.window.appChat.isFirstAIResponse(), true);
-    h.window.appChat.markFirstUserInput();
-    assert.equal(h.window.appChat.isFirstUserInput(), false);
-    h.window.appChat.markAssistantVisibleResponse();
-    await h.flushMicrotasks();
-    assert.equal(h.window.appChat.isFirstAIResponse(), false);
-    assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
-
-    // Music dispatch works standalone (both immediate path and queued cancellation)
+    // Music dispatch works standalone without adapter (both immediate path and queued cancellation)
     const musicRes = await h.window.dispatchMusicPlayDetailed({ url: 'https://example.com/a.mp3', name: 'A' });
     assert.equal(musicRes.ok, true);
     assert.equal(playedTracks.length, 1);
@@ -605,26 +591,32 @@ test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 1
     assert.equal(cancelledMusic.reason, 'superseded');
     h.window.sendMusicMessage = savedSend;
 
-    // Delegated chat methods degrade safely without throwing when adapter is absent
-    const earlyAppendRef = h.window.appChat.appendMessage;
-    const earlyCreateRef = h.window.appChat.createGeminiBubble;
-    const earlyQueueRef = h.window.appChat.processRealisticQueue;
-    const earlyUserRef = h.window.appChat.appendReactUserMessage;
-    const earlyStatusRef = h.window.appChat.setReactMessageStatus;
-
-    assert.equal(earlyAppendRef('hello without adapter', 'gemini', true), false);
-    assert.equal(earlyCreateRef('bubble without adapter'), null);
-    assert.equal(await earlyQueueRef(), undefined);
-    assert.equal(earlyUserRef({ text: 'hi' }), null);
-    assert.equal(earlyStatusRef({ dataset: { reactChatMessageId: 'x' } }, 'assistant', 'sent'), undefined);
-
-    // Late-binding: loading app-chat-adapter.js later activates even previously captured references
+    // Loading app-chat-adapter.js merges remaining live appChat symbols without overwriting music exports
     h.window.mergeMessagesEnabled = true;
     h.loadAdapter();
     assert.ok(h.window.AssistantTurnPipeline);
-    assert.equal(earlyAppendRef('hello after late adapter load', 'gemini', true), true);
+    assert.equal(typeof h.window.getCurrentTimeString, 'function');
+    assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
+    assert.equal(typeof h.window.appChat.dispatchMusicPlay, 'function');
+
+    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
+    const name = await h.window.appChat.ensureUserDisplayName();
+    assert.equal(name, '星辉');
+    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
+
+    // Achievement tracking works after adapter merge
+    assert.equal(h.window.appChat.isFirstUserInput(), true);
+    assert.equal(h.window.appChat.isFirstAIResponse(), true);
+    h.window.appChat.markFirstUserInput();
+    assert.equal(h.window.appChat.isFirstUserInput(), false);
+    h.window.appChat.markAssistantVisibleResponse();
+    await h.flushMicrotasks();
+    assert.equal(h.window.appChat.isFirstAIResponse(), false);
+    assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
+
+    assert.equal(h.window.appChat.appendMessage('hello after adapter load', 'gemini', true), true);
     assert.equal(h.messages.length, 1);
-    assert.equal(h.messages[0].blocks[0].text, 'hello after late adapter load');
+    assert.equal(h.messages[0].blocks[0].text, 'hello after adapter load');
 });
 
 test('avatar update events are registered once (no duplicate listeners from app-chat.js) and direct/yui-guide calls never fabricate turnId', () => {
@@ -1661,4 +1653,165 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
     const untouched = h2.messages.find((m) => m.turnId === 'turn-undefined-mock');
     assert.ok(untouched);
     assert.equal(untouched.status, 'streaming', 'strict === null guard must leave pending queue untouched for undefined-returning mocks');
+});
+
+test('#4958 #1: whenDrained supports AbortSignal and cancel() handle without leaking waiters', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    pipeline.beginTurn({ turnId: 'turn-abort-test' });
+    h.window._realisticGeminiQueue.push({ text: 'Still queued.', turnId: 'turn-abort-test' });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+
+    // 1) AbortSignal immediately removes waiter and resolves cancelled
+    const ac = new AbortController();
+    const p1 = pipeline.whenDrained('turn-abort-test', { signal: ac.signal });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    ac.abort();
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0, 'abort must unregister waiter synchronously');
+    assert.deepEqual({ ...(await p1) }, { drained: false, cancelled: true });
+
+    // 2) Pre-aborted AbortSignal never registers a waiter
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const pPre = pipeline.whenDrained('turn-abort-test', { signal: preAborted.signal });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    assert.deepEqual({ ...(await pPre) }, { drained: false, cancelled: true });
+
+    // 3) Explicit promise.cancel() immediately removes waiter and is idempotent
+    const p2 = pipeline.whenDrained('turn-abort-test');
+    assert.equal(typeof p2.cancel, 'function');
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    assert.equal(p2.cancel(), true);
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0, 'cancel() must unregister waiter synchronously');
+    assert.equal(p2.cancel(), false, 'second cancel() must be a no-op');
+    assert.deepEqual({ ...(await p2) }, { drained: false, cancelled: true });
+
+    // 4) Non-cancelled waiter still drains normally when flushed
+    const p3 = pipeline.whenDrained('turn-abort-test');
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    pipeline.flushNow();
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    assert.deepEqual({ ...(await p3) }, { drained: true, cancelled: false });
+});
+
+test('#4958 #3 (incl. #4917 B3): switch rollback restores pure-spoken turnId, spokenText, and compact caption', () => {
+    const syncedCaptions = [];
+    const h = createPipelineHarness({ mergeMessages: false });
+    h.host.setCompactCaption = (caption) => {
+        syncedCaptions.push(caption);
+    };
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Pure-spoken structured summary (ui_enabled=false, tts_enabled=true) with zero visible chat bubbles
+    pipeline.beginTurn({ turnId: 'turn-pure-spoken-4917' });
+    h.window.appendMessage('这是纯口播总结段。', 'gemini', true, {
+        ui_enabled: false,
+        tts_enabled: true,
+        turn_id: 'turn-pure-spoken-4917',
+    });
+    assert.equal(h.messages.length, 0, 'pure-spoken chunk must not create chat bubble');
+    assert.equal(pipeline.getSnapshot().turnId, 'turn-pure-spoken-4917');
+    assert.equal(pipeline.getSnapshot().spokenText, '这是纯口播总结段。');
+    assert.equal(pipeline.hasActiveTurnState(), true);
+
+    const snapshot = pipeline.captureSwitchSnapshot();
+    assert.equal(snapshot.turnId, 'turn-pure-spoken-4917');
+    assert.equal(snapshot.spokenText, '这是纯口播总结段。');
+    assert.equal(snapshot.spokenSplit, true);
+    const originalSegmentId = snapshot.captionSegmentId;
+    assert.ok(originalSegmentId, 'snapshot must preserve compact caption segmentId');
+
+    // Simulate switch clearing chat state (before rollback)
+    const captionsBeforeClear = h.captionEvents.length;
+    h.window._resetReactChatSwitchState();
+    assert.equal(pipeline.getSnapshot().turnId, null);
+    assert.equal(pipeline.getSnapshot().spokenText, '');
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.equal(syncedCaptions[syncedCaptions.length - 1], null, 'switch reset must clear host store caption');
+
+    // Rollback restores turnId, spokenText, spokenSplit, and re-emits compact caption to both store & event
+    const restored = pipeline.restoreSwitchSnapshot(snapshot);
+    assert.equal(restored, true);
+    assert.equal(pipeline.getSnapshot().turnId, 'turn-pure-spoken-4917');
+    assert.equal(pipeline.getSnapshot().spokenText, '这是纯口播总结段。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+    assert.equal(pipeline.hasActiveTurnState(), true);
+    assert.ok(h.captionEvents.length > captionsBeforeClear, 'rollback must re-emit compact caption event');
+    const lastCaptionEvent = h.captionEvents[h.captionEvents.length - 1];
+    assert.equal(lastCaptionEvent.turnId, 'turn-pure-spoken-4917');
+    assert.equal(lastCaptionEvent.segmentId, originalSegmentId);
+    assert.equal(lastCaptionEvent.text, '这是纯口播总结段。');
+    assert.deepEqual({ ...syncedCaptions[syncedCaptions.length - 1] }, {
+        turnId: 'turn-pure-spoken-4917',
+        segmentId: originalSegmentId,
+        text: '这是纯口播总结段。',
+        isEnded: false,
+    });
+});
+
+test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without setInterval and honors will_retry', async () => {
+    const fnStart = APP_BUTTONS_SOURCE.indexOf('    function waitForAssistantTurnEnd(');
+    const fnEnd = APP_BUTTONS_SOURCE.indexOf('    // ======================== init', fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice waitForAssistantTurnEnd');
+    const waitFnSource = APP_BUTTONS_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let setIntervalCalls = 0;
+    const S = {
+        assistantTurnId: 'turn-btn-1',
+        assistantTurnCompletedId: null,
+        pendingTextTurnSubmitAt: 0,
+    };
+    const isAssistantTextResponseInFlight = () => {
+        if (S.assistantTurnId && S.assistantTurnCompletedId !== S.assistantTurnId) return true;
+        if (pipeline.isInFlight()) return true;
+        if (S.pendingTextTurnSubmitAt && (h.context.Date.now() - S.pendingTextTurnSubmitAt) < 15000) return true;
+        return false;
+    };
+
+    const waitForAssistantTurnEnd = vm.runInNewContext(
+        `(function() { function snapshotInFlightFlags() { return {}; } ${waitFnSource} return waitForAssistantTurnEnd; })()`,
+        {
+            window: h.window,
+            S,
+            Date: h.context.Date,
+            console: h.context.console,
+            setTimeout: h.context.setTimeout,
+            clearTimeout: h.context.clearTimeout,
+            setInterval: () => { setIntervalCalls += 1; return 1; },
+            isAssistantTextResponseInFlight,
+        },
+    );
+
+    // 1) Holds across synchronous will_retry=true refresh of pendingTextTurnSubmitAt
+    pipeline.beginTurn({ turnId: 'turn-btn-1' });
+    let resolved1 = false;
+    const p1 = waitForAssistantTurnEnd(10000).then(() => { resolved1 = true; });
+    await h.flushMicrotasks();
+    assert.equal(resolved1, false);
+    assert.equal(setIntervalCalls, 0);
+
+    // Emit turn-end with will_retry=true while synchronously arming pendingTextTurnSubmitAt
+    S.assistantTurnCompletedId = 'turn-btn-1';
+    pipeline.sealTurnEnd('turn-btn-1');
+    S.pendingTextTurnSubmitAt = h.context.Date.now();
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-end', {
+        detail: { turnId: 'turn-btn-1', will_retry: true },
+    }));
+    await h.flushMicrotasks();
+    assert.equal(resolved1, false, 'must stay pending while will_retry keeps pendingTextTurnSubmitAt fresh');
+
+    // Retry completes cleanly -> resolves via pipeline/event without polling
+    S.pendingTextTurnSubmitAt = 0;
+    S.assistantTurnId = 'turn-btn-2';
+    S.assistantTurnCompletedId = 'turn-btn-2';
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-end', {
+        detail: { turnId: 'turn-btn-2' },
+    }));
+    await h.flushMicrotasks();
+    await p1;
+    assert.equal(resolved1, true);
+    assert.equal(setIntervalCalls, 0, 'waitForAssistantTurnEnd must never invoke setInterval');
 });

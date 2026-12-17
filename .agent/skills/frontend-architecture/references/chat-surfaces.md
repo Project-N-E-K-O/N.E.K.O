@@ -37,7 +37,7 @@
 
 `CompactChatApp` 里：`compactMessagePreview = compactCaptionPreview || compactMessagePreviewFromMessages`（小剧场进行中两者都不用）。
 
-1. **事件来源 `compactCaptionState`**。由 `neko-compact-caption-update` 和 `neko-assistant-turn-start` / `-ending` / `-end` 驱动，按 `turnId` 把同一轮的多段文本聚成一条（同 `segmentId` 替换、新 `segmentId` 追加）。一轮结束只标 `isEnded`，文本不清，等下一个 `turn-start` 才重置。派发方是真实对话的流式路径：`static/app/app-chat-adapter.js` 的 `emitCompactCaptionUpdate()`，要求 `window._nekoAssistantTurnId` 有值。
+1. **Store 字幕 slice / 兼容事件来源 `compactCaptionState`**。走 `mountWithStore(container, store)` 时，字幕由 `ChatStoreSlices.caption`（`store.setCaption(...)`）按 store 实例隔离驱动，React 侧不再监听全局 `window` `neko-compact-caption-update`（避免多 store 实例互相污染）；`static/app/app-chat-adapter.js` 的 `emitCompactCaptionUpdate()` 通过 `reactChatWindowHost.setCompactCaption()` 直接写入 store（并继续派发 `neko-compact-caption-update` 给 VRM 动作桥与传统 `mount()` 兜底），按 `turnId` 把同一轮的多段文本聚成一条（同 `segmentId` 替换、新 `segmentId` 追加）。传统 `mount()` 或直接渲染 `<App chatSurfaceMode="compact" />` 仍保留 `neko-compact-caption-update` 兜底监听。一轮结束只标 `isEnded`，文本不清，等下一个 `turn-start` 或 `setCaption(null)` 才重置。
 2. **消息回退 `getCompactMessagePreview(messages)`**。只在消息列表里存在「正在流式输出的助手消息」时返回内容；没有就返回 `null`，不显示历史。
 
 ⚠️ 不经过 adapter、直接往 React 推消息的来源只走第 2 条。新手教程的台词就是这样：`static/tutorial/yui-guide/director/chat-performance.js` 自己构造 `id` 以 `yui-guide-` 开头的消息（没有 `turnId`），用 `host.appendMessage()` 推进去，不派发字幕事件。后果和现行处理：
@@ -105,3 +105,13 @@
 - **宿主给消息补头像时**，如果拿到的是本页显示过的自定义图（`appChatAvatarState.isCustomDataUrl()`），换成 `appChatAvatar.getModelAvatarDataUrl()`。自定义头像随时可能被用户恢复成默认，不能留在消息上当回退头像。
 - **后端配额**：统计占用时，把「UID 合法但不在现存角色里」的记录排除并尝试删除（删角色后清理失败留下的孤儿）。依据是角色 UID 不复用。
 - **存储迁移**：`chat_avatars` 只在 `utils/storage/migration.py` 的 `MIGRATED_RUNTIME_ENTRY_NAMES` 里，不在 `V1_MIGRATED_RUNTIME_ENTRY_NAMES` 里（v1 版本从没迁移过它）。以后新增运行时数据目录同理。
+
+## 11. `store-only` API 替换挂载失败时的 `I.mounted === true` 不变式
+
+宿主桥接 `static/app/app-react-chat-window/message-bundle-actions-and-prompts.js` 的 `mountWindow()` 支持用新的 `window.NekoChatWindow`（带 `createStore` + `mountWithStore`）替换已挂载的旧实例：
+
+- 若新 API **只提供 `store-only` 接口**（无传统 `mount` / `mountChatWindow` 回退），且在同一个已挂载 `root` 上调用 `api.mountWithStore(root, nextStore)` 抛错：
+  - `mountOrSyncWithStore` 会 `dispose()` 失败的新 store 并保留旧 `I.chatStore` / `I.chatStoreRoot`；
+  - `mountWindow()` 会**有意保持 `I.mounted === true`** 并通过旧 `I.chatStore` 继续同步增量切片更新（而不是把 `I.mounted` 清回 `false`），因为原有 React 子树仍然存活在该 `root` 上；
+  - 只有发生真正的 `root` 切换（`I.chatStoreRoot !== root`）时才会 `teardownOwnedChatStore(true)` 并清理 `I.mounted`。
+- 该契约由 `tests/unit/test_host_chat_store_bridge.test.js` 守护，改动 `mountWindow()` / `mountOrSyncWithStore()` 时不可破坏。

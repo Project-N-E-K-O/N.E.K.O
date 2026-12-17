@@ -37,7 +37,9 @@ window.safeT = function (key, fallback) {
 let currentMusicSearchEpoch = 0;
 window.invalidatePendingMusicSearch = function () {
     currentMusicSearchEpoch++;
-    window._pendingMusicCommand = '';
+    if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.clearPendingMusicCommand === 'function') {
+        window.AssistantTurnPipeline.clearPendingMusicCommand();
+    }
     console.log(`[Music] 搜索纪元更新至: ${currentMusicSearchEpoch}, 已失效所有在途请求`);
 };
 

@@ -81,6 +81,7 @@ function createInstrumentedChatStore(options = {}) {
     patchMessage: 0,
     removeMessages: 0,
     replaceMessages: 0,
+    setCaption: 0,
     patchSurface: 0,
     patchComposer: 0,
     patchExtensions: 0,
@@ -201,6 +202,12 @@ function createInstrumentedChatStore(options = {}) {
         if (validated) next.push(validated);
       }
       commitSlice('messages', Object.freeze(next));
+    },
+    setCaption(caption) {
+      counts.setCaption += 1;
+      calls.push({ op: 'setCaption', turnId: caption ? caption.turnId : null });
+      const next = caption ? deepCloneAndFreeze(caption) : null;
+      commitSlice('caption', next);
     },
     patchSurface(patch) {
       counts.patchSurface += 1;
@@ -650,6 +657,7 @@ function createHostHarness(options = {}) {
     setTranslateEnabled: I.setTranslateEnabled,
     setMiniGameInvitePrompt: I.setMiniGameInvitePrompt,
     setCompactHistoryOpen: I.setCompactHistoryOpen,
+    setCompactCaption: I.setCompactCaption,
     deactivateAvatarTool: I.deactivateAvatarTool,
     rollbackLastDraft: I.rollbackLastDraft,
     appendMessage: I.appendMessage,
@@ -1070,10 +1078,14 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   const seqBeforeReveal = h.I.state._galgameRequestSeq;
   assert.equal(h.I.revealPendingCompactSurfaceOpen(), true);
 
-  // Also simulate an external caller (like resize-drag-and-api.js turn-end) that relies on _galgameRequestSeq.
+  // Also simulate an external caller (like resize-drag-and-api.js turn-end) that explicitly consumes `{ drained, cancelled }`.
   let externalFetchCalled = false;
   const externalSeq = h.I.state._galgameRequestSeq;
   const cancelWait = h.I.waitForAssistantBubblesFlushed(4000).then((res) => {
+    if (res && res.cancelled) {
+      h.I.handleCancelledGalgameBubbleWait(externalSeq);
+      return res;
+    }
     if (h.I.state._galgameRequestSeq === externalSeq) {
       externalFetchCalled = true;
     }
@@ -1092,10 +1104,10 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   assert.equal(h.timeouts.size, timeoutsBeforeCancel, 'deadline timeouts must be cleared on cancel');
   assert.ok(
     h.I.state._galgameRequestSeq > seqBeforeReveal,
-    'cancelled wait must advance _galgameRequestSeq so all callers abort stale fetches',
+    'revealPendingCompactSurfaceOpen must advance _galgameRequestSeq on cancelled wait so stale fetches abort',
   );
   assert.equal(galgameFetchCount, 0, 'revealPendingCompactSurfaceOpen must NOT fetch galgame options after cancel');
-  assert.equal(externalFetchCalled, false, 'external seq-checked callers must NOT fetch galgame options after cancel');
+  assert.equal(externalFetchCalled, false, 'external caller consuming cancelled must NOT fetch galgame options');
   assert.equal(h.setIntervalCalls, 0);
 
   // Positive control: when queue drains normally instead of cancelling, revealPendingCompactSurfaceOpen DOES fetch.
@@ -1108,12 +1120,13 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   await flushMicrotasks();
   assert.equal(galgameFetchCount, 1, 'normal drain must allow revealPendingCompactSurfaceOpen to fetch galgame options');
 
-  // 3) Stale cancel must NOT clobber a newer turn's _galgameRequestSeq.
+  // 3) Pure waitForAssistantBubblesFlushed never mutates _galgameRequestSeq itself, and stale handleCancelledGalgameBubbleWait never clobbers a newer turn's seq.
   let resolveStaleDrain;
   h.window.AssistantTurnPipeline = {
     whenDrained: () => new Promise((resolve) => { resolveStaleDrain = resolve; }),
   };
   const timeoutsBeforeStale = h.timeouts.size;
+  const oldSeq = h.I.state._galgameRequestSeq;
   const waitWithOldSeq = h.I.waitForAssistantBubblesFlushed(4000);
   // Newer turn advances seq before the stale wait resolves as cancelled.
   h.I.invalidatePendingGalgameRequest();
@@ -1121,6 +1134,7 @@ test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() wi
   resolveStaleDrain({ drained: false, cancelled: true });
   const staleCancelResult = await waitWithOldSeq;
   assert.deepEqual({ ...staleCancelResult }, { drained: false, cancelled: true });
+  assert.equal(h.I.handleCancelledGalgameBubbleWait(oldSeq), false, 'stale caller seq must be ignored');
   assert.equal(h.I.state._galgameRequestSeq, newerSeq, 'stale cancel must not clobber newer turn seq');
   assert.equal(h.timeouts.size, timeoutsBeforeStale);
 
@@ -1215,7 +1229,8 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.counts.patchComposer, composerBeforeSubmit + 1, 'cleared rollbackDraft must drift-sync composer slice');
   assert.equal(store.getSnapshot().composer.rollbackDraft, undefined);
 
-  // Visible galgame loading state is cleared and extensions patched when waitForAssistantBubblesFlushed cancels.
+  // Pure waitForAssistantBubblesFlushed does NOT implicitly clear galgameOptionsLoading;
+  // explicit caller cleanup via handleCancelledGalgameBubbleWait clears loading and patches extensions.
   h.I.state.galgameModeEnabled = true;
   h.I.state.galgameOptionsLoading = true;
   h.I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
@@ -1224,10 +1239,14 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-loading' });
   h.window._realisticGeminiQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
   const extBeforeCancel = store.counts.patchExtensions;
+  const seqBeforePureCancel = h.I.state._galgameRequestSeq;
   const cancelledWait = h.I.waitForAssistantBubblesFlushed(4000);
   h.window.AssistantTurnPipeline.reset('voice-interrupt');
   const cancelRes = await cancelledWait;
   assert.deepEqual({ ...cancelRes }, { drained: false, cancelled: true });
+  assert.equal(h.I.state._galgameRequestSeq, seqBeforePureCancel, 'pure wait must not implicitly mutate _galgameRequestSeq');
+  assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, true, 'pure wait must not implicitly clear galgameOptionsLoading');
+  assert.equal(h.I.handleCancelledGalgameBubbleWait(seqBeforePureCancel), true);
   assert.equal(store.counts.patchExtensions, extBeforeCancel + 1);
   assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, false);
 
@@ -1757,7 +1776,7 @@ test('initial createStore/init/mountWithStore failures fall back to legacy mount
   assert.equal(h4.I.mounted, true);
 });
 
-test('waitForAssistantBubblesFlushed still resolves cancelled result even if cancelled renderWindow throws', async () => {
+test('#4958 #2: explicit caller cancellation stays resilient even if renderWindow throws', async () => {
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
 
@@ -1776,11 +1795,13 @@ test('waitForAssistantBubblesFlushed still resolves cancelled result even if can
 
   h.window.AssistantTurnPipeline.reset('character-switch');
   const result = await waitPromise;
+  assert.deepEqual({ ...result }, { drained: false, cancelled: true });
+  assert.equal(h.I.state._galgameRequestSeq, seqBefore, 'pure wait must leave seq untouched until caller handles cancel');
+  assert.equal(h.I.handleCancelledGalgameBubbleWait(seqBefore), true);
   h.I.renderWindow = origRenderWindow;
 
-  assert.deepEqual({ ...result }, { drained: false, cancelled: true });
-  assert.equal(h.I.state._galgameRequestSeq, seqBefore + 1, 'galgame seq must still advance');
-  assert.equal(h.I.state.galgameOptionsLoading, false, 'galgame loading must still clear');
+  assert.equal(h.I.state._galgameRequestSeq, seqBefore + 1, 'caller cancel handler must advance galgame seq');
+  assert.equal(h.I.state.galgameOptionsLoading, false, 'caller cancel handler must still clear galgame loading');
 });
 
 test('CodeRabbit R2 invariants: store read-method check, dirty patchSlices reset, failed switch audio draft preservation, no-fallback store preservation, and real root swap', () => {
@@ -1994,4 +2015,83 @@ test('Preserved-store live sync across API/root interruptions and store-to-legac
   assert.equal(hStoreToLegacy.I.state.deferredAudioMessageTarget, null);
   assert.equal(hStoreToLegacy.mountCalls.length, 1);
   assert.equal(hStoreToLegacy.mountCalls[0].props.audioMessageTarget, undefined, 'legacy mount() must not receive stale audioMessageTarget');
+});
+
+test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback reschedules GalGame, and captions push to store', async () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+  const pipeline = h.window.AssistantTurnPipeline;
+
+  // 1) Timeout on waitForAssistantBubblesFlushed immediately cancels the underlying whenDrained waiter (zero leak)
+  pipeline.beginTurn({ turnId: 'turn-timeout-cancel' });
+  h.window._realisticGeminiQueue.push({ text: 'Slow queued item.', turnId: 'turn-timeout-cancel' });
+  const existingTimers = new Set(h.timeouts.keys());
+  const timedWait = h.I.waitForAssistantBubblesFlushed(1500, 'turn-timeout-cancel');
+  assert.equal(pipeline.getPendingDrainWaiterCount(), 1, 'waiter should be registered while waiting');
+  const addedTimerIds = Array.from(h.timeouts.keys()).filter((id) => !existingTimers.has(id));
+  assert.equal(addedTimerIds.length, 1);
+  h.timeouts.get(addedTimerIds[0]).fn();
+  const timeoutResult = await timedWait;
+  assert.equal(timeoutResult.drained, false);
+  assert.equal(timeoutResult.cancelled, false);
+  assert.equal(timeoutResult.timedOut, true);
+  assert.equal(
+    pipeline.getPendingDrainWaiterCount(),
+    0,
+    'waitForAssistantBubblesFlushed timeout must immediately unregister pipeline drain waiter',
+  );
+  pipeline.reset('test-cleanup');
+
+  // 2) #4918 B5: adapter emitCompactCaptionUpdate pushes directly into store.setCaption; clearMessages resets it to null
+  pipeline.beginTurn({ turnId: 'turn-caption-store' });
+  h.window.appendMessage('这是推送到 store 的字幕。', 'gemini', true, {
+    ui_enabled: false,
+    tts_enabled: true,
+    turn_id: 'turn-caption-store',
+  });
+  const syncedCaption = store.getSnapshot().caption;
+  assert.ok(syncedCaption, 'adapter must push compact caption directly into store.setCaption');
+  assert.equal(syncedCaption.turnId, 'turn-caption-store');
+  assert.ok(syncedCaption.segmentId, 'pushed caption must carry segmentId');
+  assert.equal(syncedCaption.text, '这是推送到 store 的字幕。');
+  assert.equal(syncedCaption.isEnded, false);
+  h.host.clearMessages();
+  assert.equal(store.getSnapshot().caption, null, 'clearMessages must reset store caption slice to null');
+
+  // 3) #4958 #3: failed character-switch rollback reschedules interrupted GalGame options fetch
+  let galgameRescheduleCalls = 0;
+  h.I.fetchGalgameOptionsForLatestTurn = () => {
+    galgameRescheduleCalls += 1;
+    return Promise.resolve();
+  };
+  h.overlayEl.hidden = false;
+  h.I.state.galgameModeEnabled = true;
+  h.host.appendMessage({
+    id: 'msg-rollback-galgame-1',
+    role: 'assistant',
+    turnId: 'turn-galgame-rollback',
+    blocks: [{ type: 'text', text: '刚才说到哪里啦？' }],
+    status: 'sent',
+  });
+  h.I.state.galgameOptionsLoading = true;
+  const switchSnapshot = h.host.captureSwitchSnapshot();
+  assert.equal(switchSnapshot.galgameOptionsLoading, true);
+  assert.equal(switchSnapshot.hadAssistantTurnInMessages, true);
+
+  // Switch clears messages and invalidates in-flight GalGame request
+  h.host.clearMessages();
+  assert.equal(h.I.state.galgameOptionsLoading, false);
+  assert.equal(galgameRescheduleCalls, 0);
+
+  // Rollback with rescheduleGalgame: false must NOT refetch
+  h.host.restoreSwitchSnapshot(switchSnapshot, { rescheduleGalgame: false });
+  await flushMicrotasks();
+  assert.equal(galgameRescheduleCalls, 0);
+
+  // Rollback with rescheduleGalgame: true reschedules GalGame options fetch after bubbles settle
+  h.host.clearMessages();
+  h.host.restoreSwitchSnapshot(switchSnapshot, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(galgameRescheduleCalls, 1, 'failed switch rollback must reschedule interrupted GalGame options fetch');
 });

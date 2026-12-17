@@ -2626,12 +2626,14 @@
     }
 
     function waitForAssistantTurnEnd(timeoutMs) {
-        // 不监听 neko-assistant-speech-cancel：response_discarded 即使 will_retry=true
-        // 也会 emit speech-cancel，过早 resolve 会让 end_session 掐掉 retry 那次的
-        // LLM 流，复发 ReadError。改成轮询 isAssistantTextResponseInFlight()——
-        // turn-end 事件做主信号、200ms 轮询兜 "无 event 的真完成"（如 final
-        // discard），15s timeout 防卡死。retry 期间由 response_discarded 里
-        // will_retry 分支刷新 pendingTextTurnSubmitAt 保持 in-flight 为真。
+        // 事件与 AssistantTurnPipeline 驱动（零 200ms 轮询）：
+        // - neko-assistant-turn-end 作为主完成信号立即 resolve；
+        // - AssistantTurnPipeline.subscribe + 生命周期事件在微任务后重查
+        //   isAssistantTextResponseInFlight()，确保 response_discarded(will_retry=true)
+        //   同步刷新 pendingTextTurnSubmitAt 后不会误判空闲，而 final discard /
+        //   断线 / 切角能零延迟收口；
+        // - pendingTextTurnSubmitAt 的 15s 新鲜度窗口用单次 one-shot setTimeout
+        //   精准到期触发，外加整体 timeoutMs 防卡死。
         return new Promise(function (resolve) {
             if (!isAssistantTextResponseInFlight()) {
                 resolve('not_in_flight');
@@ -2640,22 +2642,97 @@
             var startedAt = Date.now();
             console.log('[VoiceSwitch] wait start — in-flight flags:', JSON.stringify(snapshotInFlightFlags()));
             var settled = false;
+            var freshnessTimer = null;
+            var unsubscribePipeline = null;
+
+            function clearFreshnessTimer() {
+                if (freshnessTimer !== null) {
+                    clearTimeout(freshnessTimer);
+                    freshnessTimer = null;
+                }
+            }
+
+            function armFreshnessTimer() {
+                clearFreshnessTimer();
+                if (settled) return;
+                if (!S.pendingTextTurnSubmitAt) return;
+                var remaining = 15000 - (Date.now() - S.pendingTextTurnSubmitAt);
+                if (remaining <= 0) {
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('not_in_flight_event');
+                    }
+                    return;
+                }
+                freshnessTimer = setTimeout(function () {
+                    freshnessTimer = null;
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done('submit_window_expired');
+                        return;
+                    }
+                    armFreshnessTimer();
+                }, Math.max(1, remaining + 1));
+            }
+
+            function checkIdleAfterTick(reason) {
+                if (settled) return;
+                Promise.resolve().then(function () {
+                    if (settled) return;
+                    if (!isAssistantTextResponseInFlight()) {
+                        done(reason || 'not_in_flight_event');
+                        return;
+                    }
+                    armFreshnessTimer();
+                });
+            }
+
             function done(reason) {
                 if (settled) return;
                 settled = true;
                 window.removeEventListener('neko-assistant-turn-end', onEnd);
-                clearInterval(pollTimer);
+                window.removeEventListener('neko-assistant-speech-end', onStateEvent);
+                window.removeEventListener('neko-assistant-speech-cancel', onStateEvent);
+                window.removeEventListener('neko-realistic-queue-idle', onStateEvent);
+                window.removeEventListener('neko:websocket-disconnected', onStateEvent);
+                window.removeEventListener('neko-sticker-turn-state', onStateEvent);
+                window.removeEventListener('neko-character-switch-settled', onStateEvent);
+                if (typeof unsubscribePipeline === 'function') {
+                    try { unsubscribePipeline(); } catch (_) {}
+                    unsubscribePipeline = null;
+                }
+                clearFreshnessTimer();
                 clearTimeout(timeoutTimer);
                 console.log('[VoiceSwitch] wait done reason=' + reason
                     + ' elapsed=' + (Date.now() - startedAt) + 'ms — flags now:',
                     JSON.stringify(snapshotInFlightFlags()));
                 resolve(reason);
             }
-            function onEnd() { done('turn_end'); }
-            window.addEventListener('neko-assistant-turn-end', onEnd, { once: true });
-            var pollTimer = setInterval(function () {
-                if (!isAssistantTextResponseInFlight()) done('not_in_flight_polled');
-            }, 200);
+
+            function onEnd(event) {
+                if (event && event.detail && event.detail.will_retry) {
+                    checkIdleAfterTick('not_in_flight_event');
+                    return;
+                }
+                done('turn_end');
+            }
+            function onStateEvent() { checkIdleAfterTick('not_in_flight_event'); }
+
+            window.addEventListener('neko-assistant-turn-end', onEnd);
+            window.addEventListener('neko-assistant-speech-end', onStateEvent);
+            window.addEventListener('neko-assistant-speech-cancel', onStateEvent);
+            window.addEventListener('neko-realistic-queue-idle', onStateEvent);
+            window.addEventListener('neko:websocket-disconnected', onStateEvent);
+            window.addEventListener('neko-sticker-turn-state', onStateEvent);
+            window.addEventListener('neko-character-switch-settled', onStateEvent);
+
+            var pipeline = window.AssistantTurnPipeline;
+            if (pipeline && typeof pipeline.subscribe === 'function') {
+                unsubscribePipeline = pipeline.subscribe(function () {
+                    checkIdleAfterTick('pipeline_idle');
+                });
+            }
+
+            armFreshnessTimer();
             var timeoutTimer = setTimeout(function () { done('timeout'); }, timeoutMs);
         });
     }

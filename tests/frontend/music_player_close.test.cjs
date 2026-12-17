@@ -251,7 +251,7 @@ function offerRecommendation(s, awarenessState, options = {}) {
     s.w.reactChatWindowHost = { appendMessage(m) { messages.set(m.id, m); },
         updateMessage(id, patch) { Object.assign(messages.get(id), patch); } };
     // Exercise the real consent controller AND dispatcher, not the smoke fixture shortcut.
-    s.w.eval(fs.readFileSync(path.join(root, 'static/app/app-chat.js'), 'utf8'));
+    s.w.eval(fs.readFileSync(path.join(root, 'static/app/app-music-dispatch.js'), 'utf8'));
     s.w.eval(fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8'));
     const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
     s.w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: s.w.Date.now()/1000+1800,

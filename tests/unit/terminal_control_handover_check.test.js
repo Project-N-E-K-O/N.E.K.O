@@ -403,6 +403,24 @@ function readonlyTurnEnd(turn) {
     _geminiTurnFullText: 'full text',
     ...turn,
   };
+  win.AssistantTurnPipeline = {
+    getSnapshot: () => ({
+      fullText: win._geminiTurnFullText || '',
+      isStructured: !!win._turnIsStructured,
+      spokenSplit: !!win._geminiTurnSpokenSplit,
+      spokenText: typeof win.getGeminiTurnSpokenText === 'function'
+        ? win.getGeminiTurnSpokenText()
+        : (win._geminiTurnSpokenText || ''),
+    }),
+    getActiveBubble: () => win.currentGeminiMessage || null,
+    getTurnBubbles: () => win.currentTurnGeminiBubbles || [],
+    clearSpokenState: () => {
+      win._geminiTurnSpokenText = '';
+      win._geminiTurnSpokenSplit = false;
+    },
+    clearActiveBubble: () => { win.currentGeminiMessage = null; },
+    setTurnBubbles: (b) => { win.currentTurnGeminiBubbles = Array.isArray(b) ? b : []; },
+  };
   const finalizeAssistantTurn = wsFunction(
     '    function finalizeAssistantTurn(assistantTurnId, options) {',
     '    function ensureAssistantTurnStarted(',

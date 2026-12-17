@@ -796,7 +796,13 @@
             var overlay = I.getOverlay();
             if (!overlay || overlay.hidden) return;
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function () {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+                if (drainResult && drainResult.cancelled === true) {
+                    if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                        I.handleCancelledGalgameBubbleWait(seqAtSchedule);
+                    }
+                    return;
+                }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtSchedule) return;
                 var overlayNow = I.getOverlay();
@@ -819,8 +825,54 @@
             return metaEvent.source === 'new_user_icebreaker';
         }
 
+        // Bridge non-adapter compact caption events (e.g. icebreaker / cross-window relay)
+        // and turn lifecycle events into the host ChatStore caption slice (#4918 B5).
+        window.addEventListener('neko-compact-caption-update', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            if (!detail || detail.__syncedToStore === true) return;
+            var turnId = detail.turnId ? String(detail.turnId) : '';
+            var text = typeof detail.text === 'string' ? detail.text : '';
+            var rawSegmentId = detail.segmentId !== undefined ? detail.segmentId : detail.segmentIndex;
+            var segmentId = rawSegmentId !== undefined && rawSegmentId !== null && rawSegmentId !== ''
+                ? String(rawSegmentId)
+                : null;
+            if (!turnId || !text) return;
+            if (typeof I.setCompactCaption === 'function') {
+                I.setCompactCaption({
+                    turnId: turnId,
+                    segmentId: segmentId,
+                    text: text,
+                    isEnded: false
+                });
+            }
+        });
+
+        window.addEventListener('neko-assistant-turn-start', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var nextTurnId = detail && detail.turnId ? String(detail.turnId) : '';
+            if (I.state.compactCaption && (!nextTurnId || I.state.compactCaption.turnId !== nextTurnId)) {
+                if (typeof I.setCompactCaption === 'function') {
+                    I.setCompactCaption(null);
+                }
+            }
+        });
+
+        function markHostCompactCaptionEnded(event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var endedTurnId = detail && detail.turnId ? String(detail.turnId) : '';
+            if (endedTurnId
+                    && I.state.compactCaption
+                    && I.state.compactCaption.turnId === endedTurnId
+                    && !I.state.compactCaption.isEnded
+                    && typeof I.setCompactCaption === 'function') {
+                I.setCompactCaption(Object.assign({}, I.state.compactCaption, { isEnded: true }));
+            }
+        }
+        window.addEventListener('neko-assistant-turn-ending', markHostCompactCaptionEnded);
+
         // Refresh option list whenever an ordinary assistant turn finishes streaming.
         window.addEventListener('neko-assistant-turn-end', function (event) {
+            markHostCompactCaptionEnded(event);
             if (isNewUserIcebreakerTurnEndEvent(event)) return;
             if (!I.state.galgameModeEnabled) return;
             // Read-only terminal: the options request is an LLM call for the controller only.
@@ -844,7 +896,13 @@
             // on. If that happens during the wait window, we drop this fetch
             // so a stale turn-end can't render A/B/C into the new context.
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function () {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+                if (drainResult && drainResult.cancelled === true) {
+                    if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                        I.handleCancelledGalgameBubbleWait(seqAtSchedule);
+                    }
+                    return;
+                }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtSchedule) return;
                 // The overlay may have been closed during the 4s wait — re-check
@@ -1368,6 +1426,7 @@
         setChatSurfaceMode: I.setChatSurfaceMode,
         cycleChatSurfaceMode: I.cycleChatSurfaceMode,
         setCompactChatState: I.setCompactChatState,
+        setCompactCaption: I.setCompactCaption,
         setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
         syncGoodbyeComposerHidden: I.syncGoodbyeComposerHidden,
         setGalgameModeEnabled: function (enabled, options) {

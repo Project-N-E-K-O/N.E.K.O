@@ -3140,7 +3140,13 @@
     function refetchGalgameOptionsAfterOpen() {
         if (!I.state.galgameModeEnabled) return;
         var seqAtOpen = I.state._galgameRequestSeq;
-        I.waitForAssistantBubblesFlushed(2000).then(function () {
+        I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+            if (drainResult && drainResult.cancelled === true) {
+                if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                    I.handleCancelledGalgameBubbleWait(seqAtOpen);
+                }
+                return;
+            }
             if (!I.state.galgameModeEnabled) return;
             if (I.state._galgameRequestSeq !== seqAtOpen) return;
             var overlayNow = I.getOverlay();

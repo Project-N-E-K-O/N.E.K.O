@@ -850,6 +850,9 @@
                 recordComposerScalars(nextSyncState, switchedComposer);
             }
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+            if (I.state.compactCaption && typeof store.setCaption === 'function') {
+                store.setCaption(I.state.compactCaption);
+            }
             nextSyncState.hadCatMessages = hasCatMessages;
             nextSyncState.lastHostMessagesRef = hostMessages;
             nextSyncState.messagesDirty = false;
@@ -885,6 +888,27 @@
         return true;
     }
 
+    I.setCompactCaption = function setCompactCaption(caption) {
+        var nextCaption = null;
+        if (caption && typeof caption === 'object') {
+            var turnId = caption.turnId ? String(caption.turnId) : null;
+            var text = typeof caption.text === 'string' ? caption.text : '';
+            if (turnId && text) {
+                nextCaption = {
+                    turnId: turnId,
+                    segmentId: caption.segmentId ? String(caption.segmentId) : null,
+                    text: text,
+                    isEnded: caption.isEnded === true
+                };
+            }
+        }
+        I.state.compactCaption = nextCaption;
+        if (I.chatStore && typeof I.chatStore.setCaption === 'function') {
+            I.chatStore.setCaption(nextCaption);
+        }
+        return nextCaption;
+    };
+
     I.mountWindow = function mountWindow(renderHint) {
         var root = I.getRoot();
         if (!root) {
@@ -901,6 +925,11 @@
 
         var mount = api && (api.mount || api.mountChatWindow);
         if (typeof mount !== 'function') {
+            // Architectural invariant (issue #4958 #4): when a store-only replacement API
+            // (no legacy mount() fallback) fails inside mountWithStore() over an already-mounted
+            // root, I.mounted intentionally stays `true` on the same root because the existing
+            // React tree remains live and continues receiving updates through the preserved
+            // I.chatStore. Only a genuine root swap tears down the old store and clears I.mounted.
             if (I.chatStore) {
                 if (I.chatStoreRoot !== root) {
                     teardownOwnedChatStore(true);
@@ -1915,39 +1944,41 @@
         clearTimeout(id);
     }
 
+    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule) {
+        if (typeof seqAtSchedule !== 'number'
+                || !I.state
+                || I.state._galgameRequestSeq !== seqAtSchedule
+                || typeof I.invalidatePendingGalgameRequest !== 'function') {
+            return false;
+        }
+        if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
+            try {
+                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            } catch (error) {
+                console.warn('[ReactChatWindow] renderWindow failed during cancelled galgame wait:', error);
+            }
+        }
+        return true;
+    };
+
     I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs, turnId) {
-        // Prefer AssistantTurnPipeline.whenDrained() (promise/event-driven, zero polling).
-        // When AssistantTurnPipeline is absent (e.g. standalone slice tests), fall back
-        // safely without 100ms setInterval polling.
+        // Pure wait utility backed by AssistantTurnPipeline.whenDrained() (zero polling).
+        // Cancels the underlying waiter immediately on timeout so _drainWaiters never leaks;
+        // business callers explicitly consume `{ drained, cancelled }` rather than relying
+        // on implicit GalGame side effects here.
         var waitMs = (typeof maxWaitMs === 'number' && Number.isFinite(maxWaitMs))
             ? Math.max(0, maxWaitMs)
             : 4000;
-        var waitGalgameSeq = (I.state && typeof I.state._galgameRequestSeq === 'number')
-            ? I.state._galgameRequestSeq
-            : null;
         var pipeline = window.AssistantTurnPipeline;
 
-        function handleCancelledWait() {
-            if (waitGalgameSeq !== null
-                    && I.state
-                    && I.state._galgameRequestSeq === waitGalgameSeq
-                    && typeof I.invalidatePendingGalgameRequest === 'function') {
-                if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
-                    try {
-                        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
-                    } catch (error) {
-                        console.warn('[ReactChatWindow] renderWindow failed during cancelled wait:', error);
-                    }
-                }
-            }
-        }
-
         if (pipeline && typeof pipeline.whenDrained === 'function') {
+            var abortController = typeof AbortController === 'function' ? new AbortController() : null;
+            var drainOptions = abortController ? { signal: abortController.signal } : undefined;
             var drainPromise = null;
             try {
                 drainPromise = arguments.length >= 2
-                    ? pipeline.whenDrained(turnId)
-                    : pipeline.whenDrained();
+                    ? (drainOptions ? pipeline.whenDrained(turnId, drainOptions) : pipeline.whenDrained(turnId))
+                    : (drainOptions ? pipeline.whenDrained(undefined, drainOptions) : pipeline.whenDrained());
             } catch (_) {
                 drainPromise = null;
             }
@@ -1956,19 +1987,24 @@
                     var settled = false;
                     var timeoutId = null;
 
-                    function finish(result) {
+                    function cancelUnderlyingWaiter() {
+                        if (abortController) {
+                            try { abortController.abort(); } catch (_) {}
+                        }
+                        if (typeof drainPromise.cancel === 'function') {
+                            try { drainPromise.cancel(); } catch (_) {}
+                        }
+                    }
+
+                    function finish(result, shouldCancelWaiter) {
                         if (settled) return;
                         settled = true;
                         if (timeoutId !== null) {
                             clearHostTimeout(timeoutId);
                             timeoutId = null;
                         }
-                        if (result && result.cancelled === true) {
-                            try {
-                                handleCancelledWait();
-                            } catch (error) {
-                                console.warn('[ReactChatWindow] handleCancelledWait failed:', error);
-                            }
+                        if (shouldCancelWaiter) {
+                            cancelUnderlyingWaiter();
                         }
                         resolve(result);
                     }
@@ -1976,7 +2012,7 @@
                     if (waitMs > 0) {
                         timeoutId = scheduleHostTimeout(function () {
                             timeoutId = null;
-                            finish({ drained: false, cancelled: false, timedOut: true });
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
                         }, waitMs);
                     }
 
@@ -1985,14 +2021,14 @@
                         var drained = status && typeof status.drained === 'boolean'
                             ? status.drained
                             : !cancelled;
-                        finish({ drained: drained, cancelled: cancelled });
+                        finish({ drained: drained, cancelled: cancelled }, false);
                     }, function () {
-                        finish({ drained: false, cancelled: true });
+                        finish({ drained: false, cancelled: true }, false);
                     });
 
                     if (waitMs === 0) {
                         Promise.resolve().then(function () {
-                            finish({ drained: false, cancelled: false, timedOut: true });
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
                         });
                     }
                 });
@@ -3064,15 +3100,28 @@
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
         var galgameChanged = !!I.invalidatePendingGalgameRequest();
+        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message) {
+            return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
+        }).map(function (message) { return message.turnId; }) : undefined;
+        if (I.state.compactCaption) {
+            var keepCompactCaption = !!(
+                historyRestore
+                && I.state.messages.length > 0
+                && !I.state.compactCaption.isEnded
+                && streamingTurnIds
+                && streamingTurnIds.indexOf(I.state.compactCaption.turnId) >= 0
+            );
+            if (!keepCompactCaption) {
+                I.setCompactCaption(null);
+            }
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
             detail: {
                 conversationReset: I.state.messages.length === 0,
                 keepClearedScreen: keepClearedScreen === true,
                 historyRestore: historyRestore,
                 restoredReplyKeys: restoredReplyKeys,
-                streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
-                    return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
-                }).map(function (message) { return message.turnId; }) : undefined
+                streamingTurnIds: streamingTurnIds
             }
         }));
         I.renderWindow({ type: 'replaceMessages', patchExtensions: galgameChanged });
@@ -3108,7 +3157,10 @@
             return resetAt > 0 && message.createdAt <= resetAt;
         }
         var currentBubbles = new Map();
-        (window.currentTurnGeminiBubbles || []).forEach(function (bubble) {
+        var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
+            ? window.AssistantTurnPipeline.getTurnBubbles()
+            : (window.currentTurnGeminiBubbles || []);
+        trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
         });
@@ -3610,7 +3662,9 @@
                 matchCount += 1;
             }
         }
-        var bubble = window.currentGeminiMessage;
+        var bubble = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getActiveBubble === 'function')
+            ? window.AssistantTurnPipeline.getActiveBubble()
+            : window.currentGeminiMessage;
         if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
                 && bubble?.dataset?.reactChatMessageId === targetId && bubble.restoredHistoryBlocks) {
             // Text-only stream chunks leave attachments intact. An explicit block array replaces them.
@@ -3717,6 +3771,7 @@
     I.clearMessages = function clearMessages() {
         cancelMessageReactions();
         I.state.messages = [];
+        I.setCompactCaption(null);
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         I._sortKeySeq = 0;
@@ -3751,12 +3806,18 @@
             messages: I.state.messages.map(I.cloneMessage),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
-            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || '')
+            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || ''),
+            galgameOptionsLoading: !!I.state.galgameOptionsLoading,
+            hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
+            hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
+                return Boolean(msg && msg.role === 'assistant');
+            })
         };
     }
 
-    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot) {
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot, options) {
         if (!snapshot || typeof snapshot !== 'object') return;
+        var opts = options && typeof options === 'object' ? options : {};
         var snapshotMessages = Array.isArray(snapshot.messages)
             ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
             : [];
@@ -3813,6 +3874,47 @@
         }
 
         I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+
+        // Failed character-switch rollback (issue #4958 #3): clearMessages() and
+        // pipeline reset invalidated any in-flight or rendered GalGame options for
+        // the original conversation. When rolling back onto the original session
+        // without newer post-clear messages, reschedule a fresh options fetch so
+        // the panel does not stay permanently blank.
+        var shouldRescheduleGalgame = opts.rescheduleGalgame !== false
+            && postClearMessages.length === 0
+            && !!I.state.galgameModeEnabled
+            && !I.state.galgameOptionsLoading
+            && (!Array.isArray(I.state.galgameOptions) || I.state.galgameOptions.length === 0)
+            && !(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly())
+            && Boolean(
+                snapshot.galgameOptionsLoading
+                || snapshot.hadGalgameOptions
+                || restoredHandoffId
+                || (opts.rescheduleGalgame === true && snapshot.hadAssistantTurnInMessages)
+            );
+        if (shouldRescheduleGalgame) {
+            var overlay = I.getOverlay();
+            if (overlay && !overlay.hidden) {
+                if (typeof I.refetchGalgameOptionsAfterOpen === 'function') {
+                    I.refetchGalgameOptionsAfterOpen();
+                } else {
+                    var seqAtRollback = I.state._galgameRequestSeq;
+                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+                        if (drainResult && drainResult.cancelled === true) {
+                            I.handleCancelledGalgameBubbleWait(seqAtRollback);
+                            return;
+                        }
+                        if (!I.state.galgameModeEnabled) return;
+                        if (I.state._galgameRequestSeq !== seqAtRollback) return;
+                        var overlayNow = I.getOverlay();
+                        if (!overlayNow || overlayNow.hidden) return;
+                        if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {
+                            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     I.getStateSnapshot = function getStateSnapshot() {
