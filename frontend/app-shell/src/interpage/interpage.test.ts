@@ -24,6 +24,7 @@ interface EventTargetLike {
   addEventListener(type: string, handler: (...args: unknown[]) => void): void;
   removeEventListener(type: string, handler: (...args: unknown[]) => void): void;
   dispatchEvent(event: { type: string; detail?: unknown }): boolean;
+  getListenerCount(type: string): number;
 }
 
 function createEventTarget(): EventTargetLike {
@@ -46,6 +47,9 @@ function createEventTarget(): EventTargetLike {
         handler(event);
       }
       return true;
+    },
+    getListenerCount(type) {
+      return (listeners.get(type) ?? []).length;
     },
   };
 }
@@ -88,13 +92,49 @@ function createInterpageSandbox(options?: {
   reactChatWindowHost?: Record<string, unknown>;
   querySelector?: (selector: string) => unknown;
   querySelectorAll?: (selector: string) => unknown[];
+  getElementById?: (id: string) => unknown;
+  enableMutationObserver?: boolean;
+  initialNowMs?: number;
 }) {
   const pathname = options?.pathname ?? '/';
   const omit = new Set(options?.omitGlobals ?? []);
   const bus = createMockCrossWindowBus();
-  const scheduledTimers: Array<() => void> = [];
+  let nextTimerId = 1;
+  const activeTimers = new Map<number, { fn: () => void; delayMs: number; dueAt: number }>();
   const localStorageMap = new Map<string, string>();
   const localStorageWrites: Array<[string, string]> = [];
+  let nowMs = typeof options?.initialNowMs === 'number' ? options.initialNowMs : Date.now();
+  const useFakeClock = typeof options?.initialNowMs === 'number';
+  const bodyClasses = new Set<string>();
+  const activeObservers = new Set<{
+    callback: (records: unknown[]) => void;
+    observed: Array<{ target: unknown; config: unknown }>;
+    disconnected: boolean;
+  }>();
+
+  class FakeMutationObserver {
+    private state: {
+      callback: (records: unknown[]) => void;
+      observed: Array<{ target: unknown; config: unknown }>;
+      disconnected: boolean;
+    };
+    constructor(callback: (records: unknown[]) => void) {
+      this.state = { callback, observed: [], disconnected: false };
+    }
+    observe(target: unknown, config?: unknown) {
+      this.state.disconnected = false;
+      this.state.observed.push({ target, config });
+      activeObservers.add(this.state);
+    }
+    disconnect() {
+      this.state.disconnected = true;
+      this.state.observed = [];
+      activeObservers.delete(this.state);
+    }
+    takeRecords() {
+      return [];
+    }
+  }
 
   class FakeCustomEvent {
     type: string;
@@ -108,11 +148,30 @@ function createInterpageSandbox(options?: {
   const docTarget = createEventTarget();
   const bodyTarget = Object.assign(createEventTarget(), {
     classList: {
-      add() {},
-      remove() {},
-      toggle() {},
-      contains() {
-        return false;
+      add(...tokens: string[]) {
+        for (const token of tokens) bodyClasses.add(token);
+      },
+      remove(...tokens: string[]) {
+        for (const token of tokens) bodyClasses.delete(token);
+      },
+      toggle(token: string, force?: boolean) {
+        if (force === true) {
+          bodyClasses.add(token);
+          return true;
+        }
+        if (force === false) {
+          bodyClasses.delete(token);
+          return false;
+        }
+        if (bodyClasses.has(token)) {
+          bodyClasses.delete(token);
+          return false;
+        }
+        bodyClasses.add(token);
+        return true;
+      },
+      contains(token: string) {
+        return bodyClasses.has(token);
       },
     },
     appendChild() {},
@@ -136,8 +195,8 @@ function createInterpageSandbox(options?: {
       },
       style: {} as Record<string, string>,
     },
-    getElementById() {
-      return null;
+    getElementById(id: string) {
+      return options?.getElementById ? options.getElementById(id) : null;
     },
     querySelector(selector: string) {
       return options?.querySelector ? options.querySelector(selector) : null;
@@ -163,6 +222,18 @@ function createInterpageSandbox(options?: {
     },
   });
 
+  function scheduleTimer(fn: () => void, delayMs = 0): number {
+    const id = nextTimerId;
+    nextTimerId += 1;
+    const safeDelay = Math.max(0, Number(delayMs) || 0);
+    activeTimers.set(id, { fn, delayMs: safeDelay, dueAt: nowMs + safeDelay });
+    return id;
+  }
+
+  function cancelTimer(id: number): void {
+    activeTimers.delete(id);
+  }
+
   const winTarget = createEventTarget();
   const winObj: Record<string, unknown> = Object.assign({} as Record<string, unknown>, winTarget, {
     document: docObj,
@@ -178,6 +249,7 @@ function createInterpageSandbox(options?: {
     appUtils: { isMobile: () => false },
     reactChatWindowHost: options?.reactChatWindowHost ?? null,
     CustomEvent: FakeCustomEvent,
+    ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
     localStorage: {
       getItem(key: string) {
         return localStorageMap.get(key) ?? null;
@@ -198,20 +270,22 @@ function createInterpageSandbox(options?: {
       removeItem() {},
     },
     navigator: { language: 'zh-CN' },
-    setTimeout(fn: () => void) {
-      scheduledTimers.push(fn);
-      return scheduledTimers.length;
+    setTimeout(fn: () => void, delayMs?: number) {
+      return scheduleTimer(fn, delayMs);
     },
-    clearTimeout() {},
+    clearTimeout(id: number) {
+      cancelTimer(id);
+    },
     setInterval() {
       return 1;
     },
     clearInterval() {},
     requestAnimationFrame(fn: () => void) {
-      scheduledTimers.push(fn);
-      return scheduledTimers.length;
+      return scheduleTimer(fn, 16);
     },
-    cancelAnimationFrame() {},
+    cancelAnimationFrame(id: number) {
+      cancelTimer(id);
+    },
     getComputedStyle() {
       return { display: 'block', visibility: 'visible', opacity: '1' };
     },
@@ -231,6 +305,7 @@ function createInterpageSandbox(options?: {
   if (!omit.has('YuiGuideCommon')) {
     winObj.YuiGuideCommon = {
       createScopedTutorialResources() {
+        let destroyed = false;
         return {
           addEventListener(
             target: EventTargetLike,
@@ -240,16 +315,22 @@ function createInterpageSandbox(options?: {
             target.addEventListener(type, handler);
             return handler;
           },
-          setTimeout(fn: () => void) {
-            scheduledTimers.push(fn);
-            return scheduledTimers.length;
+          setTimeout(fn: () => void, delayMs?: number) {
+            return scheduleTimer(fn, delayMs);
           },
-          clearTimeout() {},
+          clearTimeout(id: number) {
+            cancelTimer(id);
+          },
           setInterval() {
             return 1;
           },
           clearInterval() {},
-          destroy() {},
+          destroy() {
+            destroyed = true;
+          },
+          isDestroyed() {
+            return destroyed;
+          },
         };
       },
     };
@@ -257,13 +338,28 @@ function createInterpageSandbox(options?: {
 
   winObj.window = winObj;
 
+  const FakeDate = useFakeClock
+    ? Object.assign(
+        function FakeDateCtor(...args: unknown[]) {
+          if (args.length === 0) return new Date(nowMs);
+          return new (Date as unknown as new (...a: unknown[]) => Date)(...args);
+        },
+        {
+          now: () => nowMs,
+          parse: Date.parse,
+          UTC: Date.UTC,
+        },
+      )
+    : Date;
+
   const sandbox: Record<string, unknown> = {
     window: winObj,
     document: docObj,
     console: winObj.console,
     CustomEvent: FakeCustomEvent,
+    ...(options?.enableMutationObserver ? { MutationObserver: FakeMutationObserver } : {}),
     URLSearchParams,
-    Date,
+    Date: FakeDate,
     Math,
     Object,
     Array,
@@ -285,13 +381,84 @@ function createInterpageSandbox(options?: {
   };
   const context = vm.createContext(sandbox);
 
-  function flushTimers(maxRounds = 10) {
-    for (let round = 0; round < maxRounds && scheduledTimers.length > 0; round += 1) {
-      const batch = scheduledTimers.splice(0, scheduledTimers.length);
-      for (const fn of batch) {
-        fn();
+  function popEarliestTimer(maxDueAt: number): { fn: () => void; delayMs: number; dueAt: number } | null {
+    let earliestId: number | null = null;
+    let earliestEntry: { fn: () => void; delayMs: number; dueAt: number } | null = null;
+    for (const [id, entry] of activeTimers.entries()) {
+      if (entry.dueAt <= maxDueAt) {
+        if (
+          !earliestEntry
+          || entry.dueAt < earliestEntry.dueAt
+          || (entry.dueAt === earliestEntry.dueAt && id < earliestId!)
+        ) {
+          earliestId = id;
+          earliestEntry = entry;
+        }
       }
     }
+    if (earliestId === null || !earliestEntry) {
+      return null;
+    }
+    activeTimers.delete(earliestId);
+    return earliestEntry;
+  }
+
+  function runDueTimers(maxSteps = 500): number {
+    let executed = 0;
+    while (executed < maxSteps) {
+      const entry = popEarliestTimer(nowMs);
+      if (!entry) {
+        break;
+      }
+      entry.fn();
+      executed += 1;
+    }
+    return executed;
+  }
+
+  function advanceTimersByTime(ms: number, maxSteps = 500): number {
+    const targetNow = nowMs + Math.max(0, Number(ms) || 0);
+    let executed = 0;
+    while (executed < maxSteps) {
+      const entry = popEarliestTimer(targetNow);
+      if (!entry) {
+        break;
+      }
+      if (entry.dueAt > nowMs) {
+        nowMs = entry.dueAt;
+      }
+      entry.fn();
+      executed += 1;
+    }
+    if (targetNow > nowMs) {
+      nowMs = targetNow;
+    }
+    return executed;
+  }
+
+  function flushTimers(maxRounds = 10) {
+    for (let round = 0; round < maxRounds && activeTimers.size > 0; round += 1) {
+      const entry = popEarliestTimer(Number.POSITIVE_INFINITY);
+      if (!entry) {
+        break;
+      }
+      if (entry.dueAt > nowMs) {
+        nowMs = entry.dueAt;
+      }
+      entry.fn();
+    }
+  }
+
+  function triggerMutations() {
+    for (const observer of Array.from(activeObservers)) {
+      if (!observer.disconnected) {
+        observer.callback([]);
+      }
+    }
+  }
+
+  function advanceNow(ms: number) {
+    nowMs += ms;
   }
 
   return {
@@ -301,6 +468,13 @@ function createInterpageSandbox(options?: {
     context,
     localStorageWrites,
     flushTimers,
+    runDueTimers,
+    advanceTimersByTime,
+    triggerMutations,
+    advanceNow,
+    activeTimerCount: () => activeTimers.size,
+    activeObserverCount: () => activeObservers.size,
+    getWinListenerCount: (type: string) => winTarget.getListenerCount(type),
   };
 }
 
@@ -1091,6 +1265,1381 @@ describe('interpage app-shell domain contract', () => {
       detail: editModeCmd,
     });
     expect(clicksE).toBe(3);
+  });
+
+  it('yui_guide_click_avatar_tool_button retries late mount and async enable with bounded timeout and MutationObserver cleanup', async () => {
+    // Case 1A: button mounts several timer ticks AFTER openWindow resolves -> clicks once via stepped retry and cleans up.
+    let clicksA = 0;
+    let mountedA = false;
+    let resolveOpenA!: (value: unknown) => void;
+    const btnA = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksA += 1;
+      },
+    };
+    const envA = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 100000,
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenA = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (mountedA && selector === '.compact-input-tool-item-avatar button') return btnA;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedA && selector === '.compact-input-tool-item-avatar button') return [btnA];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envA.context);
+    envA.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envA.context);
+    envA.flushTimers(1);
+
+    const cmdA = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-late-mount-a',
+      reason: 'late-mount-timer',
+      timestamp: 900101,
+    };
+    envA.bus.emitIncoming('interpage', cmdA);
+    resolveOpenA({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksA).toBe(0);
+    expect(envA.activeObserverCount()).toBe(1);
+    expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(1);
+
+    // Before the first 50ms retry delay elapses, no timer fires.
+    expect(envA.advanceTimersByTime(49)).toBe(0);
+    expect(clicksA).toBe(0);
+
+    // Still unmounted across 2 retry ticks (100ms total) -> stays waiting without clicking.
+    expect(envA.advanceTimersByTime(51)).toBe(2);
+    expect(clicksA).toBe(0);
+    expect(envA.activeObserverCount()).toBe(1);
+
+    // Mounts before tick 3 (150ms): 49ms does not fire yet, then at 150ms clicks once and cleans up.
+    mountedA = true;
+    expect(envA.advanceTimersByTime(49)).toBe(0);
+    expect(clicksA).toBe(0);
+    expect(envA.advanceTimersByTime(1)).toBe(1);
+    expect(clicksA).toBe(1);
+    expect(envA.activeObserverCount()).toBe(0);
+    expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Duplicate after completion must not click again.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: cmdA,
+    });
+    expect(clicksA).toBe(1);
+
+    // Case 1B: MutationObserver wakes immediately when disabled, hidden, and edit-mode clear asynchronously.
+    let clicksB = 0;
+    let resolveOpenB!: (value: unknown) => void;
+    const btnB = {
+      disabled: true,
+      hidden: true,
+      inEditMode: true,
+      getAttribute(name: string) {
+        if (name === 'aria-disabled') return this.disabled ? 'true' : null;
+        return null;
+      },
+      closest(selector: string) {
+        if (this.inEditMode && selector.includes('[data-hang-editing="true"]')) return {};
+        if (this.hidden && selector.includes('[hidden]')) return {};
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksB += 1;
+      },
+    };
+    const envB = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 200000,
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenB = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnB;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnB];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envB.context);
+    envB.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envB.context);
+    envB.flushTimers(1);
+
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-late-enable-b',
+      reason: 'async-enable-observer',
+      timestamp: 900102,
+    });
+    resolveOpenB({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksB).toBe(0);
+    expect(envB.activeObserverCount()).toBe(1);
+
+    // Clearing only disabled while still in edit mode and hidden must not click.
+    btnB.disabled = false;
+    envB.triggerMutations();
+    expect(clicksB).toBe(0);
+
+    // Exiting edit mode while still hidden must still not click (hidden guard verified in isolation).
+    btnB.inEditMode = false;
+    envB.triggerMutations();
+    expect(clicksB).toBe(0);
+
+    // Clearing hidden lets MutationObserver click immediately without waiting for timer ticks.
+    btnB.hidden = false;
+    envB.triggerMutations();
+    expect(clicksB).toBe(1);
+    expect(envB.activeObserverCount()).toBe(0);
+    expect(envB.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Case 1C: Bounded retry cap and wall-clock deadline fail cleanly without hanging or marking completed.
+    let clicksC = 0;
+    let mountedC = false;
+    const btnC = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksC += 1;
+      },
+    };
+    const envC = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 300000,
+      reactChatWindowHost: {
+        openWindow() {
+          return Promise.resolve({ opened: true });
+        },
+      },
+      querySelector(selector) {
+        if (mountedC && selector === '.compact-input-tool-item-avatar button') return btnC;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedC && selector === '.compact-input-tool-item-avatar button') return [btnC];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envC.context);
+    envC.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envC.context);
+    envC.flushTimers(5);
+
+    const retryBoundCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-timeout-c',
+      reason: 'retry-cap',
+      timestamp: 900103,
+    };
+    envC.bus.emitIncoming('interpage', retryBoundCmd);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envC.activeObserverCount()).toBe(1);
+
+    // Stepping through 1999ms fires 39 retries without prematurely terminating; 2000ms terminates cleanly.
+    expect(envC.advanceTimersByTime(1999)).toBe(39);
+    expect(clicksC).toBe(0);
+    expect(envC.activeObserverCount()).toBe(1);
+    expect(envC.activeTimerCount()).toBe(1);
+    expect(envC.advanceTimersByTime(1)).toBe(1);
+    expect(clicksC).toBe(0);
+    expect(envC.activeObserverCount()).toBe(0);
+    expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envC.activeTimerCount()).toBe(0);
+
+    // Background-tab stall past 2000ms deadline: even if button mounts before the delayed retry
+    // callback fires, the deadline check runs BEFORE clicking and cleanly disposes the waiter.
+    const wallClockCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-timeout-c',
+      reason: 'deadline-cap',
+      timestamp: 900104,
+    };
+    envC.bus.emitIncoming('interpage', wallClockCmd);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envC.activeObserverCount()).toBe(1);
+    envC.advanceNow(30000);
+    mountedC = true;
+    expect(envC.runDueTimers()).toBe(1);
+    expect(clicksC).toBe(0);
+    expect(envC.activeObserverCount()).toBe(0);
+    expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envC.activeTimerCount()).toBe(0);
+
+    // Neither timeout marked completed: replaying wallClockCmd while mounted clicks once.
+    envC.bus.emitIncoming('interpage', wallClockCmd);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksC).toBe(1);
+
+    // First command also was not marked completed by its timeout.
+    envC.bus.emitIncoming('interpage', retryBoundCmd);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksC).toBe(2);
+  });
+
+  it('yui_guide_click_avatar_tool_button handles deferred opens, host-authoritative pending opens, and duplicate/supersede coalescing', async () => {
+    // Case 2A: deferred model-manager-hidden -> react-chat-window:opened -> late enable -> clicks once and cleans up.
+    let clicksA = 0;
+    let openCallsA = 0;
+    let resolveOpenA!: (value: unknown) => void;
+    const btnA = {
+      disabled: true,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksA += 1;
+      },
+    };
+    const envA = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 400000,
+      reactChatWindowHost: {
+        openWindow() {
+          openCallsA += 1;
+          return new Promise((resolve) => {
+            resolveOpenA = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnA;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnA];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envA.context);
+    envA.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envA.context);
+    envA.flushTimers(5);
+
+    const deferredMmCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-mm',
+      reason: 'mm-hidden',
+      timestamp: 900201,
+    };
+    envA.bus.emitIncoming('interpage', deferredMmCmd);
+    // Duplicate while opening coalesces onto the single openWindow call.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: deferredMmCmd,
+    });
+    expect(openCallsA).toBe(1);
+
+    resolveOpenA({ opened: false, deferred: 'model-manager-hidden' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksA).toBe(0);
+    expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envA.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+
+    // react-chat-window:opened transitions into button-wait stage; enabling button clicks once.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksA).toBe(0);
+    expect(envA.activeObserverCount()).toBe(1);
+    btnA.disabled = false;
+    envA.triggerMutations();
+    expect(clicksA).toBe(1);
+    expect(envA.activeObserverCount()).toBe(0);
+    expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envA.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+
+    // Extra opened event or duplicate command after completion causes 0 extra clicks.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    envA.bus.emitIncoming('interpage', deferredMmCmd);
+    expect(clicksA).toBe(1);
+
+    // Case 2B: model-manager-hidden unhide when overlay was already visible (no react-chat-window:opened emitted) re-probes openWindow and clicks once.
+    let clicksB = 0;
+    let openCallsB = 0;
+    const btnB = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksB += 1;
+      },
+    };
+    const envB = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          openCallsB += 1;
+          if (openCallsB === 1) {
+            return Promise.resolve({ opened: false, deferred: 'model-manager-hidden' });
+          }
+          return Promise.resolve({ opened: true });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnB;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnB];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envB.context);
+    envB.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envB.context);
+    envB.flushTimers(5);
+
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-mm-unhide',
+      reason: 'mm-unhide-visible-overlay',
+      timestamp: 900202,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksB).toBe(0);
+    expect(openCallsB).toBe(1);
+
+    (envB.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:main-ui-hidden-by-model-manager-changed',
+      detail: { hidden: false },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCallsB).toBe(2);
+    expect(clicksB).toBe(1);
+    expect(envB.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envB.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Also cover the pre-resolution race: hidden:false fires WHILE openWindow is still in flight
+    // and openWindow subsequently resolves { opened: false, deferred: 'model-manager-hidden' }.
+    let clicksB2 = 0;
+    let openCallsB2 = 0;
+    let resolveFirstB2!: (value: unknown) => void;
+    const btnB2 = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksB2 += 1;
+      },
+    };
+    const envB2 = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          openCallsB2 += 1;
+          if (openCallsB2 === 1) {
+            return new Promise((resolve) => {
+              resolveFirstB2 = resolve;
+            });
+          }
+          return Promise.resolve({ opened: true });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnB2;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnB2];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envB2.context);
+    envB2.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envB2.context);
+
+    envB2.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-mm-unhide-race',
+      reason: 'mm-unhide-while-opening',
+      timestamp: 900212,
+    });
+    (envB2.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:main-ui-hidden-by-model-manager-changed',
+      detail: { hidden: false },
+    });
+    resolveFirstB2({ opened: false, deferred: 'model-manager-hidden' });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCallsB2).toBe(2);
+    expect(clicksB2).toBe(1);
+    expect(envB2.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envB2.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Case 2C: model-pending reveal via overlay.hidden=false + body.classList.add('react-chat-window-open') (no react-chat-window:opened).
+    let clicksC = 0;
+    const overlayC = { hidden: true };
+    const btnC = {
+      disabled: false,
+      closest(selector: string) {
+        if (overlayC.hidden && selector.includes('[hidden]')) return overlayC;
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksC += 1;
+      },
+    };
+    const envC = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      getElementById(id) {
+        if (id === 'react-chat-window-overlay') return overlayC;
+        return null;
+      },
+      reactChatWindowHost: {
+        openWindow() {
+          return Promise.resolve({ opened: false, deferred: 'model-pending' });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnC;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnC];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envC.context);
+    envC.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envC.context);
+    envC.flushTimers(5);
+
+    envC.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-model-pending',
+      reason: 'model-pending-reveal',
+      timestamp: 900203,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksC).toBe(0);
+    expect(envC.activeObserverCount()).toBe(1);
+
+    overlayC.hidden = false;
+    (envC.doc.body as { classList: { add: (token: string) => void } }).classList.add('react-chat-window-open');
+    envC.triggerMutations();
+    expect(clicksC).toBe(1);
+    expect(envC.activeObserverCount()).toBe(0);
+    expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Case 2D: Deferred timeout removes listeners so late react-chat-window:opened causes 0 clicks.
+    let clicksD = 0;
+    const btnD = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksD += 1;
+      },
+    };
+    const envD = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 500000,
+      reactChatWindowHost: {
+        openWindow() {
+          return Promise.resolve({ opened: false, deferred: 'model-manager-hidden' });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnD;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnD];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envD.context);
+    envD.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envD.context);
+    envD.flushTimers(5);
+
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'deferred-timeout',
+      timestamp: 900204,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    // 10s deferred timeout must NOT fire prematurely before 10000ms elapse.
+    expect(envD.advanceTimersByTime(9999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksD).toBe(0);
+
+    // Overdue react-chat-window:opened after 10s stall (before deferred timer ran) must dispose without clicking.
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'deferred-stalled-opened',
+      timestamp: 900213,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    envD.advanceNow(10001);
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksD).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
+
+    // Repeated hidden:false while still deferred is strictly bounded by reopen cap and leaves zero leaked listeners.
+    let reopenCallsD = 0;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        reopenCallsD += 1;
+        return Promise.resolve({ opened: false, deferred: 'model-manager-hidden' });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'reopen-cap',
+      timestamp: 900214,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    for (let i = 0; i < 8; i += 1) {
+      (envD.win.dispatchEvent as (evt: unknown) => boolean)({
+        type: 'neko:main-ui-hidden-by-model-manager-changed',
+        detail: { hidden: false },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(reopenCallsD).toBe(5);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+
+    // Hung openWindow promise respects the 30s cold-start timeout without firing early or leaking listeners.
+    let resolveHungD!: (value: unknown) => void;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          resolveHungD = resolve;
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'hung-open-promise',
+      timestamp: 900215,
+    });
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+    expect(envD.advanceTimersByTime(29999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    resolveHungD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(0);
+
+    // Overdue openWindow resolution after 30s stall (before timer ran) also disposes without clicking.
+    let resolveOverdueD!: (value: unknown) => void;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          resolveOverdueD = resolve;
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'overdue-open-promise',
+      timestamp: 900216,
+    });
+    envD.advanceNow(30001);
+    resolveOverdueD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
+
+    // Slow cold-start bootPromise (12s, past 10s deferred cap but within 30s open cap) still succeeds and clicks once.
+    let resolveSlowBootD!: (value: unknown) => void;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          resolveSlowBootD = resolve;
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'slow-cold-start-boot',
+      timestamp: 900217,
+    });
+    expect(envD.advanceTimersByTime(12000)).toBe(0);
+    resolveSlowBootD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    // Drain the 5s dedup-TTL timer cleanly before the next subcase.
+    expect(envD.advanceTimersByTime(5000)).toBe(1);
+    expect(envD.activeTimerCount()).toBe(0);
+
+    // Cold-start 12s -> deferred (fresh 10s deferred cap) -> reopen probe at +6s strictly inherits remaining 4s cap.
+    const slowDeferredResolversD: Array<(value: unknown) => void> = [];
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          slowDeferredResolversD.push(resolve);
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'slow-boot-then-deferred-reopen',
+      timestamp: 900218,
+    });
+    expect(envD.advanceTimersByTime(12000)).toBe(0);
+    slowDeferredResolversD[0]({ opened: false, deferred: 'model-manager-hidden' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+    // 6s into the 10s deferred window, unhide triggers a hung reopen probe: must still expire at +4s (not +30s).
+    expect(envD.advanceTimersByTime(6000)).toBe(0);
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:main-ui-hidden-by-model-manager-changed',
+      detail: { hidden: false },
+    });
+    expect(slowDeferredResolversD.length).toBe(2);
+    expect(envD.advanceTimersByTime(3999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
+    slowDeferredResolversD[1]({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(1);
+
+    // Case 2E: Host-authoritative delegatedToHost+accepted waits for react-chat-window:opened (coalescing duplicates),
+    // catches pre-resolution opened events, and rejects accepted:false cleanly.
+    let clicksE = 0;
+    let openCallsE = 0;
+    let resolveOpenE!: (value: unknown) => void;
+    const btnE = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksE += 1;
+      },
+    };
+    const envE = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          openCallsE += 1;
+          return new Promise((resolve) => {
+            resolveOpenE = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnE;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnE];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envE.context);
+    envE.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envE.context);
+    envE.flushTimers(5);
+
+    const hostPendingCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-host-auth',
+      reason: 'host-pending',
+      timestamp: 900205,
+    };
+    envE.bus.emitIncoming('interpage', hostPendingCmd);
+    resolveOpenE({ opened: false, delegatedToHost: true, accepted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(0);
+    expect(openCallsE).toBe(1);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(1);
+
+    // Duplicate while waiting-for-host-open coalesces without re-calling openWindow or duplicating listener.
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: hostPendingCmd,
+    });
+    expect(openCallsE).toBe(1);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(1);
+
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksE).toBe(1);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Early react-chat-window:opened arriving BEFORE openWindow promise resolves must not be missed.
+    const hostEarlyEventCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-host-auth',
+      reason: 'host-early-opened',
+      timestamp: 900206,
+    };
+    envE.bus.emitIncoming('interpage', hostEarlyEventCmd);
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    resolveOpenE({ opened: false, delegatedToHost: true, accepted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(2);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // accepted:false is a hard failure: 0 clicks and zero leaked listeners/observers.
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-host-auth',
+      reason: 'host-rejected',
+      timestamp: 900207,
+    });
+    resolveOpenE({ opened: false, delegatedToHost: true, accepted: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(2);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envE.activeObserverCount()).toBe(0);
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksE).toBe(2);
+
+    // waiting-for-host-open DOM reveal fallback: when overlay.hidden was already false
+    // (so emitOpenedTransitionOnce does not emit react-chat-window:opened), adding
+    // react-chat-window-open on document.body wakes the observer, clicks once, and cleans up.
+    const overlayE = { hidden: false };
+    envE.doc.getElementById = (id: string) => (id === 'react-chat-window-overlay' ? overlayE : null);
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-host-auth',
+      reason: 'host-dom-reveal-fallback',
+      timestamp: 900208,
+    });
+    resolveOpenE({ opened: false, delegatedToHost: true, accepted: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(2);
+    expect(envE.activeObserverCount()).toBe(1);
+    // Unrelated body class mutation without react-chat-window-open must not wake prematurely.
+    (envE.doc.body as { classList: { add: (token: string) => void } }).classList.add('unrelated-host-class');
+    envE.triggerMutations();
+    expect(clicksE).toBe(2);
+    expect(envE.activeObserverCount()).toBe(1);
+    // Authoritative reconcile adding react-chat-window-open completes the click cleanly.
+    (envE.doc.body as { classList: { add: (token: string) => void } }).classList.add('react-chat-window-open');
+    envE.triggerMutations();
+    expect(clicksE).toBe(3);
+    expect(envE.activeObserverCount()).toBe(0);
+    expect(envE.getWinListenerCount('react-chat-window:opened')).toBe(0);
+
+    // Case 2F: Replay during waiting-for-deferred-open cleans up prior listener (no double click on later opened),
+    // duplicate during waiting-for-button coalesces onto single observer, and newer command supersedes older pending command.
+    let clicksF = 0;
+    let mountedF = false;
+    let openCallsF = 0;
+    const resolversF: Array<(value: unknown) => void> = [];
+    const btnF = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksF += 1;
+      },
+    };
+    const envF = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          openCallsF += 1;
+          return new Promise((resolve) => {
+            resolversF.push(resolve);
+          });
+        },
+      },
+      querySelector(selector) {
+        if (mountedF && selector === '.compact-input-tool-item-avatar button') return btnF;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedF && selector === '.compact-input-tool-item-avatar button') return [btnF];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envF.context);
+    envF.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envF.context);
+    envF.flushTimers(5);
+
+    const replayDeferredCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-coalesce-f',
+      reason: 'deferred-replay',
+      timestamp: 900208,
+    };
+    envF.bus.emitIncoming('interpage', replayDeferredCmd);
+    resolversF[0]({ opened: false, deferred: 'model-manager-hidden' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envF.getWinListenerCount('react-chat-window:opened')).toBe(1);
+
+    // Replay same command during waiting-for-deferred-open cancels old deferred waiter and re-probes once.
+    (envF.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: replayDeferredCmd,
+    });
+    expect(openCallsF).toBe(2);
+    expect(envF.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    resolversF[1]({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Now in waiting-for-button with 1 observer; duplicate while unmounted coalesces without extra openWindow/observer.
+    expect(clicksF).toBe(0);
+    expect(envF.activeObserverCount()).toBe(1);
+    envF.bus.emitIncoming('interpage', replayDeferredCmd);
+    expect(openCallsF).toBe(2);
+    expect(envF.activeObserverCount()).toBe(1);
+
+    mountedF = true;
+    envF.triggerMutations();
+    expect(clicksF).toBe(1);
+    expect(envF.activeObserverCount()).toBe(0);
+    expect(envF.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    // Late react-chat-window:opened from deferred phase must not double-click.
+    (envF.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksF).toBe(1);
+
+    // Newer distinct command supersedes older pending command so only 1 click executes total.
+    mountedF = false;
+    envF.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-coalesce-f',
+      reason: 'older-cmd',
+      timestamp: 900209,
+    });
+    envF.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-coalesce-f',
+      reason: 'newer-cmd',
+      timestamp: 900210,
+    });
+    mountedF = true;
+    resolversF[2]({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksF).toBe(1);
+    resolversF[3]({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksF).toBe(2);
+  });
+
+  it('yui_guide_click_avatar_tool_button protects cold-start /chat epoch 0 -> 1 while cancelling superseded, ended, and pagehide clicks', async () => {
+    // Case 3A: Cold-start /chat queues click at epoch 0 -> lifecycle_started(run-1) bumps 0 -> 1 -> click + late mount still succeed.
+    let clicksA = 0;
+    let mountedA = false;
+    let resolveOpenA!: (value: unknown) => void;
+    const btnA = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksA += 1;
+      },
+    };
+    const envA = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenA = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (mountedA && selector === '.compact-input-tool-item-avatar button') return btnA;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedA && selector === '.compact-input-tool-item-avatar button') return [btnA];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envA.context);
+    envA.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envA.context);
+    envA.flushTimers(5);
+
+    envA.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-cold-1',
+      reason: 'cold-start-queued',
+      timestamp: 900301,
+    });
+    envA.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-cold-1',
+      timestamp: 900302,
+    });
+    resolveOpenA({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksA).toBe(0);
+    expect(envA.activeObserverCount()).toBe(1);
+    mountedA = true;
+    envA.triggerMutations();
+    expect(clicksA).toBe(1);
+    expect(envA.activeObserverCount()).toBe(0);
+
+    // Case 3B: Cold-start unbound start (0 -> 1) then canonical lifecycle_started(run-bind) (1 -> 2) preserves matching queued click.
+    let clicksB = 0;
+    let resolveOpenB!: (value: unknown) => void;
+    const btnB = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksB += 1;
+      },
+    };
+    const envB = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenB = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnB;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnB];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envB.context);
+    envB.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envB.context);
+
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-cold-bind',
+      reason: 'cold-start-canonical-bind',
+      timestamp: 900303,
+    });
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      timestamp: 900304,
+    });
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-cold-bind',
+      timestamp: 900305,
+    });
+    resolveOpenB({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksB).toBe(1);
+
+    // Case 3C: Cold-start queued click for run-old MUST be cancelled when lifecycle_started(run-new) arrives.
+    let clicksC = 0;
+    let resolveOpenC!: (value: unknown) => void;
+    const btnC = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksC += 1;
+      },
+    };
+    const envC = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenC = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnC;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnC];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envC.context);
+    envC.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envC.context);
+
+    envC.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-old',
+      reason: 'stale-cold-click',
+      timestamp: 900306,
+    });
+    envC.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-new',
+      timestamp: 900307,
+    });
+    expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    resolveOpenC({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksC).toBe(0);
+
+    // Case 3D: Click queued during run-1 MUST be cancelled when run-2 starts directly (without lifecycle_ended).
+    let clicksD = 0;
+    let resolveOpenD!: (value: unknown) => void;
+    const btnD = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksD += 1;
+      },
+    };
+    const envD = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenD = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnD;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnD];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envD.context);
+    envD.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envD.context);
+
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-1',
+      timestamp: 900308,
+    });
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-1',
+      reason: 'superseded-run',
+      timestamp: 900309,
+    });
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-2',
+      timestamp: 900310,
+    });
+    resolveOpenD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(0);
+
+    // Case 3E: Cold-start click queued at epoch 0, closed via lifecycle_ended, then immediately restarted -> MUST stay cancelled.
+    let clicksE = 0;
+    let resolveOpenE!: (value: unknown) => void;
+    const btnE = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksE += 1;
+      },
+    };
+    const envE = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenE = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnE;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnE];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envE.context);
+    envE.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envE.context);
+
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-close-1',
+      reason: 'ended-then-restarted',
+      timestamp: 900311,
+    });
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_ended',
+      tutorialRunId: 'run-close-1',
+      reason: 'skip',
+      timestamp: 900312,
+    });
+    envE.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-close-2',
+      timestamp: 900313,
+    });
+    resolveOpenE({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(0);
+
+    // Case 3F: Anonymous cold-start click survives 0 -> 1 (run-1) but is cancelled when superseded by run-2 (1 -> 2).
+    let clicksF = 0;
+    let resolveOpenF!: (value: unknown) => void;
+    const btnF = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksF += 1;
+      },
+    };
+    const envF = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenF = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnF;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnF];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envF.context);
+    envF.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envF.context);
+
+    envF.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      reason: 'anonymous-cold-click',
+      timestamp: 900314,
+    });
+    envF.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-anon-1',
+      timestamp: 900315,
+    });
+    envF.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-anon-2',
+      timestamp: 900316,
+    });
+    resolveOpenF({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksF).toBe(0);
+
+    // Case 3G: pagehide tears down active button-waiter observer/listeners and cancels pending click.
+    let clicksG = 0;
+    let mountedG = false;
+    const btnG = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksG += 1;
+      },
+    };
+    const envG = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      reactChatWindowHost: {
+        openWindow() {
+          return Promise.resolve({ opened: true });
+        },
+      },
+      querySelector(selector) {
+        if (mountedG && selector === '.compact-input-tool-item-avatar button') return btnG;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedG && selector === '.compact-input-tool-item-avatar button') return [btnG];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envG.context);
+    envG.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envG.context);
+    envG.flushTimers(5);
+
+    envG.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-pagehide',
+      reason: 'cancel-on-pagehide',
+      timestamp: 900317,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(envG.activeObserverCount()).toBe(1);
+    expect(envG.getWinListenerCount('react-chat-window:opened')).toBe(1);
+
+    (envG.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'pagehide' });
+    expect(envG.activeObserverCount()).toBe(0);
+    expect(envG.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    mountedG = true;
+    envG.flushTimers(5);
+    expect(clicksG).toBe(0);
+  });
+
+  it('yui_guide_click_avatar_tool_button invokes late-installed reactChatWindowHost.openWindow during bounded retry', async () => {
+    let clicks = 0;
+    let mounted = false;
+    const openCalls: unknown[] = [];
+    const btn = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicks += 1;
+      },
+    };
+    const env = createInterpageSandbox({
+      pathname: '/chat',
+      enableMutationObserver: true,
+      initialNowMs: 600000,
+      querySelector(selector) {
+        if (mounted && selector === '.compact-input-tool-item-avatar button') return btn;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mounted && selector === '.compact-input-tool-item-avatar button') return [btn];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+    env.flushTimers(5);
+
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-late-host',
+      reason: 'host-not-installed-yet',
+      timestamp: 900401,
+    });
+    expect(clicks).toBe(0);
+    expect(openCalls).toEqual([]);
+
+    env.win.reactChatWindowHost = {
+      openWindow(opts?: unknown) {
+        openCalls.push(opts);
+        mounted = true;
+        return Promise.resolve({ opened: true });
+      },
+    };
+    // Retry delay is 50ms: must not invoke late host before 50ms elapse.
+    expect(env.advanceTimersByTime(49)).toBe(0);
+    expect(openCalls).toEqual([]);
+    expect(env.advanceTimersByTime(1)).toBe(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls).toEqual([{ source: 'tutorial' }]);
+    expect(clicks).toBe(1);
+    expect(env.activeObserverCount()).toBe(0);
+
+    // Expire the first command's 5s dedup-TTL timer cleanly before testing the stalled-deadline subcase.
+    expect(env.advanceTimersByTime(5000)).toBe(1);
+    expect(env.activeTimerCount()).toBe(0);
+
+    // Late host installed only AFTER the 2s deadline must NOT be opened when the stalled retry runs.
+    env.win.reactChatWindowHost = null;
+    mounted = false;
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-late-host',
+      reason: 'host-after-deadline',
+      timestamp: 900402,
+    });
+    expect(env.activeObserverCount()).toBe(1);
+    env.advanceNow(30000);
+    env.win.reactChatWindowHost = {
+      openWindow(opts?: unknown) {
+        openCalls.push(opts);
+        mounted = true;
+        return Promise.resolve({ opened: true });
+      },
+    };
+    expect(env.runDueTimers()).toBe(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls).toEqual([{ source: 'tutorial' }]);
+    expect(clicks).toBe(1);
+    expect(env.activeObserverCount()).toBe(0);
+    expect(env.activeTimerCount()).toBe(0);
   });
 
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {

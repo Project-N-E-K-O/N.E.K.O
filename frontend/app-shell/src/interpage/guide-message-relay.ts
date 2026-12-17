@@ -40,13 +40,65 @@ const YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS: readonly string[] = Object
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS = 50;
 // 主页面等待 ready 的上限是 4.5 秒；最多重试 4 秒，为明确失败回执预留传输时间。
 const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS = 50;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES = 40;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS = 2000;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_OPEN_PROMISE_TIMEOUT_MS = 30000;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_DEFERRED_OPEN_TIMEOUT_MS = 10000;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_REOPENS = 4;
+const YUI_GUIDE_AVATAR_TOOL_CLICK_DEDUP_TTL_MS = 5000;
+const YUI_GUIDE_AVATAR_TOOL_MUTATION_ATTRIBUTES: readonly string[] = Object.freeze([
+    'disabled',
+    'aria-disabled',
+    'hidden',
+    'aria-hidden',
+    'data-hang-editing',
+    'data-compact-tool-editing',
+    'class',
+    'style'
+]);
+
+type AvatarToolClickWaiterStage =
+    | 'opening'
+    | 'waiting-for-deferred-open'
+    | 'waiting-for-host-open'
+    | 'waiting-for-button';
+
+interface AvatarToolClickWaiter {
+    id: number;
+    dedupKey: string;
+    message: Record<string, any> | null | undefined;
+    reason: string;
+    tutorialRunId: string;
+    startEpoch: number;
+    startInvalidationEpoch: number;
+    startLifecycleRunId: string;
+    stage: AvatarToolClickWaiterStage;
+    deferredReason: string;
+    openInvoked: boolean;
+    openedEventSeen: boolean;
+    modelManagerUnhiddenEventSeen: boolean;
+    clicking: boolean;
+    settled: boolean;
+    buttonRetryCount: number;
+    buttonWaitDeadlineAt: number;
+    openDeadlineAt: number;
+    deferredDeadlineAt: number;
+    reopenCount: number;
+    retryTimerId: number;
+    deferredTimeoutId: number;
+    openedEventListener: ((event: any) => void) | null;
+    modelManagerHiddenListener: ((event: any) => void) | null;
+    domObserver: MutationObserver | null;
+}
 
 export function initGuideMessageRelay(rt: InterpageRuntime): void {
     rt.yuiGuideCompactChatPrepareRequestId = '';
     rt.yuiGuideCompactChatPrepareWasCollapsed = false;
     rt.yuiGuideCompactChatRestoreRequestId = '';
     const yuiGuideAvatarToolClickCompletedKeys: Record<string, true> = Object.create(null);
-    const yuiGuideAvatarToolClickInFlightKeys: Record<string, true> = Object.create(null);
+    let activeAvatarToolClickWaiter: AvatarToolClickWaiter | null = null;
+    let nextAvatarToolClickWaiterId = 0;
 
     function isStandaloneChatPage(): boolean {
         const pathname = (window.location && window.location.pathname) || '';
@@ -951,18 +1003,42 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return window.reactChatWindowHost || null;
     }
 
-    function invokeYuiGuideExternalChatOpen(): { invoked: boolean; promise: Promise<any> | null } {
+    function invokeYuiGuideExternalChatOpen(): {
+        invoked: boolean;
+        hostMissing: boolean;
+        threw: boolean;
+        promise: Promise<any> | null;
+        value: any;
+    } {
         const host = getReactChatWindowHost();
         if (!host || typeof host.openWindow !== 'function') {
-            return { invoked: false, promise: null };
+            return {
+                invoked: false,
+                hostMissing: true,
+                threw: false,
+                promise: null,
+                value: undefined
+            };
         }
         try {
             const result = host.openWindow({ source: 'tutorial' });
             const promise = result && typeof result.then === 'function' ? result : null;
-            return { invoked: true, promise };
+            return {
+                invoked: true,
+                hostMissing: false,
+                threw: false,
+                promise: promise,
+                value: promise ? undefined : result
+            };
         } catch (error) {
             console.warn('[YuiGuide] Failed to open external chat host:', error);
-            return { invoked: false, promise: null };
+            return {
+                invoked: false,
+                hostMissing: false,
+                threw: true,
+                promise: null,
+                value: undefined
+            };
         }
     }
 
@@ -975,88 +1051,739 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         yuiGuideAvatarToolClickCompletedKeys[dedupKey] = true;
         rt.yuiGuideInterpageResources.setTimeout(function () {
             delete yuiGuideAvatarToolClickCompletedKeys[dedupKey];
-        }, 5000);
+        }, YUI_GUIDE_AVATAR_TOOL_CLICK_DEDUP_TTL_MS);
+    }
+
+    function buildYuiGuideAvatarToolClickDedupKey(
+        message: Record<string, any> | null | undefined,
+    ): string {
+        if (!message || message.bypassDedup === true || !message.timestamp) {
+            return '';
+        }
+        let dedupKey = 'yui_guide_click_avatar_tool_button_' + message.timestamp;
+        const sequence = Number(message.lifecycleSequence);
+        if (Number.isSafeInteger(sequence) && sequence > 0) {
+            dedupKey += '_' + sequence;
+        }
+        if (typeof message.tutorialRunId === 'string' && message.tutorialRunId) {
+            dedupKey += '_' + message.tutorialRunId;
+        }
+        return dedupKey;
+    }
+
+    function isYuiGuideAvatarToolClickEntryValid(
+        message: Record<string, any> | null | undefined,
+    ): boolean {
+        if (
+            !isStandaloneChatPage()
+            || (rt.yuiGuideInterpageResources
+                && typeof rt.yuiGuideInterpageResources.isDestroyed === 'function'
+                && rt.yuiGuideInterpageResources.isDestroyed())
+            || rt.yuiGuidePcOverlayLifecycleClosed
+            || !rt.isYuiGuideMessageForCurrentLifecycle(message)
+            || rt.isYuiGuidePcOverlayRunEnded(message && message.tutorialRunId)
+        ) {
+            return false;
+        }
+        return true;
+    }
+
+    function isYuiGuideAvatarToolClickLifecycleValid(waiter: AvatarToolClickWaiter): boolean {
+        if (!isYuiGuideAvatarToolClickEntryValid(waiter.message)) {
+            return false;
+        }
+        const currentInvalidationEpoch = typeof rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch === 'function'
+            ? rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch()
+            : 0;
+        if (currentInvalidationEpoch !== waiter.startInvalidationEpoch) {
+            return false;
+        }
+        const currentEpoch = typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
+            ? rt.getYuiGuidePcOverlayLifecycleEpoch()
+            : 0;
+        if (currentEpoch === waiter.startEpoch) {
+            return true;
+        }
+        const currentLifecycleRunId = typeof rt.getYuiGuidePcOverlayLifecycleRunId === 'function'
+            ? rt.getYuiGuidePcOverlayLifecycleRunId()
+            : '';
+        // Protect clicks queued on a cold-started /chat page (epoch 0) when the
+        // initial lifecycle_started arrives and bumps epoch 0 -> 1 for the same run.
+        if (
+            waiter.startEpoch === 0
+            && currentEpoch === 1
+            && (
+                !waiter.tutorialRunId
+                || !currentLifecycleRunId
+                || waiter.tutorialRunId === currentLifecycleRunId
+            )
+        ) {
+            return true;
+        }
+        // Also allow an unbound cold-start lifecycle to bind its first canonical
+        // tutorialRunId when it matches the queued click's tutorialRunId.
+        if (
+            !waiter.startLifecycleRunId
+            && !!waiter.tutorialRunId
+            && currentLifecycleRunId === waiter.tutorialRunId
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    function classifyAvatarToolOpenResult(resolved: any): {
+        kind: 'opened' | 'deferred' | 'host-pending' | 'failed';
+        deferredReason: string;
+    } {
+        if (!resolved || typeof resolved !== 'object') {
+            return { kind: 'opened', deferredReason: '' };
+        }
+        if (resolved.cancelled === true || resolved.error) {
+            return { kind: 'failed', deferredReason: '' };
+        }
+        if (resolved.opened === false) {
+            if (typeof resolved.deferred === 'string' && resolved.deferred) {
+                return { kind: 'deferred', deferredReason: resolved.deferred };
+            }
+            if (resolved.delegatedToHost === true && resolved.accepted === true) {
+                return { kind: 'host-pending', deferredReason: '' };
+            }
+            return { kind: 'failed', deferredReason: '' };
+        }
+        return { kind: 'opened', deferredReason: '' };
+    }
+
+    function isChatOverlayRevealedInDom(): boolean {
+        if (typeof document === 'undefined') {
+            return false;
+        }
+        const bodyHasOpenClass = !!(
+            document.body
+            && document.body.classList
+            && typeof document.body.classList.contains === 'function'
+            && document.body.classList.contains('react-chat-window-open')
+        );
+        if (!bodyHasOpenClass) {
+            return false;
+        }
+        const overlay = typeof document.getElementById === 'function'
+            ? document.getElementById('react-chat-window-overlay')
+            : null;
+        return !overlay || (overlay as HTMLElement).hidden !== true;
+    }
+
+    function detachAvatarToolClickWaiterResources(waiter: AvatarToolClickWaiter): void {
+        if (waiter.retryTimerId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.retryTimerId);
+            waiter.retryTimerId = 0;
+        }
+        if (waiter.deferredTimeoutId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.deferredTimeoutId);
+            waiter.deferredTimeoutId = 0;
+        }
+        if (waiter.openedEventListener) {
+            if (typeof window.removeEventListener === 'function') {
+                window.removeEventListener('react-chat-window:opened', waiter.openedEventListener);
+            }
+            waiter.openedEventListener = null;
+        }
+        if (waiter.modelManagerHiddenListener) {
+            if (typeof window.removeEventListener === 'function') {
+                window.removeEventListener(
+                    'neko:main-ui-hidden-by-model-manager-changed',
+                    waiter.modelManagerHiddenListener,
+                );
+            }
+            waiter.modelManagerHiddenListener = null;
+        }
+        if (waiter.domObserver) {
+            try {
+                waiter.domObserver.disconnect();
+            } catch (_) {}
+            waiter.domObserver = null;
+        }
+    }
+
+    function disposeAvatarToolClickWaiter(waiter: AvatarToolClickWaiter | null): void {
+        if (!waiter || waiter.settled) {
+            return;
+        }
+        waiter.settled = true;
+        detachAvatarToolClickWaiterResources(waiter);
+        if (activeAvatarToolClickWaiter === waiter) {
+            activeAvatarToolClickWaiter = null;
+        }
+    }
+
+    function cancelPendingYuiGuideAvatarToolClick(): void {
+        if (activeAvatarToolClickWaiter) {
+            disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
+        }
+    }
+
+    function reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange(): void {
+        if (!activeAvatarToolClickWaiter) {
+            return;
+        }
+        if (!isYuiGuideAvatarToolClickLifecycleValid(activeAvatarToolClickWaiter)) {
+            disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
+        }
+    }
+
+    function attachAvatarToolOpenedListener(
+        waiter: AvatarToolClickWaiter,
+        handler: (event: any) => void,
+    ): void {
+        if (waiter.openedEventListener && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('react-chat-window:opened', waiter.openedEventListener);
+            waiter.openedEventListener = null;
+        }
+        if (typeof window.addEventListener !== 'function') {
+            return;
+        }
+        waiter.openedEventListener = handler;
+        window.addEventListener('react-chat-window:opened', handler);
+    }
+
+    function attachAvatarToolMutationObserver(
+        waiter: AvatarToolClickWaiter,
+        targets: Array<{ target: Node | null | undefined; options: MutationObserverInit }>,
+        callback: () => void,
+    ): void {
+        if (waiter.domObserver) {
+            try {
+                waiter.domObserver.disconnect();
+            } catch (_) {}
+            waiter.domObserver = null;
+        }
+        const ObserverCtor = typeof (window as any).MutationObserver === 'function'
+            ? (window as any).MutationObserver
+            : (typeof MutationObserver === 'function' ? MutationObserver : null);
+        if (!ObserverCtor) {
+            return;
+        }
+        let observer: MutationObserver;
+        try {
+            observer = new ObserverCtor(function () {
+                callback();
+            });
+        } catch (_) {
+            return;
+        }
+        let observedAny = false;
+        for (let index = 0; index < targets.length; index += 1) {
+            const entry = targets[index];
+            if (!entry || !entry.target) {
+                continue;
+            }
+            try {
+                observer.observe(entry.target, entry.options);
+                observedAny = true;
+            } catch (_) {}
+        }
+        if (observedAny) {
+            waiter.domObserver = observer;
+        } else {
+            try {
+                observer.disconnect();
+            } catch (_) {}
+        }
+    }
+
+    function tryCompleteAvatarToolClickWaiter(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter || waiter.clicking) {
+            return false;
+        }
+        if (waiter.dedupKey && yuiGuideAvatarToolClickCompletedKeys[waiter.dedupKey]) {
+            disposeAvatarToolClickWaiter(waiter);
+            return true;
+        }
+        if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        if (typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager()) {
+            return false;
+        }
+        waiter.clicking = true;
+        let clicked = false;
+        try {
+            clicked = rt.clickYuiGuideAvatarToolButton(waiter.reason);
+        } catch (error) {
+            console.warn('[YuiGuide] Failed to click avatar tool button:', error);
+            clicked = false;
+        } finally {
+            waiter.clicking = false;
+        }
+        if (!clicked) {
+            return false;
+        }
+        markYuiGuideAvatarToolClickCompleted(waiter.dedupKey);
+        disposeAvatarToolClickWaiter(waiter);
+        return true;
+    }
+
+    function scheduleAvatarToolButtonRetry(waiter: AvatarToolClickWaiter): void {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return;
+        }
+        if (waiter.retryTimerId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.retryTimerId);
+            waiter.retryTimerId = 0;
+        }
+        waiter.retryTimerId = rt.yuiGuideInterpageResources.setTimeout(function () {
+            waiter.retryTimerId = 0;
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            if (Date.now() >= waiter.buttonWaitDeadlineAt) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            if (!waiter.openInvoked) {
+                const lateHost = getReactChatWindowHost();
+                if (lateHost && typeof lateHost.openWindow === 'function') {
+                    startAvatarToolOpenForWaiter(waiter);
+                    return;
+                }
+            }
+            if (tryCompleteAvatarToolClickWaiter(waiter)) {
+                return;
+            }
+            waiter.buttonRetryCount += 1;
+            if (
+                waiter.buttonRetryCount >= YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_RETRIES
+                || Date.now() >= waiter.buttonWaitDeadlineAt
+            ) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            scheduleAvatarToolButtonRetry(waiter);
+        }, YUI_GUIDE_AVATAR_TOOL_CLICK_RETRY_DELAY_MS);
+    }
+
+    function enterAvatarToolButtonWaitStage(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        detachAvatarToolClickWaiterResources(waiter);
+        waiter.stage = 'waiting-for-button';
+        if (tryCompleteAvatarToolClickWaiter(waiter)) {
+            return true;
+        }
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        waiter.buttonRetryCount = 0;
+        waiter.buttonWaitDeadlineAt = Date.now() + YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_WAIT_MS;
+        const onWakeup = function () {
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            if (Date.now() >= waiter.buttonWaitDeadlineAt) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            tryCompleteAvatarToolClickWaiter(waiter);
+        };
+        attachAvatarToolOpenedListener(waiter, onWakeup);
+        const observeRoot = typeof document !== 'undefined' ? (document.body as unknown as Node) : null;
+        attachAvatarToolMutationObserver(
+            waiter,
+            observeRoot
+                ? [{
+                    target: observeRoot,
+                    options: {
+                        childList: true,
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: YUI_GUIDE_AVATAR_TOOL_MUTATION_ATTRIBUTES.slice()
+                    }
+                }]
+                : [],
+            onWakeup,
+        );
+        scheduleAvatarToolButtonRetry(waiter);
+        return false;
+    }
+
+    function armAvatarToolOpenTimeout(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        if (waiter.deferredTimeoutId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.deferredTimeoutId);
+            waiter.deferredTimeoutId = 0;
+        }
+        const now = Date.now();
+        const baseDeadline = now + YUI_GUIDE_AVATAR_TOOL_CLICK_OPEN_PROMISE_TIMEOUT_MS;
+        // Reopen probes triggered inside an active deferred wait inherit the
+        // existing deferred deadline so repeated unhide probes never extend it.
+        const effectiveDeadline = waiter.deferredDeadlineAt > 0
+            ? Math.min(baseDeadline, waiter.deferredDeadlineAt)
+            : baseDeadline;
+        waiter.openDeadlineAt = effectiveDeadline;
+        const remainingMs = effectiveDeadline - now;
+        if (remainingMs <= 0) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        waiter.deferredTimeoutId = rt.yuiGuideInterpageResources.setTimeout(function () {
+            waiter.deferredTimeoutId = 0;
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            disposeAvatarToolClickWaiter(waiter);
+        }, remainingMs);
+        return true;
+    }
+
+    function armAvatarToolDeferredTimeout(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        if (waiter.deferredTimeoutId) {
+            rt.yuiGuideInterpageResources.clearTimeout(waiter.deferredTimeoutId);
+            waiter.deferredTimeoutId = 0;
+        }
+        const now = Date.now();
+        if (!waiter.deferredDeadlineAt) {
+            waiter.deferredDeadlineAt = now + YUI_GUIDE_AVATAR_TOOL_CLICK_DEFERRED_OPEN_TIMEOUT_MS;
+        }
+        const remainingMs = waiter.deferredDeadlineAt - now;
+        if (remainingMs <= 0) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        waiter.deferredTimeoutId = rt.yuiGuideInterpageResources.setTimeout(function () {
+            waiter.deferredTimeoutId = 0;
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            disposeAvatarToolClickWaiter(waiter);
+        }, remainingMs);
+        return true;
+    }
+
+    function enterAvatarToolDeferredOpenWaitStage(
+        waiter: AvatarToolClickWaiter,
+        stage: 'waiting-for-deferred-open' | 'waiting-for-host-open',
+        deferredReason: string,
+    ): void {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return;
+        }
+        if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+            disposeAvatarToolClickWaiter(waiter);
+            return;
+        }
+        detachAvatarToolClickWaiterResources(waiter);
+        waiter.stage = stage;
+        waiter.deferredReason = deferredReason;
+        const onDeferredOpenReady = function () {
+            if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                return;
+            }
+            if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            if (waiter.deferredDeadlineAt > 0 && Date.now() >= waiter.deferredDeadlineAt) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
+            if (typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager()) {
+                return;
+            }
+            enterAvatarToolButtonWaitStage(waiter);
+        };
+        attachAvatarToolOpenedListener(waiter, function () {
+            waiter.openedEventSeen = true;
+            onDeferredOpenReady();
+        });
+        if (
+            stage === 'waiting-for-deferred-open'
+            && deferredReason === 'model-manager-hidden'
+            && typeof window.addEventListener === 'function'
+        ) {
+            // When the chat overlay was already visible (overlay.hidden === false)
+            // before Model Manager hid main UI via CSS, launchCoordinator's
+            // emitOpenedTransitionOnce(wasHidden=false) will not emit
+            // react-chat-window:opened on unhide. Re-probing openWindow on
+            // hidden:false joins any in-flight bootPromise or resolves { opened: true }.
+            const onModelManagerHiddenChanged = function (event: any) {
+                if (!event || !event.detail || event.detail.hidden !== false) {
+                    return;
+                }
+                if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+                    return;
+                }
+                if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+                    disposeAvatarToolClickWaiter(waiter);
+                    return;
+                }
+                if (typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager()) {
+                    return;
+                }
+                if (
+                    waiter.reopenCount >= YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_REOPENS
+                    || (waiter.deferredDeadlineAt > 0 && Date.now() >= waiter.deferredDeadlineAt)
+                ) {
+                    disposeAvatarToolClickWaiter(waiter);
+                    return;
+                }
+                waiter.reopenCount += 1;
+                startAvatarToolOpenForWaiter(waiter);
+            };
+            waiter.modelManagerHiddenListener = onModelManagerHiddenChanged;
+            window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', onModelManagerHiddenChanged);
+        }
+        if (
+            (stage === 'waiting-for-deferred-open' && deferredReason === 'model-pending')
+            || stage === 'waiting-for-host-open'
+        ) {
+            const observeTargets: Array<{ target: Node | null | undefined; options: MutationObserverInit }> = [];
+            if (typeof document !== 'undefined') {
+                if (document.body) {
+                    observeTargets.push({
+                        target: document.body as unknown as Node,
+                        options: { attributes: true, attributeFilter: ['class'] }
+                    });
+                }
+                const overlay = typeof document.getElementById === 'function'
+                    ? document.getElementById('react-chat-window-overlay')
+                    : null;
+                if (overlay) {
+                    observeTargets.push({
+                        target: overlay as unknown as Node,
+                        options: { attributes: true, attributeFilter: ['hidden'] }
+                    });
+                }
+            }
+            attachAvatarToolMutationObserver(waiter, observeTargets, function () {
+                if (isChatOverlayRevealedInDom()) {
+                    onDeferredOpenReady();
+                }
+            });
+        }
+        armAvatarToolDeferredTimeout(waiter);
+    }
+
+    function handleAvatarToolOpenOutcome(waiter: AvatarToolClickWaiter, resolved: any): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        if (waiter.dedupKey && yuiGuideAvatarToolClickCompletedKeys[waiter.dedupKey]) {
+            disposeAvatarToolClickWaiter(waiter);
+            return true;
+        }
+        if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        const activeOpenDeadlineAt = waiter.deferredDeadlineAt > 0
+            ? (waiter.openDeadlineAt > 0
+                ? Math.min(waiter.openDeadlineAt, waiter.deferredDeadlineAt)
+                : waiter.deferredDeadlineAt)
+            : waiter.openDeadlineAt;
+        if (activeOpenDeadlineAt > 0 && Date.now() >= activeOpenDeadlineAt) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        const outcome = classifyAvatarToolOpenResult(resolved);
+        if (outcome.kind === 'failed') {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        if (outcome.kind === 'opened') {
+            return enterAvatarToolButtonWaitStage(waiter);
+        }
+        if (outcome.kind === 'host-pending') {
+            if (waiter.openedEventSeen) {
+                return enterAvatarToolButtonWaitStage(waiter);
+            }
+            enterAvatarToolDeferredOpenWaitStage(waiter, 'waiting-for-host-open', '');
+            return false;
+        }
+        if (
+            waiter.openedEventSeen
+            && !(typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager())
+        ) {
+            return enterAvatarToolButtonWaitStage(waiter);
+        }
+        if (
+            outcome.deferredReason === 'model-manager-hidden'
+            && waiter.modelManagerUnhiddenEventSeen
+            && !(typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager())
+            && waiter.reopenCount < YUI_GUIDE_AVATAR_TOOL_CLICK_MAX_REOPENS
+        ) {
+            waiter.reopenCount += 1;
+            return startAvatarToolOpenForWaiter(waiter);
+        }
+        if (outcome.deferredReason === 'model-pending' && isChatOverlayRevealedInDom()) {
+            return enterAvatarToolButtonWaitStage(waiter);
+        }
+        enterAvatarToolDeferredOpenWaitStage(waiter, 'waiting-for-deferred-open', outcome.deferredReason);
+        return false;
+    }
+
+    function startAvatarToolOpenForWaiter(waiter: AvatarToolClickWaiter): boolean {
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            return false;
+        }
+        detachAvatarToolClickWaiterResources(waiter);
+        waiter.stage = 'opening';
+        waiter.openDeadlineAt = 0;
+        waiter.openedEventSeen = false;
+        waiter.modelManagerUnhiddenEventSeen = false;
+        waiter.deferredReason = '';
+        attachAvatarToolOpenedListener(waiter, function () {
+            waiter.openedEventSeen = true;
+        });
+        if (typeof window.addEventListener === 'function') {
+            const onOpeningModelManagerHiddenChanged = function (event: any) {
+                if (event && event.detail && event.detail.hidden === false) {
+                    waiter.modelManagerUnhiddenEventSeen = true;
+                }
+            };
+            waiter.modelManagerHiddenListener = onOpeningModelManagerHiddenChanged;
+            window.addEventListener(
+                'neko:main-ui-hidden-by-model-manager-changed',
+                onOpeningModelManagerHiddenChanged,
+            );
+        }
+        const openResult = invokeYuiGuideExternalChatOpen();
+        if (waiter.settled || activeAvatarToolClickWaiter !== waiter) {
+            if (openResult.promise && typeof openResult.promise.catch === 'function') {
+                openResult.promise.catch(function () {});
+            }
+            return false;
+        }
+        if (openResult.invoked) {
+            waiter.openInvoked = true;
+        }
+        if (openResult.promise) {
+            if (!armAvatarToolOpenTimeout(waiter)) {
+                if (typeof openResult.promise.catch === 'function') {
+                    openResult.promise.catch(function () {});
+                }
+                return false;
+            }
+            openResult.promise.then(
+                function (resolved: any) {
+                    handleAvatarToolOpenOutcome(waiter, resolved);
+                },
+                function () {
+                    if (!waiter.settled && activeAvatarToolClickWaiter === waiter) {
+                        disposeAvatarToolClickWaiter(waiter);
+                    }
+                },
+            );
+            return false;
+        }
+        if (openResult.threw) {
+            const clicked = tryCompleteAvatarToolClickWaiter(waiter);
+            if (!clicked) {
+                disposeAvatarToolClickWaiter(waiter);
+            }
+            return clicked;
+        }
+        if (openResult.hostMissing) {
+            return enterAvatarToolButtonWaitStage(waiter);
+        }
+        return handleAvatarToolOpenOutcome(waiter, openResult.value);
     }
 
     function handleYuiGuideClickAvatarToolButtonCommand(
         message: Record<string, any> | null | undefined,
     ): boolean {
-        if (!isStandaloneChatPage()) {
+        if (!isYuiGuideAvatarToolClickEntryValid(message)) {
             return false;
         }
-        let dedupKey = '';
-        if (message && message.bypassDedup !== true && message.timestamp) {
-            dedupKey = 'yui_guide_click_avatar_tool_button_' + message.timestamp;
-            const sequence = Number(message.lifecycleSequence);
-            if (Number.isSafeInteger(sequence) && sequence > 0) {
-                dedupKey += '_' + sequence;
-            }
-            if (typeof message.tutorialRunId === 'string' && message.tutorialRunId) {
-                dedupKey += '_' + message.tutorialRunId;
-            }
-        }
-        if (
-            dedupKey
-            && (yuiGuideAvatarToolClickCompletedKeys[dedupKey] || yuiGuideAvatarToolClickInFlightKeys[dedupKey])
-        ) {
+        const dedupKey = buildYuiGuideAvatarToolClickDedupKey(message);
+        if (dedupKey && yuiGuideAvatarToolClickCompletedKeys[dedupKey]) {
             return true;
         }
         const reason = message && typeof message.reason === 'string' ? message.reason : '';
-        const openResult = invokeYuiGuideExternalChatOpen();
-        if (rt.clickYuiGuideAvatarToolButton(reason)) {
-            markYuiGuideAvatarToolClickCompleted(dedupKey);
-            if (openResult.promise && typeof openResult.promise.catch === 'function') {
-                openResult.promise.catch(function () {});
+        if (activeAvatarToolClickWaiter) {
+            if (!isYuiGuideAvatarToolClickLifecycleValid(activeAvatarToolClickWaiter)) {
+                disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
+            } else if (dedupKey && activeAvatarToolClickWaiter.dedupKey === dedupKey) {
+                if (activeAvatarToolClickWaiter.clicking) {
+                    return true;
+                }
+                if (reason) {
+                    activeAvatarToolClickWaiter.reason = reason;
+                }
+                if (
+                    activeAvatarToolClickWaiter.stage === 'opening'
+                    || activeAvatarToolClickWaiter.stage === 'waiting-for-host-open'
+                ) {
+                    return true;
+                }
+                if (activeAvatarToolClickWaiter.stage === 'waiting-for-button') {
+                    tryCompleteAvatarToolClickWaiter(activeAvatarToolClickWaiter);
+                    return true;
+                }
+                // Replay arrived while waiting for a deferred open: tear down the
+                // prior deferred listener cleanly and re-probe openWindow once.
+                disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
+            } else {
+                // Intentional latest-command-wins supersede: a distinct command
+                // (different dedupKey or bypassDedup: true) replaces any older
+                // pending waiter so stale queued clicks cannot stack or double-toggle.
+                disposeAvatarToolClickWaiter(activeAvatarToolClickWaiter);
             }
-            return true;
         }
-        if (openResult.promise) {
-            const startEpoch = typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
+        nextAvatarToolClickWaiterId += 1;
+        const waiter: AvatarToolClickWaiter = {
+            id: nextAvatarToolClickWaiterId,
+            dedupKey: dedupKey,
+            message: message,
+            reason: reason,
+            tutorialRunId: message && typeof message.tutorialRunId === 'string' ? message.tutorialRunId : '',
+            startEpoch: typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
                 ? rt.getYuiGuidePcOverlayLifecycleEpoch()
-                : 0;
-            if (dedupKey) {
-                yuiGuideAvatarToolClickInFlightKeys[dedupKey] = true;
-            }
-            openResult.promise.then(
-                function (resolved: any) {
-                    if (dedupKey) {
-                        delete yuiGuideAvatarToolClickInFlightKeys[dedupKey];
-                    }
-                    if (dedupKey && yuiGuideAvatarToolClickCompletedKeys[dedupKey]) {
-                        return;
-                    }
-                    if (
-                        resolved
-                        && typeof resolved === 'object'
-                        && (resolved.opened === false || resolved.cancelled === true || resolved.error)
-                    ) {
-                        return;
-                    }
-                    if (
-                        !isStandaloneChatPage()
-                        || (rt.yuiGuideInterpageResources
-                            && typeof rt.yuiGuideInterpageResources.isDestroyed === 'function'
-                            && rt.yuiGuideInterpageResources.isDestroyed())
-                        || rt.yuiGuidePcOverlayLifecycleClosed
-                        || (typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
-                            && rt.getYuiGuidePcOverlayLifecycleEpoch() !== startEpoch)
-                        || !rt.isYuiGuideMessageForCurrentLifecycle(message)
-                        || rt.isYuiGuidePcOverlayRunEnded(message && message.tutorialRunId)
-                    ) {
-                        return;
-                    }
-                    if (rt.clickYuiGuideAvatarToolButton(reason)) {
-                        markYuiGuideAvatarToolClickCompleted(dedupKey);
-                    }
-                },
-                function () {
-                    if (dedupKey) {
-                        delete yuiGuideAvatarToolClickInFlightKeys[dedupKey];
-                    }
-                },
-            );
-        }
-        return false;
+                : 0,
+            startInvalidationEpoch: typeof rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch === 'function'
+                ? rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch()
+                : 0,
+            startLifecycleRunId: typeof rt.getYuiGuidePcOverlayLifecycleRunId === 'function'
+                ? rt.getYuiGuidePcOverlayLifecycleRunId()
+                : '',
+            stage: 'opening',
+            deferredReason: '',
+            openInvoked: false,
+            openedEventSeen: false,
+            modelManagerUnhiddenEventSeen: false,
+            clicking: false,
+            settled: false,
+            buttonRetryCount: 0,
+            buttonWaitDeadlineAt: 0,
+            openDeadlineAt: 0,
+            deferredDeadlineAt: 0,
+            reopenCount: 0,
+            retryTimerId: 0,
+            deferredTimeoutId: 0,
+            openedEventListener: null,
+            modelManagerHiddenListener: null,
+            domObserver: null
+        };
+        activeAvatarToolClickWaiter = waiter;
+        return startAvatarToolOpenForWaiter(waiter);
     }
 
     function prepareYuiGuideCompactChatSurface(
@@ -1477,6 +2204,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
     rt.applyYuiGuideChatLockState = applyYuiGuideChatLockState;
     rt.ensureYuiGuideExternalChatExpanded = ensureYuiGuideExternalChatExpanded;
     rt.handleYuiGuideClickAvatarToolButtonCommand = handleYuiGuideClickAvatarToolButtonCommand;
+    rt.cancelPendingYuiGuideAvatarToolClick = cancelPendingYuiGuideAvatarToolClick;
+    rt.reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange = reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange;
     rt.prepareYuiGuideCompactChatSurface = prepareYuiGuideCompactChatSurface;
     rt.restoreYuiGuideCompactChatSurface = restoreYuiGuideCompactChatSurface;
     rt.applyYuiGuideChatInputLocked = applyYuiGuideChatInputLocked;

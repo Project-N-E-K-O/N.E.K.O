@@ -248,6 +248,30 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         return false;
     }
 
+    function isYuiGuideButtonHidden(button: HTMLElement): boolean {
+        if ((button as { isConnected?: boolean }).isConnected === false) {
+            return true;
+        }
+        if ((button as HTMLElement).hidden === true) {
+            return true;
+        }
+        if (typeof button.getAttribute === 'function') {
+            if (button.getAttribute('aria-hidden') === 'true') {
+                return true;
+            }
+            const hiddenAttr = button.getAttribute('hidden');
+            if (hiddenAttr !== null && hiddenAttr !== undefined) {
+                return true;
+            }
+        }
+        if (typeof button.closest === 'function') {
+            if (button.closest('[hidden], [aria-hidden="true"]')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function clickYuiGuideAvatarToolButton(_reason?: string): boolean {
         const target = getYuiGuideChatSpotlightTarget('avatar-tools');
         let button: HTMLElement | null = null;
@@ -267,6 +291,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         if (
             !button
             || typeof button.click !== 'function'
+            || isYuiGuideButtonHidden(button)
             || isYuiGuideButtonDisabled(button)
             || isYuiGuideAvatarToolInEditMode(button)
         ) {

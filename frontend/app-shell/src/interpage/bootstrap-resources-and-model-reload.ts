@@ -321,7 +321,11 @@ export interface InterpageRuntime {
     applyYuiGuideChatLockState: (disabled?: boolean) => void;
     ensureYuiGuideExternalChatExpanded: () => boolean;
     handleYuiGuideClickAvatarToolButtonCommand: (message: Record<string, any> | null | undefined) => boolean;
+    cancelPendingYuiGuideAvatarToolClick: () => void;
+    reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange: () => void;
     getYuiGuidePcOverlayLifecycleEpoch: () => number;
+    getYuiGuidePcOverlayLifecycleInvalidationEpoch: () => number;
+    getYuiGuidePcOverlayLifecycleRunId: () => string;
     prepareYuiGuideCompactChatSurface: (
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
