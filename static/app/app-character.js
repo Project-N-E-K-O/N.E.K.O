@@ -637,6 +637,7 @@
         // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
         // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
         const _restoreDeferredVrmUi = (options = {}) => {
+            if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
             const mgr = window.vrmManager;
             if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
             if (mgr._goodbyeClicked || mgr._isInReturnState) return;
@@ -664,8 +665,7 @@
                     && !window.nekoYuiGuideSuppressFloatingToolbar) {
                     mgr.setupFloatingButtons();
                 }
-                if (configuredRenderer(window.lanlan_config) === 'vrm'
-                    && window.AvatarRuntimeHost
+                if (window.AvatarRuntimeHost
                     && typeof window.AvatarRuntimeHost.markActive === 'function'
                     && (window.AvatarRuntimeHost.getActiveKind?.() !== 'vrm'
                         || window.AvatarRuntimeHost.getLatestRequestedKind?.() !== 'vrm')) {
@@ -2750,7 +2750,9 @@
                     // rollback 恢复：startAnimation 在 VRMManager 上不存在（历史
                     // 遗留 no-op），切换失败后旧 VRM 会被 pauseRendering 冻住——
                     // 改用真实的 resumeRendering() 恢复渲染循环
-                    if (window.vrmManager && !window.vrmManager._animationFrameId) {
+                    if (configuredRenderer(window.lanlan_config) === 'vrm'
+                        && window.vrmManager
+                        && !window.vrmManager._animationFrameId) {
                         if (typeof window.vrmManager.resumeRendering === 'function') {
                             window.vrmManager.resumeRendering();
                         } else if (typeof window.vrmManager.startAnimation === 'function') {

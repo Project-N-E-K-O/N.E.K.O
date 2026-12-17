@@ -7854,7 +7854,7 @@
         const host = window.AvatarRuntimeHost || null;
         const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
         const initialVrmManagerAtStart = window.vrmManager || null;
-        const initialVrmLoadTokenAtStart = initialVrmManagerAtStart ? (initialVrmManagerAtStart._activeLoadToken ?? 0) : 0;
+        let initialVrmLoadTokenAtStart = initialVrmManagerAtStart ? (initialVrmManagerAtStart._activeLoadToken ?? 0) : 0;
         let preservedVrmManagerRef = null;
         let preservedVrmModelRef = null;
         let expectedVrmToken = null;
@@ -8046,31 +8046,68 @@
             const currentVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
             return currentVrmToken === expectedVrmToken;
         };
-        const makeVrmPreserveUnmountHooks = () => {
+        const makeVrmUnmountHooks = () => {
             let trackedUntouchedBefore = false;
             let trackedTokenBefore = null;
+            let trackedNoCompetingBefore = false;
+            let trackedNonPreserveTokenBefore = null;
+            let trackedNonPreserveExpectedBump = false;
             return {
                 onBeforeAdapterUnmount(kind, reason) {
-                    if (kind !== 'vrm' || reason !== 'switch-pending-commit') return;
-                    trackedUntouchedBefore = isPreservedVrmStillUntouched();
-                    trackedTokenBefore = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : null;
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        trackedUntouchedBefore = isPreservedVrmStillUntouched();
+                        trackedTokenBefore = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : null;
+                        return;
+                    }
+                    const curVrm = window.vrmManager || null;
+                    trackedNoCompetingBefore = !hasCompetingVrmLoadStarted();
+                    trackedNonPreserveTokenBefore = curVrm ? (curVrm._activeLoadToken ?? 0) : null;
+                    trackedNonPreserveExpectedBump = Boolean(
+                        curVrm
+                        && !curVrm._isDisposed
+                        && (
+                            typeof curVrm.retireAfterNonVrmCommit !== 'function'
+                            || curVrm._isLoadingModel
+                            || curVrm.currentModel?.vrm
+                        )
+                    );
                 },
                 onAfterAdapterUnmount(kind, reason) {
-                    if (kind !== 'vrm' || reason !== 'switch-pending-commit') return;
-                    const expectedAfter = (trackedTokenBefore || 0) + 1;
-                    if (trackedUntouchedBefore
-                        && vrmToPreserveDuringLoad
-                        && window.vrmManager === vrmToPreserveDuringLoad
-                        && !vrmToPreserveDuringLoad._isDisposed
-                        && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
-                        && vrmToPreserveDuringLoad._activeLoadToken === expectedAfter) {
-                        expectedVrmToken = expectedAfter;
-                        if (myPendingRelay) {
-                            myPendingRelay.expectedVrmToken = expectedAfter;
+                    if (kind !== 'vrm') return;
+                    if (reason === 'switch-pending-commit') {
+                        const expectedAfter = (trackedTokenBefore || 0) + 1;
+                        if (trackedUntouchedBefore
+                            && vrmToPreserveDuringLoad
+                            && window.vrmManager === vrmToPreserveDuringLoad
+                            && !vrmToPreserveDuringLoad._isDisposed
+                            && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
+                            && vrmToPreserveDuringLoad._activeLoadToken === expectedAfter) {
+                            expectedVrmToken = expectedAfter;
+                            if (myPendingRelay) {
+                                myPendingRelay.expectedVrmToken = expectedAfter;
+                            }
                         }
+                        trackedUntouchedBefore = false;
+                        trackedTokenBefore = null;
+                        return;
                     }
-                    trackedUntouchedBefore = false;
-                    trackedTokenBefore = null;
+                    const curVrm = window.vrmManager || null;
+                    const expectedAfter = (trackedNonPreserveTokenBefore || 0) + 1;
+                    if (trackedNoCompetingBefore
+                        && trackedNonPreserveExpectedBump
+                        && !preservedVrmManagerRef
+                        && curVrm
+                        && curVrm === initialVrmManagerAtStart
+                        && !curVrm._isDisposed
+                        && (curVrm._activeLoadToken ?? 0) === expectedAfter
+                        && !curVrm.currentModel?.vrm
+                        && (!curVrm._loadState || curVrm._loadState === 'idle')) {
+                        initialVrmLoadTokenAtStart = expectedAfter;
+                    }
+                    trackedNoCompetingBefore = false;
+                    trackedNonPreserveTokenBefore = null;
+                    trackedNonPreserveExpectedBump = false;
                 }
             };
         };
@@ -8141,7 +8178,7 @@
         };
         const unmountConcurrentOthers = async () => {
             const preserveDuringConcurrent = Boolean(vrmToPreserveDuringLoad && isPreservedVrmStillUntouched());
-            const vrmUnmountHooks = preserveDuringConcurrent ? makeVrmPreserveUnmountHooks() : null;
+            const vrmUnmountHooks = makeVrmUnmountHooks();
             if (options.skipHostUnmount !== true) {
                 await hideOtherAvatarRuntimesForPNGTuber({
                     loadToken,
@@ -8174,7 +8211,7 @@
         }));
         try {
             if (options.skipHostUnmount !== true) {
-                const vrmUnmountHooks = vrmToPreserveDuringLoad ? makeVrmPreserveUnmountHooks() : null;
+                const vrmUnmountHooks = makeVrmUnmountHooks();
                 await hideOtherAvatarRuntimesForPNGTuber({
                     loadToken,
                     isCurrent: isCurrentLoad,

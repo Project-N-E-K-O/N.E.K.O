@@ -702,6 +702,7 @@ async function _initLive2DModelInner(replacement) {
         return;
     }
 
+    let activeStartupLoadToken = null;
     try {
         console.log('开始初始化Live2D模型，路径:', targetModelPath);
 
@@ -964,6 +965,7 @@ async function _initLive2DModelInner(replacement) {
             const switchAttempt = window.appState?._switchAttemptCounter || 0;
             const loading = startupManager.loadModel(targetModelPath, loadOptions);
             let loadToken = startupManager._activeLoadToken;
+            activeStartupLoadToken = loadToken;
             let loadedModel;
             try {
                 loadedModel = await loading;
@@ -979,6 +981,7 @@ async function _initLive2DModelInner(replacement) {
                     || startupManager._activeLoadToken !== loadToken) return;
                 const retry = startupManager.loadModel(targetModelPath, loadOptions);
                 loadToken = startupManager._activeLoadToken;
+                activeStartupLoadToken = loadToken;
                 loadedModel = await retry;
             }
             if (loadOptions.preservePreviousUntilLoaded) {
@@ -1056,8 +1059,10 @@ async function _initLive2DModelInner(replacement) {
         console.error('Live2D 管理器自动初始化失败:', error);
         console.error('错误堆栈:', error.stack);
         if (error?.name !== 'LoadSuperseded'
-            && !window.appState?.isSwitchingCatgirl
-            && (window.lanlan_config?.model_type || 'live2d').toLowerCase() === 'live2d'
+            && !isModelManagerPage
+            && stillOwnsInitialLive2DStartup()
+            && (activeStartupLoadToken == null || startupManager?._activeLoadToken === activeStartupLoadToken)
+            && (initialHostToken === null || window.AvatarRuntimeHost?.getSwitchToken?.() === initialHostToken)
             && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'live2d'
             && isDeferredHiddenVrmForLive2D()) {
             window.AvatarRuntimeHost?.getAdapter?.('vrm')?.retirePendingCommit?.();

@@ -502,6 +502,7 @@ async function autoInitMMDOnMainPage() {
     // do not resume old settings/assets on the successor's (possibly reused) manager.
     const catgirlName = window.lanlan_config?.lanlan_name;
     const startupAttempt = window.appState?._switchAttemptCounter || 0;
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
     const effectiveMmdPath = value => {
         const raw = typeof value === 'string' ? value.trim() : '';
         return raw && raw !== 'undefined' && raw !== 'null'
@@ -551,6 +552,14 @@ async function autoInitMMDOnMainPage() {
             : !startupAttemptChanged() || ownsAcceptedRefresh()
                 || (!!manager && window.mmdManager === manager
                     && !manager._isDisposed && !window.mmdManager?.currentModel?.mesh));
+    const retirePendingVrmOnStartupFailure = () => {
+        if (!window.appState?.isSwitchingCatgirl
+            && (initialHostToken === null || window.AvatarRuntimeHost?.getSwitchToken?.() === initialHostToken)
+            && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
+            && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
+            window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
+        }
+    };
     const scheduleCurrentMmdRecovery = () => {
         // A fresh initializer exits while a switch owns the page. Preserve the
         // one recovery opportunity for the surviving owner after settlement.
@@ -680,11 +689,7 @@ async function autoInitMMDOnMainPage() {
             }
             const detail = (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败';
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail });
-            if (!window.appState?.isSwitchingCatgirl
-                && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
-                && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
-                window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
-            }
+            retirePendingVrmOnStartupFailure();
             return;
         }
         if (manager) {
@@ -815,11 +820,7 @@ async function autoInitMMDOnMainPage() {
             console.error('[MMD Init] MMD 自动加载失败:', e);
             if (deferredFailure) window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'failed' });
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
-            if (!window.appState?.isSwitchingCatgirl
-                && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
-                && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
-                window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
-            }
+            retirePendingVrmOnStartupFailure();
         }
     } finally {
         if (!stillOwnsStartup()) window.MMDLoadingOverlay.end(loadingSessionId);
