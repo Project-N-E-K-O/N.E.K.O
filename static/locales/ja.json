@@ -1959,6 +1959,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "hopscotch": "Hopscotch",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2050,6 +2051,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "hopscotch": "Hopscotch",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "無料版はAPIキー不要です",
