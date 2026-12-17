@@ -4085,6 +4085,7 @@
         var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
             ? Object.assign({}, I.state.turnLifecycle)
             : null;
+        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var snapshotMessages = Array.isArray(snapshot.messages)
             ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
             : [];
@@ -4102,7 +4103,6 @@
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
-        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var postClearMessages = [];
         liveMessages.forEach(function (msg) {
             if (!msg) return;
@@ -4114,6 +4114,20 @@
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
+        var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
+            || Boolean(liveTurnLifecycle)
+            || postClearMessages.length > 0;
+        if (settleStreamingSnapshotMessages) {
+            // When the active turn pipeline is not being restored (e.g. old WS closed
+            // or dropped a terminal turn_end while retired, or a newer turn took over),
+            // settle orphaned snapshot streaming bubbles to 'sent' so live-turn guards
+            // and Markdown rendering never stay stuck in streaming state.
+            snapshotMessages.forEach(function (msg) {
+                if (msg && msg.role === 'assistant' && msg.status === 'streaming') {
+                    msg.status = 'sent';
+                }
+            });
+        }
         I.setMessages(snapshotMessages.concat(postClearMessages));
         if (typeof I.setTurnLifecycle === 'function') {
             if (liveTurnLifecycle) {

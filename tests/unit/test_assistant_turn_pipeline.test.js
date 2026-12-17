@@ -3509,4 +3509,50 @@ test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end p
     });
     assert.equal(completedRes.pipelineRestoreCalls, 0);
     assert.equal(S.assistantTurnId, null);
+
+    // 4) Fallback previousReactMessages branch in app-character.js (when host lacks restoreSwitchSnapshot)
+    //    must also settle orphaned streaming assistant bubbles to 'sent' when !canRestoreActiveTurn.
+    const fallbackMsgs = [];
+    h.window.reactChatWindowHost = {
+        getState: () => ({ messages: [] }),
+        setMessages: (msgs) => { fallbackMsgs.push(...msgs); },
+    };
+    const fallbackSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: true };
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    vm.runInNewContext(
+        `(function () {
+            var switchHasCommitted = false;
+            var _switchOldSocket = fallbackSock;
+            var chatUiClearedForSwitch = true;
+            var previousDocumentTitle = 'Old Title';
+            var previousReactSwitchSnapshot = null;
+            var previousReactMessages = [
+                { id: 'm-fb-1', role: 'assistant', status: 'streaming', blocks: [{ type: 'text', text: '半截回复' }] },
+                { id: 'm-fb-2', role: 'user', status: 'sent', blocks: [{ type: 'text', text: '你好' }] }
+            ];
+            var previousChatTurnState = { turnId: 'turn-fb', endSealed: false, assistantTurnId: 'turn-fb' };
+            var previousAssistantTurnLifecycle = null;
+            ${restoreFnSlice}
+            restorePreviousChatUi();
+        })()`,
+        {
+            window: h.window,
+            document: { title: 'New Title' },
+            console: { warn() {} },
+            S,
+            WebSocket: WebSocketMock,
+            Object,
+            String,
+            Array,
+            Set,
+            fallbackSock,
+        },
+    );
+    assert.equal(fallbackMsgs.length, 2);
+    assert.equal(fallbackMsgs[0].status, 'sent', 'fallback rollback without active turn must settle streaming assistant bubble');
+    assert.equal(fallbackMsgs[1].status, 'sent');
 });

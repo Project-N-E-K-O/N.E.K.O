@@ -1119,7 +1119,15 @@
                         seenIds.add(msgId);
                         return true;
                     });
-                    const mergedReactMessages = previousReactMessages.concat(postClearReactMessages);
+                    const settleFallbackStreaming = !canRestoreActiveTurn || postClearReactMessages.length > 0;
+                    const normalizedPreviousReactMessages = settleFallbackStreaming
+                        ? previousReactMessages.map(msg => (
+                            msg && msg.role === 'assistant' && msg.status === 'streaming'
+                                ? Object.assign({}, msg, { status: 'sent' })
+                                : msg
+                        ))
+                        : previousReactMessages;
+                    const mergedReactMessages = normalizedPreviousReactMessages.concat(postClearReactMessages);
                     if (typeof window.reactChatWindowHost.setMessages === 'function') {
                         window.reactChatWindowHost.setMessages(mergedReactMessages);
                     } else if (typeof window.reactChatWindowHost.appendMessage === 'function') {

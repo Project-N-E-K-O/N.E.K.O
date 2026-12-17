@@ -2482,6 +2482,14 @@
             || S.assistantPendingTurnServerId
             || S.assistantSpeechActiveTurnId;
         var disconnectedTurnId = rawDisconnectedTurnId ? String(rawDisconnectedTurnId).trim() : '';
+        if (source !== 'session_ended_by_server'
+                && window.AssistantTurnPipeline
+                && typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
+            // Settle in-flight streaming bubbles & flush/clear pipeline queues on
+            // socket_close without latching suppressAssistantStreamUntilNextSession
+            // (unlike session_ended_by_server, reconnects resume normal streaming).
+            window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'socket_close');
+        }
         emitAssistantSpeechCancel(source || 'socket_close');
         try {
             window.dispatchEvent(new CustomEvent('neko:websocket-disconnected', {
@@ -2496,6 +2504,7 @@
         if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
             window.AssistantTurnPipeline.setTurnId(null);
         }
+        window.realisticGeminiCurrentTurnId = null;
         S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
