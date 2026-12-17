@@ -1140,15 +1140,13 @@ async def _run_phase2_generation(
         except Exception:
             privacy_active = True
 
-        has_desktop_context = prompt_context is not None and bool(
-            prompt_context.state_section
-            or prompt_context.screen_section
-            or (window_source_active and prompt_context.external_section)
-        )
-
         def _apply_privacy_degradation() -> None:
             nonlocal pending_degraded_system_prompt, use_vision, screenshot_b64
-            if has_desktop_context:
+            if prompt_context is not None and (
+                prompt_context.state_section
+                or prompt_context.screen_section
+                or (window_source_active and prompt_context.external_section)
+            ):
                 from dataclasses import replace as _dc_replace
                 from config.prompts.prompts_proactive import (
                     get_proactive_format_sections,
@@ -1258,12 +1256,12 @@ async def _run_phase2_generation(
                 on_model_reply()
                 on_model_reply = None
 
+        # The tier also governs retained dialogue history, even on a text-only turn.
+        tier = messenger_payload["context_tier"]
         recheck_consent = None
-        has_screen = vision_consent_required or bool(messenger_payload.get("images"))
-        if has_screen or (has_desktop_context and not privacy_active):
-            # Activity-only drafts still require the saved setting but not live screen sharing.
+        if tier != "private":
             recheck_consent = partial(
-                _check_proactive_vision_consent, live_consent_check if has_screen or vision_allowed else None,
+                _check_proactive_vision_consent, None if tier == "activity" else live_consent_check,
             )
 
         try:
