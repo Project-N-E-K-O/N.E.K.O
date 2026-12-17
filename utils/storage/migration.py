@@ -1423,8 +1423,13 @@ def _move_hobby_directory(
             receipt["mode"] = stat.S_IMODE(info.st_mode)
         checkpoint(retaining_hobby=receipt, **updates)
     try:
-        _move_entry_keeping_mode(source, destination, overwrite=not retaining)
+        _move_entry_keeping_mode(source, destination, overwrite=slot == "withdraw")
     except OSError as exc:
+        if slot == "restore" and isinstance(exc, FileExistsError):
+            raise StorageMigrationError(
+                "migration_publish_conflict",
+                "恢复期间出现新的作品目录，已保留新目录、原目标备份和迁移事务。",
+            ) from exc
         if pending and (isinstance(exc, FileExistsError) or _path_is_absent(destination)):
             # This call failed before moving anything. Do not leave a pending
             # receipt needing an inode on a volume which reports zero.
@@ -2395,15 +2400,16 @@ def _has_recovery_only_content(root: Path) -> bool:
 
 
 def root_has_user_content(root: Path, *, config_manager) -> bool:
-    """Whether ``root`` already holds runtime data a migration would replace."""
-    return _root_has_user_content(root, config_manager=config_manager)
+    """Whether the target has data that needs confirmation before migration."""
+    return _root_has_reusable_content(root, config_manager=config_manager) or _has_recovery_only_content(root)
 
 
-def _root_has_user_content(root: Path, *, config_manager) -> bool:
+def _root_has_reusable_content(root: Path, *, config_manager) -> bool:
+    """Only data this build handles can make a target authoritative."""
     try:
         from utils.cloudsave_runtime import LEGACY_RUNTIME_DIR_NAMES, runtime_root_has_user_content
 
-        if runtime_root_has_user_content(root, config_manager=config_manager) or _has_recovery_only_content(root):
+        if runtime_root_has_user_content(root, config_manager=config_manager):
             return True
         # Only the entries the probe above does not know: it has its own
         # rules for config and theater defaults that must stay in force.
@@ -3829,18 +3835,18 @@ def run_pending_storage_migration(
                 "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
             )
 
-        target_has_user_content = _root_has_user_content(target_root, config_manager=config_manager)
+        target_has_reusable_content = _root_has_reusable_content(target_root, config_manager=config_manager)
         use_existing_target = (
             not resuming_v1_copy
-            and target_has_user_content
+            and target_has_reusable_content
             and selection_source in {"legacy", POLICY_SELECTION_SOURCE_RECOVERED}
         )
         confirmed_existing_target_content = resuming_v1_copy or bool(
             payload.get("confirmed_existing_target_content")
         )
 
-        if target_has_user_content and not confirmed_existing_target_content and (
-            not use_existing_target or _has_recovery_only_content(target_root)
+        if not confirmed_existing_target_content and (
+            (target_has_reusable_content and not use_existing_target) or _has_recovery_only_content(target_root)
         ):
             raise StorageMigrationError(
                 "target_confirmation_required",
@@ -4284,7 +4290,7 @@ def run_pending_storage_migration(
         # meantime, and a failure from VERIFYING on keeps the transaction for
         # recovery, so published entries and their backup would be stranded.
         # The dot-named transaction directory does not count as content.
-        if use_existing_target and not _root_has_user_content(
+        if use_existing_target and not _root_has_reusable_content(
             target_root, config_manager=config_manager
         ):
             raise StorageMigrationError(
