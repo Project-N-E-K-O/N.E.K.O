@@ -1414,13 +1414,48 @@ def _rollback_interrupted_publish(
                 f"无法确认原始副本，已保留迁移事务，恢复原件后重试: {entry_name}",
             )
 
-    def _move_into_trash(entry_name: str, target_entry: Path) -> None:
+    def _require_withdrawn_copy(entry_name: str, proof: str | None = None) -> None:
+        """Check what we actually release, including on a later startup."""
+        path = trash_root / entry_name
+        _require_recovery_directory(path)
+        matches = True
+        if proof is None:
+            # No in-process witness survived the interruption. Compare this
+            # copy once to the checkpoint, never to the restored original.
+            proof = _target_entry_proof(path)
+            staged = stage_root / entry_name
+            expected = _published_manifest(entry_name)
+            if entry_name not in published_entries and os.path.lexists(staged):
+                matches = entry_name == publishing_entry and _holds_only_own_publish_reservation(
+                    path, staged, expected, reservation if reservation.get("entry") == entry_name else None,
+                )
+            else:
+                matches = entry_name in candidates and isinstance(expected, dict) and _snapshot_path(path) == expected
+        if not matches or _target_entry_proof(path) != proof:
+            raise StorageMigrationError(
+                "migration_hobby_stage_review",
+                "暂存的作品与原件不一致，已保留原件和迁移事务，请人工核对后再继续。",
+            )
+
+    withdrawn_proofs: dict[str, str] = {}
+
+    def _move_into_trash(entry_name: str, target_entry: Path, target_proof: str | None) -> None:
         if not os.path.lexists(target_entry):
             return
         _require_original(entry_name)
         trash_entry = trash_root / entry_name
         trash_root.mkdir(exist_ok=True)
         ensure_entry_parents(trash_root, entry_name)
+        if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+            if not _path_is_absent(trash_entry):
+                _require_withdrawn_copy(entry_name)
+            if target_proof is not None:
+                if _target_entry_proof(target_entry) != target_proof:
+                    raise StorageMigrationError(
+                        "migration_publish_conflict",
+                        f"迁移目标在回滚前又被改动，已保留目标、备份与事务目录: {entry_name}",
+                    )
+                withdrawn_proofs[entry_name] = target_proof
         # Left by an earlier attempt that stopped right after this move, with
         # an identical copy put back at the target since: nothing to keep.
         _remove_existing_path(trash_entry)
@@ -1460,6 +1495,11 @@ def _rollback_interrupted_publish(
     }
     raw_staged_targets = payload.get("staged_target_manifests")
     staged_target_manifests = raw_staged_targets if isinstance(raw_staged_targets, dict) else {}
+
+    def _published_manifest(name: str) -> dict[str, Any] | None:
+        manifest = published_manifests.get(name) if name in published_entries else None
+        return manifest if isinstance(manifest, dict) else staged_target_manifests.get(name)
+
     raw_reservation = payload.get("publish_reservation")
     reservation = raw_reservation if isinstance(raw_reservation, dict) else {}
     candidates = list(
@@ -1503,11 +1543,8 @@ def _rollback_interrupted_publish(
         # failed or the process stopped right after the move): the staged
         # copy is gone, and the target must still be exactly that copy.
         moved_unrecorded = entry_name == publishing_entry and not was_published and not os.path.lexists(staged_entry)
-        expected_manifest = (
-            published_manifests.get(entry_name) if was_published else staged_target_manifests.get(entry_name)
-        )
-        if was_published and not isinstance(expected_manifest, dict):
-            expected_manifest = staged_target_manifests.get(entry_name)
+        expected_manifest = _published_manifest(entry_name)
+        target_proof = None
         if (
             (was_published or moved_unrecorded)
             # Once marked as restoring, the target is the restored original or
@@ -1520,6 +1557,8 @@ def _rollback_interrupted_publish(
                     "migration_rollback_required",
                     f"迁移事务缺少已发布目标清单，拒绝回滚: {entry_name}",
                 )
+            if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                target_proof = _target_entry_proof(target_entry)
             if _snapshot_path(target_entry) != expected_manifest:
                 # Written since it was published (a sync client while the app
                 # was down): rolling back would delete those writes. Keep the
@@ -1552,7 +1591,7 @@ def _rollback_interrupted_publish(
                     "migration_publish_conflict",
                     f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
                 )
-            _move_into_trash(entry_name, target_entry)
+            _move_into_trash(entry_name, target_entry, target_proof)
             if mark_restoring is not None and entry_name not in restoring_entries:
                 mark_restoring(entry_name)
                 restoring_entries.add(entry_name)
@@ -1596,7 +1635,7 @@ def _rollback_interrupted_publish(
             # and something was written there since: leave it, as a publish
             # that fails on a newcomer does.
             continue
-        _move_into_trash(entry_name, target_entry)
+        _move_into_trash(entry_name, target_entry, target_proof)
 
     # Restoring the original target may take time. Do not discard a staged
     # or withdrawn copy on the strength of the earlier check alone.
@@ -1604,6 +1643,7 @@ def _rollback_interrupted_publish(
         _require_recovery_parents(name, stage_root, trash_root)
         if not _path_is_absent(trash_root / name):
             _require_original(name)
+            _require_withdrawn_copy(name, withdrawn_proofs.get(name))
         elif not _path_is_absent(stage_root / name):
             _require_original(name, unrecorded_stage=None if candidates else stage_root / name)
     _remove_transaction(transaction_root)
