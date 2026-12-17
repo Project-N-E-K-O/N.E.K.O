@@ -197,8 +197,15 @@ def install(host):
     from .supervisor import Policy, register
 
     def current_round(turn):
+        if _phrase(turn.text) not in _TIME:
+            return None
         active = host._reviews.get("game_time")
-        return active.issue if active and _phrase(turn.text) in _TIME else None
+        if active is not None and host.valid(active):
+            return active.issue
+        # Only a new explicit question may renew a review against the original clocks.
+        games = turn.owner.component("games")
+        guess = games.guess if games is not None else None
+        return from_game(guess.conflict) if guess and guess.conflict else None
 
     register(host.owner, "game_time", current_round)
     register(host.owner, "appointment", _question, policy=Policy(

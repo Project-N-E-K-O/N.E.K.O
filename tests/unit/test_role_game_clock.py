@@ -17,6 +17,7 @@ from utils import game_route_state
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "early_finish", "late", "new_break", "replaced", "enough", "not_running", "disabled",
+    "expired", "expired_reload", "expired_new_break",
 ])
 async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
     from main_routers import shared_state
@@ -104,6 +105,44 @@ async def test_server_guess_window_with_one_timed_break(monkeypatch, case):
             run.assert_not_called()
             return
         assert len(reviews._tasks) == 1
+        if case.startswith("expired"):
+            from main_logic.role_runtime import issues
+
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*tuple(reviews._tasks)), 1)
+            original = reviews._reviews["game_time"]
+            now += 30
+            # Advance the original review's own expiry without changing asyncio's clock.
+            with monkeypatch.context() as expired:
+                expired.setattr(issues, "monotonic", lambda: original.issue._start + 30)
+                reviews._expire(original)
+            assert "game_time" not in reviews._reviews
+            if case == "expired_reload":
+                manager._reload_generation = 1
+            elif case == "expired_new_break":
+                work.timer.start("rest")
+            sync()
+            assert owner.component("games").guess is first
+            assert not reviews._tasks
+            run.assert_awaited_once()
+
+            read = say("这一局来得及吗？")
+            if case != "expired":
+                assert reviews.last is None and not reviews._tasks
+                return
+            fresh = reviews.last
+            assert fresh is not None and fresh is not original
+            assert fresh.sources == {"expression"}
+            assert fresh.issue.matches(original.issue)
+            assert fresh.issue.key[2:] == (rest.deadline, first.started, game.ROUND_GUESS_SECONDS)
+            assert "advice" not in json.loads(read())
+            await asyncio.wait_for(asyncio.gather(*tuple(reviews._tasks)), 1)
+            assert json.loads(read())["advice"]["suggestion"] == "Stop early"
+            sync()
+            assert json.loads(say("时间够吗？")())["advice"]["suggestion"] == "Stop early"
+            assert run.await_count == 2
+            return
+
         read = say("这一局来得及吗？")
         item = reviews.last
         assert item.sources == {"specialist", "expression"}
