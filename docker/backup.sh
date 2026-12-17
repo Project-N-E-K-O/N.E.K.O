@@ -159,6 +159,26 @@ check_hobbies_id() {
     hobbies_id=$_current_id
 }
 
+# 正式目录缺失时，迁移可能尚未归还原目标的作品。只核对事务的
+# 固定备份位置，不遍历内容，也不把事务或手动另存的副本加入清单。
+hobby_backup_clear() {
+    _transactions=$state/.smtx
+    [ ! -L "$_transactions" ] || return 1
+    [ -e "$_transactions" ] || return 0
+    [ -d "$_transactions" ] && [ -r "$_transactions" ] && [ -x "$_transactions" ] || return 1
+    for _tx in "$_transactions"/????????????; do
+        case "${_tx##*/}" in *[!0123456789abcdef]*) continue ;; esac
+        for _parent in "$_tx" "$_tx/backup" "$_tx/backup/companion"; do
+            [ ! -L "$_parent" ] || return 1
+            [ -e "$_parent" ] || continue 2
+            [ -d "$_parent" ] && [ -x "$_parent" ] || return 1
+        done
+        _original=$_tx/backup/companion/hobbies
+        [ ! -L "$_original" ] && [ ! -e "$_original" ] || return 1
+    done
+    return 0
+}
+
 # 预览和冷备都要重新核对作品目录。未开始创作时目录可缺失；
 # 路径不明确时中止，避免用一份缺少作品的备份轮换掉旧副本。
 backup_item_present() {
@@ -171,6 +191,10 @@ backup_item_present() {
     for _part in .local share N.E.K.O companion hobbies; do
         _dir=$_dir/$_part
         if [ ! -L "$_dir" ] && [ ! -e "$_dir" ]; then
+            if ! hobby_backup_clear; then
+                echo "backup: 无法确认 companion/hobbies 已从迁移事务恢复，请先完成恢复。保留旧归档。" >&2
+                exit 1
+            fi
             return 1
         fi
         # 旧安装的共享数据路径可能经过链接。只允许继续确认作品缺失，

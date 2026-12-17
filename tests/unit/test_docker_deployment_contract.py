@@ -227,7 +227,9 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
     assert not (tmp_path / "backups").exists()
 
 
-@pytest.mark.parametrize("layout", ["absent", "present", "removed", "replaced"])
+@pytest.mark.parametrize(
+    "layout", ["absent", "present", "removed", "replaced", "pending", "pending_empty", "unrelated", "shell"],
+)
 def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     """Run both inventories on private files. No Docker daemon is contacted."""
     shell = shutil.which("sh")
@@ -249,15 +251,30 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     out = tmp_path / "backups"
     out.mkdir()
     work = state / "companion" / "hobbies" / "drawing.txt"
-    if layout != "absent":
+    pending = layout in ("pending", "pending_empty")
+    if layout not in ("absent", "unrelated", "shell"):
         work.parent.mkdir(parents=True)
-        work.write_bytes(b"original work")
-    if layout in ("removed", "replaced"):
+        if layout != "pending_empty":
+            work.write_bytes(b"original work")
+    if layout in ("removed", "replaced") or pending:
         old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
         with tarfile.open(old, "w:gz") as archive:
             archive.add(state, arcname=state.relative_to(home).as_posix())
         os.utime(old, (1, 1))
         before = old.read_bytes()
+
+    backup = state / ".smtx" / "0123456789ab" / "backup" / "companion"
+    if pending:
+        backup.mkdir(parents=True)
+        work.parent.rename(backup / "hobbies")
+    elif layout == "present":
+        # Leftover cleanup does not supersede an existing official directory.
+        (backup / "hobbies").mkdir(parents=True)
+    elif layout == "shell":
+        backup.mkdir(parents=True)
+    elif layout == "unrelated":
+        (backup / "other").mkdir(parents=True)
+        (backup / "other" / "note.txt").write_bytes(b"other")
 
     retained = state / "companion" / "hobbies.neko-kept-123456789abc" / "manual.txt"
     retained.parent.mkdir(parents=True)
@@ -283,8 +300,16 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
         capture_output=True, encoding="utf-8", timeout=30,
     )
     archives = list(out.glob("*.tar.gz"))
-    assert "companion/hobbies.neko-kept-*" in result.stdout
     assert retained.read_bytes() == b"save separately"
+    if pending:
+        assert (backup / "hobbies").is_dir() and not work.parent.exists()
+        if layout == "pending":
+            assert (backup / "hobbies" / work.name).read_bytes() == b"original work"
+        assert result.returncode != 0 and "companion/hobbies" in result.stderr
+        assert "迁移事务" in result.stderr
+        assert archives == [old] and old.read_bytes() == before
+        return
+    assert "companion/hobbies.neko-kept-*" in result.stdout
     if layout in ("removed", "replaced"):
         assert (work.parent.parent / "parked" / work.name).read_bytes() == b"original work"
         if layout == "replaced":
@@ -297,6 +322,7 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
         with tarfile.open(archives[0]) as archive:
             assert config.relative_to(home).as_posix() in archive.getnames()
             assert retained.relative_to(home).as_posix() not in archive.getnames()
+            assert not any(".smtx" in name for name in archive.getnames())
             if layout == "present":
                 drawing = archive.extractfile(work.relative_to(home).as_posix())
                 assert drawing and drawing.read() == b"original work"
