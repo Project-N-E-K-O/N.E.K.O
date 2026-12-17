@@ -205,6 +205,7 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
     ),
     *product(("unchanged", "saved_off"), ("activity_only", "plain_activity")),
     ("unchanged", "private"),
+    ("expired", "plain"),
 ])
 async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, tmp_path, material, switch):
     from types import SimpleNamespace
@@ -252,6 +253,13 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
         if prepared and switch == "takeover":
             await asyncio.sleep(0)
             manager.state.is_proactive_preempted = lambda _: True
+        if prepared and switch == "expired":
+            from main_logic.role_runtime import execution
+
+            await asyncio.sleep(0)
+            # Only the scheduled branch expires while settings are being read.
+            later = host.kernel._clock() + execution._MESSENGER.ttl + 1
+            monkeypatch.setattr(host.kernel, "_clock", lambda: later)
         return {}
 
     settings = AsyncMock(side_effect=current_settings)
@@ -329,6 +337,10 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
         assert not branches(host)
         if stopped and switch == "takeover":
             assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        elif switch == "expired":
+            assert host.current() and not manager.state.is_proactive_preempted("s")
+            release.assert_awaited_once_with(manager, "s")
+            assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE
         elif stopped:
             release.assert_awaited_once_with(manager, "s")
             assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
