@@ -264,3 +264,92 @@ def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollb
     assert (source / _BOOK).read_bytes() == a
     assert (target / _BOOK).read_bytes() == b
     assert not transaction.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("update", ["before_withdrawal", "after_withdrawal", "while_stopped", "unchanged"])
+def test_hobby_rollback_keeps_a_target_only_edit_across_restarts(tmp_path, monkeypatch, update):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    checkpoint = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    published = target / _BOOK
+    backup = transaction / "backup" / _BOOK
+    withdrawn = transaction / "trash" / _BOOK
+    assert published.read_bytes() == a and backup.read_bytes() == b
+
+    def edit(path):
+        assert path.read_bytes() == a
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE works SET title = 'journal C'")
+        data = path.read_bytes()
+        assert data not in (a, b)
+        return data
+
+    c = None
+    expected = "migration_hobby_stage_review"
+    if update == "before_withdrawal":
+        original_check = migration._source_matches_checkpoint
+
+        def edit_during_recheck(payload, source_root, name, **kwargs):
+            nonlocal c
+            if name == _ENTRY and kwargs.get("require_manifest") and c is None:
+                c = edit(published)
+            return original_check(payload, source_root, name, **kwargs)
+
+        with monkeypatch.context() as sync:
+            sync.setattr(migration, "_source_matches_checkpoint", edit_during_recheck)
+            result = migration.run_pending_storage_migration(manager)
+        expected = "migration_publish_conflict"
+    elif update == "after_withdrawal":
+        move = migration._move_entry_keeping_mode
+
+        def edit_after_move(previous, destination):
+            nonlocal c
+            move(previous, destination)
+            if Path(destination) == withdrawn.parent:
+                c = edit(withdrawn)
+
+        with monkeypatch.context() as sync:
+            sync.setattr(migration, "_move_entry_keeping_mode", edit_after_move)
+            result = migration.run_pending_storage_migration(manager)
+    else:
+        # Stop after restoring B, before discarding the withdrawn copy of A.
+        def stop_at_cleanup(path):
+            assert path == transaction
+            assert published.read_bytes() == b and withdrawn.read_bytes() == a
+            raise _PowerLoss
+
+        with monkeypatch.context() as interrupt:
+            interrupt.setattr(migration, "_remove_transaction", stop_at_cleanup)
+            with pytest.raises(_PowerLoss):
+                migration.run_pending_storage_migration(manager)
+
+        if update == "unchanged":
+            retry = migration.run_pending_storage_migration(manager)
+            assert retry["error_code"] == "migration_requires_newer_version"
+            assert (source / _BOOK).read_bytes() == a and published.read_bytes() == b
+            assert not transaction.exists()
+            return
+
+        c = edit(withdrawn)
+        result = migration.run_pending_storage_migration(manager)
+
+    assert c is not None
+    for attempt in range(2):
+        if attempt:
+            result = migration.run_pending_storage_migration(manager)
+        assert (source / _BOOK).read_bytes() == a
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+        if update == "before_withdrawal":
+            assert published.read_bytes() == c and backup.read_bytes() == b
+        else:
+            assert published.read_bytes() == b and withdrawn.read_bytes() == c
+            assert not migration.can_accept_paused_migration_target(result["payload"])
+        assert not result["completed"] and result["error_code"] == expected
+        assert result["payload"]["txid"] == checkpoint["txid"]
+        assert migration.is_storage_migration_pending(result["payload"])
