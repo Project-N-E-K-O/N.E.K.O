@@ -847,16 +847,38 @@ test('return button art retries a failed load of the same source, then gives up'
 test('registry loads before core in every Avatar and chat template', () => {
   for (const relativePath of REGISTRY_TEMPLATES) {
     const source = fs.readFileSync(path.join(PROJECT_ROOT, relativePath), 'utf8');
-    const registryIndex = source.indexOf('cat-resource-registry.js');
-    assert.ok(registryIndex >= 0, `${relativePath} must load the resource registry`);
-    const registryTag = source.slice(Math.max(0, registryIndex - 120), registryIndex + 180);
-    assert.match(registryTag, /cat-resource-registry\.js\?v=\{\{\s*static_asset_version/,
-      `${relativePath} must version the resource registry`);
-    const coreIndex = source.indexOf('avatar-ui-buttons/core.js');
-    if (relativePath === 'templates/chat.html') {
-      assert.equal(coreIndex, -1, 'chat.html must remain a chat-only window');
-    } else {
+    if (relativePath === 'templates/index.html') {
+      const registryIndex = source.indexOf('cat-resource-registry.js');
+      assert.ok(registryIndex >= 0, `${relativePath} must load the resource registry`);
+      const registryTag = source.slice(Math.max(0, registryIndex - 120), registryIndex + 180);
+      assert.match(registryTag, /cat-resource-registry\.js\?v=\{\{\s*static_asset_version/,
+        `${relativePath} must version the resource registry`);
+      const coreIndex = source.indexOf('avatar-ui-buttons/core.js');
       assert.ok(coreIndex > registryIndex, `${relativePath} must load registry before core`);
+    } else if (relativePath === 'templates/chat.html') {
+      assert.equal(source.indexOf('avatar-ui-buttons/cat-resource-registry.js'), -1,
+        'chat.html must use app-shell init for cat-resource-registry');
+      assert.equal(source.indexOf('avatar-ui-buttons/core.js'), -1,
+        'chat.html must remain a chat-only window');
+      const bundleIndex = source.indexOf('neko-chat-shell.iife.js');
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="cat-resource-registry"><\/script>/
+      );
+      assert.ok(bundleIndex >= 0, 'chat.html must load neko-chat-shell.iife.js');
+      assert.ok(initMatch && initMatch.index > bundleIndex,
+        'chat.html must activate cat-resource-registry via versioned init.js after chat-shell');
+    } else {
+      assert.equal(source.indexOf('/static/avatar/avatar-ui-buttons/'), -1,
+        `${relativePath} must not load legacy avatar-ui-buttons scripts`);
+      const bundleMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/neko-avatar-buttons-base\.iife\.js\?v=\{\{\s*static_asset_version[^"]*"><\/script>/
+      );
+      const initMatch = source.match(
+        /<script\s+src="\/static\/dist\/app-shell\/init\.js\?v=\{\{\s*static_asset_version[^"]*"\s+data-init-domain="avatar-ui-buttons-base"><\/script>/
+      );
+      assert.ok(bundleMatch, `${relativePath} must load versioned neko-avatar-buttons-base.iife.js`);
+      assert.ok(initMatch && initMatch.index > bundleMatch.index,
+        `${relativePath} must activate avatar-ui-buttons-base via versioned init.js after bundle`);
     }
   }
 });
