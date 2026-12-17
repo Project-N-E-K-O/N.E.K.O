@@ -1828,7 +1828,7 @@ export function _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src?: any) {
     try {
         return new URL(src, window.location.href).pathname;
     } catch (_: any) {
-        return String(src || '').split(/[?#]/)[0];
+        return String(src).split(/[?#]/)[0];
     }
 }
 

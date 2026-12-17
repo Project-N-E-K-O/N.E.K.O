@@ -166,7 +166,25 @@ function createMockElement(tagName: string, byId: Map<string, any>) {
     querySelectorAll() {
       return [];
     },
-    closest() {
+    closest(sel: string) {
+      const suffixMatch = /^\[id\$="([^"]+)"\]$/.exec(sel.trim());
+      let cur: any = el;
+      while (cur) {
+        if (suffixMatch && typeof cur.id === 'string' && cur.id.endsWith(suffixMatch[1])) {
+          return cur;
+        }
+        if (sel.startsWith('#') && cur.id === sel.slice(1)) {
+          return cur;
+        }
+        if (
+          sel.startsWith('.') &&
+          (String(cur.className || '').split(/\s+/).includes(sel.slice(1)) ||
+            cur.classList?.contains?.(sel.slice(1)))
+        ) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
       return null;
     },
     getBoundingClientRect() {
@@ -370,6 +388,15 @@ function createBaseSandbox(options?: {
     sessionMap,
     getReloadCount: () => reloadCount,
     getWinListenerCount: (type: string) => winTarget.getListenerCount(type),
+    flushRafs: (maxRounds = 4) => {
+      for (let round = 0; round < maxRounds && rafs.size > 0; round += 1) {
+        const pending = Array.from(rafs.values());
+        rafs.clear();
+        for (const fn of pending) {
+          fn(1000 + (round + 1) * 16);
+        }
+      }
+    },
   };
 }
 
@@ -693,6 +720,132 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
 
     // Safe degradation when sessionControl is absent
     expect(runQuickScreenShareProbe(undefined)).toBe('false');
+  });
+
+  it('NekoCatMindYarnObservationAdapter emits chat_yarn_drag_completed on settled release and suppresses cancelled drags', () => {
+    const env = createBaseSandbox();
+    vm.runInContext(baseBundleCode, env.context, { filename: 'neko-avatar-buttons-base.iife.js' });
+    env.doc.currentScript = {
+      src: 'http://127.0.0.1:48911/static/dist/app-shell/init.js?v=yarn-drag-test',
+      getAttribute: (name: string) => (name === 'data-init-domain' ? 'avatar-ui-buttons-base' : null),
+    };
+    vm.runInContext(initCode, env.context, { filename: 'init.js' });
+
+    class FakeManager {}
+    env.win.AvatarButtonMixin.apply(FakeManager.prototype, 'live2d', {});
+    const manager = new FakeManager() as any;
+    const returnContainer = manager.createReturnButton();
+    returnContainer.style.display = 'block';
+    returnContainer.getBoundingClientRect = () => ({
+      left: 100,
+      top: 100,
+      width: 64,
+      height: 64,
+      right: 164,
+      bottom: 164,
+    });
+    const returnBtn = env.byId.get('live2d-btn-return');
+    expect(returnBtn).toBeTruthy();
+    returnBtn.setAttribute('data-neko-idle-tier', 'cat1');
+
+    const observations: any[] = [];
+    env.win.addEventListener('neko:cat-mind:observation', (event: any) => {
+      if (event?.detail) {
+        observations.push(event.detail);
+      }
+    });
+
+    // Normal drag from far away toward cat1 -> must emit chat_yarn_drag_completed once after RAF settle.
+    const startRect = { left: 460, top: 100, width: 48, height: 48 };
+    const midRect = { left: 310, top: 100, width: 48, height: 48 };
+    const endRect = { left: 190, top: 100, width: 48, height: 48 };
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'start',
+          sessionId: 'yarn-normal-1',
+          coordinateSpace: 'viewport',
+          timestamp: 2000,
+          screenRect: startRect,
+        },
+      }),
+    );
+    expect(env.win.NekoCatMindYarnObservationAdapter.getGateSnapshot().yarnDragActive).toBe(true);
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'move',
+          sessionId: 'yarn-normal-1',
+          coordinateSpace: 'viewport',
+          timestamp: 2050,
+          screenRect: midRect,
+        },
+      }),
+    );
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'end',
+          sessionId: 'yarn-normal-1',
+          coordinateSpace: 'viewport',
+          timestamp: 2100,
+          screenRect: endRect,
+          moved: true,
+        },
+      }),
+    );
+    expect(observations).toHaveLength(0);
+    env.flushRafs();
+    expect(observations).toHaveLength(1);
+    expect(observations[0].type).toBe('chat_yarn_drag_completed');
+    expect(observations[0].detail.sessionId).toBe('yarn-normal-1');
+    expect(observations[0].detail.endedNearCat).toBe(true);
+    expect(env.win.NekoCatMindYarnObservationAdapter.getGateSnapshot()).toEqual({
+      yarnDragActive: false,
+      yarnSettling: false,
+    });
+
+    // Identical geometry cancelled -> must NOT emit chat_yarn_drag_completed.
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'start',
+          sessionId: 'yarn-cancel-2',
+          coordinateSpace: 'viewport',
+          timestamp: 3000,
+          screenRect: startRect,
+        },
+      }),
+    );
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'move',
+          sessionId: 'yarn-cancel-2',
+          coordinateSpace: 'viewport',
+          timestamp: 3050,
+          screenRect: midRect,
+        },
+      }),
+    );
+    env.win.dispatchEvent(
+      new env.win.CustomEvent('neko:chat-yarn-user-drag', {
+        detail: {
+          phase: 'cancel',
+          sessionId: 'yarn-cancel-2',
+          coordinateSpace: 'viewport',
+          timestamp: 3100,
+          screenRect: endRect,
+          cancelled: true,
+        },
+      }),
+    );
+    env.flushRafs();
+    expect(observations).toHaveLength(1);
+    expect(env.win.NekoCatMindYarnObservationAdapter.getGateSnapshot()).toEqual({
+      yarnDragActive: false,
+      yarnSettling: false,
+    });
   });
 
   it('neko-pet-shell.iife.js can activate base -> home-extras -> desktop-window seamlessly (1B-C4c readiness)', () => {
