@@ -56,6 +56,8 @@ import {
     _getNekoIdleReturnButtonFromContainer,
     _getNekoIdleReturnContainerFromButton,
     _isNekoIdleAnimationRestartUrlForSource,
+    _isNekoIdleCat1EdgePeekActive,
+    _restoreNekoIdleCat1EdgePeekBeforeDrag,
 } from './idle-drag-and-subactions';
 import {
     _appendNekoIdleCat1PlaygroundMoveActivityPoint,
@@ -448,6 +450,10 @@ export function _acquireNekoIdleCat1PlaygroundDropLifecycle(button?: any, entryD
     _clearNekoIdleHoverPlayback(button.querySelector('.neko-idle-return-art'));
     _clearNekoIdleThoughtBubble(button);
 
+    // Release the screen-edge pose and hover lock before physics measures the cat.
+    if (_isNekoIdleCat1EdgePeekActive(button)) {
+        _restoreNekoIdleCat1EdgePeekBeforeDrag(container);
+    }
     container.classList.add('is-cat1-playground-drop');
     _dispatchNekoIdleCat1PlaygroundState(button, true, 'acquire');
     return state;
