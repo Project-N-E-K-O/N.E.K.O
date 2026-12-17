@@ -326,6 +326,8 @@ sudo sh preflight.sh /覆盖文件里的/neko-home /覆盖文件里的/logs   # 
 `docker/backup.sh` 在**宿主机**运行，只做三件客观的事：按固定清单打包**不可重建的主副本**、
 排除可以从镜像 / 网络重建的内容、生成校验和与清单让恢复方能验证。频率与保留份数由你决定。
 
+恢复时另存的作品副本（`companion/hobbies.neko-kept-*`）不在归档内，请核对位置并单独保存。
+
 ```bash
 sudo sh backup.sh                        # 冷备到 docker/backups/（默认先停容器）
 sudo sh backup.sh --keep 7               # 只保留最近 7 份

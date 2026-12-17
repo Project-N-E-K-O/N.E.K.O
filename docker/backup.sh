@@ -147,6 +147,18 @@ cloudsave_backups
 instance_access.key
 "
 
+# 首次盘点、打包前复查及 tar 所用的工作目录必须指向同一份作品。
+hobbies_id=''
+check_hobbies_id() {
+    _current_id=$(stat -c '%d:%i' -- "$1") || _current_id=''
+    if [ -z "$_current_id" ] || [ "${_current_id##*:}" = 0 ] ||
+        { [ -n "$hobbies_id" ] && [ "$_current_id" != "$hobbies_id" ]; }; then
+        echo "backup: 无法确认 companion/hobbies 仍是盘点时的目录，中止备份并保留旧归档" >&2
+        exit 1
+    fi
+    hobbies_id=$_current_id
+}
+
 # 预览和冷备都要重新核对作品目录。未开始创作时目录可缺失；
 # 路径不明确时中止，避免用一份缺少作品的备份轮换掉旧副本。
 backup_item_present() {
@@ -181,16 +193,15 @@ backup_item_present() {
         echo "backup: companion/hobbies 不可读，中止备份" >&2
         exit 1
     fi
+    check_hobbies_id "$_dir"
 }
 
 found=''
 missing=''
-hobbies_expected=0
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
     if backup_item_present "$item"; then
         found="$found $item"
-        if [ "$item" = "companion/hobbies" ]; then hobbies_expected=1; fi
     else
         missing="$missing $item"
     fi
@@ -203,6 +214,7 @@ unset _scoped_state
 
 echo "backup: 数据目录 $home_dir"
 echo "backup: 将打包:$found"
+echo "backup: 恢复时另存的作品副本（companion/hobbies.neko-kept-*）不在备份内，请核对位置并单独保存。"
 [ -n "$missing" ] && echo "backup: 不存在（跳过，全新安装属正常）:$missing"
 
 # ssl/ 与 instance_access.key 决定"终端要不要重新配对"，单独点名提示
@@ -452,7 +464,7 @@ for item in $MUST_LIST; do
     fi
 done
 # 首次盘点已确认的作品不能在打包前静默缺席，否则轮转会淘汰完整备份。
-if [ "$hobbies_expected" = 1 ] && [ "$include_hobbies" = 0 ]; then
+if [ -n "$hobbies_id" ] && [ "$include_hobbies" = 0 ]; then
     echo "backup: companion/hobbies 在盘点后消失，中止备份并保留旧归档" >&2
     exit 1
 fi
@@ -489,6 +501,7 @@ create_archive() (
         # 只还原 . 和 ./ 子项的归档名及硬链接，不改符号链接的内容。
         cd -P -- "$state/companion/hobbies" || exit 1
         [ "$(pwd -P)" = "$resolved_home/.local/share/N.E.K.O/companion/hobbies" ] || exit 1
+        check_hobbies_id .
         set -- '--transform=flags=rh;s,^\.\(/\|$\),.local/share/N.E.K.O/companion/hobbies\1,' . "$@"
     fi
     set -f

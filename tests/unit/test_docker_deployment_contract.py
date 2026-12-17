@@ -218,6 +218,7 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
         assert result.returncode == 0, result.stderr
         inventory = next(line for line in result.stdout.splitlines() if "将打包:" in line)
         assert "config" in inventory.split()
+        assert "companion/hobbies.neko-kept-*" in result.stdout
         assert ("companion/hobbies" in inventory.split()) == (layout == "present")
     else:
         assert result.returncode != 0
@@ -226,8 +227,8 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
     assert not (tmp_path / "backups").exists()
 
 
-@pytest.mark.parametrize("remove_between_checks", [False, True])
-def test_backup_rechecks_hobbies_before_rotation(tmp_path, remove_between_checks):
+@pytest.mark.parametrize("layout", ["absent", "present", "removed", "replaced"])
+def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     """Run both inventories on private files. No Docker daemon is contacted."""
     shell = shutil.which("sh")
     if not shell or not shutil.which("stat") or subprocess.run(
@@ -247,21 +248,30 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, remove_between_checks
     config.write_bytes(b"settings")
     out = tmp_path / "backups"
     out.mkdir()
-    if remove_between_checks:
-        work = state / "companion" / "hobbies" / "drawing.txt"
+    work = state / "companion" / "hobbies" / "drawing.txt"
+    if layout != "absent":
         work.parent.mkdir(parents=True)
         work.write_bytes(b"original work")
+    if layout in ("removed", "replaced"):
         old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
         with tarfile.open(old, "w:gz") as archive:
             archive.add(state, arcname=state.relative_to(home).as_posix())
         os.utime(old, (1, 1))
         before = old.read_bytes()
 
+    retained = state / "companion" / "hobbies.neko-kept-123456789abc" / "manual.txt"
+    retained.parent.mkdir(parents=True)
+    retained.write_bytes(b"save separately")
+
     # The script calls inspect between inventories even with --no-stop.
     wrapper = """
         docker() {
-            if [ -d "$state/companion/hobbies" ]; then
+            if [ "$LAYOUT" = removed ] || [ "$LAYOUT" = replaced ]; then
                 mv "$state/companion/hobbies" "$state/companion/parked" || return 1
+            fi
+            if [ "$LAYOUT" = replaced ]; then
+                mkdir "$state/companion/hobbies" || return 1
+                echo replacement > "$state/companion/hobbies/drawing.txt"
             fi
             echo false
         }
@@ -269,12 +279,16 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, remove_between_checks
     """
     result = subprocess.run(
         [shell, "-c", wrapper, "./backup.sh", "--container", "sample", "--no-stop", "--keep", "1"],
-        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks"},
+        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks", "LAYOUT": layout},
         capture_output=True, encoding="utf-8", timeout=30,
     )
     archives = list(out.glob("*.tar.gz"))
-    if remove_between_checks:
+    assert "companion/hobbies.neko-kept-*" in result.stdout
+    assert retained.read_bytes() == b"save separately"
+    if layout in ("removed", "replaced"):
         assert (work.parent.parent / "parked" / work.name).read_bytes() == b"original work"
+        if layout == "replaced":
+            assert work.read_bytes().strip() == b"replacement"
         assert result.returncode != 0 and "companion/hobbies" in result.stderr
         assert archives == [old] and old.read_bytes() == before
     else:
@@ -282,6 +296,10 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, remove_between_checks
         assert len(archives) == 1
         with tarfile.open(archives[0]) as archive:
             assert config.relative_to(home).as_posix() in archive.getnames()
+            assert retained.relative_to(home).as_posix() not in archive.getnames()
+            if layout == "present":
+                drawing = archive.extractfile(work.relative_to(home).as_posix())
+                assert drawing and drawing.read() == b"original work"
 
 
 def test_entrypoint_ssl_preserves_existing_certs_by_default():
