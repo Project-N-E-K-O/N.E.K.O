@@ -49,4 +49,5 @@ async def _run_author_managed_game_chat(
         prompt,
         prompt_locale=prompt_locale,
         character_info_getter=_get_character_info,
+        timeout=_AUTHOR_PROMPT_TIMEOUT_SECONDS,
     )

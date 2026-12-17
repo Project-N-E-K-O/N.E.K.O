@@ -47,6 +47,13 @@ _BADMINTON_PX_PER_METER = 12.0 * 3.28084
 _badminton_recent_score_sessions: Dict[tuple[str, str], dict] = {}
 _BADMINTON_SCORES_DB_PATH: Path | None = None
 _BADMINTON_MIGRATION_LOCK = threading.Lock()
+_BADMINTON_SESSION_LOCK = threading.RLock()
+_BADMINTON_SCHEMA_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("mode", "TEXT NOT NULL DEFAULT 'spectator'"),
+    ("line_in_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("net_touch_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("zone_in_count", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 # Existing installs created this DB next to the former main_routers/game_router.py,
 # i.e. in main_routers/ -- keep the legacy lookup anchored there.
@@ -218,6 +225,14 @@ def _open_badminton_scores_db(
     return conn
 
 
+def _badminton_table_columns(conn: sqlite3.Connection) -> set[str]:
+    """Return the current set of column names on ``badminton_scores``."""
+    return {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(badminton_scores)").fetchall()
+    }
+
+
 def _ensure_badminton_scores_schema(conn: sqlite3.Connection) -> None:
     """Create or migrate the ``badminton_scores`` table and score index."""
     conn.execute(
@@ -237,22 +252,32 @@ def _ensure_badminton_scores_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    badminton_columns = {
-        str(row["name"])
-        for row in conn.execute("PRAGMA table_info(badminton_scores)").fetchall()
-    }
-    if "mode" not in badminton_columns:
-        conn.execute("ALTER TABLE badminton_scores ADD COLUMN mode TEXT NOT NULL DEFAULT 'spectator'")
-    badminton_score_count_columns = {
-        "line_in_count": "INTEGER NOT NULL DEFAULT 0",
-        "net_touch_count": "INTEGER NOT NULL DEFAULT 0",
-        "zone_in_count": "INTEGER NOT NULL DEFAULT 0",
-    }
-    for column_name, column_definition in badminton_score_count_columns.items():
-        if column_name not in badminton_columns:
-            conn.execute(
-                f"ALTER TABLE badminton_scores ADD COLUMN {column_name} {column_definition}"
-            )
+    badminton_columns = _badminton_table_columns(conn)
+    missing_columns = [
+        (column_name, column_definition)
+        for column_name, column_definition in _BADMINTON_SCHEMA_MIGRATION_COLUMNS
+        if column_name not in badminton_columns
+    ]
+    if missing_columns:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                current_columns = _badminton_table_columns(conn)
+                for column_name, column_definition in _BADMINTON_SCHEMA_MIGRATION_COLUMNS:
+                    if column_name not in current_columns:
+                        conn.execute(
+                            f"ALTER TABLE badminton_scores ADD COLUMN {column_name} {column_definition}"
+                        )
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+        else:
+            for column_name, column_definition in missing_columns:
+                conn.execute(
+                    f"ALTER TABLE badminton_scores ADD COLUMN {column_name} {column_definition}"
+                )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_bd_scores_score ON badminton_scores(score DESC)"
     )
@@ -389,9 +414,10 @@ def _badminton_score_totals_match_submission(data: dict, expected: Any) -> bool:
 def _prune_badminton_score_sessions(now: float | None = None) -> None:
     """Remove expired entries from the in-memory score-session cache."""
     current = time.time() if now is None else now
-    for key, meta in list(_badminton_recent_score_sessions.items()):
-        if float(meta.get("expires_at") or 0.0) <= current:
-            _badminton_recent_score_sessions.pop(key, None)
+    with _BADMINTON_SESSION_LOCK:
+        for key, meta in list(_badminton_recent_score_sessions.items()):
+            if float(meta.get("expires_at") or 0.0) <= current:
+                _badminton_recent_score_sessions.pop(key, None)
 
 
 def _remember_badminton_score_session(
@@ -407,15 +433,16 @@ def _remember_badminton_score_session(
     clean_name, clean_session = _badminton_player_identity(lanlan_name, session_id)
     if not clean_name or not clean_session:
         return
-    _prune_badminton_score_sessions()
-    meta: Dict[str, Any] = {
-        "mode": clean_mode,
-        "expires_at": time.time() + _BADMINTON_SCORE_SESSION_TTL_SECONDS,
-    }
     clean_totals = _badminton_score_totals_from_data(score_totals)
-    if clean_totals:
-        meta["score_totals"] = clean_totals
-    _badminton_recent_score_sessions[(clean_name, clean_session)] = meta
+    with _BADMINTON_SESSION_LOCK:
+        _prune_badminton_score_sessions()
+        meta: Dict[str, Any] = {
+            "mode": clean_mode,
+            "expires_at": time.time() + _BADMINTON_SCORE_SESSION_TTL_SECONDS,
+        }
+        if clean_totals:
+            meta["score_totals"] = clean_totals
+        _badminton_recent_score_sessions[(clean_name, clean_session)] = meta
 
 
 def _badminton_end_payload_completed_round(data: dict) -> bool:
@@ -453,18 +480,19 @@ def _badminton_score_submission_allowed(data: dict, *, reserve: bool = False) ->
     if not session_key:
         return False
     lanlan_name, session_id, mode = session_key
-    _prune_badminton_score_sessions()
     key = (lanlan_name, session_id)
-    meta = _badminton_recent_score_sessions.get(key)
-    if not (meta and meta.get("mode") == mode):
-        return False
-    if not _badminton_score_totals_match_submission(data, meta.get("score_totals")):
-        return False
-    if meta.get("reserved") is True:
-        return False
-    if reserve:
-        meta["reserved"] = True
-    return True
+    with _BADMINTON_SESSION_LOCK:
+        _prune_badminton_score_sessions()
+        meta = _badminton_recent_score_sessions.get(key)
+        if not (meta and meta.get("mode") == mode):
+            return False
+        if not _badminton_score_totals_match_submission(data, meta.get("score_totals")):
+            return False
+        if meta.get("reserved") is True:
+            return False
+        if reserve:
+            meta["reserved"] = True
+        return True
 
 
 def _badminton_score_data_for_insert(data: dict) -> dict:
@@ -473,9 +501,11 @@ def _badminton_score_data_for_insert(data: dict) -> dict:
     if not session_key:
         return data
     lanlan_name, session_id, mode = session_key
-    meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
-    totals = meta.get("score_totals") if isinstance(meta, dict) else None
-    if not isinstance(totals, dict):
+    with _BADMINTON_SESSION_LOCK:
+        meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
+        raw_totals = meta.get("score_totals") if isinstance(meta, dict) else None
+        totals = dict(raw_totals) if isinstance(raw_totals, dict) else None
+    if totals is None:
         return data
     insert_data = dict(data)
     insert_data.update({
@@ -493,9 +523,10 @@ def _release_badminton_score_session_reservation(data: dict) -> None:
     if not session_key:
         return
     lanlan_name, session_id, _mode = session_key
-    meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
-    if meta:
-        meta.pop("reserved", None)
+    with _BADMINTON_SESSION_LOCK:
+        meta = _badminton_recent_score_sessions.get((lanlan_name, session_id))
+        if meta:
+            meta.pop("reserved", None)
 
 
 def _consume_badminton_score_session(data: dict) -> None:
@@ -504,7 +535,8 @@ def _consume_badminton_score_session(data: dict) -> None:
     if not session_key:
         return
     lanlan_name, session_id, _mode = session_key
-    _badminton_recent_score_sessions.pop((lanlan_name, session_id), None)
+    with _BADMINTON_SESSION_LOCK:
+        _badminton_recent_score_sessions.pop((lanlan_name, session_id), None)
 
 
 def _badminton_leaderboard_total_players(conn: sqlite3.Connection) -> int:

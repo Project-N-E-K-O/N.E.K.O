@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+from contextlib import closing
 import inspect
 import logging
 import sqlite3
+import sys
 import threading
 import typing
 from pathlib import Path
@@ -567,8 +570,11 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
         async def ainvoke(self, _messages):
             return SimpleNamespace(content=self._reply)
 
-    async def _fake_create_llm(model, *_args, **_kwargs):
+    captured_ctx_timeouts: list[float | None] = []
+
+    async def _fake_create_llm(model, *_args, **kwargs):
         captured_ctx_model.append(model)
+        captured_ctx_timeouts.append(kwargs.get("timeout"))
         return _FakeLLM('{"rollingSummary": "ok", "signals": {}}')
 
     monkeypatch.setattr(
@@ -590,8 +596,10 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
     assert captured_ctx_model == ["sentinel-organizer-model"]
     assert org_out["rollingSummary"] == "ok"
 
-    # 4. author_prompt late-binding _get_character_info
+    # 4. author_prompt late-binding _get_character_info and _AUTHOR_PROMPT_TIMEOUT_SECONDS
     captured_ctx_model.clear()
+    captured_ctx_timeouts.clear()
+    monkeypatch.setattr(gr_author_prompt, "_AUTHOR_PROMPT_TIMEOUT_SECONDS", 2.5)
     monkeypatch.setattr(
         gr_author_prompt,
         "_get_character_info",
@@ -615,6 +623,7 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
         }),
     )
     assert captured_ctx_model == ["sentinel-author-model"]
+    assert captured_ctx_timeouts == [2.5]
     assert author_out["source"]["model"] == "sentinel-author-model"
 
     # 5. passive_guard_decision late-binding DECISION_TIMEOUT_SECONDS
@@ -647,3 +656,171 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
     )
     assert decided is not None and decided["recommendedAction"] == gr_pgd.PREPARE
     assert captured_timeout == [1.25]
+
+
+def _seed_legacy_badminton_db(db_path: Path) -> None:
+    """Create a pre-migration ``badminton_scores`` DB lacking mode and shot-count columns."""
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.execute(
+            """
+            CREATE TABLE badminton_scores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                lanlan_name TEXT NOT NULL DEFAULT '',
+                score INTEGER NOT NULL,
+                streak INTEGER NOT NULL,
+                max_distance_px REAL NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO badminton_scores (session_id, lanlan_name, score, streak, max_distance_px) "
+            "VALUES ('legacy-1', 'OldPlayer', 30, 3, 120.0)"
+        )
+        conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_badminton_scores_concurrent_legacy_schema_and_file_migration(tmp_path) -> None:
+    """Concurrent off-loop readers/writers must migrate legacy DB schemas without duplicate-column errors."""
+    sessions_backup = dict(svc_scores._badminton_recent_score_sessions)
+    svc_scores._badminton_recent_score_sessions.clear()
+    try:
+        # 1. Direct concurrent reads + write against legacy-schema DB (10 rounds).
+        for round_idx in range(10):
+            db_path = tmp_path / f"legacy_direct_{round_idx}.db"
+            _seed_legacy_badminton_db(db_path)
+
+            def _open_direct(game_type="badminton", *, _p=db_path):
+                return svc_scores._open_badminton_scores_db(game_type, db_path_override=_p)
+
+            def _insert_direct(data, *, game_type="badminton", _open=_open_direct):
+                return svc_scores._badminton_insert_score(data, game_type=game_type, open_db_fn=_open)
+
+            session_id = f"sess-direct-{round_idx}"
+            svc_scores._remember_badminton_score_session(
+                "Lan",
+                session_id,
+                "duel",
+                {"score": 77, "streak": 5, "max_distance_px": 210.0},
+            )
+            results = await asyncio.gather(
+                svc_scores.aget_badminton_leaderboard("badminton", open_db_fn=_open_direct),
+                svc_scores.aget_badminton_leaderboard("badminton", open_db_fn=_open_direct),
+                svc_scores.aget_badminton_leaderboard("badminton", open_db_fn=_open_direct),
+                svc_scores.aget_badminton_leaderboard("badminton", open_db_fn=_open_direct),
+                svc_scores.asubmit_badminton_score(
+                    "badminton",
+                    {
+                        "session_id": session_id,
+                        "lanlan_name": "Lan",
+                        "mode": "duel",
+                        "score": 77,
+                        "streak": 5,
+                        "max_distance_px": 210.0,
+                    },
+                    insert_score_fn=_insert_direct,
+                ),
+            )
+            assert all(r["ok"] is True for r in results)
+            assert results[-1]["rank"] == 1
+            assert results[-1]["total_players"] == 2
+
+        # 2. Concurrent readers triggering legacy shutil.copy2 file migration + column migration (5 rounds).
+        for round_idx in range(5):
+            legacy_path = tmp_path / f"legacy_src_{round_idx}.db"
+            _seed_legacy_badminton_db(legacy_path)
+            docs_dir = tmp_path / f"docs_{round_idx}"
+            flag_holder = SimpleNamespace()
+
+            def _open_migrating(
+                game_type="badminton",
+                *,
+                _legacy=legacy_path,
+                _docs=docs_dir,
+                _holder=flag_holder,
+            ):
+                return svc_scores._open_badminton_scores_db(
+                    game_type,
+                    db_path_override=None,
+                    legacy_db_path=_legacy,
+                    config_manager_getter=lambda: SimpleNamespace(app_docs_dir=_docs),
+                    migration_flag_holder=_holder,
+                )
+
+            boards = await asyncio.gather(
+                *(
+                    svc_scores.aget_badminton_leaderboard("badminton", open_db_fn=_open_migrating)
+                    for _ in range(4)
+                )
+            )
+            assert all(b["ok"] is True and b["total_scores"] == 1 for b in boards)
+            assert boards[0]["top"][0]["score"] == 30
+            assert (docs_dir / "state" / "game_scores" / "badminton_scores.db").is_file()
+    finally:
+        svc_scores._badminton_recent_score_sessions.clear()
+        svc_scores._badminton_recent_score_sessions.update(sessions_backup)
+
+
+def test_sync_submit_badminton_score_concurrent_threads_single_consume() -> None:
+    """Concurrent calls to sync ``submit_badminton_score`` must consume a session at most once."""
+    sessions_backup = dict(svc_scores._badminton_recent_score_sessions)
+    svc_scores._badminton_recent_score_sessions.clear()
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-7)
+    try:
+        for round_idx in range(30):
+            session_id = f"sync-race-{round_idx}"
+            payload = {
+                "session_id": session_id,
+                "lanlan_name": "Lan",
+                "mode": "duel",
+                "score": 60,
+                "streak": 4,
+                "max_distance_px": 180.0,
+            }
+            svc_scores._remember_badminton_score_session(
+                "Lan",
+                session_id,
+                "duel",
+                {"score": 60, "streak": 4, "max_distance_px": 180.0},
+            )
+            barrier = threading.Barrier(4)
+            counter_lock = threading.Lock()
+            insert_count = 0
+            results: list[dict] = []
+
+            def _counting_insert(_data, *, game_type="badminton"):
+                nonlocal insert_count
+                assert game_type == "badminton"
+                with counter_lock:
+                    insert_count += 1
+                return 1, 1, True
+
+            def _worker():
+                barrier.wait()
+                res = svc_scores.submit_badminton_score(
+                    "badminton",
+                    dict(payload),
+                    insert_score_fn=_counting_insert,
+                )
+                with counter_lock:
+                    results.append(res)
+
+            threads = [threading.Thread(target=_worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+                assert not t.is_alive()
+
+            ok_count = sum(1 for r in results if r.get("ok") is True)
+            invalid_count = sum(1 for r in results if r == {"ok": False, "reason": "invalid_session"})
+            assert ok_count == 1, f"round {round_idx}: expected 1 success, got {results}"
+            assert invalid_count == 3, f"round {round_idx}: expected 3 rejects, got {results}"
+            assert insert_count == 1, f"round {round_idx}: expected 1 insert, got {insert_count}"
+    finally:
+        sys.setswitchinterval(old_interval)
+        svc_scores._badminton_recent_score_sessions.clear()
+        svc_scores._badminton_recent_score_sessions.update(sessions_backup)

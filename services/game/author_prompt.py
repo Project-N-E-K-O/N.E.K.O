@@ -114,6 +114,7 @@ async def _run_author_managed_game_chat(
     *,
     prompt_locale: str | None = None,
     character_info_getter: Callable[[str], Dict[str, Any]] | None = None,
+    timeout: float | None = None,
 ) -> Dict[str, Any]:
     """Run one bounded request without creating or retaining a game session."""
     from utils.llm_client import create_chat_llm_async
@@ -127,6 +128,7 @@ async def _run_author_managed_game_chat(
         character_info=character_info,
         prompt_locale=prompt_locale or character_info.get("user_language_full"),
     )
+    effective_timeout = _AUTHOR_PROMPT_TIMEOUT_SECONDS if timeout is None else timeout
     set_call_type("game_chat")
     llm = await create_chat_llm_async(
         character_info["model"],
@@ -135,11 +137,11 @@ async def _run_author_managed_game_chat(
         provider_type=character_info.get("provider_type"),
         api_protocol=character_info.get("api_protocol"),
         max_completion_tokens=800,
-        timeout=_AUTHOR_PROMPT_TIMEOUT_SECONDS,
+        timeout=effective_timeout,
     )
     started_at = time.perf_counter()
     async with llm:
-        async with asyncio.timeout(_AUTHOR_PROMPT_TIMEOUT_SECONDS):
+        async with asyncio.timeout(effective_timeout):
             result = await llm.ainvoke(messages)  # noqa: LLM_INPUT_BUDGET  # Public contract caps messages at 32 / 64k characters total.
     return {
         "reply": str(getattr(result, "content", "") or ""),
