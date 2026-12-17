@@ -2590,3 +2590,216 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
         switchVm.cleanup();
     }
 });
+
+test('13. R6 regressions: model-sync & tutorial restoreOverride clear temporary avatar flag, paused MMD stays mounted on /api/characters failure, preparing VRM skips duplicate reload', async () => {
+    // (1) Chat model-sync receipt.applied === true clears __nekoTemporaryAvatarOverrideActive
+    //     so subsequent visibilitychange checkAndLoadVRM cross-type fallback still runs.
+    let modelSyncLoadCalls = 0;
+    const syncVrmMgr = {
+        _isInitialized: true,
+        scene: {},
+        camera: {},
+        currentModel: null,
+        _loadState: 'idle',
+        _isLoadingModel: false,
+        _isDisposed: false,
+        renderer: { domElement: null },
+        async loadModel(url) {
+            modelSyncLoadCalls += 1;
+            this.currentModel = { vrm: {}, url };
+            this._loadState = 'ready';
+        },
+        resumeRendering() {},
+        setupFloatingButtons() {},
+    };
+    const syncVm = createHostVm(
+        ['static/app/app-chat-sync.js', 'static/vrm/vrm-init.js'],
+        {
+            VRM_PATHS: { isLoaded: true },
+            convertVRMModelPath: (p) => p,
+            lanlan_config: { lanlan_name: 'Neko', model_type: 'live2d', live3d_sub_type: '' },
+            appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
+            live2dManager: {
+                _lastLoadedModelPath: '/synced/model.model3.json',
+                _modelLoadState: 'ready',
+                getCurrentModel: () => ({ id: 'synced-l2d' }),
+            },
+            vrmManager: syncVrmMgr,
+            isMainUIHiddenByModelManager: () => false,
+            handleModelReload: async (_name, opts) => {
+                if (opts && opts.temporaryConfig) {
+                    syncVm.win.__nekoTemporaryAvatarOverrideActive = true;
+                }
+                return true;
+            },
+            fetch: async (url, init) => {
+                const s = String(url);
+                if (s.includes('/api/chat-sync/status')) {
+                    return { ok: true, json: async () => ({ characters: [{ displayName: 'Neko', characterSyncId: 'u1' }] }) };
+                }
+                if (s.includes('/api/chat-sync/characters/u1/model-sync/tok-1') && init?.method === 'POST') {
+                    return { ok: true, json: async () => ({ applied: true }) };
+                }
+                if (s.includes('/api/chat-sync/characters/u1/model-sync')) {
+                    return { ok: true, json: async () => ({ candidate: { name: 'Neko', token: 'tok-1', path: '/synced/model.model3.json' } }) };
+                }
+                if (s.includes('/api/characters')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                Neko: {
+                                    model_type: 'live3d',
+                                    live3d_sub_type: 'vrm',
+                                    _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/after-sync.vrm' } } },
+                                },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({}) };
+            },
+        }
+    );
+    try {
+        syncVm.win.VRM_PATHS.isLoaded = true;
+        syncVm.win.vrmManager = syncVrmMgr;
+        await syncVm.win.nekoChatSync.notifyMediaChanged();
+        assert.equal(
+            syncVm.win.__nekoTemporaryAvatarOverrideActive,
+            false,
+            'model-sync receipt.applied must clear __nekoTemporaryAvatarOverrideActive'
+        );
+        await syncVm.win.checkAndLoadVRM();
+        assert.equal(modelSyncLoadCalls, 1, 'visibilitychange VRM fallback must run after model-sync commits');
+    } finally {
+        syncVm.cleanup();
+    }
+
+    // (2) TutorialAvatarReloadController.restoreOverride() clears __nekoTemporaryAvatarOverrideActive in finally
+    //     even when called directly on prep failure and reloadModel throws.
+    const tutVm = createHostVm(
+        ['static/tutorial/avatar/reload-controller.js'],
+        {
+            __nekoTemporaryAvatarOverrideActive: true,
+            showCurrentModel: async () => {},
+        }
+    );
+    try {
+        const controller = tutVm.win.TutorialAvatarReloadController.createController({
+            host: { id: 'tut-host' },
+            getCurrentCharacterName: () => 'Neko',
+            reloadModel: async () => {
+                throw new Error('restore-reload-failed');
+            },
+            applyIdentityOverride: () => {},
+        });
+        controller.override = {
+            currentName: 'Neko',
+            snapshotPayload: {},
+            restoring: false,
+            proactiveRuntimeHold: true,
+        };
+        await controller.restoreOverride();
+        assert.equal(
+            tutVm.win.__nekoTemporaryAvatarOverrideActive,
+            false,
+            'restoreOverride finally must clear __nekoTemporaryAvatarOverrideActive even when reloadModel fails'
+        );
+        assert.equal(controller.override, null);
+    } finally {
+        tutVm.cleanup();
+    }
+
+    // (3) model-display.ts showCurrentModel keeps paused-but-visible MMD on /api/characters failure
+    //     even though MMD adapter.isMounted() returns false while _shouldRender === false.
+    const doc = makeFakeDocument();
+    const mmdContainer = doc.getElementById('mmd-container');
+    mmdContainer.style.display = 'block';
+    mmdContainer.classList.remove('hidden');
+    let showLive2dCalls = 0;
+    const mmdManager = { currentModel: { id: 'mmd-paused' }, _isDisposed: false, _shouldRender: false };
+    const win = {
+        document: doc,
+        lanlan_config: { lanlan_name: 'Neko', model_type: 'live3d', live3d_sub_type: 'mmd' },
+        mmdManager,
+        AvatarRuntimeHost: {
+            getAdapter: (kind) => (kind === 'mmd'
+                ? { kind: 'mmd', getManager: () => mmdManager, isMounted: () => Boolean(mmdManager.currentModel && !mmdManager._isDisposed && mmdManager._shouldRender) }
+                : null),
+            getManager: (kind) => (kind === 'mmd' ? mmdManager : null),
+        },
+        appUi: {},
+        console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+        setTimeout,
+        clearTimeout,
+    };
+    win.window = win;
+    const ctx = vm.createContext({
+        window: win,
+        self: win,
+        document: doc,
+        lanlan_config: win.lanlan_config,
+        console: win.console,
+        setTimeout,
+        clearTimeout,
+        fetch: async () => ({ ok: false, status: 503 }),
+    });
+    const rt = {
+        mod: {},
+        showLive2d() { showLive2dCalls += 1; },
+        hideLive2d() {},
+        playModelGoodbyeExit() {},
+        getActiveModelTransitionRect() { return null; },
+    };
+    const displayMod = runMigratedPartInContext('static/app/app-ui/model-display.js', ctx, { repoRoot: REPO_ROOT });
+    displayMod.initModelDisplay(rt);
+    await rt.showCurrentModel();
+    assert.equal(showLive2dCalls, 0, 'paused-but-visible MMD must NOT fall back to showLive2d on /api/characters failure');
+
+    // (4) VRM _loadState === 'preparing' must NOT trigger duplicate loadModel in checkAndLoadVRM.
+    let preparingLoadCalls = 0;
+    const prepVrmMgr = {
+        _isInitialized: true,
+        scene: {},
+        camera: {},
+        renderer: { domElement: null },
+        currentModel: { vrm: {}, url: '/user_vrm/same.vrm' },
+        _loadState: 'preparing',
+        _isLoadingModel: true,
+        _isDisposed: false,
+        async loadModel() { preparingLoadCalls += 1; },
+        resumeRendering() {},
+    };
+    const prepVm = createHostVm(
+        ['static/vrm/vrm-init.js'],
+        {
+            VRM_PATHS: { isLoaded: true },
+            convertVRMModelPath: (p) => p,
+            lanlan_config: { lanlan_name: 'Neko', model_type: 'live3d', live3d_sub_type: 'vrm' },
+            appState: { isSwitchingCatgirl: false },
+            isMainUIHiddenByModelManager: () => false,
+            vrmManager: prepVrmMgr,
+            fetch: async () => ({
+                ok: true,
+                json: async () => ({
+                    '猫娘': {
+                        Neko: {
+                            model_type: 'live3d',
+                            live3d_sub_type: 'vrm',
+                            _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/same.vrm' } } },
+                        },
+                    },
+                }),
+            }),
+        }
+    );
+    try {
+        prepVm.win.VRM_PATHS.isLoaded = true;
+        prepVm.win.vrmManager = prepVrmMgr;
+        await prepVm.win.checkAndLoadVRM();
+        assert.equal(preparingLoadCalls, 0, 'preparing VRM with matching URL must not double-trigger loadModel');
+    } finally {
+        prepVm.cleanup();
+    }
+});

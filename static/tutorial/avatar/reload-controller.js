@@ -257,6 +257,7 @@
                     this.revealPrepared();
                     this.clearViewportWatcher();
                     if (this.override === override) {
+                        window.__nekoTemporaryAvatarOverrideActive = false;
                         this.override = null;
                     }
                     if (this.overridePromise === restorePromise) {

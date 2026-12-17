@@ -67,11 +67,10 @@ export function initModelDisplay(rt: UiRuntime): void {
     }
 
     function isRuntimeMountedAndVisible(kind: string, containerId: string): boolean {
-        const adapter = getAvatarAdapter(kind);
+        // 兜底保留判定只看「模型是否在场且容器可见」，不受渲染暂停态（如切换/回滚期间
+        // MMD 的 _shouldRender === false）影响，避免把暂停中的模型误判为未加载而回退 Live2D。
         const manager = getAvatarManager(kind);
-        const hasModel = adapter && typeof adapter.isMounted === 'function'
-            ? !!adapter.isMounted()
-            : !!(manager && manager.currentModel);
+        const hasModel = !!(manager && manager.currentModel && !manager._isDisposed);
         const el = document.getElementById(containerId);
         return !!(hasModel && el && el.style.display !== 'none' && !el.classList.contains('hidden'));
     }

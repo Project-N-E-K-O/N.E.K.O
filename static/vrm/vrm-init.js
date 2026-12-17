@@ -1252,9 +1252,10 @@ window.checkAndLoadVRM = async function () {
                 }
             }
         }
-        // 若真实 VRMManager 明确记录 _loadState 且非 'ready'（如包围盒无效提前回退为 'idle'），
-        // 即便 URL 相同也必须重新加载，避免卡在未就绪状态。
-        if (!needReload && typeof window.vrmManager?._loadState === 'string' && window.vrmManager._loadState !== 'ready') {
+        // 若真实 VRMManager 明确处于未就绪的空闲态（如包围盒无效提前回退为 'idle'），
+        // 即便 URL 相同也必须重新加载；正在 preparing/settling 加载中时不重复触发。
+        if (!needReload && typeof window.vrmManager?._loadState === 'string'
+            && window.vrmManager._loadState === 'idle' && !window.vrmManager._isLoadingModel) {
             needReload = true;
         }
 

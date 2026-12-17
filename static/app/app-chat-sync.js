@@ -382,12 +382,15 @@
         var candidate;
         var failed = false;
         var loaded = false;
+        var prevTemporaryOverride = Boolean(window.__nekoTemporaryAvatarOverrideActive);
+        var enteredTemporaryReload = false;
         try {
             var value;
             try { value = await api('/characters/' + uid + '/model-sync'); }
             catch (_) { return; }
             candidate = value && value.candidate;
             if (!candidate || !isCurrentRole() || candidate.name !== name) return;
+            enteredTemporaryReload = true;
             await window.handleModelReload(name, { temporaryConfig: {
                 model_type: 'live2d', live3d_sub_type: '', model_path: candidate.path
             }, suppressToast: true, throwOnError: true, preservePreviousUntilLoaded: true });
@@ -396,15 +399,29 @@
             loaded = !!(manager && manager._lastLoadedModelPath === candidate.path && manager._modelLoadState === 'ready'
                 && typeof manager.getCurrentModel === 'function' && manager.getCurrentModel());
             var receipt = await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: loaded });
-            if (!receipt.applied && isCurrentRole()) {
+            if (receipt.applied && isCurrentRole()) {
+                // 候选模型已被服务端正式提交，清除临时形象标记，避免长期屏蔽跨类型兜底。
+                window.__nekoTemporaryAvatarOverrideActive = false;
+                enteredTemporaryReload = false;
+            } else if (!receipt.applied && isCurrentRole()) {
                 failed = true;
                 await window.handleModelReload(name, { suppressToast: true });
+                enteredTemporaryReload = false;
             }
         } catch (_) {
             failed = true;
             if (isCurrentRole()) {
                 if (!loaded) await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: false }).catch(function () {});
-                if (isCurrentRole()) await window.handleModelReload(name, { suppressToast: true }).catch(function () {});
+                if (isCurrentRole()) {
+                    var rolledBack = false;
+                    await window.handleModelReload(name, { suppressToast: true })
+                        .then(function (ok) { rolledBack = ok !== false; })
+                        .catch(function () {});
+                    if (!rolledBack && enteredTemporaryReload) {
+                        window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
+                    }
+                    enteredTemporaryReload = false;
+                }
             }
         } finally {
             modelFlight = null;

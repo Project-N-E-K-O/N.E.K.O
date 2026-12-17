@@ -224,8 +224,24 @@
 
     function resumePausedAvatarRuntimeOnRollback(hostOverride) {
         try {
-            const rollbackRenderer = configuredRenderer(window.lanlan_config);
             const rollbackHost = hostOverride || window.AvatarRuntimeHost;
+            let rollbackRenderer = configuredRenderer(window.lanlan_config);
+            if (!rollbackRenderer) {
+                const hostActiveKind = typeof rollbackHost?.getActiveKind === 'function'
+                    ? normalizeAvatarKind(rollbackHost.getActiveKind())
+                    : '';
+                if (hostActiveKind) {
+                    rollbackRenderer = hostActiveKind;
+                } else if (String(window.lanlan_config?.model_type || '').trim().toLowerCase() === 'live3d') {
+                    const mmdMgrFallback = rollbackHost?.getAdapter?.('mmd')?.getManager?.() || window.mmdManager || null;
+                    const vrmMgrFallback = rollbackHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
+                    if (mmdMgrFallback?.currentModel && !mmdMgrFallback._isDisposed) {
+                        rollbackRenderer = 'mmd';
+                    } else if (vrmMgrFallback?.currentModel && !vrmMgrFallback._isDisposed) {
+                        rollbackRenderer = 'vrm';
+                    }
+                }
+            }
             if (rollbackRenderer === 'live2d') {
                 const l2dAdapter = rollbackHost?.getAdapter?.('live2d');
                 const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
