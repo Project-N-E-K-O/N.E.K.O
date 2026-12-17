@@ -306,8 +306,14 @@ def _flips_assertion(
     actor, won = outcome(fact)
     claimed, claimed_win = outcome(assertion(claim))
     if won is not None and claimed_win is not None and cited_actor(claimed):
-        # Only complete names count, including an explicitly shared result.
-        matches = claimed == actor or claimed in re.split("[和与與及]", actor)
+        matches = claimed == actor
+        if not matches and claimed in actor:
+            # A conjunction can be part of a name (小林和子). Only split
+            # matching short nickname forms (小林和小乔). When ambiguous,
+            # neither a win nor a loss can be attributed to a substring.
+            if not re.fullmatch(r"([小大老阿]).(?:[和与與及]\1.)+", actor):
+                return True
+            matches = claimed in re.split("[和与與及]", actor)
         if (won == claimed_win) != matches:
             return True
     if claim != quip:
