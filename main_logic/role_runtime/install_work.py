@@ -20,8 +20,8 @@ from .work_music import listening
 _OPENING_GAP = {"steady": 45.0, "active": 15.0}
 
 
-async def selected(feature: str) -> bool:
-    """Read committed settings off the foreground path. A stored false wins."""
+async def selected(feature: str) -> bool | None:
+    """Return the effective choice, or None if committed settings could not be read."""
     from utils.conversation_settings_constants import WORK_COMPANION_KEYS
     switch = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}[feature]
     choice = os.getenv(switch)
@@ -35,7 +35,7 @@ async def selected(feature: str) -> bool:
         else:
             choices = await aload_global_conversation_settings(strict=True)
     except Exception:
-        return False
+        return None
     default = feature == "focus" or choice == "1"
     return choices.get(WORK_COMPANION_KEYS[feature], default) is True
 

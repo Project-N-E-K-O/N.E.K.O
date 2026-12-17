@@ -161,6 +161,66 @@ async def test_cover_feedback_requires_a_sent_card_and_a_color_request(chat, sen
         await chat.aclose()
 
 
+@pytest.mark.parametrize("boundary", ["current", "new_input", "session"])
+async def test_unreadable_settings_keep_show_local(chat, monkeypatch, boundary):
+    from utils.locale_text import get_locale_text
+
+    manager, life = chat.manager, chat.component("life")
+    session = manager.session
+    manager.send_status = AsyncMock()
+    apply = Mock()
+    monkeypatch.setattr(life, "_apply", apply)
+
+    async def unreadable(**kwargs):
+        if boundary == "new_input":
+            runtime.interrupt(manager)
+        elif boundary == "session":
+            manager.session = object()
+        raise OSError("settings unavailable")
+
+    settings = AsyncMock(side_effect=unreadable)
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", settings)
+    try:
+        marker = Mock()
+        await manager._process_stream_input(_input(data="/neko show"), on_dispatch_attempted=marker)
+        await life.settle()
+        settings.assert_awaited_once_with(strict=True, work_default=True)
+        apply.assert_not_called()
+        manager.render_chat_blocks.assert_not_awaited()
+        manager._start_turn_context.assert_not_called()
+        session.stream_text.assert_not_awaited()
+        if boundary == "current":
+            marker.assert_called_once_with()
+            manager.send_status.assert_awaited_once_with(get_locale_text("zh-CN", "chat.workReadUnavailable", ""))
+            manager._send_turn_end_to_frontend.assert_awaited_once()
+        else:
+            manager.send_status.assert_not_awaited()
+            manager._send_turn_end_to_frontend.assert_not_awaited()
+    finally:
+        await chat.aclose()
+
+
+@pytest.mark.parametrize("case", ["disabled", "ordinary_text"])
+async def test_disabled_or_noncommand_show_remains_ordinary_chat(chat, monkeypatch, case):
+    manager = chat.manager
+    manager.send_status = AsyncMock()
+    settings = AsyncMock(return_value={"companionHobbies": False})
+    text = "/neko show"
+    if case == "ordinary_text":
+        text += " and explain"
+        settings.side_effect = OSError("settings unavailable")
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", settings)
+    try:
+        await manager._process_stream_input(_input(data=text))
+        await chat.component("life").settle()
+        manager.session.stream_text.assert_awaited_once()
+        assert manager.session.stream_text.await_args.args[0] == text
+        manager.send_status.assert_not_awaited()
+        manager.render_chat_blocks.assert_not_awaited()
+    finally:
+        await chat.aclose()
+
+
 @pytest.mark.parametrize("new_input", [False, True])
 async def test_failed_artwork_card_keeps_command_local(chat, new_input):
     from utils.locale_text import get_locale_text
