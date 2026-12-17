@@ -23,7 +23,10 @@ from tests.unit.test_role_expression import _owner
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["proxy", "raw"])
-@pytest.mark.parametrize("order", ["before", "during", "after", "older", "correction", "interrupt", "session", "reload"])
+@pytest.mark.parametrize("order", [
+    "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
+    "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
+])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
@@ -70,7 +73,10 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     client._on_connection_attached()
 
     def speech(key):
-        socket.feed({"type": "input_audio_buffer.speech_started", "item_id": key})
+        event = {"type": "input_audio_buffer.speech_started"}
+        if order != "idless":
+            event["item_id"] = key
+        socket.feed(event)
 
     async def transcript(key):
         observed.clear()
@@ -79,32 +85,49 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             "B": "Where are we with this task?",
             "C": "Never mind, I meant the other task.",
         }
-        socket.feed({
-            "type": "conversation.item.input_audio_transcription.completed", "item_id": key,
-            "transcript": transcripts[key],
-        })
+        event = {"type": "conversation.item.input_audio_transcription.completed", "transcript": transcripts[key]}
+        if order not in {"idless", "missing_transcript_id"}:
+            event["item_id"] = key
+        socket.feed(event)
         await observed.wait()
 
+    async def query(call_id, response_id):
+        started.clear()
+        release.clear()
+        # The tool question is a paraphrase, not a transcript identity.
+        socket.feed({
+            **_raw_tool_event(call_id, response_id),
+            "name": QUERY_TOOL_NAME,
+            "arguments": json.dumps({"question": "task status", "id": "B"}),
+        })
+        await started.wait()
+
     receive = asyncio.create_task(client.handle_messages())
-    expected = order in {"before", "during", "after", "older"}
+    expected = order in {"before", "during", "after", "older", "sequential"}
     try:
         async with asyncio.timeout(4):
-            if order == "older":
+            if order in {"older", "corrected_then_older"}:
                 speech("A")
+            if order == "duplicate_start":
+                speech("B")
             speech("B")
             if order == "before":
                 await transcript("B")
-            # The tool question is a paraphrase, not a transcript identity.
-            socket.feed({
-                **_raw_tool_event("lookup-b"),
-                "name": QUERY_TOOL_NAME,
-                "arguments": json.dumps({"question": "task status", "id": "B"}),
-            })
-            await started.wait()
-            if order in {"during", "older"}:
-                await transcript("B" if order == "during" else "A")
-            elif order == "correction":
+            await query("lookup-b", "response-1")
+            if order == "sequential":
+                # A second tool call of the same utterance is not a retry of the first.
+                release.set()
+                await _wait_for_tool_tasks(client)
+                socket.feed({"type": "response.created", "response": {"id": "second"}})
+                await query("lookup-b2", "second")
+                await transcript("B")
+                socket.feed({"type": "response.done", "response": {"id": "second"}})
+            elif order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
+                await transcript("A" if order == "older" else "B")
+            elif order in {"correction", "corrected_then_older"}:
                 await transcript("C")
+                if order == "corrected_then_older":
+                    await transcript("A")
             elif order == "interrupt":
                 previous = client._tool_scope_generation
                 speech("C")
@@ -128,7 +151,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         await asyncio.wait_for(receive, 2)
         await owner.aclose()
 
-    manager._post_to_task_system.assert_awaited_once()
+    call_ids = ["lookup-b", "lookup-b2"] if order == "sequential" else ["lookup-b"]
+    assert manager._post_to_task_system.await_count == len(call_ids)
     manager._focus_inline_decision.assert_not_called()
     manager._start_turn_context.assert_not_called()
     outputs = [
@@ -140,7 +164,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     assert continuations == (len(outputs) if provider == "raw" else 0)
     assert sum(event["type"] == "conversation.item.create" for event in socket.sent) == len(outputs)
     if expected:
-        assert [(item["call_id"], item["output"]) for item in outputs] == [("lookup-b", "progress on task B")]
+        assert [(item["call_id"], item["output"]) for item in outputs] == [
+            (call_id, "progress on task B") for call_id in call_ids
+        ]
     else:
         assert len(outputs) <= 1
         for item in outputs:
