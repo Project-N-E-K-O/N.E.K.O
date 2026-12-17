@@ -436,6 +436,90 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
 
 
 @pytest.mark.unit
+def test_hobby_handoff_restores_the_borrowed_mode_on_the_original_object(tmp_path, monkeypatch):
+    source = tmp_path / "original"
+    kept = tmp_path / "kept"
+    parked = tmp_path / "parked"
+    source.mkdir()
+    parked.mkdir()
+    lstat = Path.lstat
+    handle = 91234
+    writes = []
+
+    def read_mode(path):
+        info = lstat(path)
+        if path == source:
+            return os.stat_result((stat.S_IFDIR | 0o550, *info[1:]))
+        return info
+
+    def record_mode(path, mode):
+        writes.append((path, mode))
+
+    def exchange(original, destination, **kwargs):
+        original.rename(parked / "actual-copy")
+        destination.mkdir()
+
+    def reject():
+        raise OSError("cannot identify kept directory")
+
+    # Directory descriptors and mode changes are simulated on every platform.
+    fake = SimpleNamespace(**{
+        **vars(os), "supports_fd": {record_mode}, "chmod": record_mode,
+        "open": lambda path, flags: handle, "close": lambda fd: None,
+    })
+    monkeypatch.setattr(migration, "os", fake)
+    monkeypatch.setattr(migration, "_publish_without_overwrite", exchange)
+    monkeypatch.setattr(Path, "lstat", read_mode)
+    with pytest.raises(OSError, match="cannot identify"):
+        migration._move_entry_keeping_mode(source, kept, overwrite=False, verify_moved=reject)
+    assert writes == [(handle, 0o750), (handle, 0o550)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_hobby_handoff_waits_for_receipt_sync_before_releasing_backup(tmp_path, monkeypatch, interrupted):
+    from utils import file_utils
+
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = transaction / "hobby-handoff.pending"
+    anchor = migration.get_storage_migration_path(manager).parent
+    sync = file_utils._fsync_directory
+    attempts = []
+
+    def fail_receipt(path):
+        if Path(path) == anchor and marker.exists() and migration.load_storage_migration(manager).get(
+            "retained_hobby_receipts"
+        ):
+            attempts.append(path)
+            if interrupted and len(attempts) == 1:
+                raise _PowerLoss
+            raise OSError("failed to sync the receipt on the anchor volume")
+        sync(path)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(file_utils, "_fsync_directory", fail_receipt)
+        if interrupted:
+            with pytest.raises(_PowerLoss):
+                migration.run_pending_storage_migration(manager)
+        for _ in range(2):
+            paused = migration.run_pending_storage_migration(manager)
+            assert paused["error_code"] == "migration_hobby_keep_failed"
+            assert marker.is_dir() and migration.is_storage_migration_pending(paused["payload"])
+            assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+            kept, = (target / "companion").glob("hobbies.neko-kept-*")
+            assert (kept / _BOOK.name).read_bytes() == a
+    assert len(attempts) >= 2
+    retry = migration.run_pending_storage_migration(manager)
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert _kept_book(manager, target).parent == kept and not transaction.exists()
+
+
+@pytest.mark.unit
 def test_hobby_handoff_syncs_before_rename_and_retries_busy_marker(tmp_path, monkeypatch):
     manager = _make_config_manager(tmp_path)
     source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"

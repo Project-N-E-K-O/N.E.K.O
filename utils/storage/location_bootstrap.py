@@ -136,12 +136,11 @@ def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> dict[str, list[str]
                 continue
             # A remount may change the reported numbers. Offer the historical
             # location for inspection without treating it as the original object.
-            if isinstance(receipts, dict) and value in receipts and (
-                not isinstance(receipts[value], dict) or not matches_retained_hobby(path, receipts[value])
-            ):
-                result["unverified_hobby_paths"].append(value)
-            else:
+            receipt = receipts.get(value) if isinstance(receipts, dict) else None
+            if isinstance(receipt, dict) and matches_retained_hobby(path, receipt):
                 result["retained_hobby_paths"].append(value)
+            else:
+                result["unverified_hobby_paths"].append(value)
         except OSError:
             # Keep the confirmed receipt. The next status poll can try again.
             continue

@@ -511,6 +511,13 @@ def _persist_migration_payload(
         if value is not None:
             next_payload[key] = value
     next_payload["updated_at"] = _utc_now_iso()
+    # The backup host treats removal of the marker as permission to rotate.
+    # The pending intent must precede the rename and the receipt must precede
+    # marker removal, including when the anchor lives on a different volume.
+    if updates.get("retaining_hobby") or updates.get("retained_hobby_receipts"):
+        return save_storage_migration(
+            config_manager, next_payload, anchor_root=anchor_root, strict_dir_sync=True,
+        )
     return save_storage_migration(config_manager, next_payload, anchor_root=anchor_root)
 
 
@@ -780,13 +787,33 @@ def _move_entry_keeping_mode(
     source_stat = source.lstat()
     mode = stat.S_IMODE(source_stat.st_mode)
     borrowed = stat.S_ISDIR(source_stat.st_mode) and not mode & stat.S_IWUSR
-    if borrowed:
-        os.chmod(source, mode | stat.S_IWUSR)
-    try:
+
+    def move() -> None:
         if overwrite:
             os.replace(source, destination)
         else:
             _publish_without_overwrite(source, destination, reserved=reserved)
+
+    if borrowed and verify_moved is not None and os.chmod in os.supports_fd:
+        # A rejected destination may already belong to someone else. Restore
+        # only the directory we opened, even when the rename changed its ID.
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(source, flags)
+        try:
+            os.chmod(descriptor, mode | stat.S_IWUSR)
+            try:
+                move()
+            finally:
+                os.chmod(descriptor, mode)
+        finally:
+            os.close(descriptor)
+        verify_moved()
+        return
+
+    if borrowed:
+        os.chmod(source, mode | stat.S_IWUSR)
+    try:
+        move()
     except BaseException:
         if borrowed:
             with suppress(OSError):
@@ -1538,6 +1565,7 @@ def _keep_hobby_copy(
         kept = list(payload.get("retained_hobby_paths") or [])
         receipts = dict(payload.get("retained_hobby_receipts") or {})
         receipts[str(path)] = receipt
+        _fsync_directory(parent)
         checkpoint(
             retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])),
             retained_hobby_receipts=receipts,
@@ -1551,6 +1579,12 @@ def _keep_hobby_copy(
         pending = payload.get("retaining_hobby")
         if slot is None:
             if not pending:
+                # A replace can be visible before its directory sync returns.
+                # A leftover marker must not be cleared by recursive cleanup
+                # until the receipt on the anchor has been synced successfully.
+                receipts = payload.get("retained_hobby_receipts")
+                if receipts and not _path_is_absent(barrier):
+                    checkpoint(retained_hobby_receipts=receipts)
                 return
             slot = pending["slot"]
             if slot == "withdraw":
@@ -2629,9 +2663,10 @@ def save_storage_migration(
     payload: dict[str, Any],
     *,
     anchor_root: Path | str | None = None,
+    strict_dir_sync: bool = False,
 ) -> dict[str, Any]:
     migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
-    atomic_write_json(migration_path, payload, ensure_ascii=False, indent=2)
+    atomic_write_json(migration_path, payload, ensure_ascii=False, indent=2, strict_dir_sync=strict_dir_sync)
     return payload
 
 
@@ -4644,8 +4679,14 @@ def delete_storage_migration(
     # Recovery and rebind both discard this checkpoint. Carry its most recent
     # confirmed handoff across the deletion even when the target is offline.
     with root_state_transaction():
-        payload = load_storage_migration(config_manager, anchor_root=anchor_root)
-        if payload and payload.get("retained_hobby_paths"):
+        migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
+        try:
+            payload = read_json(migration_path)
+        except FileNotFoundError:
+            return
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid migration checkpoint")
+        if payload.get("retained_hobby_paths"):
             state = config_manager.load_raw_root_state()
             state["last_hobby_handoff"] = {
                 key: payload[key]
@@ -4654,6 +4695,5 @@ def delete_storage_migration(
             }
             config_manager.save_root_state(state)
         _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
-        migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
         with suppress(FileNotFoundError):
             os.unlink(migration_path)
