@@ -1138,8 +1138,18 @@ async def test_r4_review_standalone_stop_cross_loop_dedupe_and_stale_generation_
         # Step once so _foreign_body enters await Event().wait(), then leave foreign_loop paused.
         foreign_loop.run_until_complete(asyncio.sleep(0))
         scheduler.track_task("foreign_dedupe", foreign_task)
+        enqueue_count = 0
+        orig_call_soon = foreign_loop.call_soon_threadsafe
+
+        def _counting_call_soon(callback, *args, **kwargs):
+            nonlocal enqueue_count
+            enqueue_count += 1
+            return orig_call_soon(callback, *args, **kwargs)
+
+        foreign_loop.call_soon_threadsafe = _counting_call_soon  # type: ignore[method-assign]
         assert await scheduler.stop_loop("foreign_dedupe", timeout=0.1) is True
         assert await scheduler.stop_loop("foreign_dedupe", timeout=0.1) is True
+        assert enqueue_count == 1
         with pytest.raises(asyncio.CancelledError):
             foreign_loop.run_until_complete(foreign_task)
         assert cancelling_seen == [1]
@@ -1187,3 +1197,74 @@ async def test_r4_review_standalone_stop_cross_loop_dedupe_and_stale_generation_
     assert stale_snap is not None
     assert stale_snap.last_delay_seconds is None
     assert stale_snap.ticks_failed == 0
+
+
+@pytest.mark.asyncio
+async def test_r5_review_idempotent_track_task_and_unstarted_evicted_task_isolation():
+    """Re-tracking the same task, adopting an active standalone task, and unstarted cross-loop eviction preserve generation."""
+    scheduler = BackgroundLoopScheduler()
+    # 1. Re-tracking the same running task and adopting a running standalone task must NOT invalidate its generation.
+    tick_count = 0
+    tick1_entered = asyncio.Event()
+    tick1_release = asyncio.Event()
+    tick2_seen = asyncio.Event()
+
+    async def _multi_tick() -> None:
+        nonlocal tick_count
+        tick_count += 1
+        if tick_count == 1:
+            tick1_entered.set()
+            await tick1_release.wait()
+        elif tick_count >= 2:
+            tick2_seen.set()
+
+    async def _fast_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    scheduler.register(
+        PollingLoopSpec(name="idemp_slot", tick=_multi_tick, interval=0.01, sleep_first=False, sleep_fn=_fast_sleep)
+    )
+    t = asyncio.create_task(scheduler.run_loop("idemp_slot"))
+    await tick1_entered.wait()
+    # Adopt already-running standalone task, then re-track the exact same task again.
+    scheduler.track_task("idemp_slot", t)
+    scheduler.track_task("idemp_slot", t)
+    tick1_release.set()
+    await asyncio.wait_for(tick2_seen.wait(), timeout=2.0)
+    assert await scheduler.stop_loop("idemp_slot", timeout=2.0) is True
+    assert tick_count >= 2
+
+    # 2. An evicted task that hasn't executed its first step yet must NOT bump generation or kill replacement B.
+    b_ticks = 0
+    b_first_entered = asyncio.Event()
+    b_first_release = asyncio.Event()
+    b_second_seen = asyncio.Event()
+
+    async def _b_tick() -> None:
+        nonlocal b_ticks
+        b_ticks += 1
+        if b_ticks == 1:
+            b_first_entered.set()
+            await b_first_release.wait()
+        elif b_ticks >= 2:
+            b_second_seen.set()
+
+    scheduler.register(
+        PollingLoopSpec(name="evict_unstarted", tick=_b_tick, interval=0.01, sleep_first=False, sleep_fn=_fast_sleep)
+    )
+    paused_loop = asyncio.new_event_loop()
+    try:
+        unstarted_a = paused_loop.create_task(scheduler.run_loop("evict_unstarted"))
+        scheduler.track_task("evict_unstarted", unstarted_a)
+        # Replace A with B on current loop before paused_loop steps A's first frame.
+        task_b = asyncio.create_task(scheduler.run_loop("evict_unstarted"))
+        scheduler.track_task("evict_unstarted", task_b)
+        await b_first_entered.wait()
+        # Resume paused_loop: A runs its first step before cancel delivery, must exit immediately without invalidating B!
+        paused_loop.run_until_complete(asyncio.gather(unstarted_a, return_exceptions=True))
+        b_first_release.set()
+        await asyncio.wait_for(b_second_seen.wait(), timeout=2.0)
+        assert await scheduler.stop_loop("evict_unstarted", timeout=2.0) is True
+        assert b_ticks >= 2
+    finally:
+        paused_loop.close()

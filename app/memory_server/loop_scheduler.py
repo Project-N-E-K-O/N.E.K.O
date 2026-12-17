@@ -287,20 +287,22 @@ def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | Non
                 tracked_weakly = False
 
         def _deliver_cross_loop_cancel() -> None:
-            if tracked_weakly:
-                _discard_pending_cross_loop_cancel(task)
-            if not _is_task_live(task):
-                return
-            if callable(cancelling_fn):
-                try:
-                    if cancelling_fn() > 0:
+            try:
+                if not _is_task_live(task):
+                    return
+                if callable(cancelling_fn):
+                    try:
+                        if cancelling_fn() > 0:
+                            return
+                    except RuntimeError:
                         return
+                try:
+                    cancel_fn()
                 except RuntimeError:
                     return
-            try:
-                cancel_fn()
-            except RuntimeError:
-                return
+            finally:
+                if tracked_weakly:
+                    _discard_pending_cross_loop_cancel(task)
 
         try:
             task_loop.call_soon_threadsafe(_deliver_cross_loop_cancel)
@@ -350,6 +352,7 @@ class BackgroundLoopScheduler:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._retiring_tasks: dict[str, set[asyncio.Task[Any]]] = {}
         self._slot_generations: dict[str, int] = {}
+        self._task_generations: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 
     def _discard_retiring_task(self, name: str, task: asyncio.Task[Any]) -> None:
         bucket = self._retiring_tasks.get(name)
@@ -526,7 +529,9 @@ class BackgroundLoopScheduler:
             return task
 
         previous = self._prune_stale_task(name)
-        if previous is not None and previous is not task:
+        if previous is task:
+            return task
+        if previous is not None:
             try:
                 running_loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -535,7 +540,19 @@ class BackgroundLoopScheduler:
             self._register_retiring_task(name, previous)
 
         self._tasks[name] = task
-        self._next_slot_generation(name)
+        existing_gen: int | None = None
+        try:
+            existing_gen = self._task_generations.get(task)
+        except TypeError:
+            existing_gen = None
+        if previous is None and existing_gen is not None and existing_gen == self._slot_generations.get(name):
+            gen = existing_gen
+        else:
+            gen = self._next_slot_generation(name)
+            try:
+                self._task_generations[task] = gen
+            except TypeError:
+                pass
         stats.running = True
         stats.cancelled = False
 
@@ -833,13 +850,29 @@ class BackgroundLoopScheduler:
             spec.interval if isinstance(interval, _UnsetType) else interval
         )
 
+        current_task = asyncio.current_task()
+        tracked_now = self._tasks.get(spec.name)
+        if current_task is not None and (
+            current_task in self._retiring_tasks.get(spec.name, ())
+            or (tracked_now is not None and tracked_now is not current_task)
+        ):
+            return
+
         stats.running = True
         stats.cancelled = False
-        current_task = asyncio.current_task()
-        if current_task is not None and self._tasks.get(spec.name) is current_task:
+        if current_task is not None and tracked_now is current_task:
             run_generation = self._slot_generations.get(spec.name, 0)
+            try:
+                self._task_generations[current_task] = run_generation
+            except TypeError:
+                pass
         else:
             run_generation = self._next_slot_generation(spec.name)
+            if current_task is not None:
+                try:
+                    self._task_generations[current_task] = run_generation
+                except TypeError:
+                    pass
         def _is_generation_current() -> bool:
             tracked = self._tasks.get(spec.name)
             return self._slot_generations.get(spec.name) == run_generation and (
