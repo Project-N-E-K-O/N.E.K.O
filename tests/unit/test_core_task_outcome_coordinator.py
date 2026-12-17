@@ -25,13 +25,15 @@ import pytest
 from starlette.websockets import WebSocketState
 
 import main_logic.core as core_facade
+import main_logic.core.proactive as proactive_mod
 from main_logic.core.manager import LLMSessionManager
-from main_logic.core.proactive import ProactiveMixin
 from main_logic.core.task_outcome import (
     ManagerTaskOutcomeHost,
     TaskOutcomeCoordinator,
     TaskOutcomeHost,
 )
+
+ProactiveMixin = proactive_mod.ProactiveMixin
 
 
 class _FakeWS:
@@ -492,7 +494,6 @@ async def test_proactive_mixin_facade_compat_bare_new_and_legacy_properties(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LLMSessionManager.__new__ and ProactiveMixin subclasses transparently share coordinator state."""
-    import main_logic.core.proactive as proactive_mod
     from tests.fake_clock import patch_module_asyncio
 
     # 1. Signature preservation required by app/main_server/character_runtime.py.
