@@ -93,6 +93,16 @@ from services.character_operation_journal import (
     carry_pending_character_operations,
     recover_pending_character_operations,
 )
+from .frontend_bundles import (
+    DEV_BUNDLES_ENV as FRONTEND_BUNDLE_DEV_BUNDLES_ENV,
+    SKIP_CHECK_ENV as FRONTEND_BUNDLE_SKIP_ENV,
+    STRICT_CHECK_ENV as FRONTEND_BUNDLE_STRICT_ENV,
+    format_bundle_issues,
+    format_launcher_warning_banner,
+    has_source_frontend_layout,
+    parse_dev_bundles_env,
+    validate_frontend_bundles,
+)
 
 
 def _configure_multiprocessing_executable(project_dir: str) -> None:
@@ -1243,6 +1253,49 @@ from ._runtime_lifecycle import (
 )
 
 
+def _preflight_frontend_bundles(project_root: Path | None = None) -> bool:
+    """Validate source-mode frontend dist bundles before booting servers.
+
+    Always returns True in frozen builds, when explicitly skipped via
+    ``NEKO_SKIP_FRONTEND_BUNDLE_CHECK``, or outside a frontend source layout.
+    In source checkouts with missing, stale, or template-mismatched dist bundles,
+    emits a high-visibility diagnostic banner and fails fast when
+    ``NEKO_STRICT_FRONTEND_BUNDLES=1``.
+    """
+    if IS_FROZEN:
+        return True
+    if os.environ.get(FRONTEND_BUNDLE_SKIP_ENV, "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    root = Path(bundle_dir) if project_root is None else Path(project_root)
+    if not has_source_frontend_layout(root):
+        return True
+    dev_bundles = parse_dev_bundles_env(os.environ.get(FRONTEND_BUNDLE_DEV_BUNDLES_ENV))
+    report = validate_frontend_bundles(
+        root,
+        is_frozen=IS_FROZEN,
+        exclude_freshness_bundles=dev_bundles,
+    )
+    if report.ok:
+        for warning in report.warnings:
+            print(f"[Launcher] WARNING: {warning}", flush=True)
+        return True
+    strict = os.environ.get(FRONTEND_BUNDLE_STRICT_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    print(format_launcher_warning_banner(report, strict=strict), flush=True)
+    if strict:
+        summary = "; ".join(format_bundle_issues(report, max_issues=5))
+        report_startup_failure(
+            f"Startup aborted: frontend dist bundle validation failed: {summary}",
+            show_dialog=False,
+        )
+        return False
+    return True
+
+
 def main():
     """Main entry point"""
     # Support frozen Windows multiprocessing.
@@ -1263,6 +1316,9 @@ def main():
     allow_storage_restart = False
     exit_code = 0
     try:
+        if not _preflight_frontend_bundles():
+            exit_code = 1
+            return 1
         port_result = apply_port_strategy()
         if port_result == "attach":
             # Existing N.E.K.O backend needs no relaunch. **Do not** write runtime records here:

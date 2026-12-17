@@ -4,7 +4,7 @@ Runs the developer-mode sequence once (update -> dependencies -> frontend ->
 start) and stays in front of the backend afterwards. Exit codes:
 
 * ``0`` ready, or nothing was started (``--no-launch`` / ``launch.enabled=false``)
-* ``1`` the backend failed to start
+* ``1`` frontend preparation or backend startup failed
 * ``2`` configuration or repository problem
 * ``130`` interrupted with Ctrl+C
 """
@@ -65,6 +65,11 @@ def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> Launche
         config = dataclasses.replace(config, recover_update=True)
     if args.no_launch:
         config = dataclasses.replace(config, launch=dataclasses.replace(config.launch, enabled=False))
+    if getattr(args, "allow_degraded_frontend", False):
+        config = dataclasses.replace(
+            config,
+            frontend=dataclasses.replace(config.frontend, on_build_failure="warn"),
+        )
     return config
 
 
@@ -110,7 +115,9 @@ def _run_pipeline(pipeline: Pipeline, config: LauncherConfig, bus: LogBus, *, dr
         pipeline.stop_all()
         return _report_failure(config, bus, result)
     if result.report.frontend_degraded:
-        bus.write("警告：前端产物缺失，页面可能不可用（下次启动会重试构建）")
+        bus.write("警告：前端产物缺失、过期或与模板不一致，当前以降级模式继续（下次启动会重试构建）：")
+        for line in result.report.frontend_issues:
+            bus.write(f"  - {line}")
     if result.backend is None or result.report.attached:
         # Nothing in this process keeps the dev servers alive, so stop them.
         pipeline.stop_dev_servers()
@@ -160,6 +167,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="更新基准无法找回时跳过 git 更新，重新同步依赖并构建当前检出",
     )
     parser.add_argument("--no-launch", action="store_true", help="只更新，不启动")
+    parser.add_argument(
+        "--allow-degraded-frontend",
+        action="store_true",
+        help="前端构建失败且产物缺失/过期/失配时仅告警并降级继续（等价于 frontend.on_build_failure='warn'）",
+    )
     parser.add_argument("--dry-run", action="store_true", help="只报告将要做什么，不改任何文件")
     parser.add_argument(
         "--init-config",

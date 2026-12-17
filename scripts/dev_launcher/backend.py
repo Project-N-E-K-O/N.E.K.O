@@ -23,8 +23,10 @@ from pathlib import Path
 
 from dotenv.main import DotEnv
 
+from launcher_core.frontend_bundles import DEV_BUNDLES_ENV, SKIP_CHECK_ENV, STRICT_CHECK_ENV
 from utils.single_instance import legacy_state_dirs, record_path as official_record_path
 
+from . import frontend as frontend_mod
 from .config import LauncherConfig
 from .logbus import LogBus
 
@@ -281,6 +283,7 @@ class Backend:
         self.bus = bus
         self.process: subprocess.Popen | None = None
         self.attached = False
+        self.skip_bundle_preflight = False
         self.instance_id = ""
         self.ports: dict[str, int] = {}
         self.internal_ports: dict[str, int] = {}
@@ -334,10 +337,19 @@ class Backend:
 
     # -- spawn ----------------------------------------------------------- #
 
+    def _spawn_env(self) -> dict[str, str]:
+        """Build child environment for ``launcher.py``, syncing dev-bundle and degraded settings."""
+        env = {**os.environ, OWNER_RELAUNCH_ENV: "1"}
+        env[DEV_BUNDLES_ENV] = ",".join(frontend_mod.excluded_dev_bundles(self.config))
+        if self.config.frontend.on_build_failure == "warn" or self.skip_bundle_preflight:
+            env[STRICT_CHECK_ENV] = "0"
+            env[SKIP_CHECK_ENV] = "1"
+        return env
+
     def spawn(self) -> None:
         repo = self.config.repo.path
         command = list(self.config.launch.command) + list(self.config.launch.extra_args)
-        env = {**os.environ, OWNER_RELAUNCH_ENV: "1"}
+        env = self._spawn_env()
         self.bus.write(f"启动：{' '.join(command)}")
         self.process = subprocess.Popen(
             command,
