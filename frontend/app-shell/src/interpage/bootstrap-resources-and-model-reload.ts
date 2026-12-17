@@ -2852,14 +2852,6 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 }
                 el.style.display = 'none';
             });
-            if (window.__nekoDeferredVrmCheckAfterMainUIShow) {
-                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
-                if (typeof window.checkAndLoadVRM === 'function') {
-                    Promise.resolve(window.checkAndLoadVRM()).catch(function (vrmErr) {
-                        console.warn('[UI] 解除隐藏后补跑 VRM 检查失败:', vrmErr);
-                    });
-                }
-            }
         } catch (error) {
             console.error('[UI] 隐藏主界面失败:', error);
         }
@@ -3103,13 +3095,12 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     el.style.display = 'none';
                 }
             });
-            if (window.__nekoDeferredVrmCheckAfterMainUIShow) {
-                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
-                if (typeof window.checkAndLoadVRM === 'function') {
-                    Promise.resolve(window.checkAndLoadVRM()).catch(function (vrmErr) {
-                        console.warn('[UI] 解除隐藏后补跑 VRM 检查失败:', vrmErr);
-                    });
-                }
+            if (window.__nekoDeferredVrmCheckAfterMainUIShow && typeof window.checkAndLoadVRM === 'function') {
+                // 不提前清除标记：由 checkAndLoadVRM 在越过 _modelReloadInFlight / _isVRMLoading
+                // 并实际接手非隐藏检查后清除，防止在途重载或锁冲突导致补跑丢失。
+                Promise.resolve(window.checkAndLoadVRM()).catch(function (vrmErr) {
+                    console.warn('[UI] 解除隐藏后补跑 VRM 检查失败:', vrmErr);
+                });
             }
         } catch (error) {
             console.error('[UI] 显示主界面失败:', error);

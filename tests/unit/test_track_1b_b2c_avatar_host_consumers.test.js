@@ -3388,9 +3388,22 @@ test('15. R10 CodeRabbit fixes: character switch pins effectiveModelType on comm
             assert.equal(controller.isProactiveRuntimeHeld(), false, 'superseded beginOverride must release proactiveRuntimeHold');
             assert.equal(controller.override, null);
 
-            // Deferred switch restore must keep proactiveRuntimeHold active until retry finishes, then emit active:false once.
+            // Deferred switch restore must keep proactiveRuntimeHold active WHILE retry Promise is pending,
+            // and only emit active:false once after it settles.
             events.length = 0;
             reloadCalls = 0;
+            let retryStartedResolve;
+            const retryStarted = new Promise((r) => { retryStartedResolve = r; });
+            let releaseRetry;
+            const retryGate = new Promise((r) => { releaseRetry = r; });
+            const origReload = controller.reloadModel;
+            controller.reloadModel = async (_name, _payload, opts) => {
+                reloadCalls += 1;
+                if (reloadCalls === 1) return false;
+                retryStartedResolve();
+                await retryGate;
+                return true;
+            };
             tutVm.win.appState.isSwitchingCatgirl = true;
             controller.override = {
                 currentName: 'Neko',
@@ -3401,29 +3414,40 @@ test('15. R10 CodeRabbit fixes: character switch pins effectiveModelType on comm
                 temporaryAvatarOverrideToken: null,
             };
             await controller.restoreOverride();
-            assert.equal(controller.isProactiveRuntimeHeld(), true, 'deferred restore must keep proactiveRuntimeHold until retry completes');
+            assert.equal(controller.isProactiveRuntimeHeld(), true, 'deferred restore must keep proactiveRuntimeHold until retry starts');
             assert.equal(
                 events.filter((e) => e.detail && e.detail.active === false).length,
                 0,
-                'must not emit suppression release before deferred restore completes'
+                'must not emit suppression release before deferred restore starts'
             );
-            nextRestoreReturn = true;
             tutVm.win.appState.isSwitchingCatgirl = false;
-            await new Promise((r) => setTimeout(r, 220));
+            await retryStarted;
+            // While retry reloadModel is still awaiting, hold must remain active and no active:false emitted!
+            assert.equal(controller.isProactiveRuntimeHeld(), true, 'hold must stay active while deferred reloadModel is in flight');
+            assert.equal(
+                events.filter((e) => e.detail && e.detail.active === false).length,
+                0,
+                'must not emit suppression release while deferred reloadModel is in flight'
+            );
+            releaseRetry();
+            await new Promise((r) => setTimeout(r, 0));
             assert.equal(controller.isProactiveRuntimeHeld(), false, 'proactiveRuntimeHold must release once deferred restore settles');
             assert.equal(
                 events.filter((e) => e.detail && e.detail.active === false).length,
                 1,
                 'suppression release must emit exactly once after deferred restore settles'
             );
+            controller.reloadModel = origReload;
         } finally {
             tutVm.cleanup();
         }
     }
 
-    // (4) Deferred hidden cold-init VRM check replays when handleShowMainUI unhides main UI.
+    // (4) handleHideMainUI never clears __nekoDeferredVrmCheckAfterMainUIShow; handleShowMainUI replays checkAndLoadVRM
+    //     without pre-clearing the flag (so _isVRMLoading preserves it), and checkAndLoadVRM clears it once cold-init proceeds.
     {
         let checkReplayCalls = 0;
+        let coldInitCalls = 0;
         const doc = makeFakeDocument();
         doc.head = { appendChild() {} };
         if (typeof doc.querySelectorAll !== 'function') doc.querySelectorAll = () => [];
@@ -3470,8 +3494,64 @@ test('15. R10 CodeRabbit fixes: character switch pins effectiveModelType on comm
             { repoRoot: REPO_ROOT }
         );
         modExports.initBootstrapResourcesAndModelReload(rt);
+        rt.handleHideMainUI();
+        assert.equal(win.__nekoDeferredVrmCheckAfterMainUIShow, true, 'handleHideMainUI must NOT clear deferred VRM check flag');
+        assert.equal(checkReplayCalls, 0, 'handleHideMainUI must NOT trigger checkAndLoadVRM');
+
         rt.handleShowMainUI();
-        assert.equal(win.__nekoDeferredVrmCheckAfterMainUIShow, false, 'deferred VRM check flag must be cleared on showMainUI');
         assert.equal(checkReplayCalls, 1, 'handleShowMainUI must replay deferred checkAndLoadVRM');
+        assert.equal(win.__nekoDeferredVrmCheckAfterMainUIShow, true, 'handleShowMainUI must leave flag clearing to checkAndLoadVRM');
+
+        // Real vrm-init.js preserves flag on _isVRMLoading early return and clears it when cold init runs unhidden.
+        const coldMgr = {
+            _isInitialized: false,
+            _isDisposed: false,
+            scene: null,
+            camera: null,
+            renderer: null,
+            currentModel: null,
+            async initThreeJS() { coldInitCalls += 1; this._isInitialized = true; this.scene = {}; this.camera = {}; this.renderer = {}; },
+            async loadModel(url) { this.currentModel = { url, vrm: { scene: {} } }; this._loadState = 'ready'; },
+            resumeRendering() {},
+            setupFloatingButtons() {},
+        };
+        const vrmVm = createHostVm(
+            ['static/vrm/vrm-init.js'],
+            {
+                VRM_PATHS: { isLoaded: true },
+                convertVRMModelPath: (p) => p,
+                lanlan_config: { lanlan_name: 'Miko', model_type: 'live2d', live3d_sub_type: '' },
+                isMainUIHiddenByModelManager: () => false,
+                __nekoDeferredVrmCheckAfterMainUIShow: true,
+                _isVRMLoading: true,
+                vrmManager: coldMgr,
+                fetch: async () => ({
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            Miko: {
+                                model_type: 'live3d',
+                                live3d_sub_type: 'vrm',
+                                _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/miko.vrm' } } },
+                            },
+                        },
+                    }),
+                }),
+            }
+        );
+        try {
+            vrmVm.win.VRM_PATHS.isLoaded = true;
+            vrmVm.win.vrmManager = coldMgr;
+            await vrmVm.win.checkAndLoadVRM();
+            assert.equal(vrmVm.win.__nekoDeferredVrmCheckAfterMainUIShow, true, '_isVRMLoading early return must preserve deferred flag');
+            assert.equal(coldInitCalls, 0);
+
+            vrmVm.win._isVRMLoading = false;
+            await vrmVm.win.checkAndLoadVRM();
+            assert.equal(coldInitCalls, 1, 'unhidden checkAndLoadVRM must execute deferred cold init');
+            assert.equal(vrmVm.win.__nekoDeferredVrmCheckAfterMainUIShow, false, 'checkAndLoadVRM must clear deferred flag once cold init runs');
+        } finally {
+            vrmVm.cleanup();
+        }
     }
 });

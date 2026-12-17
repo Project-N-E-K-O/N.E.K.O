@@ -1087,6 +1087,9 @@ window.checkAndLoadVRM = async function () {
             || (rawModelType === 'live3d' && rawLive3dSubType !== 'mmd'
                 && (rawLive3dSubType === 'vrm' || Boolean(newModelPath)));
         if (!isServerVrm) {
+            if (!isHiddenByModelManager()) {
+                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
+            }
             console.debug('[VRM Check] 当前角色不是 VRM 模式，跳过检查');
             return;
         }
@@ -1200,6 +1203,7 @@ window.checkAndLoadVRM = async function () {
                 window.__nekoDeferredVrmCheckAfterMainUIShow = true;
                 return;
             }
+            window.__nekoDeferredVrmCheckAfterMainUIShow = false;
             const lightingConfig = catgirlConfig.lighting || null;
             try {
                 await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
@@ -1210,6 +1214,8 @@ window.checkAndLoadVRM = async function () {
             if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
                 return;
             }
+        } else if (!isHiddenByModelManager()) {
+            window.__nekoDeferredVrmCheckAfterMainUIShow = false;
         }
 
         // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）

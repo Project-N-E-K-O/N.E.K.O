@@ -59,7 +59,7 @@
             this.clearViewportWatcher = normalizedOptions.clearViewportWatcher || noop;
             this.override = null;
             this.overridePromise = null;
-            this._deferredRestoreHold = false;
+            this._deferredRestoreHolds = 0;
         }
 
         hasActiveOverride() {
@@ -72,7 +72,7 @@
             // isHomeTutorialFeatureSuppressed 据此拦截触发面——覆盖
             // feature controller begin 之前的窗口，以及它的 end 先于模型
             // 恢复完成的 teardown 窗口（调度可以排，触发必须拦）。
-            return !!(this.override && this.override.proactiveRuntimeHold === true) || this._deferredRestoreHold === true;
+            return !!(this.override && this.override.proactiveRuntimeHold === true) || this._deferredRestoreHolds > 0;
         }
 
         getPendingPromise() {
@@ -303,8 +303,8 @@
                     // 情境弹窗模块重放暂存提示。没有任何设置值需要恢复。
                     const willDeferRestore = Boolean(needsDeferredSwitchRestore && typeof window.setTimeout === 'function');
                     if (willDeferRestore) {
-                        // 延期恢复尚未结束前继续保持运行时抑制，待延期任务终止时释放一次。
-                        this._deferredRestoreHold = true;
+                        // 延期恢复尚未结束前以引用计数保持运行时抑制，避免并发延期任务互相提前解除。
+                        this._deferredRestoreHolds += 1;
                         override.proactiveRuntimeHold = false;
                     } else {
                         override.proactiveRuntimeHold = false;
@@ -335,7 +335,7 @@
                         const releaseDeferredHoldOnce = () => {
                             if (holdReleased) return;
                             holdReleased = true;
-                            retrySelf._deferredRestoreHold = false;
+                            retrySelf._deferredRestoreHolds = Math.max(0, retrySelf._deferredRestoreHolds - 1);
                             if (!retrySelf.isProactiveRuntimeHeld()) {
                                 dispatchTutorialSuppressionEvent(false);
                             }
