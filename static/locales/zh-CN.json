@@ -3727,6 +3727,7 @@
         "maintenanceTitle": "正在优化存储布局...",
         "maintenanceWaitingStatus": "服务尚未恢复前，页面会继续停留在这里并自动重试连接。",
         "maintenanceWaitingSubtitle": "正在关闭，数据会在关闭后迁移并自动重启。",
+        "migrationRequiresNewerVersion": "当前版本无法迁移作品。请选择“保持当前路径”继续使用原目录，更新到支持作品迁移的版本后再发起迁移。",
         "migrationPending": "检测到尚未完成的迁移计划。当前主页会继续保持阻断，直到服务恢复到可继续状态。",
         "openPathFailed": "当前环境无法打开该目录，请手动前往路径。",
         "openRetainedRoot": "打开旧数据目录",

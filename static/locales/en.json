@@ -3727,6 +3727,7 @@
         "maintenanceTitle": "Optimizing storage layout...",
         "maintenanceWaitingStatus": "This page will stay here and retry automatically until the service recovers.",
         "maintenanceWaitingSubtitle": "Closing now. Data will be migrated after shutdown and the service will restart automatically.",
+        "migrationRequiresNewerVersion": "This version can’t move your creations. Choose “Keep current path” to continue using the original folder. Update to a version that supports moving creations, then start the migration again.",
         "migrationPending": "An unfinished migration plan was detected. The home page will remain blocked until the service becomes usable again.",
         "openPathFailed": "This environment cannot open the folder. Please go to the path manually.",
         "openRetainedRoot": "Open old data directory",

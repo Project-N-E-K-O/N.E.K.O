@@ -154,6 +154,39 @@ test('cleanup that removes the whole directory keeps the original message', asyn
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
 });
 
+for (const afterRestart of [false, true]) {
+  test(`a migration needing a newer version offers the original folder on ${afterRestart ? 'restart' : 'startup'}`, async () => {
+    const bootstrap = '/api/storage/location/bootstrap';
+    const status = '/api/storage/location/status';
+    const select = '/api/storage/location/select';
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version', source_root: 'D:/old/N.E.K.O' };
+    const recovery = { blocking_reason: 'recovery_required', recovery_required: true, current_root: migration.source_root, migration };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      [bootstrap]: afterRestart ? { migration_pending: true } : recovery,
+      [select]: { ok: true, result: 'continue_current_session' },
+    };
+    let release;
+    if (afterRestart) responses[status] = new Promise((resolve) => { release = resolve; });
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    if (afterRestart) {
+      responses[bootstrap] = recovery;
+      release({ ok: true, ready: false, blocking_reason: 'recovery_required', migration_stage: 'failed', migration });
+      await new Promise(setImmediate);
+    }
+    const banner = env.created.find((el) => el.className === 'storage-location-banner');
+    assert.strictEqual(banner.hidden, false);
+    assert.strictEqual(banner.textContent, messages.storage.migrationRequiresNewerVersion);
+    assert.strictEqual(env.requests.includes(select), false);
+    const current = env.created.find((el) => el.tagName === 'BUTTON' && el.textContent === messages.storage.useCurrent);
+    current.listeners.click[0]();
+    assert.strictEqual((await startup).reason, 'continue_current_session');
+    assert.strictEqual(env.requests.filter((url) => url === select).length, 1);
+  });
+}
+
 for (const fromStatus of [false, true]) {
   test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
     const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',

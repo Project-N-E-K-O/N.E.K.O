@@ -3727,6 +3727,7 @@
         "maintenanceTitle": "Otimizando a organização do armazenamento...",
         "maintenanceWaitingStatus": "Esta página ficará aqui e tentará novamente automaticamente até o serviço se recuperar.",
         "maintenanceWaitingSubtitle": "Fechando. Os dados serão migrados após o fechamento e o serviço será reiniciado automaticamente.",
+        "migrationRequiresNewerVersion": "Esta versão não pode transferir suas criações. Selecione “Manter o caminho atual” para continuar usando a pasta original. Atualize para uma versão que permita transferir suas criações e inicie a migração novamente.",
         "migrationPending": "Foi detectado um plano de migração inacabado. A página inicial continuará bloqueada até o serviço voltar a ficar utilizável.",
         "openPathFailed": "Este ambiente não consegue abrir a pasta. Acesse o caminho manualmente.",
         "openRetainedRoot": "Abrir diretório de dados antigo",

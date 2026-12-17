@@ -3727,6 +3727,7 @@
         "maintenanceTitle": "正在優化存儲布局...",
         "maintenanceWaitingStatus": "服務尚未恢復前，頁面會繼續停留在這裡並自動重試連線。",
         "maintenanceWaitingSubtitle": "正在關閉，資料會在關閉後遷移並自動重啟。",
+        "migrationRequiresNewerVersion": "目前的版本無法移轉作品。請選擇「保持當前路徑」繼續使用原目錄，更新至支援移轉作品的版本後，再開始移轉。",
         "migrationPending": "檢測到尚未完成的遷移計畫。目前首頁會繼續保持阻斷，直到服務恢復到可繼續狀態。",
         "openPathFailed": "目前環境無法開啟該目錄，請手動前往路徑。",
         "openRetainedRoot": "開啟舊資料目錄",

@@ -3727,6 +3727,7 @@
         "maintenanceTitle": "저장소 구성을 최적화하는 중...",
         "maintenanceWaitingStatus": "서비스가 복구될 때까지 이 페이지에 머물면서 자동으로 다시 시도합니다.",
         "maintenanceWaitingSubtitle": "종료 중입니다. 종료 후 데이터를 이전하고 서비스가 자동으로 다시 시작됩니다.",
+        "migrationRequiresNewerVersion": "이 버전에서는 작품을 옮길 수 없습니다. 기존 폴더를 계속 사용하려면 ‘현재 경로 그대로 사용하기’를 선택하세요. 작품 이전을 지원하는 버전으로 업데이트한 후 이전을 다시 시작하세요.",
         "migrationPending": "완료되지 않은 이전 계획이 감지되었습니다. 서비스를 다시 사용할 수 있을 때까지 홈 화면은 계속 차단됩니다.",
         "openPathFailed": "현재 환경에서는 폴더를 열 수 없습니다. 해당 경로로 직접 이동해 주세요.",
         "openRetainedRoot": "이전 데이터 디렉터리 열기",

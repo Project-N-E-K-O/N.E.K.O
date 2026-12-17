@@ -34,6 +34,22 @@ function loadStorageLocation(locale) {
   };
 }
 
+for (const locale of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
+  test(`${locale}: the upgrade notice applies only after the migration has stopped safely`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };
+    const notice = messages.storage.migrationRequiresNewerVersion;
+    assert.ok(notice.includes(messages.storage.useCurrent));
+    assert.strictEqual(model({ migration }).label, notice);
+    assert.strictEqual(model({ migration: { ...migration, source_root: '/old' }, effective_root: '/new' }).label,
+      messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { ...migration, status: 'rollback_required' } }).label,
+      messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { status: 'failed', error_code: 'other' } }).label,
+      messages.storage.progressFailed);
+  });
+}
+
 for (const locale of ['en', 'zh-CN']) {
   test(locale + ': the server supplies the transaction path even if the root contains a backslash', () => {
     const { model, messages } = loadStorageLocation(locale);

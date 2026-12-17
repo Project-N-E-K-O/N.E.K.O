@@ -765,6 +765,20 @@
         }
     }
 
+    function needsMigrationUpgrade(payload) {
+        var migration = payload && payload.migration;
+        var currentRoot = payload && (payload.current_root || payload.effective_root);
+        return !!(migration && migration.status === 'failed'
+            && migration.error_code === 'migration_requires_newer_version'
+            && (!payload.migration_stage || payload.migration_stage === 'failed')
+            && (!currentRoot || pathEquals(currentRoot, migration.source_root)));
+    }
+
+    function migrationUpgradeMessage() {
+        return translate('storage.migrationRequiresNewerVersion',
+            '当前版本无法迁移作品。请选择“保持当前路径”继续使用原目录，更新到支持作品迁移的版本后再发起迁移。');
+    }
+
     function updateSelectionSummary() {
         if (!state.bootstrap) return;
 
@@ -794,7 +808,9 @@
             );
         } else if (state.bootstrap.recovery_required) {
             state.banner.hidden = false;
-            state.banner.textContent = translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            state.banner.textContent = needsMigrationUpgrade(state.bootstrap)
+                ? migrationUpgradeMessage()
+                : translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
         } else {
             state.banner.hidden = true;
             state.banner.textContent = '';
@@ -1159,7 +1175,9 @@
                     percent = 100;
                     activeIndex = 2;
                     var migrationPayload = statusPayload && statusPayload.migration;
-                    if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
+                    if (needsMigrationUpgrade(statusPayload)) {
+                        label = migrationUpgradeMessage();
+                    } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
                         label = translate('storage.progressSourceMissing', '原始数据目录或其中的数据不见了，迁移已暂停，新旧两边的数据都原样保留。请把原始数据目录恢复原样后重启：')
@@ -1771,10 +1789,10 @@
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
-                    // A repaired root can still require /select in the restarted process.
-                    // Keep the barrier and poll ownership until we have its current paths.
-                    var refreshSelection = readRetryMs !== null && !statusPayload.error_code
-                        && shouldShowSelectionView(statusPayload);
+                    // A repaired root or a safely stopped migration can require /select.
+                    // Keep the barrier and poll ownership until we have the current paths.
+                    var refreshSelection = (readRetryMs !== null || needsMigrationUpgrade(statusPayload))
+                        && !statusPayload.error_code && shouldShowSelectionView(statusPayload);
                     if (refreshSelection) {
                         statusPayload = await fetchStorageLocationBootstrap();
                         if (state.maintenancePollPromise !== poll) return;
