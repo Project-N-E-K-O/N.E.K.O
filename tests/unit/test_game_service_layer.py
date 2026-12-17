@@ -490,10 +490,40 @@ async def test_router_facades_preserve_late_binding_monkeypatch_seams(tmp_path, 
     assert sentinel_info["user_language"] == "ko"
     assert sentinel_info["user_language_full"] == "ko"
 
-    # 2. badminton_scores late-binding _BADMINTON_SCORES_DB_PATH & _badminton_insert_score
+    # 2. badminton_scores late-binding _BADMINTON_SCORES_DB_PATH,
+    #    _get_badminton_scores_db_path, _prepare_badminton_scores_db_path & _badminton_insert_score
     sentinel_db = tmp_path / "sentinel_bd.db"
     monkeypatch.setattr(gr_scores, "_BADMINTON_SCORES_DB_PATH", sentinel_db)
     assert gr_scores._get_badminton_scores_db_path() == sentinel_db
+
+    get_path_calls: list[str] = []
+    custom_get_db = tmp_path / "custom_get" / "scores.db"
+    with monkeypatch.context() as mp:
+        def _sentinel_get_db_path(game_type="badminton"):
+            get_path_calls.append(str(game_type))
+            return custom_get_db
+
+        mp.setattr(gr_scores, "_get_badminton_scores_db_path", _sentinel_get_db_path)
+        assert gr_scores._prepare_badminton_scores_db_path("badminton") == custom_get_db
+        assert get_path_calls == ["badminton"]
+        assert custom_get_db.parent.is_dir()
+
+    prepare_calls: list[str] = []
+    custom_prepare_db = tmp_path / "custom_prepare.db"
+    with monkeypatch.context() as mp:
+        def _sentinel_prepare_db_path(game_type="badminton"):
+            prepare_calls.append(str(game_type))
+            return custom_prepare_db
+
+        mp.setattr(gr_scores, "_prepare_badminton_scores_db_path", _sentinel_prepare_db_path)
+        conn = gr_scores._open_badminton_scores_db("badminton")
+        try:
+            db_file = conn.execute("PRAGMA database_list").fetchone()[2]
+        finally:
+            conn.close()
+        assert prepare_calls == ["badminton"]
+        assert Path(db_file) == custom_prepare_db
+        assert not hasattr(_sentinel_prepare_db_path, "_migration_attempted")
 
     insert_called: list[dict] = []
 

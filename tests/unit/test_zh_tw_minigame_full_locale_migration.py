@@ -38,6 +38,7 @@ from main_routers.game_router import session_pool as gr_session_pool
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 GAME_ROUTER_DIR = REPO_ROOT / "main_routers" / "game_router"
+GAME_SERVICES_DIR = REPO_ROOT / "services" / "game"
 
 # Sources that yield a FULL locale. Any of these in the expression makes it
 # compliant -- `full or short` is a deliberate degrade (an entry built before the
@@ -144,7 +145,7 @@ def test_no_minigame_prompt_lookup_is_fed_by_a_short_only_source():
     parameter and passed straight on is invisible here -- those paths are pinned
     by ``test_short_locale_producers_are_gone_from_the_prompt_paths`` instead.
     """
-    offenders = _short_only_lookups(GAME_ROUTER_DIR)
+    offenders = _short_only_lookups(GAME_ROUTER_DIR) + _short_only_lookups(GAME_SERVICES_DIR)
     assert offenders == [], (
         "these hand a minigame prompt accessor a SHORT-only locale, so every zh-TW "
         "row behind them stays unreachable: " + "; ".join(offenders)
@@ -183,9 +184,13 @@ def test_short_locale_producers_are_gone_from_the_prompt_paths():
     excluded on purpose: it is where the SHORT field is legitimately produced.
     """
     callers = [
-        path.name
-        for path in sorted(GAME_ROUTER_DIR.glob("*.py"))
-        if path.name != "char_info.py"
+        f"{scan_dir.relative_to(REPO_ROOT).as_posix()}/{path.name}"
+        for scan_dir, allowed_producer in (
+            (GAME_ROUTER_DIR, "char_info.py"),
+            (GAME_SERVICES_DIR, "character_info.py"),
+        )
+        for path in sorted(scan_dir.glob("*.py"))
+        if path.name != allowed_producer
         and "_resolve_game_prompt_language(" in path.read_text(encoding="utf-8")
     ]
     assert callers == [], (

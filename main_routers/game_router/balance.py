@@ -19,6 +19,9 @@ Canonical domain implementation lives in ``services/game/balance.py``.
 """
 
 from services.game.balance import (  # noqa: F401
+    SOCCER_ANGER_CAP_STRONG_KEYWORDS,
+    SOCCER_ANGER_CAP_WEAK_KEYWORDS,
+    SOCCER_ANGER_CONTEXT_KEYWORDS,
     _SOCCER_ANGER_PRESSURE_CAP_DEFAULT,
     _SOCCER_ANGER_PRESSURE_CAP_STRONG,
     _SOCCER_ANGER_PRESSURE_CAP_WEAK,

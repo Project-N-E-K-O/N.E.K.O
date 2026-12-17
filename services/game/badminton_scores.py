@@ -148,17 +148,21 @@ def _prepare_badminton_scores_db_path(
     legacy_db_path: Path | None = None,
     config_manager_getter: Callable[[], Any] | None = None,
     migration_flag_holder: Any = None,
+    get_db_path_fn: Callable[[Any], Path] | None = None,
     log: Any = None,
 ) -> Path:
     """Ensure the runtime score DB directory exists and migrate a legacy DB once."""
     active_logger = logger if log is None else log
     slug = _score_db_game_slug(game_type)
     override = _BADMINTON_SCORES_DB_PATH if db_path_override is _UNSET else db_path_override
-    db_path = _get_badminton_scores_db_path(
-        slug,
-        db_path_override=override,
-        config_manager_getter=config_manager_getter,
-    )
+    if get_db_path_fn is not None:
+        db_path = Path(get_db_path_fn(slug))
+    else:
+        db_path = _get_badminton_scores_db_path(
+            slug,
+            db_path_override=override,
+            config_manager_getter=config_manager_getter,
+        )
     db_path.parent.mkdir(parents=True, exist_ok=True)
     holder = _prepare_badminton_scores_db_path if migration_flag_holder is None else migration_flag_holder
     legacy_path = _BADMINTON_LEGACY_SCORES_DB_PATH if legacy_db_path is None else Path(legacy_db_path)
@@ -194,17 +198,21 @@ def _open_badminton_scores_db(
     legacy_db_path: Path | None = None,
     config_manager_getter: Callable[[], Any] | None = None,
     migration_flag_holder: Any = None,
+    prepare_db_path_fn: Callable[[Any], Path] | None = None,
     log: Any = None,
 ) -> sqlite3.Connection:
     """Open an autocommit SQLite connection to the prepared badminton scores DB."""
-    db_path = _prepare_badminton_scores_db_path(
-        game_type,
-        db_path_override=db_path_override,
-        legacy_db_path=legacy_db_path,
-        config_manager_getter=config_manager_getter,
-        migration_flag_holder=migration_flag_holder,
-        log=log,
-    )
+    if prepare_db_path_fn is not None:
+        db_path = Path(prepare_db_path_fn(game_type))
+    else:
+        db_path = _prepare_badminton_scores_db_path(
+            game_type,
+            db_path_override=db_path_override,
+            legacy_db_path=legacy_db_path,
+            config_manager_getter=config_manager_getter,
+            migration_flag_holder=migration_flag_holder,
+            log=log,
+        )
     conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     return conn

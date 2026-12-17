@@ -86,6 +86,7 @@ def _prepare_badminton_scores_db_path(game_type: Any = "badminton") -> Path:
         legacy_db_path=_BADMINTON_LEGACY_SCORES_DB_PATH,
         config_manager_getter=get_config_manager,
         migration_flag_holder=_prepare_badminton_scores_db_path,
+        get_db_path_fn=_get_badminton_scores_db_path,
         log=logger,
     )
 
@@ -94,11 +95,7 @@ def _open_badminton_scores_db(game_type: Any = "badminton") -> sqlite3.Connectio
     """Open a SQLite connection to the prepared badminton scores DB."""
     return _svc._open_badminton_scores_db(
         game_type,
-        db_path_override=_BADMINTON_SCORES_DB_PATH,
-        legacy_db_path=_BADMINTON_LEGACY_SCORES_DB_PATH,
-        config_manager_getter=get_config_manager,
-        migration_flag_holder=_prepare_badminton_scores_db_path,
-        log=logger,
+        prepare_db_path_fn=_prepare_badminton_scores_db_path,
     )
 
 
