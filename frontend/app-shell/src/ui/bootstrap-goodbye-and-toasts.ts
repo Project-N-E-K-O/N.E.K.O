@@ -1,46 +1,321 @@
 /**
- * app-ui/bootstrap-goodbye-and-toasts.js
- * UI display helpers extracted from app.js.
+ * frontend/app-shell/src/ui/bootstrap-goodbye-and-toasts.ts
+ * UI display helpers: shared runtime contract, goodbye resource suspend,
+ * status/voice toasts, prominent notices, and survey modal.
  *
- * Exposed as window.appUi.
- * Dependencies:
- * - window.appState (S) - shared mutable state
- * - window.appConst (C) - frozen constants
- * - window.appUtils - utility helpers
- * - window.t / window.safeT - i18n
- * - window.lanlan_config - character config
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects: all runtime state and listeners are
+ * initialized only when initUiDomain() executes via
+ * window.__NEKO_APP_SHELL__.initDomain('ui').
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface UiAppState {
+    dom: Record<string, any>;
+    goodbyeResourceSuspended?: boolean;
+    goodbyeResourceSuspendPending?: boolean;
+    goodbyeResourceSuspendSnapshot?: Record<string, any> | null;
+    statusToastTimeout?: any;
+    _statusToastRemaining?: number | null;
+    _statusToastStart?: number | null;
+    _statusToastShowTimer?: any;
+    _statusToastCleanupTimer?: any;
+    _statusToastPriority: number;
+    localAsrPreparingMessage?: string | null;
+    isRecording?: boolean;
+    voiceStartPending?: boolean;
+    voiceChatActive?: boolean;
+    isTextSessionActive?: boolean;
+    isSwitchingMode?: boolean;
+    focusModeEnabled?: boolean;
+    proactiveChatEnabled?: boolean;
+    proactiveVisionEnabled?: boolean;
+    [key: string]: any;
+}
+
+export interface UiPublicApi {
+    api?: {
+        setMouseThrough?: (enabled: boolean) => void;
+        copyText?: (value: string) => any;
+        [key: string]: any;
+    };
+    completeGoodbyeResourceSuspend: (token: any) => any;
+    restoreGoodbyeResourceSuspend: (reason?: any) => any;
+    showStatusToast: (message: any, duration?: any, options?: Record<string, any>) => void;
+    showVoicePreparingToast: (message?: any) => void;
+    hideVoicePreparingToast: (options?: Record<string, any>) => void;
+    showReadyToSpeakToast: (message?: any) => void;
+    syncFloatingMicButtonState: (isRecording: any) => void;
+    syncFloatingScreenButtonState: (isSharing: any) => void;
+    showProminentNotice: (notice: any) => Promise<void>;
+    showSurveyModal: (survey?: any) => Promise<any>;
+    hideLive2d: () => void;
+    showLive2d: (options?: Record<string, any>) => void;
+    showCurrentModel: (options?: Record<string, any>) => Promise<any>;
+    returnFromGoodbye: (options?: Record<string, any>) => Promise<boolean>;
+    initFloatingButtonListeners: () => void;
+    ensureHiddenElements: () => void;
+    initFinalUiGuards: () => void;
+    [key: string]: any;
+}
+
+/**
+ * Private typed runtime shared across the 6 UI TypeScript modules inside a
+ * single `initUiDomain()` closure. Never exposed on `window`.
+ */
+export interface UiRuntime {
+    mod: Partial<UiPublicApi>;
+    S: UiAppState;
+
+    // Part 1: bootstrap-goodbye-and-toasts constants & state
+    NEKO_MODEL_CAT_TRANSITION_ASSET: string;
+    NEKO_MODEL_CAT_TRANSITION_DURATION_MS: number;
+    NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS: number;
+    NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS: number;
+    NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS: number;
+    NEKO_MODEL_CAT_TO_MODEL_LOCK_MS: number;
+    NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE: number;
+    NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR: number;
+    NEKO_MODEL_CAT_TRANSITION_MIN_SIZE: number;
+    NEKO_MODEL_CAT_TRANSITION_MAX_SIZE: number;
+    NEKO_MODEL_CAT_TRANSITION_EDGE_MASK: string;
+    NEKO_MODEL_RETURN_ENTER_TRANSITION: string;
+    NEKO_MODEL_RETURN_ENTER_CLEANUP_MS: number;
+    NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS: number;
+    NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION: string;
+    NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION: string;
+    NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS: number;
+    NEKO_GOODBYE_IDLE_APPEARANCE_CAT: string;
+    NEKO_GOODBYE_IDLE_APPEARANCE_BALL: string;
+    NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: string;
+    NEKO_GOODBYE_IDLE_BALL_ASSET: string;
+    NEKO_MODEL_CAT_TRANSITION_VERSION: string;
+    nekoGoodbyeIdleAppearance: string;
+    nekoModelCatTransitionToken: number;
+    nekoModelCatTransitionActive: any;
+    _voicePreparingHideTimer: any;
+
+    // Part 1: bootstrap-goodbye-and-toasts helpers
+    normalizeNekoGoodbyeIdleAppearance: (value: unknown) => string;
+    publishCatLocalActive: (active: boolean, detail?: Record<string, any>) => void;
+    beginGoodbyeResourceSuspend: (options?: Record<string, any>) => number;
+    completeGoodbyeResourceSuspend: (token: any) => void;
+    restoreGoodbyeResourceSuspend: (reason?: any) => void;
+    showStatusToast: (message: any, duration?: any, options?: Record<string, any>) => void;
+    showVoicePreparingToast: (message?: any) => void;
+    hideVoicePreparingToast: (options?: Record<string, any>) => void;
+    showReadyToSpeakToast: (message?: any) => void;
+    syncFloatingMicButtonState: (isRecording: any) => void;
+    syncFloatingScreenButtonState: (isSharing: any) => void;
+
+    // Part 2: model-display
+    pendingPngtuberReturnConfig: any;
+    keepAvatarRootContainerPassthrough: (container: any) => boolean;
+    isNativeReturnBallViewportSize: (width?: any, height?: any) => boolean;
+    getPendingModelViewportRestoreBounds: (options?: any) => any;
+    setPendingNativeModelViewportRestoreBounds: (bounds: any) => void;
+    isModelViewportRestored: (expectedBounds?: any, tolerance?: any) => boolean;
+    ensureModelViewportReadyBeforeShowCurrentModel: (options?: any) => Promise<any>;
+    ensureActiveModelOverlayControls: (prefix: string) => any;
+    hideLive2d: () => void;
+    showLive2d: (options?: Record<string, any>) => void;
+    showCurrentModel: (options?: Record<string, any>) => Promise<any>;
+
+    // Part 3: return-transitions constants & state
+    MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE: number;
+    RETURN_BALL_DRAG_RECOVERY_POLL_MS: number;
+    RETURN_BALL_DRAG_STALE_RECOVERY_MS: number;
+    MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_FALLBACK_MS: number;
+    MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS: number;
+    MULTI_WINDOW_RETURN_BALL_REVEAL_FALLBACK_MS: number;
+    NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS: number;
+    multiWindowReturnBallDragState: any;
+    modelReturnEnterSequence: number;
+    savedGoodbyeReturnBallRect: any;
+
+    // Part 3: return-transitions helpers
+    getReturnButtonAppearance: (container: any) => string;
+    isNativeReturnBallDragDisabled: () => boolean;
+    isNiriPhysicalCropReturnBallDragActive: () => boolean;
+    isIdleCat1PlaygroundActiveForReturnBallDesktopBridge: (container?: any) => boolean;
+    scheduleIdleReturnBallDesktopDragState: (container: any, activeOrRect: any, options?: Record<string, any>) => void;
+    scheduleIdleReturnBallDesktopBridge: (reasonOrContainer?: any, containerOrReason?: any, options?: Record<string, any>) => void;
+    clearMultiWindowReturnBallDeferredWork: (state?: any) => void;
+    clearReturnBallDragRecoveryTimer: (state?: any) => void;
+    restoreSavedReturnBallStyle: (container: any, savedStyle?: any) => void;
+    cleanupMultiWindowReturnBallDrag: (options?: any) => void;
+    applyPngtuberScreenDelta: (dx: number, dy: number) => any;
+    shouldAnimateModelCatTransition: () => boolean;
+    isNekoModelCatTransitionActive: (direction?: any) => boolean;
+    reserveNekoModelCatTransition: (direction?: any) => any;
+    releaseNekoModelCatTransition: (token: any) => void;
+    toNekoVirtualTransitionRect: (rect: any) => any;
+    getReturnBallDragScreenCoordinate: (rawValue: any, windowOffset?: any) => number;
+    getReturnBallDragScreenRect: (screenX: any, screenY: any, width: any, height: any) => any;
+    getActiveModelTransitionRect: (options?: any) => any;
+    waitForAnimationFrames: (count?: number) => Promise<void>;
+    cancelModelReturnEnter: (container?: any) => void;
+    consumeModelReturnEnterRect: () => any;
+    prepareModelReturnContainer: (container: any, rect?: any, options?: Record<string, any>) => any;
+    playModelReturnEnter: (container: any, rect?: any, options?: Record<string, any>) => any;
+    playModelGoodbyeExit: (container: any, options?: Record<string, any>) => any;
+    prepareModelCatForm: (options?: any) => Promise<any>;
+    ensureModelReturnFormReady: (sequence?: any, options?: Record<string, any>) => Promise<any>;
+    settleReturnedModelBounds: (wasMoved: boolean, options?: Record<string, any>) => Promise<void>;
+    applyGoodbyeIdleAppearanceToReturnButton: (container: any, appearance?: any, options?: any) => any;
+    getVisibleIdleReturnBallContainer: () => any;
+    restartNekoModelCatRevealArt: (container: any) => void;
+    isNekoIdleCat1EdgePeekEligible: (container?: any) => boolean;
+    getNekoIdleCat1EdgePeekPlacement: (
+        left: any,
+        top: any,
+        width: any,
+        height: any,
+        viewportWidth?: any,
+        viewportHeight?: any,
+    ) => any;
+    _getNekoIdleCat1EdgePeekVisualShiftY: (container: any, placement?: any) => number;
+    applyNekoIdleCat1EdgePeek: (container: any, options?: Record<string, any>) => any;
+    clearNekoIdleCat1EdgePeek: (container: any, options?: any) => void;
+    restoreNekoIdleCat1EdgePeekBeforeDrag: (container: any, options?: Record<string, any>) => any;
+    hideReturnBallContainer: (container: any, options?: any) => void;
+    showReturnBallContainer: (container: any, anchorRect?: any, options?: Record<string, any>) => any;
+    revealReturnBallContainer: (container: any, reason?: any, options?: Record<string, any>) => void;
+    playNekoModelCatTransition: (options?: Record<string, any>) => any;
+
+    // Part 4: return-window-drag
+    ensureMultiWindowReturnBallDrag: (container: any) => void;
+
+    // Part 5: surface-floating-controls
+    nekoCatReturnInProgress: boolean;
+    nekoCatReturnOperation: any;
+    setGoodbyePointerBlocked: (element: any, blocked: boolean, options?: Record<string, any>) => void;
+    clearGoodbyePointerBlocks: () => void;
+    cancelGoodbyeReturn: (reason?: any) => void;
+    returnFromGoodbye: (options?: Record<string, any>) => Promise<boolean>;
+}
+
+declare global {
+    var safeT: ((key: string, fallback?: string) => string) | undefined;
+    var lanlan_config: Record<string, any> | undefined;
+    var _dispatchNekoIdleReturnBallManualMove:
+        | ((container: any, reason: string, detail?: Record<string, any>) => void)
+        | undefined;
+
+    interface Window {
+        AgentHUD?: any;
+        NekoDesktopWindowEdgePeek?: any;
+        NekoDesktopWindowGravity?: any;
+        NekoDesktopWindowTopEdgePerch?: any;
+        NekoEdgePeekController?: any;
+        NekoPointerGate?: {
+            setElementBlocked?: (element: any, token: string, blocked: boolean, options?: Record<string, any>) => void;
+            isElementBlocked?: (element: any, token: string) => boolean;
+            [key: string]: any;
+        };
+        NekoUI?: any;
+        __NEKO_DISABLE_NATIVE_RETURN_BALL_DRAG__?: boolean;
+        __NEKO_MULTI_WINDOW__?: boolean;
+        __nekoGoodbyeIdleAppearance?: string;
+        __nekoGoodbyeResourceSuspendPending?: boolean;
+        __nekoGoodbyeResourceSuspendSnapshot?: Record<string, any> | null;
+        __nekoOpenFullCommunityOnce?: boolean;
+        __nekoSocialOpenState?: any;
+        __nekoSocialThemeBridgeInstalled?: boolean;
+        __nekoSocialThemeBridgeState?: any;
+        _agentTaskMap?: any;
+        _goodbyeHideTimerId?: any;
+        _goodbyeResetClickTimerId?: any;
+        _mmdCanvasFadeInId?: any;
+        _nekoModelReturnEnterContainer?: any;
+        _nekoModelReturnEnterPromise?: Promise<any> | null;
+        _nekoModelReturnEnterRect?: any;
+        _nekoModelReturnEnterResolve?: ((value?: any) => void) | null;
+        _nekoModelReturnEnterTimer?: any;
+        _returnFadeTimer?: any;
+        _savedGoodbyeRect?: any;
+        _vrmCanvasFadeInId?: any;
+        _vrmCanvasFadeInListener?: any;
+        appConst?: Record<string, any>;
+        checkAndToggleTaskHUD?: (...args: any[]) => any;
+        electronShell?: any;
+        ensureHiddenElements?: () => void;
+        focusModeEnabled?: boolean;
+        getNekoGoodbyeIdleAppearance?: () => string;
+        goodbyeResourceSuspended?: boolean;
+        hideAllNekoReturnBallContainers?: (reason?: string) => void;
+        hideLive2d?: () => void;
+        hideNekoReturnBallContainer?: (container: any) => void;
+        hideVoicePreparingToast?: (options?: Record<string, any>) => void;
+        isInTutorial?: boolean | (() => boolean);
+        isNekoGoodbyeResourceSuspended?: () => boolean;
+        isNekoGoodbyeResourceSuspendingOrSuspended?: () => boolean;
+        isRecording?: boolean;
+        live2d?: any;
+        nekoAgentHud?: any;
+        nekoAutoGoodbye?: any;
+        nekoCatMind?: any;
+        nekoLive2DPeek?: any;
+        nekoPetDrag?: any;
+        nekoPetPowerSave?: any;
+        nekoSocial?: any;
+        nekoSocialHub?: any;
+        nekoSocialUnlock?: any;
+        nekoSubtitleWindow?: any;
+        nekoTheme?: any;
+        nekoVisitCatScene?: any;
+        nekoVoiceAutoScreen?: any;
+        nekoYuiGuideLive2dPreparing?: boolean;
+        playNekoModelCatTransition?: (options?: Record<string, any>) => any;
+        proactiveChatEnabled?: boolean;
+        proactiveVisionEnabled?: boolean;
+        renderMiniMarkdown?: (text: string) => string;
+        resetProactiveChatBackoff?: () => void;
+        safeT?: (key: string, fallback?: string) => string;
+        showCurrentModel?: (options?: Record<string, any>) => Promise<any>;
+        showProminentNotice?: (notice: any) => void;
+        showReadyToSpeakToast?: (message?: string) => void;
+        showSurveyModal?: (survey?: any) => void;
+        showVoicePreparingToast?: (message?: string) => void;
+        startScreenSharing?: (...args: any[]) => any;
+        stopAgentTaskPolling?: (...args: any[]) => any;
+        stopScreenSharing?: (...args: any[]) => any;
+        syncFloatingMicButtonState?: (isRecording: boolean) => void;
+        syncFloatingScreenButtonState?: (isSharing: boolean) => void;
+        translateStatusMessage?: (message: string) => string;
+    }
+}
+
+export function createUiRuntime(): UiRuntime {
+    return {} as UiRuntime;
+}
+
+export function initBootstrapGoodbyeAndToasts(rt: UiRuntime): void {
     window.appUi = window.appUi || {};
-    const I = window.__appUiParts || (window.__appUiParts = {});
-I.mod = window.appUi;
-    I.S = window.appState;
-    const C = window.appConst;
-    I.NEKO_MODEL_CAT_TRANSITION_ASSET = '/static/assets/neko-idle/cat_model_change.gif';
-    I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS = 850;
-    I.NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS = 70;
-    I.NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS = 48;
-    I.NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS = 1200;
-    I.NEKO_MODEL_CAT_TO_MODEL_LOCK_MS = 1120;
-    I.NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE = 0.38;
-    I.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE = 260;
-    I.NEKO_MODEL_CAT_TRANSITION_MAX_SIZE = 680;
-    I.NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR = 0.86;
-    I.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK = 'radial-gradient(circle at center, #000 0%, #000 44%, rgba(0,0,0,0.72) 58%, rgba(0,0,0,0.18) 72%, rgba(0,0,0,0) 88%, rgba(0,0,0,0) 100%)';
-    I.NEKO_MODEL_RETURN_ENTER_TRANSITION = 'opacity 1120ms ease-out, transform 1080ms cubic-bezier(0.22, 1, 0.36, 1)';
-    I.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS = 1160;
-    I.NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS = 180;
-    I.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION = 'opacity 1.12s ease-out';
-    I.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS = 1160;
-    I.NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION = 'opacity 240ms ease-in';
-    I.NEKO_GOODBYE_IDLE_APPEARANCE_CAT = 'cat';
-    I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL = 'ball';
-    I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR = 'data-neko-goodbye-idle-appearance';
-    I.NEKO_GOODBYE_IDLE_BALL_ASSET = '/static/icons/expand_icon_off_ball.png';
-    I.publishCatLocalActive = function publishCatLocalActive(active, detail = {}) {
+    rt.mod = window.appUi;
+    rt.S = window.appState as UiAppState;
+    rt.NEKO_MODEL_CAT_TRANSITION_ASSET = '/static/assets/neko-idle/cat_model_change.gif';
+    rt.NEKO_MODEL_CAT_TRANSITION_DURATION_MS = 850;
+    rt.NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS = 70;
+    rt.NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS = 48;
+    rt.NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS = 1200;
+    rt.NEKO_MODEL_CAT_TO_MODEL_LOCK_MS = 1120;
+    rt.NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE = 0.38;
+    rt.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE = 260;
+    rt.NEKO_MODEL_CAT_TRANSITION_MAX_SIZE = 680;
+    rt.NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR = 0.86;
+    rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK = 'radial-gradient(circle at center, #000 0%, #000 44%, rgba(0,0,0,0.72) 58%, rgba(0,0,0,0.18) 72%, rgba(0,0,0,0) 88%, rgba(0,0,0,0) 100%)';
+    rt.NEKO_MODEL_RETURN_ENTER_TRANSITION = 'opacity 1120ms ease-out, transform 1080ms cubic-bezier(0.22, 1, 0.36, 1)';
+    rt.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS = 1160;
+    rt.NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS = 180;
+    rt.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION = 'opacity 1.12s ease-out';
+    rt.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS = 1160;
+    rt.NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION = 'opacity 240ms ease-in';
+    rt.NEKO_GOODBYE_IDLE_APPEARANCE_CAT = 'cat';
+    rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL = 'ball';
+    rt.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR = 'data-neko-goodbye-idle-appearance';
+    rt.NEKO_GOODBYE_IDLE_BALL_ASSET = '/static/icons/expand_icon_off_ball.png';
+    rt.publishCatLocalActive = function publishCatLocalActive(active, detail = {}) {
         let currentTier = typeof detail.tier === 'string' ? detail.tier : '';
         if (!currentTier) {
             try {
@@ -61,38 +336,38 @@ I.mod = window.appUi;
             })
         }));
     };
-    I.normalizeNekoGoodbyeIdleAppearance = function normalizeNekoGoodbyeIdleAppearance(mode) {
-        return mode === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL
-            ? I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL
-            : I.NEKO_GOODBYE_IDLE_APPEARANCE_CAT;
+    rt.normalizeNekoGoodbyeIdleAppearance = function normalizeNekoGoodbyeIdleAppearance(mode) {
+        return mode === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL
+            ? rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL
+            : rt.NEKO_GOODBYE_IDLE_APPEARANCE_CAT;
     }
-    I.NEKO_MODEL_CAT_TRANSITION_VERSION = (() => {
+    rt.NEKO_MODEL_CAT_TRANSITION_VERSION = (() => {
         try {
-            const currentScript = document.currentScript;
+            const currentScript = document.currentScript as HTMLScriptElement | null;
             if (currentScript && currentScript.src) {
                 return new URL(currentScript.src, window.location.href).searchParams.get('v') || '';
             }
         } catch (_) {}
         return '';
     })();
-    I.nekoModelCatTransitionToken = 0;
-    I.nekoModelCatTransitionActive = null;
-    I.nekoGoodbyeIdleAppearance = I.normalizeNekoGoodbyeIdleAppearance(window.__nekoGoodbyeIdleAppearance);
-    window.__nekoGoodbyeIdleAppearance = I.nekoGoodbyeIdleAppearance;
+    rt.nekoModelCatTransitionToken = 0;
+    rt.nekoModelCatTransitionActive = null;
+    rt.nekoGoodbyeIdleAppearance = rt.normalizeNekoGoodbyeIdleAppearance(window.__nekoGoodbyeIdleAppearance);
+    window.__nekoGoodbyeIdleAppearance = rt.nekoGoodbyeIdleAppearance;
     const GOODBYE_RESOURCE_SUSPEND_STORAGE_KEY = 'neko-goodbye-resource-suspended';
     let goodbyeResourceSuspendToken = 0;
 
     function getGoodbyeResourceSnapshot() {
-        return I.S && I.S.goodbyeResourceSuspendSnapshot ? I.S.goodbyeResourceSuspendSnapshot : null;
+        return rt.S && rt.S.goodbyeResourceSuspendSnapshot ? rt.S.goodbyeResourceSuspendSnapshot : null;
     }
 
-    function publishGoodbyeResourceState(snapshot, source) {
+    function publishGoodbyeResourceState(snapshot: any, source: any) {
         const suspended = !!(snapshot && snapshot.suspended);
         const pending = !!(snapshot && snapshot.pending);
-        if (I.S) {
-            I.S.goodbyeResourceSuspended = suspended;
-            I.S.goodbyeResourceSuspendPending = pending;
-            I.S.goodbyeResourceSuspendSnapshot = snapshot || null;
+        if (rt.S) {
+            rt.S.goodbyeResourceSuspended = suspended;
+            rt.S.goodbyeResourceSuspendPending = pending;
+            rt.S.goodbyeResourceSuspendSnapshot = snapshot || null;
         }
         window.goodbyeResourceSuspended = suspended;
         window.__nekoGoodbyeResourceSuspendPending = pending;
@@ -114,14 +389,14 @@ I.mod = window.appUi;
     publishGoodbyeResourceState(null, 'goodbye-resource-boot');
 
     window.isNekoGoodbyeResourceSuspended = function () {
-        return !!(I.S && I.S.goodbyeResourceSuspended);
+        return !!(rt.S && rt.S.goodbyeResourceSuspended);
     };
 
     window.isNekoGoodbyeResourceSuspendingOrSuspended = function () {
-        return !!(I.S && (I.S.goodbyeResourceSuspended || I.S.goodbyeResourceSuspendPending));
+        return !!(rt.S && (rt.S.goodbyeResourceSuspended || rt.S.goodbyeResourceSuspendPending));
     };
 
-    function isVisibleElement(el) {
+    function isVisibleElement(el: any) {
         if (!el) return false;
         if (el.classList && el.classList.contains('hidden')) return false;
         if (el.style && el.style.display === 'none') return false;
@@ -134,11 +409,11 @@ I.mod = window.appUi;
         return true;
     }
 
-    function isElementVisibleById(id) {
+    function isElementVisibleById(id: string) {
         return isVisibleElement(document.getElementById(id));
     }
 
-    function getActiveGoodbyeModelType(fallbackType) {
+    function getActiveGoodbyeModelType(fallbackType?: string) {
         if (fallbackType) return fallbackType;
         if (isElementVisibleById('mmd-container')) return 'mmd';
         if (isElementVisibleById('vrm-container')) return 'vrm';
@@ -147,7 +422,7 @@ I.mod = window.appUi;
         return 'live2d';
     }
 
-    function getModelManagerByType(type) {
+    function getModelManagerByType(type: string) {
         if (type === 'live2d') return window.live2dManager;
         if (type === 'vrm') return window.vrmManager;
         if (type === 'mmd') return window.mmdManager;
@@ -155,7 +430,7 @@ I.mod = window.appUi;
         return null;
     }
 
-    function isModelRenderingActive(type, manager) {
+    function isModelRenderingActive(type: string, manager: any) {
         if (!manager) return false;
         // 各形态的空闲低频 tick 模式下，rAF id / ticker.started 都是"停"的假象
         // （渲染由 setInterval 驱动）——必须把 _idleTickMode 也算作"在渲染"，
@@ -178,7 +453,7 @@ I.mod = window.appUi;
         return false;
     }
 
-    function pauseModelRenderingForGoodbye(snapshot) {
+    function pauseModelRenderingForGoodbye(snapshot: any) {
         const activeModelType = snapshot && snapshot.activeModelType;
         ['live2d', 'vrm', 'mmd', 'pngtuber'].forEach((type) => {
             const manager = getModelManagerByType(type);
@@ -193,7 +468,7 @@ I.mod = window.appUi;
         });
     }
 
-    function resumeModelRenderingFromGoodbye(snapshot) {
+    function resumeModelRenderingFromGoodbye(snapshot: any) {
         if (!snapshot || !snapshot.pausedByCat) return;
         ['live2d', 'vrm', 'mmd', 'pngtuber'].forEach((type) => {
             if (!snapshot.pausedByCat[type]) return;
@@ -213,8 +488,9 @@ I.mod = window.appUi;
 
     function wasSubtitleVisibleBeforeGoodbyeSnapshot() {
         try {
-            if (window.subtitleBridge && typeof window.subtitleBridge.wasVisibleBeforeGoodbye === 'function' &&
-                window.subtitleBridge.wasVisibleBeforeGoodbye()) {
+            const subtitleBridge: any = window.subtitleBridge;
+            if (subtitleBridge && typeof subtitleBridge.wasVisibleBeforeGoodbye === 'function' &&
+                subtitleBridge.wasVisibleBeforeGoodbye()) {
                 return true;
             }
         } catch (_) { /* ignore */ }
@@ -238,10 +514,11 @@ I.mod = window.appUi;
         }
     }
 
-    function hideGoodbyeAuxiliaryWindows(snapshot) {
+    function hideGoodbyeAuxiliaryWindows(snapshot: any) {
         try {
-            if (window.subtitleBridge && typeof window.subtitleBridge.suspendForGoodbye === 'function') {
-                window.subtitleBridge.suspendForGoodbye({ source: 'goodbye-resource-suspend' });
+            const subtitleBridge: any = window.subtitleBridge;
+            if (subtitleBridge && typeof subtitleBridge.suspendForGoodbye === 'function') {
+                subtitleBridge.suspendForGoodbye({ source: 'goodbye-resource-suspend' });
             }
         } catch (error) {
             console.warn('[GoodbyeResource] subtitle suspend failed:', error);
@@ -279,7 +556,7 @@ I.mod = window.appUi;
         snapshot.agentHudHiddenByCat = true;
     }
 
-    I.beginGoodbyeResourceSuspend = function beginGoodbyeResourceSuspend(options = {}) {
+    rt.beginGoodbyeResourceSuspend = function beginGoodbyeResourceSuspend(options = {}) {
         const token = ++goodbyeResourceSuspendToken;
         const activeModelType = getActiveGoodbyeModelType(options.activeModelType);
         const snapshot = {
@@ -297,7 +574,7 @@ I.mod = window.appUi;
         return token;
     }
 
-    I.completeGoodbyeResourceSuspend = function completeGoodbyeResourceSuspend(token) {
+    rt.completeGoodbyeResourceSuspend = function completeGoodbyeResourceSuspend(token) {
         const snapshot = getGoodbyeResourceSnapshot();
         if (!snapshot || snapshot.token !== token) return;
         if (typeof window.isNekoGoodbyeModeActive === 'function' && !window.isNekoGoodbyeModeActive()) {
@@ -312,7 +589,7 @@ I.mod = window.appUi;
         publishGoodbyeResourceState(snapshot, 'goodbye-resource-paused');
     }
 
-    I.restoreGoodbyeResourceSuspend = function restoreGoodbyeResourceSuspend(reason) {
+    rt.restoreGoodbyeResourceSuspend = function restoreGoodbyeResourceSuspend(reason) {
         goodbyeResourceSuspendToken += 1;
         const snapshot = getGoodbyeResourceSnapshot();
         if (!snapshot) {
@@ -322,8 +599,9 @@ I.mod = window.appUi;
         resumeModelRenderingFromGoodbye(snapshot);
         publishGoodbyeResourceState(null, reason || 'goodbye-resource-restoring');
         try {
-            if (window.subtitleBridge && typeof window.subtitleBridge.restoreAfterGoodbye === 'function') {
-                window.subtitleBridge.restoreAfterGoodbye({
+            const subtitleBridge: any = window.subtitleBridge;
+            if (subtitleBridge && typeof subtitleBridge.restoreAfterGoodbye === 'function') {
+                subtitleBridge.restoreAfterGoodbye({
                     source: reason || 'goodbye-resource-restore',
                     restoreWindow: true
                 });
@@ -360,12 +638,12 @@ I.mod = window.appUi;
         }
     }
 
-    I.mod.restoreGoodbyeResourceSuspend = I.restoreGoodbyeResourceSuspend;
-    I.mod.completeGoodbyeResourceSuspend = I.completeGoodbyeResourceSuspend;
-    window.addEventListener('neko:goodbye-state-cleared', (event) => {
-        const detail = event && event.detail ? event.detail : {};
+    rt.mod.restoreGoodbyeResourceSuspend = rt.restoreGoodbyeResourceSuspend;
+    rt.mod.completeGoodbyeResourceSuspend = rt.completeGoodbyeResourceSuspend;
+    window.addEventListener('neko:goodbye-state-cleared', (event: Event) => {
+        const detail = event && (event as CustomEvent).detail ? (event as CustomEvent).detail : {};
         const reason = detail.reason || 'goodbye-state-cleared';
-        I.restoreGoodbyeResourceSuspend(reason);
+        rt.restoreGoodbyeResourceSuspend(reason);
     });
 
     // ================================================================
@@ -380,30 +658,30 @@ I.mod = window.appUi;
      * @param {number} [options.priority=0]  Priority level (higher = more important, won't be overwritten by lower priority)
      * @param {boolean} [options.important=false]  Whether this is an important message (same as priority=100)
      */
-    I.showStatusToast = function showStatusToast(message, duration, options = {}) {
+    rt.showStatusToast = function showStatusToast(message, duration, options = {}) {
         if (duration == null) duration = 3000;
         const priority = (options && options.important) ? 100 : ((options && options.priority) || 0);
 
-        const statusToast = I.S.dom.statusToast || document.getElementById('status-toast');
-        const statusElement = I.S.dom.statusElement || document.getElementById('status');
+        const statusToast = rt.S.dom.statusToast || document.getElementById('status-toast');
+        const statusElement = rt.S.dom.statusElement || document.getElementById('status');
 
         if (!statusToast) {
-            console.error(window.t('console.statusToastNotFound'));
+            console.error(window.t!('console.statusToastNotFound'));
             return;
         }
-        I.S.dom.statusToast = statusToast;
-        if (statusElement) I.S.dom.statusElement = statusElement;
+        rt.S.dom.statusToast = statusToast;
+        if (statusElement) rt.S.dom.statusElement = statusElement;
 
-        function scheduleHide(ms) {
-            if (I.S.statusToastTimeout) clearTimeout(I.S.statusToastTimeout);
-            I.S._statusToastRemaining = ms;
-            I.S._statusToastStart = Date.now();
-            I.S.statusToastTimeout = setTimeout(hideNow, ms);
+        function scheduleHide(ms: number) {
+            if (rt.S.statusToastTimeout) clearTimeout(rt.S.statusToastTimeout);
+            rt.S._statusToastRemaining = ms;
+            rt.S._statusToastStart = Date.now();
+            rt.S.statusToastTimeout = setTimeout(hideNow, ms);
         }
 
-        function copyStatusToastTextLegacy(value) {
+        function copyStatusToastTextLegacy(value: string) {
             if (!document.body || typeof document.execCommand !== 'function') return false;
-            const activeElement = document.activeElement;
+            const activeElement: any = document.activeElement;
             const selectionStart = activeElement && typeof activeElement.selectionStart === 'number'
                 ? activeElement.selectionStart
                 : null;
@@ -437,7 +715,7 @@ I.mod = window.appUi;
             return copied;
         }
 
-        function copyStatusToastText(value) {
+        function copyStatusToastText(value: string) {
             if (!value) return Promise.resolve(false);
             const copyWithWebClipboard = () => {
                 try {
@@ -452,8 +730,8 @@ I.mod = window.appUi;
                 return Promise.resolve(copyStatusToastTextLegacy(value));
             };
             try {
-                if (I.mod.api && typeof I.mod.api.copyText === 'function') {
-                    return Promise.resolve(I.mod.api.copyText(value))
+                if (rt.mod.api && typeof rt.mod.api.copyText === 'function') {
+                    return Promise.resolve(rt.mod.api.copyText(value))
                         .then(result => result !== false ? true : copyWithWebClipboard())
                         .catch(copyWithWebClipboard);
                 }
@@ -463,7 +741,7 @@ I.mod = window.appUi;
             return copyWithWebClipboard();
         }
 
-        function showStatusToastCopyFeedback(textEl, copyRevision) {
+        function showStatusToastCopyFeedback(textEl: any, copyRevision: number) {
             if (textEl._copyFeedbackTimer) clearTimeout(textEl._copyFeedbackTimer);
             textEl.classList.remove('status-toast-copy-success');
             void textEl.offsetWidth;
@@ -480,9 +758,9 @@ I.mod = window.appUi;
 
         function hideNow() {
             statusToast._copyRevision = (Number(statusToast._copyRevision) || 0) + 1;
-            if (I.S._statusToastShowTimer) { clearTimeout(I.S._statusToastShowTimer); I.S._statusToastShowTimer = null; }
-            if (I.S.statusToastTimeout) { clearTimeout(I.S.statusToastTimeout); I.S.statusToastTimeout = null; }
-            if (I.S._statusToastCleanupTimer) { clearTimeout(I.S._statusToastCleanupTimer); I.S._statusToastCleanupTimer = null; }
+            if (rt.S._statusToastShowTimer) { clearTimeout(rt.S._statusToastShowTimer); rt.S._statusToastShowTimer = null; }
+            if (rt.S.statusToastTimeout) { clearTimeout(rt.S.statusToastTimeout); rt.S.statusToastTimeout = null; }
+            if (rt.S._statusToastCleanupTimer) { clearTimeout(rt.S._statusToastCleanupTimer); rt.S._statusToastCleanupTimer = null; }
             if (statusToast._toastEnter) { statusToast.removeEventListener('mouseenter', statusToast._toastEnter); statusToast._toastEnter = null; }
             if (statusToast._toastLeave) { statusToast.removeEventListener('mouseleave', statusToast._toastLeave); statusToast._toastLeave = null; }
             if (statusToast._toastFocusIn) { statusToast.removeEventListener('focusin', statusToast._toastFocusIn); statusToast._toastFocusIn = null; }
@@ -493,14 +771,14 @@ I.mod = window.appUi;
             if (_copyText) { _copyText.classList.remove('status-toast-copy-success'); _copyText.tabIndex = -1; _copyText.setAttribute('aria-hidden', 'true'); if (document.activeElement === _copyText) _copyText.blur(); }
             const _cb3 = statusToast.querySelector('#status-toast-close');
             if (_cb3) { _cb3.disabled = true; _cb3.tabIndex = -1; _cb3.setAttribute('aria-hidden','true'); }
-            I.S._statusToastCleanupTimer = setTimeout(() => { const t = statusToast.querySelector('#status-toast-text'); if (t) t.textContent = ''; Array.from(statusToast.childNodes).forEach(n => { if (n.nodeType === 3) n.textContent = ''; }); I.S._statusToastPriority = 0; I.S._statusToastCleanupTimer = null; if (I.mod.api && I.mod.api.setMouseThrough && !document.getElementById('prominent-notice-overlay')) I.mod.api.setMouseThrough(true); }, 400);
+            rt.S._statusToastCleanupTimer = setTimeout(() => { const t = statusToast.querySelector('#status-toast-text'); if (t) t.textContent = ''; Array.from(statusToast.childNodes as NodeListOf<ChildNode>).forEach((n: ChildNode) => { if (n.nodeType === 3) n.textContent = ''; }); rt.S._statusToastPriority = 0; rt.S._statusToastCleanupTimer = null; if (rt.mod.api && rt.mod.api.setMouseThrough && !document.getElementById('prominent-notice-overlay')) rt.mod.api.setMouseThrough(true); }, 400);
         }
 
         if (!message || message.trim() === '') {
             statusToast._copyRevision = (Number(statusToast._copyRevision) || 0) + 1;
-            if (I.S._statusToastShowTimer) { clearTimeout(I.S._statusToastShowTimer); I.S._statusToastShowTimer = null; }
-            if (I.S.statusToastTimeout) { clearTimeout(I.S.statusToastTimeout); I.S.statusToastTimeout = null; }
-            if (I.S._statusToastCleanupTimer) { clearTimeout(I.S._statusToastCleanupTimer); I.S._statusToastCleanupTimer = null; }
+            if (rt.S._statusToastShowTimer) { clearTimeout(rt.S._statusToastShowTimer); rt.S._statusToastShowTimer = null; }
+            if (rt.S.statusToastTimeout) { clearTimeout(rt.S.statusToastTimeout); rt.S.statusToastTimeout = null; }
+            if (rt.S._statusToastCleanupTimer) { clearTimeout(rt.S._statusToastCleanupTimer); rt.S._statusToastCleanupTimer = null; }
             if (statusToast._toastEnter) { statusToast.removeEventListener('mouseenter', statusToast._toastEnter); statusToast._toastEnter = null; }
             if (statusToast._toastLeave) { statusToast.removeEventListener('mouseleave', statusToast._toastLeave); statusToast._toastLeave = null; }
             if (statusToast._toastFocusIn) { statusToast.removeEventListener('focusin', statusToast._toastFocusIn); statusToast._toastFocusIn = null; }
@@ -511,18 +789,18 @@ I.mod = window.appUi;
             if (_copyText2) { _copyText2.classList.remove('status-toast-copy-success'); _copyText2.tabIndex = -1; _copyText2.setAttribute('aria-hidden', 'true'); if (document.activeElement === _copyText2) _copyText2.blur(); }
             statusToast.classList.remove('show');
             statusToast.classList.add('hide');
-            I.S._statusToastCleanupTimer = setTimeout(() => { const t = statusToast.querySelector('#status-toast-text'); if (t) t.textContent = ''; Array.from(statusToast.childNodes).forEach(n => { if (n.nodeType === 3) n.textContent = ''; }); I.S._statusToastCleanupTimer = null; if (I.mod.api && I.mod.api.setMouseThrough && !document.getElementById('prominent-notice-overlay')) I.mod.api.setMouseThrough(true); }, 400);
-            I.S._statusToastRemaining = null; I.S._statusToastStart = null;
-            I.S._statusToastPriority = 0;
+            rt.S._statusToastCleanupTimer = setTimeout(() => { const t = statusToast.querySelector('#status-toast-text'); if (t) t.textContent = ''; Array.from(statusToast.childNodes as NodeListOf<ChildNode>).forEach((n: ChildNode) => { if (n.nodeType === 3) n.textContent = ''; }); rt.S._statusToastCleanupTimer = null; if (rt.mod.api && rt.mod.api.setMouseThrough && !document.getElementById('prominent-notice-overlay')) rt.mod.api.setMouseThrough(true); }, 400);
+            rt.S._statusToastRemaining = null; rt.S._statusToastStart = null;
+            rt.S._statusToastPriority = 0;
             return;
         }
 
-        if (priority < I.S._statusToastPriority) {
-            console.log('[StatusToast] Ignored lower priority message:', priority, '<', I.S._statusToastPriority);
+        if (priority < rt.S._statusToastPriority) {
+            console.log('[StatusToast] Ignored lower priority message:', priority, '<', rt.S._statusToastPriority);
             return;
         }
 
-        console.log(window.t('console.statusToastShow'), message, window.t('console.statusToastDuration'), duration);
+        console.log(window.t!('console.statusToastShow'), message, window.t!('console.statusToastDuration'), duration);
 
         let textEl = statusToast.querySelector('#status-toast-text');
         if (!textEl) { textEl = document.createElement('span'); textEl.id = 'status-toast-text'; statusToast.appendChild(textEl); }
@@ -534,22 +812,22 @@ I.mod = window.appUi;
             closeBtn.setAttribute('aria-label', 'close');
             statusToast.appendChild(closeBtn);
         }
-        if (I.S._statusToastCleanupTimer) {
-            clearTimeout(I.S._statusToastCleanupTimer);
-            I.S._statusToastCleanupTimer = null;
+        if (rt.S._statusToastCleanupTimer) {
+            clearTimeout(rt.S._statusToastCleanupTimer);
+            rt.S._statusToastCleanupTimer = null;
         }
-        Array.from(statusToast.childNodes).forEach(n => { if (n !== textEl && n !== closeBtn && n.nodeType === 3) n.textContent = ''; });
+        Array.from(statusToast.childNodes as NodeListOf<ChildNode>).forEach((n: ChildNode) => { if (n !== textEl && n !== closeBtn && n.nodeType === 3) n.textContent = ''; });
         const copyRevision = (Number(statusToast._copyRevision) || 0) + 1;
         statusToast._copyRevision = copyRevision;
         textEl.classList.remove('status-toast-copy-success');
         textEl.textContent = message;
         textEl.title = typeof window.t === 'function'
-            ? window.t('chat.copyToClipboard', { defaultValue: 'Copy to clipboard' })
+            ? (window.t as any)('chat.copyToClipboard', { defaultValue: 'Copy to clipboard' })
             : 'Copy to clipboard';
         textEl.setAttribute('role', 'button');
         textEl.setAttribute('aria-hidden', 'false');
         textEl.tabIndex = 0;
-        const copyCurrentMessage = (e) => {
+        const copyCurrentMessage = (e: Event) => {
             e.stopPropagation();
             copyStatusToastText(message).then((copied) => {
                 if (copied && statusToast._copyRevision === copyRevision) {
@@ -557,61 +835,61 @@ I.mod = window.appUi;
                 }
             });
         };
-        textEl.onclick = (e) => {
+        textEl.onclick = (e: MouseEvent) => {
             copyCurrentMessage(e);
             if (document.activeElement === textEl) textEl.blur();
             if (statusToast._toastFocusOut) statusToast._toastFocusOut();
         };
-        textEl.onkeydown = (e) => {
+        textEl.onkeydown = (e: KeyboardEvent) => {
             if (e.key !== 'Enter' && e.key !== ' ') return;
             e.preventDefault();
             copyCurrentMessage(e);
         };
         closeBtn.disabled = false; closeBtn.tabIndex = 0; closeBtn.removeAttribute('aria-hidden');
-        closeBtn.onclick = (e) => { e.stopPropagation(); hideNow(); };
-        if (I.mod.api && I.mod.api.setMouseThrough) I.mod.api.setMouseThrough(false);
-        I.S._statusToastPriority = priority;
+        closeBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); hideNow(); };
+        if (rt.mod.api && rt.mod.api.setMouseThrough) rt.mod.api.setMouseThrough(false);
+        rt.S._statusToastPriority = priority;
         statusToast.style.display = 'block';
         statusToast.style.visibility = 'visible';
         statusToast.classList.remove('hide');
-        I.S._statusToastShowTimer = setTimeout(() => {
+        rt.S._statusToastShowTimer = setTimeout(() => {
             statusToast.classList.add('show');
-            I.S._statusToastShowTimer = null;
-            console.log(window.t('console.statusToastClassAdded'), statusToast, window.t('console.statusToastClassList'), statusToast.classList);
+            rt.S._statusToastShowTimer = null;
+            console.log(window.t!('console.statusToastClassAdded'), statusToast, window.t!('console.statusToastClassList'), statusToast.classList);
         }, 10);
         if (statusToast._toastEnter) statusToast.removeEventListener('mouseenter', statusToast._toastEnter);
         if (statusToast._toastLeave) statusToast.removeEventListener('mouseleave', statusToast._toastLeave);
         if (statusToast._toastFocusIn) statusToast.removeEventListener('focusin', statusToast._toastFocusIn);
         if (statusToast._toastFocusOut) statusToast.removeEventListener('focusout', statusToast._toastFocusOut);
         statusToast._toastEnter = () => {
-            if (!I.S.statusToastTimeout) return;
-            clearTimeout(I.S.statusToastTimeout); I.S.statusToastTimeout = null;
-            const elapsed = Date.now() - (I.S._statusToastStart || Date.now());
-            const base = I.S._statusToastRemaining != null ? I.S._statusToastRemaining : duration;
-            I.S._statusToastRemaining = Math.max(0, base - elapsed);
+            if (!rt.S.statusToastTimeout) return;
+            clearTimeout(rt.S.statusToastTimeout); rt.S.statusToastTimeout = null;
+            const elapsed = Date.now() - (rt.S._statusToastStart || Date.now());
+            const base = rt.S._statusToastRemaining != null ? rt.S._statusToastRemaining : duration;
+            rt.S._statusToastRemaining = Math.max(0, base - elapsed);
         };
         statusToast._toastLeave = () => {
-            if (I.S.statusToastTimeout || statusToast.classList.contains('hide')) return;
-            if (!statusToast.matches(':hover, :focus-within')) scheduleHide(I.S._statusToastRemaining != null ? I.S._statusToastRemaining : duration);
+            if (rt.S.statusToastTimeout || statusToast.classList.contains('hide')) return;
+            if (!statusToast.matches(':hover, :focus-within')) scheduleHide(rt.S._statusToastRemaining != null ? rt.S._statusToastRemaining : duration);
         };
         statusToast._toastFocusIn = () => {
-            if (!I.S.statusToastTimeout) return;
-            clearTimeout(I.S.statusToastTimeout); I.S.statusToastTimeout = null;
-            const elapsed = Date.now() - (I.S._statusToastStart || Date.now());
-            const base = I.S._statusToastRemaining != null ? I.S._statusToastRemaining : duration;
-            I.S._statusToastRemaining = Math.max(0, base - elapsed);
+            if (!rt.S.statusToastTimeout) return;
+            clearTimeout(rt.S.statusToastTimeout); rt.S.statusToastTimeout = null;
+            const elapsed = Date.now() - (rt.S._statusToastStart || Date.now());
+            const base = rt.S._statusToastRemaining != null ? rt.S._statusToastRemaining : duration;
+            rt.S._statusToastRemaining = Math.max(0, base - elapsed);
         };
         statusToast._toastFocusOut = () => {
-            if (I.S.statusToastTimeout || statusToast.classList.contains('hide')) return;
-            if (!statusToast.matches(':hover, :focus-within')) scheduleHide(I.S._statusToastRemaining != null ? I.S._statusToastRemaining : duration);
+            if (rt.S.statusToastTimeout || statusToast.classList.contains('hide')) return;
+            if (!statusToast.matches(':hover, :focus-within')) scheduleHide(rt.S._statusToastRemaining != null ? rt.S._statusToastRemaining : duration);
         };
         statusToast.addEventListener('mouseenter', statusToast._toastEnter);
         statusToast.addEventListener('mouseleave', statusToast._toastLeave);
         statusToast.addEventListener('focusin', statusToast._toastFocusIn);
         statusToast.addEventListener('focusout', statusToast._toastFocusOut);
         if (statusToast.matches(':hover, :focus-within')) {
-            I.S._statusToastRemaining = duration;
-            I.S._statusToastStart = Date.now();
+            rt.S._statusToastRemaining = duration;
+            rt.S._statusToastStart = Date.now();
         } else scheduleHide(duration);
 
         if (statusElement) {
@@ -624,20 +902,20 @@ I.mod = window.appUi;
     // elsewhere (the desktop shell forwards window.showStatusToast over IPC to
     // a separate toast window).
     try {
-        Object.defineProperty(I.showStatusToast, '__nekoDomStatusToast', { value: true });
+        Object.defineProperty(rt.showStatusToast, '__nekoDomStatusToast', { value: true });
     } catch (_) {}
-    I.mod.showStatusToast = I.showStatusToast;
-    window.showStatusToast = I.showStatusToast;
+    rt.mod.showStatusToast = rt.showStatusToast;
+    window.showStatusToast = rt.showStatusToast;
 
     // ================================================================
     //  2. Voice toasts & prominent notice  (app.js lines 3674-3999)
     // ================================================================
 
-    function normalizeVoiceToastMessage(message) {
+    function normalizeVoiceToastMessage(message: any) {
         var fallbackKey = 'app.voiceSystemPreparing';
         var defaultFallback = '语音系统准备中...';
 
-        function usableText(value) {
+        function usableText(value: any) {
             if (typeof value !== 'string') return '';
             var text = value.trim();
             if (!text || text === '[object Module]' || text === '[object Object]') return '';
@@ -645,7 +923,7 @@ I.mod = window.appUi;
         }
         var fallback = defaultFallback;
         if (typeof window.t === 'function') {
-            var translatedFallback = usableText(window.t(fallbackKey, defaultFallback));
+            var translatedFallback = usableText((window.t as any)(fallbackKey, defaultFallback));
             if (translatedFallback && translatedFallback.trim() !== fallbackKey) {
                 fallback = translatedFallback;
             }
@@ -672,7 +950,7 @@ I.mod = window.appUi;
     }
 
     // --- showVoicePreparingToast ---
-    I.showVoicePreparingToast = function showVoicePreparingToast(message) {
+    rt.showVoicePreparingToast = function showVoicePreparingToast(message) {
         // 检查是否已存在提示框，避免重复创建
         let toast = document.getElementById('voice-preparing-toast');
         if (!toast) {
@@ -757,46 +1035,46 @@ I.mod = window.appUi;
         }
 
         // 之前一次隐藏的淡出还没走完：取消它，别把刚显示的提示又藏掉。
-        if (I._voicePreparingHideTimer) {
-            clearTimeout(I._voicePreparingHideTimer);
-            I._voicePreparingHideTimer = null;
+        if (rt._voicePreparingHideTimer) {
+            clearTimeout(rt._voicePreparingHideTimer);
+            rt._voicePreparingHideTimer = null;
         }
         toast.style.animation = '';
         toast.style.display = 'flex';
     }
 
-    I.mod.showVoicePreparingToast = I.showVoicePreparingToast;
+    rt.mod.showVoicePreparingToast = rt.showVoicePreparingToast;
 
     // --- hideVoicePreparingToast ---
-    I.hideVoicePreparingToast = function hideVoicePreparingToast(options) {
+    rt.hideVoicePreparingToast = function hideVoicePreparingToast(options) {
         // 本地语音识别模型还在准备（ASR_INDEPENDENT_PREPARING 之后、PREPARED 之前）：
         // 只有语音会话成功启动时那两处隐藏传 keepLocalAsrNotice，收起自己的
         // 「准备中」但留下这条等待原因。其余调用（出错、拖拽拆除、会话结束……）
         // 一律连同这条提示一起收起，不会让转圈留在已经结束的会话上。
-        if (options && options.keepLocalAsrNotice && I.S && I.S.localAsrPreparingMessage) {
-            I.showVoicePreparingToast(I.S.localAsrPreparingMessage);
+        if (options && options.keepLocalAsrNotice && rt.S && rt.S.localAsrPreparingMessage) {
+            rt.showVoicePreparingToast(rt.S.localAsrPreparingMessage);
             return;
         }
-        if (I.S) I.S.localAsrPreparingMessage = null;
+        if (rt.S) rt.S.localAsrPreparingMessage = null;
         const toast = document.getElementById('voice-preparing-toast');
         if (toast) {
             toast.style.animation = 'voiceToastFadeIn 0.3s ease reverse';
-            if (I._voicePreparingHideTimer) clearTimeout(I._voicePreparingHideTimer);
-            I._voicePreparingHideTimer = setTimeout(() => {
-                I._voicePreparingHideTimer = null;
+            if (rt._voicePreparingHideTimer) clearTimeout(rt._voicePreparingHideTimer);
+            rt._voicePreparingHideTimer = setTimeout(() => {
+                rt._voicePreparingHideTimer = null;
                 toast.style.display = 'none';
             }, 300);
         }
     }
 
-    I.mod.hideVoicePreparingToast = I.hideVoicePreparingToast;
+    rt.mod.hideVoicePreparingToast = rt.hideVoicePreparingToast;
 
     // --- Prominent notice (modal queue) ---
-    const _prominentNoticeQueue = [];
+    const _prominentNoticeQueue: Array<{ notice: any; resolve: () => void; dedupeKey: string }> = [];
     let _prominentNoticeActive = false;
     let _prominentNoticeActiveKey = '';
 
-    function _prominentNoticeDedupeKey(notice) {
+    function _prominentNoticeDedupeKey(notice: any) {
         if (!notice || typeof notice !== 'object') return '';
         const visibleFields = [
             notice.kind,
@@ -809,7 +1087,7 @@ I.mod = window.appUi;
         return visibleFields.some(Boolean) ? JSON.stringify(visibleFields) : '';
     }
 
-    function _prominentNoticeText(key, fallback) {
+    function _prominentNoticeText(key: string, fallback: string) {
         try {
             if (typeof window.safeT === 'function') {
                 const translated = window.safeT(key, fallback);
@@ -818,7 +1096,7 @@ I.mod = window.appUi;
                 }
             }
             if (typeof window.t === 'function') {
-                const translated = window.t(key, { defaultValue: fallback });
+                const translated = (window.t as any)(key, { defaultValue: fallback });
                 if (typeof translated === 'string' && translated && translated !== key) {
                     return translated;
                 }
@@ -827,7 +1105,7 @@ I.mod = window.appUi;
         return fallback;
     }
 
-    function _escapeProminentNoticeHtml(value) {
+    function _escapeProminentNoticeHtml(value: any) {
         return String(value || '')
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
@@ -836,7 +1114,7 @@ I.mod = window.appUi;
             .replace(/'/g, '&#39;');
     }
 
-    function _stripProminentMarkdown(value) {
+    function _stripProminentMarkdown(value: any) {
         return String(value || '')
             .replace(/^#{1,6}\s+/, '')
             .replace(/\*\*(.*?)\*\*/g, '$1')
@@ -844,7 +1122,7 @@ I.mod = window.appUi;
             .trim();
     }
 
-    function _renderChangelogNoticeContent(container, notice, displayText) {
+    function _renderChangelogNoticeContent(container: any, notice: any, displayText: any) {
         const lines = String(displayText || '')
             .split(/\r?\n/)
             .map(line => line.trim())
@@ -891,7 +1169,7 @@ I.mod = window.appUi;
 
     function _drainProminentNoticeQueue() {
         if (_prominentNoticeActive || _prominentNoticeQueue.length === 0) return;
-        const { notice, resolve, dedupeKey } = _prominentNoticeQueue.shift();
+        const { notice, resolve, dedupeKey } = _prominentNoticeQueue.shift()!;
         _prominentNoticeActive = true;
         _prominentNoticeActiveKey = dedupeKey;
         _renderProminentNotice(notice, () => {
@@ -902,7 +1180,7 @@ I.mod = window.appUi;
         });
     }
 
-    function _renderProminentNotice(notice, onDismiss) {
+    function _renderProminentNotice(notice: any, onDismiss: () => void) {
         const fallbackText = (notice && (notice.message || notice.message_en)) || '';
         const displayText = (notice && notice.code && typeof safeT === 'function')
             ? safeT(notice.code, fallbackText)
@@ -1210,8 +1488,8 @@ I.mod = window.appUi;
         btn.addEventListener('click', dismiss);
     }
 
-    function showProminentNotice(noticeOrMessage) {
-        let notice;
+    function showProminentNotice(noticeOrMessage: any) {
+        let notice: any;
         if (typeof noticeOrMessage === 'string') {
             notice = { message: noticeOrMessage };
         } else if (noticeOrMessage && typeof noticeOrMessage === 'object') {
@@ -1219,7 +1497,7 @@ I.mod = window.appUi;
         } else {
             notice = { message: String(noticeOrMessage ?? '') };
         }
-        return new Promise((resolve) => {
+        return new Promise<void>((resolve) => {
             const dedupeKey = _prominentNoticeDedupeKey(notice);
             const duplicatePending = dedupeKey && _prominentNoticeQueue.some(
                 item => item.dedupeKey === dedupeKey
@@ -1233,7 +1511,7 @@ I.mod = window.appUi;
         });
     }
 
-    I.mod.showProminentNotice = showProminentNotice;
+    rt.mod.showProminentNotice = showProminentNotice;
     window.showProminentNotice = showProminentNotice;
 
     // --- showSurveyModal ---
@@ -1242,7 +1520,7 @@ I.mod = window.appUi;
     //   { action: 'submit', answers: {qid: value|[values]|text} }  或
     //   { action: 'skip',   answers: {} }
     // 调用方据此 POST /api/survey/submit 并记 localStorage（不再重复弹）。
-    function _surveyText(key, fallback) {
+    function _surveyText(key: string, fallback: string) {
         try {
             if (typeof window.t === 'function') {
                 const v = window.t(key);
@@ -1252,7 +1530,7 @@ I.mod = window.appUi;
         return fallback;
     }
 
-    function showSurveyModal(survey) {
+    function showSurveyModal(survey: any) {
         survey = survey || {};
         const questions = Array.isArray(survey.questions) ? survey.questions : [];
 
@@ -1305,12 +1583,12 @@ I.mod = window.appUi;
             }
 
             // 每题状态记录：{ q, getValue, showError }
-            const fields = [];
+            const fields: any[] = [];
             // 联动 placeholder 用：单选题 id -> 其 input 列表 / 待联动的填空题
-            const optionInputsById = {};
-            const linkedPlaceholders = [];
+            const optionInputsById: Record<string, any[]> = {};
+            const linkedPlaceholders: any[] = [];
 
-            questions.forEach((q) => {
+            questions.forEach((q: any) => {
                 if (!q || typeof q !== 'object' || !q.id) return;
                 const type = (q.type === 'multi' || q.type === 'text') ? q.type : 'single';
                 const qid = String(q.id);
@@ -1370,13 +1648,13 @@ I.mod = window.appUi;
                     const optionsBox = document.createElement('div');
                     optionsBox.className = 'survey-opt-list';
                     const opts = Array.isArray(q.options) ? q.options : [];
-                    const inputs = [];
-                    opts.forEach((opt) => {
+                    const inputs: any[] = [];
+                    opts.forEach((opt: any) => {
                         if (!opt || typeof opt !== 'object') return;
                         const optRow = document.createElement('label');
                         optRow.className = 'survey-opt';
 
-                        const input = document.createElement('input');
+                        const input: any = document.createElement('input');
                         input.type = (type === 'multi') ? 'checkbox' : 'radio';
                         input.name = 'survey_' + qid;
                         input.value = String(opt.value != null ? opt.value : '');
@@ -1480,14 +1758,14 @@ I.mod = window.appUi;
             const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             let done = false;
 
-            const finishClose = (result) => {
+            const finishClose = (result: any) => {
                 overlay.remove();
                 if (needRestoreBodyPE) document.body.style.pointerEvents = bodyPE;
                 if (prevActive && document.contains(prevActive)) prevActive.focus();
                 resolve(result);
             };
 
-            const teardown = (result) => {
+            const teardown = (result: any) => {
                 if (done) return;
                 done = true;
                 skipBtn.disabled = true;
@@ -1501,7 +1779,7 @@ I.mod = window.appUi;
             };
 
             const collectAnswers = () => {
-                const answers = {};
+                const answers: Record<string, any> = {};
                 fields.forEach((f) => {
                     const v = f.getValue();
                     if (Array.isArray(v)) {
@@ -1514,11 +1792,11 @@ I.mod = window.appUi;
             };
 
             let submitting = false;
-            const onSubmit = (e) => {
+            const onSubmit = (e: Event) => {
                 if (e) e.preventDefault();
                 if (done || submitting) return;
                 // 必填校验：仅对 submit 生效
-                let firstMissing = null;
+                let firstMissing: any = null;
                 fields.forEach((f) => {
                     if (f.q.required && f.isEmpty()) {
                         f.showError();
@@ -1561,17 +1839,17 @@ I.mod = window.appUi;
 
             document.body.appendChild(overlay);
             try {
-                const firstInput = form.querySelector('input, textarea');
+                const firstInput = form.querySelector('input, textarea') as HTMLElement | null;
                 (firstInput || submitBtn).focus();
             } catch (_) { submitBtn.focus(); }
         });
     }
 
-    I.mod.showSurveyModal = showSurveyModal;
+    rt.mod.showSurveyModal = showSurveyModal;
     window.showSurveyModal = showSurveyModal;
 
     // --- showReadyToSpeakToast ---
-    I.showReadyToSpeakToast = function showReadyToSpeakToast() {
+    rt.showReadyToSpeakToast = function showReadyToSpeakToast() {
         let toast = document.getElementById('voice-ready-toast');
         if (!toast) {
             toast = document.createElement('div');
@@ -1621,9 +1899,9 @@ I.mod = window.appUi;
         }, 2000);
     }
 
-    I.mod.showReadyToSpeakToast = I.showReadyToSpeakToast;
+    rt.mod.showReadyToSpeakToast = rt.showReadyToSpeakToast;
 
-    function syncFloatingMicMuteButtonVisibility(manager, isActive) {
+    function syncFloatingMicMuteButtonVisibility(manager: any, isActive: any) {
         const muteButtonData = manager._floatingButtons && manager._floatingButtons['mic-mute'];
         if (muteButtonData && typeof muteButtonData.updateVisibility === 'function') {
             muteButtonData.updateVisibility(isActive);
@@ -1633,7 +1911,7 @@ I.mod = window.appUi;
     }
 
     // --- syncFloatingMicButtonState ---
-    I.syncFloatingMicButtonState = function syncFloatingMicButtonState(isActive) {
+    rt.syncFloatingMicButtonState = function syncFloatingMicButtonState(isActive) {
         const managers = [window.live2dManager, window.vrmManager, window.mmdManager, window.pngtuberManager];
 
         for (const manager of managers) {
@@ -1659,10 +1937,10 @@ I.mod = window.appUi;
         }
     }
 
-    I.mod.syncFloatingMicButtonState = I.syncFloatingMicButtonState;
+    rt.mod.syncFloatingMicButtonState = rt.syncFloatingMicButtonState;
 
     // --- syncFloatingScreenButtonState ---
-    I.syncFloatingScreenButtonState = function syncFloatingScreenButtonState(isActive) {
+    rt.syncFloatingScreenButtonState = function syncFloatingScreenButtonState(isActive) {
         const managers = [window.live2dManager, window.vrmManager, window.mmdManager, window.pngtuberManager];
 
         for (const manager of managers) {
@@ -1697,7 +1975,7 @@ I.mod = window.appUi;
         }
     }
 
-    I.mod.syncFloatingScreenButtonState = I.syncFloatingScreenButtonState;
+    rt.mod.syncFloatingScreenButtonState = rt.syncFloatingScreenButtonState;
 
     // ================================================================
     //  3. Model display / hide  (app.js lines 5590-5830)
@@ -1705,5 +1983,5 @@ I.mod = window.appUi;
 
     // --- hideLive2d ---
 
-    Object.assign(window.appUi, I.mod || {});
-})();
+    Object.assign(window.appUi, rt.mod || {});
+}

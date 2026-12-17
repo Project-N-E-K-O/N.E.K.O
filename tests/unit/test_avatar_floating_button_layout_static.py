@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
 
@@ -189,14 +189,13 @@ if (!document.getElementById('live2d-lock-icon')) {{
 
 
 def test_model_display_rebuilds_a_missing_lock_icon_when_the_toolbar_survives():
-    source = MODEL_DISPLAY_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(MODEL_DISPLAY_PATH)
     for prefix in ("live2d", "vrm", "mmd", "pngtuber"):
-        assert f"I.ensureActiveModelOverlayControls('{prefix}')" in source
+        assert f"rt.ensureActiveModelOverlayControls('{prefix}')" in source
 
     script = f"""
-const fs = require('node:fs');
-const vm = require('node:vm');
-const source = fs.readFileSync({json.dumps(str(MODEL_DISPLAY_PATH))}, 'utf8');
+const path = require('node:path');
+const {{ runMigratedPartInContext }} = require({json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))});
 const elements = new Map([
   ['live2d-floating-buttons', {{ id: 'live2d-floating-buttons' }}],
   ['vrm-floating-buttons', {{ id: 'vrm-floating-buttons' }}],
@@ -207,9 +206,9 @@ const calls = {{ live2dToolbar: 0, live2dLock: 0, vrm: 0, mmd: 0, pngToolbar: 0,
 const document = {{
   getElementById(id) {{ return elements.get(id) || null; }},
 }};
+const rt = {{ mod: {{}} }};
 const window = {{
   appUi: {{}},
-  __appUiParts: {{ mod: {{}} }},
   live2dManager: {{
     getCurrentModel() {{ return {{ destroyed: false }}; }},
     setupFloatingButtons() {{ calls.live2dToolbar += 1; }},
@@ -243,16 +242,17 @@ const window = {{
 }};
 window.window = window;
 window.document = document;
-vm.runInNewContext(source, {{ window, document, console, Object, String }});
+const mod = runMigratedPartInContext('static/app/app-ui/model-display.js', {{ window, document, console, Object, String }}, {{ repoRoot: {json.dumps(str(PROJECT_ROOT))} }});
+mod.initModelDisplay(rt);
 
 for (const prefix of ['live2d', 'vrm', 'mmd', 'pngtuber']) {{
-  const controls = window.__appUiParts.ensureActiveModelOverlayControls(prefix);
+  const controls = rt.ensureActiveModelOverlayControls(prefix);
   if (!controls.floatingButtons || !controls.lockIcon) {{
     throw new Error(prefix + ' overlay controls were not repaired');
   }}
 }}
 for (const prefix of ['live2d', 'vrm', 'mmd', 'pngtuber']) {{
-  const controls = window.__appUiParts.ensureActiveModelOverlayControls(prefix);
+  const controls = rt.ensureActiveModelOverlayControls(prefix);
   if (!controls.floatingButtons || !controls.lockIcon) {{
     throw new Error(prefix + ' repaired overlay controls were not retained');
   }}

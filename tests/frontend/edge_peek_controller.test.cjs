@@ -131,8 +131,12 @@ test('native edge placements register the controller and hide clears both native
     h.container.style.removeProperty = function (name) { delete this[name]; };
     h.container.removeAttribute = () => {};
     h.container.setAttribute = () => {};
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'), { window: h.window });
-    const I = h.window.__appUiParts;
+    const repoRoot = path.resolve(__dirname, '../..');
+    const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+    const rt = { mod: {}, S: {} };
+    const ctx = vm.createContext({ window: h.window });
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', ctx, { repoRoot }).initReturnTransitions(rt);
+    const I = rt;
     I.scheduleIdleReturnBallDesktopBridge = () => {};
     assert.equal(I.applyNekoIdleCat1EdgePeek(h.container, { edge: 'left', left: -20, top: 30 }), true);
     assert.equal(h.controller.isLocked(h.button), true);
@@ -168,11 +172,13 @@ test(`native drag cleanup releases only its edge-peek state: ${reason}`, () => {
     h.window.__NEKO_MULTI_WINDOW__ = true;
     h.window.nekoPetDrag = {};
     const document = { body: { dataset: {} }, documentElement: {}, addEventListener() {}, removeEventListener() {} };
+    const repoRoot = path.resolve(__dirname, '../..');
+    const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+    const rt = { mod: {}, S: {} };
     const context = vm.createContext({ window: h.window, document });
-    for (const file of ['return-transitions.js', 'return-window-drag.js']) {
-        vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/app/app-ui', file), 'utf8'), context);
-    }
-    const I = h.window.__appUiParts;
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot }).initReturnTransitions(rt);
+    runMigratedPartInContext('static/app/app-ui/return-window-drag.js', context, { repoRoot }).initReturnWindowDrag(rt);
+    const I = rt;
     I.ensureMultiWindowReturnBallDrag(h.container);
     const oldState = I.multiWindowReturnBallDragState;
     I.applyNekoIdleCat1EdgePeek(h.container, { edge: 'left', left: -20, top: 30 });

@@ -538,7 +538,7 @@ test('templates load session-control-store.js before app-state/app-buttons and 4
         'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
     ];
     for (const rel of noSyntheticClickFiles) {
-        const src = rel.startsWith('static/app/app-interpage/')
+        const src = (rel.startsWith('static/app/app-interpage/') || rel.startsWith('static/app/app-ui/'))
             ? readMigratedPartSource(rel, { repoRoot: REPO_ROOT })
             : fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
         assert.equal(/micButton\.click\(/.test(src), false, `${rel} must not synthesize micButton.click()`);
@@ -843,12 +843,13 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
 });
 
 test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty state when startVoice is rejected', async () => {
-    const src = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-ui', 'surface-floating-controls.js'),
-        'utf8'
-    );
+    const { readMigratedPartSource } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+    const src = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+        repoRoot: REPO_ROOT,
+        transpile: true,
+    });
     const startIdx = src.indexOf('let catReturnInProgress = false;');
-    const endIdx = src.indexOf('// 屏幕分享按钮（toggle模式）');
+    const endIdx = src.indexOf('window.addEventListener("live2d-screen-toggle",', startIdx);
     assert.ok(startIdx !== -1 && endIdx > startIdx, 'live2d-mic-toggle slice found');
     const slice = src.slice(startIdx, endIdx);
 
@@ -881,10 +882,10 @@ test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty sta
         store.setMicState({ active: true, disabled: true }, 'handler-started');
     });
 
-    const I = { S: { isRecording: false, voiceStartPending: false } };
+    const rt = { S: { isRecording: false, voiceStartPending: false } };
     const ctx = {
         window: win,
-        I,
+        rt,
         voiceAutoScreenEnabled: () => false,
         startScreenSharingFromVoiceButton: async () => {},
         stopScreenSharingFromVoiceButton: async () => {},

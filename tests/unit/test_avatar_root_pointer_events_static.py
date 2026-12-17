@@ -12,15 +12,15 @@ UNIVERSAL_MANAGER_PATH = PROJECT_ROOT / "static" / "tutorial" / "core" / "univer
 def test_live2d_restore_keeps_root_container_passthrough():
     source = read_js_parts(APP_UI_PATH)
     helper_block = source[
-        source.index("function keepAvatarRootContainerPassthrough(container)"):
-        source.index("    function restoreLive2DDisplaySurface(reason)")
+        source.index("function keepAvatarRootContainerPassthrough(container"):
+        source.index("    function restoreLive2DDisplaySurface(")
     ]
     restore_block = source[
-        source.index("function restoreLive2DDisplaySurface(reason)"):
-        source.index("    function activateLive2DRenderForDisplay(reason)")
+        source.index("function restoreLive2DDisplaySurface("):
+        source.index("    function activateLive2DRenderForDisplay(")
     ]
     return_prepare_block = source[
-        source.index("function prepareModelReturnContainer(container, rect, options = {})"):
+        source.index("function prepareModelReturnContainer(container"):
         source.index("    function applyModelGoodbyeVisualFade(container")
     ]
 
@@ -28,7 +28,7 @@ def test_live2d_restore_keeps_root_container_passthrough():
     assert "container.style.setProperty('pointer-events', 'none', 'important');" in helper_block
     assert "keepAvatarRootContainerPassthrough(live2dContainer);" in restore_block
     assert "live2dContainer.style.removeProperty('pointer-events');" not in restore_block
-    assert "if (!keepAvatarRootContainerPassthrough(container)) {" in return_prepare_block
+    assert "if (!rt.keepAvatarRootContainerPassthrough(container)) {" in return_prepare_block
     assert "container.style.removeProperty('pointer-events');" in return_prepare_block
 
 
@@ -36,8 +36,8 @@ def test_live2d_return_keeps_floating_toolbar_drag_passthrough():
     source = read_js_parts(APP_UI_PATH)
     drag_source = AVATAR_DRAG_PATH.read_text(encoding="utf-8")
     show_live2d_block = source[
-        source.index("showLive2d = function showLive2d("):
-        source.index("mod.showLive2d = showLive2d;")
+        source.index("rt.showLive2d = function showLive2d("):
+        source.index("rt.mod.showLive2d = rt.showLive2d;")
     ]
     drag_rule_block = drag_source[
         drag_source.index("style.textContent = ["):

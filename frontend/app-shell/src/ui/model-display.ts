@@ -1,24 +1,22 @@
 /**
- * app-ui/model-display.js
- * UI display helpers extracted from app.js.
+ * frontend/app-shell/src/ui/model-display.ts
+ * UI display helpers migrated from static/app/app-ui/.
  *
- * Exposed as window.appUi.
- * Dependencies:
- * - window.appState (S) - shared mutable state
- * - window.appConst (C) - frozen constants
- * - window.appUtils - utility helpers
- * - window.t / window.safeT - i18n
- * - window.lanlan_config - character config
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects.
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import type { UiRuntime } from './bootstrap-goodbye-and-toasts';
+
+export function initModelDisplay(rt: UiRuntime): void {
     window.appUi = window.appUi || {};
-    const I = window.__appUiParts || (window.__appUiParts = {});
-    I.hideLive2d = function hideLive2d() {
+    if (!rt.mod) {
+        rt.mod = window.appUi;
+    }
+    rt.hideLive2d = function hideLive2d() {
         console.log('[App] hideLive2d函数被调用');
-        const container = document.getElementById('live2d-container');
+        const container = document.getElementById('live2d-container') as HTMLElement;
         console.log('[App] hideLive2d调用前，容器类列表:', container.classList.toString());
 
         // 首先清除任何可能干扰动画的强制显示样式
@@ -49,7 +47,7 @@
         }
 
         // 添加minimized类，触发CSS过渡动画
-        I.playModelGoodbyeExit(container, I.getActiveModelTransitionRect());
+        rt.playModelGoodbyeExit(container, rt.getActiveModelTransitionRect());
         console.log('[App] hideLive2d调用后，容器类列表:', container.classList.toString());
 
         // 添加一个延迟检查，确保类被正确添加
@@ -58,7 +56,7 @@
         }, 100);
     }
 
-    I.mod.hideLive2d = I.hideLive2d;
+    rt.mod.hideLive2d = rt.hideLive2d;
 
     function shouldPreserveYuiGuideLive2DPreparing() {
         return window.nekoYuiGuideLive2dPreparing === true
@@ -104,16 +102,16 @@
         });
     }
 
-    I.keepAvatarRootContainerPassthrough = function keepAvatarRootContainerPassthrough(container) {
+    rt.keepAvatarRootContainerPassthrough = function keepAvatarRootContainerPassthrough(container) {
         if (!container || !container.id || !container.style) return false;
         if (container.id !== 'live2d-container' && container.id !== 'pngtuber-container') return false;
         container.style.setProperty('pointer-events', 'none', 'important');
         return true;
     }
 
-    I.ensureActiveModelOverlayControls = function ensureActiveModelOverlayControls(prefix) {
+    rt.ensureActiveModelOverlayControls = function ensureActiveModelOverlayControls(prefix) {
         const normalizedPrefix = String(prefix || '').trim().toLowerCase();
-        const managers = {
+        const managers: Record<string, any> = {
             live2d: window.live2dManager,
             vrm: window.vrmManager,
             mmd: window.mmdManager,
@@ -175,7 +173,7 @@
         return currentControls;
     }
 
-    function isModelContainerVisible(container) {
+    function isModelContainerVisible(container: any) {
         return !!(container
             && !container.classList.contains('minimized')
             && !container.classList.contains('hidden')
@@ -183,7 +181,7 @@
             && getComputedStyle(container).display !== 'none');
     }
 
-    function restoreLive2DDisplaySurface(reason) {
+    function restoreLive2DDisplaySurface(_reason?: any) {
         const preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
         const preserveYuiGuidePreparing = shouldPreserveYuiGuideLive2DPreparing();
         if (!preserveYuiGuidePreparing && !preserveAvatarCornerPeekOpacity) {
@@ -212,7 +210,7 @@
             } else if (!preserveAvatarCornerPeekOpacity) {
                 live2dContainer.style.removeProperty('opacity');
             }
-            I.keepAvatarRootContainerPassthrough(live2dContainer);
+            rt.keepAvatarRootContainerPassthrough(live2dContainer);
         }
 
         const live2dCanvas = document.getElementById('live2d-canvas');
@@ -230,7 +228,7 @@
         }
     }
 
-    function activateLive2DRenderForDisplay(reason) {
+    function activateLive2DRenderForDisplay(reason?: any) {
         const preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
         const manager = window.live2dManager || null;
         const app = manager && manager.pixi_app;
@@ -274,7 +272,7 @@
         }
     }
 
-    function scheduleLive2DDisplayActivation(reason) {
+    function scheduleLive2DDisplayActivation(reason?: any) {
         activateLive2DRenderForDisplay(reason || 'show-live2d');
         [80, 300].forEach((delayMs) => {
             window.setTimeout(() => {
@@ -284,7 +282,7 @@
     }
 
     // --- showLive2d ---
-    I.showLive2d = function showLive2d(options = {}) {
+    rt.showLive2d = function showLive2d(options = {}) {
         console.log('[App] showLive2d函数被调用');
 
         if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber') {
@@ -325,7 +323,7 @@
             pngtuberContainerForLive2d.classList.add('hidden');
         }
 
-        const container = document.getElementById('live2d-container');
+        const container = document.getElementById('live2d-container') as HTMLElement;
         console.log('[App] showLive2d调用前，容器类列表:', container.classList.toString());
         const preserveYuiGuidePreparing = shouldPreserveYuiGuideLive2DPreparing();
         const preserveYuiGuideAvatarMotion = window.nekoYuiGuideAvatarCornerPeekActive === true;
@@ -338,7 +336,7 @@
 
         // 教程临时模型与用户模型互换时，工具栏和锁图标可能只残留其中一个；
         // 按当前模型分别校验并自愈，避免从猫咪形态回来后永久缺少锁开关。
-        const overlayControls = I.ensureActiveModelOverlayControls('live2d');
+        const overlayControls = rt.ensureActiveModelOverlayControls('live2d');
         const floatingButtons = overlayControls.floatingButtons;
         console.log('[showLive2d] 检查浮动按钮 - 存在:', !!floatingButtons, 'live2dManager:', !!window.live2dManager);
 
@@ -379,8 +377,8 @@
             sidebarbox.style.setProperty('opacity', '0', 'important');
         }
 
-        const sideButtons = document.querySelectorAll('.side-btn');
-        sideButtons.forEach(btn => {
+        const sideButtons = document.querySelectorAll<HTMLElement>('.side-btn');
+        sideButtons.forEach((btn) => {
             btn.style.setProperty('display', 'none', 'important');
             btn.style.setProperty('visibility', 'hidden', 'important');
             btn.style.setProperty('opacity', '0', 'important');
@@ -405,8 +403,8 @@
             clearTimeout(window._returnFadeTimer);
             window._returnFadeTimer = null;
         }
-        if (typeof I.clearGoodbyePointerBlocks === 'function') {
-            I.clearGoodbyePointerBlocks();
+        if (typeof rt.clearGoodbyePointerBlocks === 'function') {
+            rt.clearGoodbyePointerBlocks();
         }
 
         if (preserveYuiGuidePreparing || preserveYuiGuideAvatarMotion) {
@@ -448,9 +446,9 @@
             live2dCanvas.style.transition = 'none';
             live2dCanvas.style.opacity = '0.001';
         }
-        const modelReturnEnterRect = I.consumeModelReturnEnterRect();
+        const modelReturnEnterRect = rt.consumeModelReturnEnterRect();
 
-        I.prepareModelReturnContainer(container, modelReturnEnterRect);
+        rt.prepareModelReturnContainer(container, modelReturnEnterRect);
 
         if (live2dCanvas) {
             live2dCanvas.style.setProperty('visibility', 'visible', 'important');
@@ -463,8 +461,8 @@
         }
 
         container.style.transition = '';
-        if (modelReturnEnterRect || (options.prepareModelForm === true && !I.shouldAnimateModelCatTransition())) {
-            I.playModelReturnEnter(container, modelReturnEnterRect);
+        if (modelReturnEnterRect || (options.prepareModelForm === true && !rt.shouldAnimateModelCatTransition())) {
+            rt.playModelReturnEnter(container, modelReturnEnterRect);
         }
 
         // 确保 PIXI ticker 在运行
@@ -476,7 +474,7 @@
         // 触发 CSS transition 淡入
         if (live2dCanvas) {
             scheduleLive2DDisplayActivation('show-live2d');
-            live2dCanvas.style.transition = I.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
+            live2dCanvas.style.transition = rt.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
             live2dCanvas.style.opacity = '1';
 
             window._returnFadeTimer = setTimeout(() => {
@@ -487,7 +485,7 @@
                 // 清除容器的内联 opacity，使 CSS class（如 locked-hover-fade）能正常生效
                 container.style.removeProperty('opacity');
                 window._returnFadeTimer = null;
-            }, I.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
+            }, rt.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
         }
 
         if (container.classList.length === 0) {
@@ -497,7 +495,7 @@
         console.log('[App] showLive2d调用后，容器类列表:', container.classList.toString());
     }
 
-    I.mod.showLive2d = I.showLive2d;
+    rt.mod.showLive2d = rt.showLive2d;
 
     // --- viewport helpers ---
     function isMobileViewport() {
@@ -509,9 +507,9 @@
     const NEKO_MODEL_VIEWPORT_RESTORE_FALLBACK_MS = 900;
     const NEKO_MODEL_VIEWPORT_RESTORE_RETRY_MS = 300;
     const NEKO_NATIVE_RETURN_BALL_SHRINK_VIEWPORT_SIZE = 160;
-    let pendingNativeModelViewportRestoreBounds = null;
+    let pendingNativeModelViewportRestoreBounds: any = null;
 
-    function normalizeModelViewportBounds(bounds) {
+    function normalizeModelViewportBounds(bounds: any) {
         const candidate = bounds && typeof bounds === 'object'
             ? (bounds.requestedBounds || bounds.bounds || bounds)
             : null;
@@ -527,18 +525,18 @@
         if (![x, y, width, height].every(Number.isFinite) || width <= 1 || height <= 1) {
             return null;
         }
-        if (I.isNativeReturnBallViewportSize(width, height)) {
+        if (rt.isNativeReturnBallViewportSize(width, height)) {
             return null;
         }
         return { x, y, width, height };
     }
 
-    I.setPendingNativeModelViewportRestoreBounds = function setPendingNativeModelViewportRestoreBounds(bounds) {
+    rt.setPendingNativeModelViewportRestoreBounds = function setPendingNativeModelViewportRestoreBounds(bounds) {
         pendingNativeModelViewportRestoreBounds = normalizeModelViewportBounds(bounds);
         return pendingNativeModelViewportRestoreBounds;
     }
 
-    I.isNativeReturnBallViewportSize = function isNativeReturnBallViewportSize(width, height) {
+    rt.isNativeReturnBallViewportSize = function isNativeReturnBallViewportSize(width, height) {
         const w = Math.round(Number(width));
         const h = Math.round(Number(height));
         if (!Number.isFinite(w) || !Number.isFinite(h)) return false;
@@ -546,7 +544,7 @@
             && Math.abs(h - NEKO_NATIVE_RETURN_BALL_SHRINK_VIEWPORT_SIZE) <= 2;
     }
 
-    I.isModelViewportRestored = function isModelViewportRestored(bounds) {
+    rt.isModelViewportRestored = function isModelViewportRestored(bounds) {
         const target = normalizeModelViewportBounds(bounds);
         if (!target) return true;
         const tolerance = 2;
@@ -554,10 +552,10 @@
             Math.abs((window.innerHeight || 0) - target.height) <= tolerance;
     }
 
-    function waitForModelViewportRestore(bounds, options = {}) {
+    function waitForModelViewportRestore(bounds: any, options: Record<string, any> = {}): Promise<{ restored: boolean; skipped?: boolean; timedOut?: boolean }> {
         const target = normalizeModelViewportBounds(bounds);
-        if (!target || I.isModelViewportRestored(target)) {
-            return I.waitForAnimationFrames(2).then(() => ({ restored: true, skipped: !target }));
+        if (!target || rt.isModelViewportRestored(target)) {
+            return rt.waitForAnimationFrames(2).then(() => ({ restored: true, skipped: !target }));
         }
 
         const timeoutMs = Number.isFinite(options.timeoutMs)
@@ -566,9 +564,9 @@
         const deadline = Date.now() + timeoutMs;
 
         return new Promise((resolve) => {
-            let timerId = null;
+            let timerId: any = null;
             let finished = false;
-            const finish = (restored, timedOut) => {
+            const finish = (restored: boolean, timedOut: boolean) => {
                 if (finished) return;
                 finished = true;
                 if (timerId) {
@@ -576,13 +574,13 @@
                     timerId = null;
                 }
                 window.removeEventListener('resize', check);
-                I.waitForAnimationFrames(2).then(() => resolve({
+                rt.waitForAnimationFrames(2).then(() => resolve({
                     restored: !!restored,
                     timedOut: !!timedOut
                 }));
             };
             const check = () => {
-                if (I.isModelViewportRestored(target)) {
+                if (rt.isModelViewportRestored(target)) {
                     finish(true, false);
                     return;
                 }
@@ -597,7 +595,7 @@
         });
     }
 
-    function recoverLive2DRendererFromReturnBallViewport(reason) {
+    function recoverLive2DRendererFromReturnBallViewport(reason?: any) {
         try {
             if (!window.live2dManager ||
                 typeof window.live2dManager.recoverRendererFromReturnBallViewport !== 'function') {
@@ -611,12 +609,12 @@
         }
     }
 
-    I.getPendingModelViewportRestoreBounds = function getPendingModelViewportRestoreBounds() {
+    rt.getPendingModelViewportRestoreBounds = function getPendingModelViewportRestoreBounds() {
         const pending = normalizeModelViewportBounds(pendingNativeModelViewportRestoreBounds);
         if (pending) return pending;
-        if (I.multiWindowReturnBallDragState) {
-            const width = Math.round(Number(I.multiWindowReturnBallDragState.savedWindowW));
-            const height = Math.round(Number(I.multiWindowReturnBallDragState.savedWindowH));
+        if (rt.multiWindowReturnBallDragState) {
+            const width = Math.round(Number(rt.multiWindowReturnBallDragState.savedWindowW));
+            const height = Math.round(Number(rt.multiWindowReturnBallDragState.savedWindowH));
             if (Number.isFinite(width) && Number.isFinite(height) && width > 1 && height > 1) {
                 return {
                     x: Number.isFinite(Number(window.screenX)) ? Math.round(Number(window.screenX)) : 0,
@@ -629,12 +627,12 @@
         return null;
     }
 
-    I.ensureModelViewportReadyBeforeShowCurrentModel = async function ensureModelViewportReadyBeforeShowCurrentModel(options = {}) {
+    rt.ensureModelViewportReadyBeforeShowCurrentModel = async function ensureModelViewportReadyBeforeShowCurrentModel(options = {}) {
         const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
         if (!isCurrent()) return { ready: false, cancelled: true };
-        const restoreBounds = I.getPendingModelViewportRestoreBounds();
+        const restoreBounds = rt.getPendingModelViewportRestoreBounds();
         if (!restoreBounds) {
-            if (I.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)) {
+            if (rt.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)) {
                 return {
                     ready: false,
                     restored: false,
@@ -645,7 +643,7 @@
             recoverLive2DRendererFromReturnBallViewport('ensure-model-viewport-ready:no-restore-bounds');
             return { ready: true, skipped: true };
         }
-        if (I.isModelViewportRestored(restoreBounds)) {
+        if (rt.isModelViewportRestored(restoreBounds)) {
             pendingNativeModelViewportRestoreBounds = null;
             recoverLive2DRendererFromReturnBallViewport('ensure-model-viewport-ready:already-restored');
             return { ready: true, restored: true };
@@ -679,13 +677,13 @@
                 width: window.innerWidth,
                 height: window.innerHeight
             },
-            returnBallViewport: I.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)
+            returnBallViewport: rt.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)
         });
         return { ready: false, restored: false, viewportWait, restoreBounds };
     }
 
     // --- showCurrentModel ---
-    I.showCurrentModel = async function showCurrentModel(options = {}) {
+    rt.showCurrentModel = async function showCurrentModel(options = {}) {
         const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
         if (!isCurrent()) return false;
         // 检查"请她离开"状态
@@ -710,7 +708,7 @@
             return;
         }
 
-        const modelViewportReady = await I.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });
+        const modelViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });
         if (!isCurrent()) return false;
         if (!modelViewportReady.ready) {
             return false;
@@ -729,8 +727,8 @@
         if (window.pngtuberManager) {
             window.pngtuberManager._goodbyeClicked = false;
         }
-        if (typeof I.clearGoodbyePointerBlocks === 'function') {
-            I.clearGoodbyePointerBlocks();
+        if (typeof rt.clearGoodbyePointerBlocks === 'function') {
+            rt.clearGoodbyePointerBlocks();
         }
 
         try {
@@ -752,13 +750,13 @@
                     console.log('[showCurrentModel] 保持当前已加载的模型');
                     return;
                 }
-                I.showLive2d(options);
+                rt.showLive2d(options);
                 return;
             }
 
             const charactersData = await charResponse.json();
             if (!isCurrent()) return false;
-            const currentCatgirl = lanlan_config.lanlan_name;
+            const currentCatgirl = (window.lanlan_config || lanlan_config)!.lanlan_name;
             const catgirlConfig = charactersData['猫娘']?.[currentCatgirl];
 
             if (!catgirlConfig) {
@@ -767,7 +765,7 @@
                     console.log('[showCurrentModel] 保持当前已加载的模型');
                     return;
                 }
-                I.showLive2d(options);
+                rt.showLive2d(options);
                 return;
             }
 
@@ -791,7 +789,7 @@
                     effectiveModelType = 'mmd';
                 } else {
                     // sub_type 缺失时回退到路径探测
-                    const _sanitize = (v) => {
+                    const _sanitize = (v: any) => {
                         if (v === undefined || v === null) return '';
                         const s = String(v).trim();
                         const lower = s.toLowerCase();
@@ -838,7 +836,7 @@
                         window._vrmCanvasFadeInListener = null;
                     }
 
-                    const modelReturnEnterRect = !isVrmAlreadyVisible ? I.consumeModelReturnEnterRect() : null;
+                    const modelReturnEnterRect = !isVrmAlreadyVisible ? rt.consumeModelReturnEnterRect() : null;
 
                     const vrmCanvasInner = document.getElementById('vrm-canvas');
                     if (!isVrmAlreadyVisible) {
@@ -848,12 +846,12 @@
                         }
                     }
 
-                    I.prepareModelReturnContainer(vrmContainer, modelReturnEnterRect, { clearPointerEvents: true });
+                    rt.prepareModelReturnContainer(vrmContainer, modelReturnEnterRect, { clearPointerEvents: true });
 
                     void vrmContainer.offsetWidth;
                     vrmContainer.style.transition = '';
-                    if (modelReturnEnterRect || (options.prepareModelForm === true && !I.shouldAnimateModelCatTransition())) {
-                        I.playModelReturnEnter(vrmContainer, modelReturnEnterRect);
+                    if (modelReturnEnterRect || (options.prepareModelForm === true && !rt.shouldAnimateModelCatTransition())) {
+                        rt.playModelReturnEnter(vrmContainer, modelReturnEnterRect);
                     }
 
                     if (vrmCanvasInner) {
@@ -863,7 +861,7 @@
                         if (!isVrmAlreadyVisible) {
                             void vrmCanvasInner.offsetWidth;
 
-                            vrmCanvasInner.style.transition = I.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
+                            vrmCanvasInner.style.transition = rt.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
                             vrmCanvasInner.style.opacity = '1';
 
                             const cleanupFadeIn = () => {
@@ -876,11 +874,11 @@
                                 vrmCanvasInner.style.transition = '';
                                 vrmCanvasInner.style.opacity = '';
                             };
-                            window._vrmCanvasFadeInListener = (e) => {
+                            window._vrmCanvasFadeInListener = (e: any) => {
                                 if (e.propertyName === 'opacity') cleanupFadeIn();
                             };
                             vrmCanvasInner.addEventListener('transitionend', window._vrmCanvasFadeInListener);
-                            window._vrmCanvasFadeInId = setTimeout(cleanupFadeIn, I.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
+                            window._vrmCanvasFadeInId = setTimeout(cleanupFadeIn, rt.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
                         }
                     }
                     console.log('[showCurrentModel] 已设置vrmContainer可见', isVrmAlreadyVisible ? '（跳过淡入动画）' : '（带canvas渐入动画）');
@@ -903,7 +901,7 @@
                 }
 
                 // 已显示的工具栏保留悬停状态，避免开麦时先隐藏再重现。
-                const vrmOverlayControls = I.ensureActiveModelOverlayControls('vrm');
+                const vrmOverlayControls = rt.ensureActiveModelOverlayControls('vrm');
                 const vrmFloatingButtons = vrmOverlayControls.floatingButtons;
                 console.log('[showCurrentModel] VRM浮动按钮存在:', !!vrmFloatingButtons, 'vrmManager存在:', !!window.vrmManager);
 
@@ -959,8 +957,8 @@
                     sidebarbox.style.setProperty('visibility', 'hidden', 'important');
                     sidebarbox.style.setProperty('opacity', '0', 'important');
                 }
-                const sideButtons = document.querySelectorAll('.side-btn');
-                sideButtons.forEach(btn => {
+                const sideButtons = document.querySelectorAll<HTMLElement>('.side-btn');
+                sideButtons.forEach((btn) => {
                     btn.style.setProperty('display', 'none', 'important');
                     btn.style.setProperty('visibility', 'hidden', 'important');
                     btn.style.setProperty('opacity', '0', 'important');
@@ -989,12 +987,12 @@
                 // 显示 MMD 容器
                 const mmdContainer = document.getElementById('mmd-container');
                 const isMmdAlreadyVisible = isModelContainerVisible(mmdContainer);
-                const modelReturnEnterRect = mmdContainer ? I.consumeModelReturnEnterRect() : null;
+                const modelReturnEnterRect = mmdContainer ? rt.consumeModelReturnEnterRect() : null;
                 if (mmdContainer) {
-                    I.prepareModelReturnContainer(mmdContainer, modelReturnEnterRect, { clearPointerEvents: true });
+                    rt.prepareModelReturnContainer(mmdContainer, modelReturnEnterRect, { clearPointerEvents: true });
                     mmdContainer.style.transition = '';
-                    if (modelReturnEnterRect || (options.prepareModelForm === true && !I.shouldAnimateModelCatTransition())) {
-                        I.playModelReturnEnter(mmdContainer, modelReturnEnterRect);
+                    if (modelReturnEnterRect || (options.prepareModelForm === true && !rt.shouldAnimateModelCatTransition())) {
+                        rt.playModelReturnEnter(mmdContainer, modelReturnEnterRect);
                     }
                 }
                 const mmdCanvas = document.getElementById('mmd-canvas');
@@ -1006,7 +1004,7 @@
                         mmdCanvas.style.transition = 'none';
                         mmdCanvas.style.opacity = '0';
                         void mmdCanvas.offsetWidth;
-                        mmdCanvas.style.transition = I.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
+                        mmdCanvas.style.transition = rt.NEKO_MODEL_RETURN_CANVAS_FADE_TRANSITION;
                         mmdCanvas.style.opacity = '1';
                         if (window._mmdCanvasFadeInId) clearTimeout(window._mmdCanvasFadeInId);
                         window._mmdCanvasFadeInId = setTimeout(() => {
@@ -1015,7 +1013,7 @@
                                 mmdCanvas.style.opacity = '';
                             }
                             window._mmdCanvasFadeInId = null;
-                        }, I.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
+                        }, rt.NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS);
                     }
                 }
 
@@ -1030,7 +1028,7 @@
                 if (live2dContainerMmd) { live2dContainerMmd.style.display = 'none'; live2dContainerMmd.classList.add('hidden'); }
 
                 // 与 VRM 一致，已显示的工具栏保留当前状态。
-                const mmdOverlayControls = I.ensureActiveModelOverlayControls('mmd');
+                const mmdOverlayControls = rt.ensureActiveModelOverlayControls('mmd');
                 const mmdFloatingButtons = mmdOverlayControls.floatingButtons;
                 if (mmdFloatingButtons && !isMmdAlreadyVisible) {
                     const isMmdMobile = typeof window.isMobileWidth === 'function'
@@ -1070,7 +1068,7 @@
                     sidebarboxMmd.style.setProperty('visibility', 'hidden', 'important');
                     sidebarboxMmd.style.setProperty('opacity', '0', 'important');
                 }
-                document.querySelectorAll('.side-btn').forEach(btn => {
+                document.querySelectorAll<HTMLElement>('.side-btn').forEach((btn) => {
                     btn.style.setProperty('display', 'none', 'important');
                     btn.style.setProperty('visibility', 'hidden', 'important');
                     btn.style.setProperty('opacity', '0', 'important');
@@ -1087,15 +1085,15 @@
                 const isPngtuberAlreadyVisible = !!(window.pngtuberManager && window.pngtuberManager.image
                     && isModelContainerVisible(pngtuberContainer));
                 // 复用已显示的模型和工具栏；返回时暂存的摆放配置仍需加载。
-                const shouldLoadPngtuber = !isPngtuberAlreadyVisible || !!I.pendingPngtuberReturnConfig;
+                const shouldLoadPngtuber = !isPngtuberAlreadyVisible || !!rt.pendingPngtuberReturnConfig;
                 const basePngtuberConfig = catgirlConfig.pngtuber || catgirlConfig._reserved?.avatar?.pngtuber || window.lanlan_config?.pngtuber || {};
-                const pngtuberConfig = I.pendingPngtuberReturnConfig
-                    ? Object.assign({}, basePngtuberConfig, I.pendingPngtuberReturnConfig)
+                const pngtuberConfig = rt.pendingPngtuberReturnConfig
+                    ? Object.assign({}, basePngtuberConfig, rt.pendingPngtuberReturnConfig)
                     : basePngtuberConfig;
-                I.pendingPngtuberReturnConfig = null;
+                rt.pendingPngtuberReturnConfig = null;
 
                 if (shouldLoadPngtuber && window.loadPNGTuberAvatar) {
-                    await window.loadPNGTuberAvatar(pngtuberConfig, { isCurrent });
+                    await (window.loadPNGTuberAvatar as any)(pngtuberConfig, { isCurrent });
                     if (!isCurrent()) return false;
                 }
                 if (window.pngtuberManager && typeof window.pngtuberManager.show === 'function') {
@@ -1107,11 +1105,11 @@
                     pngtuberContainer.style.visibility = 'visible';
                 }
 
-                const modelReturnEnterRect = pngtuberContainer ? I.consumeModelReturnEnterRect() : null;
+                const modelReturnEnterRect = pngtuberContainer ? rt.consumeModelReturnEnterRect() : null;
                 if (pngtuberContainer) {
-                    I.prepareModelReturnContainer(pngtuberContainer, modelReturnEnterRect, { clearPointerEvents: true });
-                    if (modelReturnEnterRect || (options.prepareModelForm === true && !I.shouldAnimateModelCatTransition())) {
-                        I.playModelReturnEnter(pngtuberContainer, modelReturnEnterRect);
+                    rt.prepareModelReturnContainer(pngtuberContainer, modelReturnEnterRect, { clearPointerEvents: true });
+                    if (modelReturnEnterRect || (options.prepareModelForm === true && !rt.shouldAnimateModelCatTransition())) {
+                        rt.playModelReturnEnter(pngtuberContainer, modelReturnEnterRect);
                     } else {
                         // 无回归动画时清掉 prepare 留下的内联 opacity/transition（有动画时由
                         // playModelReturnEnter 收尾清理），否则内联 opacity:1 会压过
@@ -1121,7 +1119,7 @@
                         pngtuberContainer.style.removeProperty('opacity');
                     }
                     pngtuberContainer.style.setProperty('pointer-events', 'none', 'important');
-                    pngtuberContainer.querySelectorAll('.pngtuber-image').forEach((pngtuberImage) => {
+                    pngtuberContainer.querySelectorAll<HTMLElement>('.pngtuber-image').forEach((pngtuberImage) => {
                         pngtuberImage.style.removeProperty('transition');
                         pngtuberImage.style.removeProperty('opacity');
                         pngtuberImage.style.setProperty('visibility', 'visible', 'important');
@@ -1147,10 +1145,10 @@
                     if (lockIcon) lockIcon.style.display = 'none';
                 });
 
-                I.ensureActiveModelOverlayControls('pngtuber');
+                rt.ensureActiveModelOverlayControls('pngtuber');
             } else {
                 // 显示 Live2D 模型
-                I.showLive2d(options);
+                rt.showLive2d(options);
 
                 // 确保VRM隐藏
                 const vrmContainer = document.getElementById('vrm-container');
@@ -1198,16 +1196,16 @@
                 console.log('[showCurrentModel] 保持当前已加载的模型');
                 return;
             }
-            I.showLive2d(options);
+            rt.showLive2d(options);
         }
     }
 
-    I.mod.showCurrentModel = I.showCurrentModel;
+    rt.mod.showCurrentModel = rt.showCurrentModel;
 
     // ================================================================
     //  4. Floating button sync, goodbye/return, event listeners
     //     (app.js lines 6078-6785)
     // ================================================================
 
-    Object.assign(window.appUi, I.mod || {});
-})();
+    Object.assign(window.appUi, rt.mod || {});
+}

@@ -610,12 +610,6 @@ def test_sleep_back_finishes_through_real_tier_controller_without_leaving_gravit
         window.live2dManager = manager;
         manager._goodbyeClicked = true;
         container.setAttribute('data-neko-return-visible', 'true');
-        window.__appUiParts = {
-            normalizeNekoGoodbyeIdleAppearance: value => value === 'ball' ? 'ball' : 'cat',
-            getVisibleIdleReturnBallContainer: () => container,
-            NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball',
-            NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: 'data-neko-goodbye-idle-appearance'
-        };
     }""")
     page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
     page.wait_for_function("nekoAutoGoodbye.getState().started", polling=10)

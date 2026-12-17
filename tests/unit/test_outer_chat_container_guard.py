@@ -40,16 +40,16 @@ GET_SIDEBAR_BY_ID_RE = re.compile(
     r"""getElementById\s*\(\s*['"`]sidebar['"`]\s*\)"""
 )
 
-# Explicit shrinking allowlist for getElementById('sidebar') under static/:
+# Explicit shrinking allowlist for getElementById('sidebar') under static/ and frontend/app-shell/src/:
 # - model_manager pages render a real visible <aside id="sidebar" class="mm-sidebar">
-# - model-display.js and wrapup-final-guards.js hold pre-existing defensive hide-only
+# - model-display.ts and wrapup-final-guards.ts hold pre-existing defensive hide-only
 #   guards outside WEB-PR-2b's 9-file budget.
 ALLOWED_SIDEBAR_GET_BY_ID_FILES = frozenset(
     {
         "static/js/model_manager/page-controller.js",
         "static/mmd/mmd-init.js",
-        "static/app/app-ui/model-display.js",
-        "static/app/app-ui/wrapup-final-guards.js",
+        "frontend/app-shell/src/ui/model-display.ts",
+        "frontend/app-shell/src/ui/wrapup-final-guards.ts",
     }
 )
 
@@ -74,7 +74,24 @@ FORBIDDEN_WEB_PR_2B_PATTERNS = (
     re.compile(r"\b_createLegacyImageBubble\b"),
 )
 
-_SKIP_STATIC_TOP_DIRS = frozenset({"libs", "locales", "react", "vendor"})
+_SKIP_STATIC_TOP_DIRS = frozenset({"dist", "libs", "locales", "react", "vendor"})
+
+
+def _iter_app_shell_production_sources() -> list[Path]:
+    """Return all non-test TS/JS production files under frontend/app-shell/src/."""
+    src_root = REPO_ROOT / "frontend" / "app-shell" / "src"
+    if not src_root.exists():
+        return []
+    paths: list[Path] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix not in {".ts", ".tsx", ".js", ".mjs", ".cjs"}:
+            continue
+        if ".test." in path.name:
+            continue
+        paths.append(path)
+    return paths
 
 
 def _iter_static_production_scripts() -> list[Path]:
@@ -187,11 +204,13 @@ def test_static_and_index_templates_have_zero_legacy_chat_container_get_by_id() 
     """Enforce zero legacy chat-container DOM lookups across static/ and templates."""
     scripts = _iter_static_production_scripts()
     assert len(scripts) >= 100, f"expected >= 100 static JS files, scanned {len(scripts)}"
+    app_shell_sources = _iter_app_shell_production_sources()
+    assert app_shell_sources, "expected non-empty frontend/app-shell/src production sources"
 
     violations: list[str] = []
     sidebar_hits: list[str] = []
 
-    for script_path in scripts:
+    for script_path in [*scripts, *app_shell_sources]:
         rel = script_path.relative_to(REPO_ROOT).as_posix()
         text = script_path.read_text(encoding="utf-8")
         match = FORBIDDEN_LEGACY_GET_BY_ID_RE.search(text)

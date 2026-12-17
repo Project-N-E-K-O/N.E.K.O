@@ -5,8 +5,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const surfaceSource = read('static/app/app-ui/surface-floating-controls.js');
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+    repoRoot: root,
+    transpile: true,
+});
 const threePromise = import('data:text/javascript;base64,'
     + Buffer.from(read('static/libs/three.core.js')).toString('base64'));
 
@@ -22,7 +26,7 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const elements = new Map();
     const window = {
         THREE, innerWidth: 1280, innerHeight: 720, appUi: {},
-        __appUiParts: { mod: {} }, addEventListener() {},
+        addEventListener() {},
     };
     if (cropX || cropY) {
         window.__nekoNiriPetPhysicalCrop = {
@@ -52,8 +56,10 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         },
         cancelAnimationFrame: id => frames.delete(id),
     });
-    vm.runInContext(read('static/app/app-ui/return-transitions.js'), context);
-    const I = window.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot: root }).initReturnTransitions(rt);
+    context.rt = rt;
+    const I = rt;
     I.applyGoodbyeIdleAppearanceToReturnButton = () => {};
     I.scheduleIdleReturnBallDesktopBridge = () => {};
     I.clearNekoIdleCat1EdgePeek = () => {};
@@ -112,10 +118,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     assert.ok(savedRect.top + savedRect.height / 2 > 720, 'model center is outside the viewport');
     window._savedGoodbyeRect = savedRect;
     const goodbyePlacement = between(surfaceSource,
-        '// 显示独立的"请她回来"按钮',
-        'I.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
+        'const live2dReturnButtonContainer = document.getElementById("live2d-return-button-container");',
+        'rt.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
     const place = () => vm.runInContext(`{
-        const I = window.__appUiParts;
         const isMmdActive = ${type === 'mmd'};
         const isVrmActive = ${type === 'vrm'};
         const isPngtuberActive = false;
@@ -124,9 +129,11 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         ${goodbyePlacement}
     }`, context);
     const returnMovement = between(surfaceSource,
-        '// 如果返回按钮被拖拽到新位置',
-        '// 恢复 VRM canvas 的可见性');
+        'rt.ensureMultiWindowReturnBallDrag(null);\n        const returnRect = event && event.detail && event.detail.returnButtonRect;',
+        'const vrmCanvas = document.getElementById("vrm-canvas");');
+    const returnMovementBody = returnMovement.slice(returnMovement.indexOf('const returnRect ='));
     let moved;
+    I.clearGoodbyePointerBlocks = () => {};
     I.showCurrentModel = async () => true;
     const settleReturnedModelBounds = I.settleReturnedModelBounds;
     I.settleReturnedModelBounds = async value => {
@@ -136,10 +143,9 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     const returnModel = (rect) => {
         context.event = { detail: rect ? { returnButtonRect: rect } : {} };
         return vm.runInContext(`(async () => {
-            const I = window.__appUiParts;
             const isReturningToPngtuber = false;
             const isCurrentReturn = () => true;
-            ${returnMovement}
+            ${returnMovementBody}
         })()`, context);
     };
     const rect = () => I.toNekoVirtualTransitionRect(container.getBoundingClientRect());

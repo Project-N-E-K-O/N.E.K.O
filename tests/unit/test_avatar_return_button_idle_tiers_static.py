@@ -8,7 +8,7 @@ from PIL import Image
 
 from main_routers import pages_router
 from tests.node_harness import run_node_script
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
 
 
@@ -931,16 +931,16 @@ def test_model_cat_transition_contract_is_present():
     avatar_source = _read_avatar_ui_buttons_source()
 
     assert "function playNekoModelCatTransition" in source
-    assert "window.playNekoModelCatTransition = playNekoModelCatTransition" in source
+    assert "window.playNekoModelCatTransition = rt.playNekoModelCatTransition" in source
     assert "nekoModelCatTransitionActive = null" in source
     assert "function isNekoModelCatTransitionActive(direction = '')" in source
     assert "function reserveNekoModelCatTransition(direction)" in source
     assert "function releaseNekoModelCatTransition(token)" in source
-    assert "function isNekoModelCatTransitionTokenCurrent(token)" in source
-    assert "const goodbyeTransitionToken = reserveNekoModelCatTransition('model-to-cat')" in source
+    assert "function isNekoModelCatTransitionTokenCurrent(token: any)" in source
+    assert "const goodbyeTransitionToken = rt.reserveNekoModelCatTransition('model-to-cat')" in source
     assert "transitionToken: goodbyeTransitionToken" in source
-    assert "releaseNekoModelCatTransition(goodbyeTransitionToken)" in source
-    assert "window.isNekoModelCatTransitionActive = isNekoModelCatTransitionActive" in source
+    assert "rt.releaseNekoModelCatTransition(goodbyeTransitionToken)" in source
+    assert "window.isNekoModelCatTransitionActive = rt.isNekoModelCatTransitionActive" in source
     assert "blocked: true" in source
     assert "isNekoModelCatTransitionActive()" in source
     assert "isNekoModelCatTransitionActive('model-to-cat')" in source
@@ -950,12 +950,12 @@ def test_model_cat_transition_contract_is_present():
     assert "window._nekoModelReturnEnterRect = returnRect || savedRect || null" in source
     assert "consumeModelReturnEnterRect()" in source
     assert "function ensureModelViewportReadyBeforeShowCurrentModel(options = {})" in source
-    assert "function restoreReturnBallAfterBlockedModelViewport(event)" in source
-    assert "function shouldBlockCatToModelTransitionForModelViewport(direction)" in source
-    assert "const modelViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });" in source
+    assert "function restoreReturnBallAfterBlockedModelViewport(event: any)" in source
+    assert "function shouldBlockCatToModelTransitionForModelViewport(direction: any)" in source
+    assert "const modelViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });" in source
     assert "blocked model display because Pet viewport is still return-ball sized" in source
     assert "function setPendingNativeModelViewportRestoreBounds(bounds)" in source
-    assert "if (isNativeReturnBallViewportSize(width, height)) {" in source
+    assert "if (rt.isNativeReturnBallViewportSize(width, height)) {" in source
     assert "const pendingRestoreBounds = restoreBounds || {" in source
     assert "setPendingNativeModelViewportRestoreBounds(pendingRestoreBounds);" in source
     assert "setPendingNativeModelViewportRestoreBounds(finalBounds || {" in source
@@ -965,7 +965,7 @@ def test_model_cat_transition_contract_is_present():
     assert "getModelCatTransitionScaleTransform()" in source
     assert "function prepareModelReturnContainer(container, rect, options = {})" in source
     assert "container.style.transform = 'scale(1) translateZ(0)'" in source
-    assert "function startModelReturnEnterWait(container)" in source
+    assert "function startModelReturnEnterWait(container: any)" in source
     assert "function waitForModelReturnEnterToSettle()" in source
     assert "resolveModelReturnEnter('cleanup')" in source
     assert "NEKO_MODEL_RETURN_ENTER_TRANSITION = 'opacity 1120ms ease-out, transform 1080ms cubic-bezier(0.22, 1, 0.36, 1)'" in source
@@ -975,9 +975,9 @@ def test_model_cat_transition_contract_is_present():
     assert "1450" not in source
     return_enter_block = source[
         source.index("function playModelReturnEnter(container, rect)"):
-        source.index("function mergeNekoTransitionAnchorRect(anchorRect, coverRect)")
+        source.index("function mergeNekoTransitionAnchorRect(anchorRect: any, coverRect: any)")
     ]
-    assert "}, NEKO_MODEL_RETURN_ENTER_CLEANUP_MS)" in return_enter_block
+    assert "}, rt.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS)" in return_enter_block
     assert "NEKO_MODEL_RETURN_CANVAS_FADE_CLEANUP_MS" not in return_enter_block
     _assert_source_order(
         return_enter_block,
@@ -996,7 +996,7 @@ def test_model_cat_transition_contract_is_present():
     assert "getNekoTransitionVirtualViewportSize" in source
     assert "virtualViewport.width - containerWidth" in source
     assert "virtualViewport.height - containerHeight" in source
-    assert "savedGoodbyeRect = toNekoVirtualTransitionRect(r)" in source
+    assert "savedGoodbyeRect = rt.toNekoVirtualTransitionRect(r)" in source
     assert "savedGoodbyeRect = savedModelRect || savedGoodbyeRect" in source
     assert "NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS = 48" in source
     assert "NEKO_MODEL_CAT_TRANSITION_DURATION_MS = 850" in source
@@ -1004,19 +1004,19 @@ def test_model_cat_transition_contract_is_present():
     assert "NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS = 1200" in source
     assert "NEKO_MODEL_CAT_TO_MODEL_LOCK_MS = 1120" in source
     assert "function getNekoModelCatOverlayVisibleMs()" in source
-    assert "function getNekoModelCatSettleMs(direction)" in source
-    assert "NEKO_MODEL_CAT_TRANSITION_DURATION_MS - NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS" in source
+    assert "function getNekoModelCatSettleMs(direction: any)" in source
+    assert "rt.NEKO_MODEL_CAT_TRANSITION_DURATION_MS - rt.NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS" in source
     assert "overflow: 'hidden'" in source
     assert "borderRadius: '50%'" in source
     assert "NEKO_MODEL_CAT_TRANSITION_EDGE_MASK = 'radial-gradient(circle at center" in source
     assert "rgba(0,0,0,0.18) 72%" in source
     assert "rgba(0,0,0,0) 88%" in source
 
-    assert "function applyNekoTransitionMask(element)" in source
-    assert "maskImage: NEKO_MODEL_CAT_TRANSITION_EDGE_MASK" in source
-    assert "element.style.webkitMaskImage = NEKO_MODEL_CAT_TRANSITION_EDGE_MASK" in source
-    assert "element.style.setProperty('-webkit-mask-image', NEKO_MODEL_CAT_TRANSITION_EDGE_MASK)" in source
-    assert "function createNekoModelCatTransitionOverlay(rect, direction, token)" in source
+    assert "function applyNekoTransitionMask(element: any)" in source
+    assert "maskImage: rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK" in source
+    assert "element.style.webkitMaskImage = rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK" in source
+    assert "element.style.setProperty('-webkit-mask-image', rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK)" in source
+    assert "function createNekoModelCatTransitionOverlay(rect: any, direction: any, token: any)" in source
     assert "applyNekoTransitionMask(overlay)" in source
     assert "applyNekoTransitionMask(image)" in source
     assert "const ensureOverlayVisible = () => {" in source
@@ -1032,9 +1032,9 @@ def test_model_cat_transition_contract_is_present():
     assert "NEKO_MODEL_CAT_TRANSITION_MIN_SIZE = 260" in source
     assert "NEKO_MODEL_CAT_TRANSITION_MAX_SIZE = 680" in source
     assert "NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR = 0.86" in source
-    assert "Math.round(basis * NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR)" in source
+    assert "Math.round(basis * rt.NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR)" in source
     transition_rect_block = source[
-        source.index("function normalizeNekoTransitionRect(anchorRect, container, coverRect)"):
+        source.index("function normalizeNekoTransitionRect(anchorRect: any, container: any, coverRect: any)"):
         source.index("function clearNekoModelCatTransitionOverlay(keepToken = '')")
     ]
     assert "left: Math.round(centerX - size / 2)" in transition_rect_block
@@ -1042,9 +1042,9 @@ def test_model_cat_transition_contract_is_present():
     assert "maxLeft" not in transition_rect_block
     assert "maxTop" not in transition_rect_block
     assert "toNekoVirtualTransitionRect(activeReturnButtonContainer.getBoundingClientRect())" in source
-    assert "function mergeNekoTransitionAnchorRect(anchorRect, coverRect)" in source
+    assert "function mergeNekoTransitionAnchorRect(anchorRect: any, coverRect: any)" in source
     assert "const coverRect = options.coverRect || null" in source
-    assert "coverRect: window._savedGoodbyeRect || getActiveModelTransitionRect()" in source
+    assert "coverRect: window._savedGoodbyeRect || rt.getActiveModelTransitionRect()" in source
     assert "coverRect: window._savedGoodbyeRect || null" in avatar_source
     assert "direction: 'model-to-cat'" in source
     assert "direction: 'cat-to-model'" in source
@@ -1060,25 +1060,25 @@ def test_model_cat_transition_contract_is_present():
     assert "returnButtonContainer.setAttribute('data-neko-model-cat-transitioning', 'cat-to-model');" not in avatar_source
     # Reveal restarts alternate two URLs so they stay in the HTTP cache.
     assert "nekoModelCatRevealPlaybackToken" not in source
-    assert "function nextNekoModelCatRevealPlaybackUrl(src)" in source
-    assert "function buildNekoModelCatRevealPlaybackUrl(src, playbackToken)" in source
+    assert "function nextNekoModelCatRevealPlaybackUrl(src: any)" in source
+    assert "function buildNekoModelCatRevealPlaybackUrl(src: any, playbackToken: any)" in source
     assert "url.searchParams.set('reveal'" in source
     assert "function restartNekoModelCatRevealArt(container)" in source
     assert "const isCurrentTransition = () => isNekoModelCatTransitionTokenCurrent(token)" in source
     assert "if (!isCurrentTransition()) return;" in source
     transition_function_block = source[
         source.index("function playNekoModelCatTransition(options = {})"):
-        source.index("function resetReturnBallTemporaryStyle(container)")
+        source.index("function resetReturnBallTemporaryStyle(container: any)")
     ]
     _assert_source_order(
         transition_function_block,
         "cat-to-model transition blocks before reserving transition state",
         "if (shouldBlockCatToModelTransitionForModelViewport(direction)) {",
         "reason: 'model-viewport-not-restored'",
-        "if (nekoModelCatTransitionActive) {",
+        "if (rt.nekoModelCatTransitionActive) {",
         "container.setAttribute('data-neko-model-cat-transitioning', direction);",
     )
-    viewport_guard_start = source.index("const modelViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });")
+    viewport_guard_start = source.index("const modelViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });")
     show_current_model_block = source[
         viewport_guard_start:
         source.index("try {", viewport_guard_start)
@@ -1086,7 +1086,7 @@ def test_model_cat_transition_contract_is_present():
     _assert_source_order(
         show_current_model_block,
         "showCurrentModel viewport guard ordering",
-        "const modelViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });",
+        "const modelViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent });",
         "if (!modelViewportReady.ready) {",
         "            return false;",
     )
@@ -1095,23 +1095,23 @@ def test_model_cat_transition_contract_is_present():
     return_handler_guard_start = source.index("let modelDisplayReady = true;")
     return_handler_block = source[
         return_handler_guard_start:
-        source.index("await settleReturnedModelBounds(returnModelWasMoved,", return_handler_guard_start)
+        source.index("await rt.settleReturnedModelBounds(returnModelWasMoved,", return_handler_guard_start)
     ]
     _assert_source_order(
         return_handler_block,
         "return handler stops when model viewport is still shrunken",
         "let modelDisplayReady = true;",
-        "modelDisplayReady = await showCurrentModel({ isCurrent: isCurrentReturn, prepareModelForm: true });",
+        "modelDisplayReady = await rt.showCurrentModel({ isCurrent: isCurrentReturn, prepareModelForm: true });",
         "if (modelDisplayReady === false) {",
         "                return;",
-        "await ensureModelReturnFormReady(returnEnterSequence);",
+        "await rt.ensureModelReturnFormReady(returnEnterSequence);",
     )
-    return_handler_start = source.index("const handleReturnClick = async (event) => {")
+    return_handler_start = source.index("const handleReturnClick = async (event: any) => {")
     return_handler_full_block = source[
         return_handler_start:
-        source.index("await settleReturnedModelBounds(returnModelWasMoved,", return_handler_start)
+        source.index("await rt.settleReturnedModelBounds(returnModelWasMoved,", return_handler_start)
     ]
-    pre_return_guard_start = return_handler_full_block.index("const preReturnViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });")
+    pre_return_guard_start = return_handler_full_block.index("const preReturnViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });")
     return_handler_start_block = return_handler_full_block[
         pre_return_guard_start:
         return_handler_full_block.index("const isReturningToPngtuber")
@@ -1119,7 +1119,7 @@ def test_model_cat_transition_contract_is_present():
     _assert_source_order(
         return_handler_start_block,
         "return handler preserves cat state until viewport can restore",
-        "const preReturnViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });",
+        "const preReturnViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });",
         "if (!preReturnViewportReady.ready) {",
         "restoreReturnBallAfterBlockedModelViewport(event);",
         "                    return;",
@@ -1139,7 +1139,7 @@ def test_model_cat_transition_contract_is_present():
         "if (window._goodbyeHideTimerId) {",
         "clearTimeout(window._goodbyeHideTimerId);",
         "window._goodbyeHideTimerId = null;",
-        "const preReturnViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });",
+        "const preReturnViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });",
     )
     return_handler_after_viewport_guard_block = return_handler_full_block[
         pre_return_guard_start:
@@ -1153,24 +1153,24 @@ def test_model_cat_transition_contract_is_present():
         "runGoodbyeResetClickIfActive('return-viewport-blocked');",
         "                    return;",
     )
-    assert return_handler_full_block.index("const preReturnViewportReady = await ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });") < return_handler_full_block.index("window.live2dManager._goodbyeClicked = false;")
+    assert return_handler_full_block.index("const preReturnViewportReady = await rt.ensureModelViewportReadyBeforeShowCurrentModel({ isCurrent: isCurrentReturn });") < return_handler_full_block.index("window.live2dManager._goodbyeClicked = false;")
     restore_block = source[
-        source.index("function restoreReturnBallAfterBlockedModelViewport(event)"):
+        source.index("function restoreReturnBallAfterBlockedModelViewport(event: any)"):
         source.index("// 请她回来按钮（统一处理函数）")
     ]
     assert "String(event && event.type || '')" in restore_block
     assert "document.getElementById(`${match[1]}-return-button-container`)" in restore_block
-    assert "revealReturnBallContainer(container, 'return-ball-model-viewport-blocked')" in restore_block
-    assert "showReturnBallContainer(container, returnRect)" in restore_block
+    assert "rt.revealReturnBallContainer(container, 'return-ball-model-viewport-blocked')" in restore_block
+    assert "rt.showReturnBallContainer(container, returnRect)" in restore_block
     settle_block = source[
         source.index("async function settleReturnedModelBounds(shouldSaveWhenUnchanged, options = {})"):
-        source.index("function cancelReturnBallReveal(container)")
+        source.index("function cancelReturnBallReveal(container: any)")
     ]
     _assert_source_order(
         settle_block,
         "return settle waits for model enter animation before snap/save",
         "await waitForModelReturnEnterToSettle();",
-        "await waitForAnimationFrames(2);",
+        "await rt.waitForAnimationFrames(2);",
         "if (window.mmdManager && window.mmdManager.currentModel",
         "if (window.vrmManager && window.vrmManager.currentModel",
         "if (window.live2dManager && isModelContainerVisible('live2d-container')) {",
@@ -1183,7 +1183,7 @@ def test_model_cat_transition_contract_is_present():
         viewport_ready_block,
         "model viewport guard blocks raw return-ball viewport without trusting invalid target",
         "if (!restoreBounds) {",
-        "isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)",
+        "rt.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight)",
         "                    ready: false,",
         "return { ready: true, skipped: true };",
     )
@@ -1191,7 +1191,7 @@ def test_model_cat_transition_contract_is_present():
     transition_promise_start = source.index("const transitionPromise = new Promise((resolve) => {")
     transition_promise_block = source[
         transition_promise_start:
-        source.index("if (nekoModelCatTransitionActive && nekoModelCatTransitionActive.token === token)", transition_promise_start)
+        source.index("if (rt.nekoModelCatTransitionActive && rt.nekoModelCatTransitionActive.token === token)", transition_promise_start)
     ]
     assert "const startTransitionPlayback = () => {" in transition_promise_block
     assert "const preloadImage = new Image()" in transition_promise_block
@@ -1210,10 +1210,10 @@ def test_model_cat_transition_contract_is_present():
     )
 
     reveal_active_block = source[
-        source.index("const revealActiveReturnBall = (reason) => {"):
-        source.index("requestAnimationFrame(() => {", source.index("const revealActiveReturnBall = (reason) => {"))
+        source.index("const revealActiveReturnBall = (reason: any) => {"):
+        source.index("requestAnimationFrame(() => {", source.index("const revealActiveReturnBall = (reason: any) => {"))
     ]
-    assert reveal_active_block.index("restartNekoModelCatRevealArt(activeReturnButtonContainer)") < reveal_active_block.index("revealReturnBallContainer(activeReturnButtonContainer, reason)")
+    assert reveal_active_block.index("rt.restartNekoModelCatRevealArt(activeReturnButtonContainer)") < reveal_active_block.index("rt.revealReturnBallContainer(activeReturnButtonContainer, reason)")
 
 
 def test_goodbye_idle_breathing_ball_shape_contract_is_present():
@@ -1229,7 +1229,7 @@ def test_goodbye_idle_breathing_ball_shape_contract_is_present():
     assert "function getRestorableNekoIdleReturnTier(fallbackTier = '')" in app_ui_source
     assert "appearance: appearance" in app_ui_source
     assert "return-ball-legacy-ball" in app_ui_source
-    assert "getReturnButtonAppearance(activeReturnButtonContainer) === NEKO_GOODBYE_IDLE_APPEARANCE_BALL" in app_ui_source
+    assert "rt.getReturnButtonAppearance(activeReturnButtonContainer) === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL" in app_ui_source
     appearance_block = _source_slice_between(
         app_ui_source,
         "function applyGoodbyeIdleAppearanceToReturnButton",
@@ -1237,7 +1237,7 @@ def test_goodbye_idle_breathing_ball_shape_contract_is_present():
         "goodbye idle appearance application",
     )
     assert "chat-minimized-yarn-ball.png" not in appearance_block
-    assert "art.src = NEKO_GOODBYE_IDLE_BALL_ASSET;" in appearance_block
+    assert "art.src = rt.NEKO_GOODBYE_IDLE_BALL_ASSET;" in appearance_block
     assert "art.setAttribute('aria-hidden', 'true')" in appearance_block
     assert "art.src = art.dataset.nekoGoodbyeIdleCatSrc;" in appearance_block
     assert "button.dataset.nekoGoodbyeIdleCatTier = getRestorableNekoIdleReturnTier(" in appearance_block
@@ -1252,11 +1252,11 @@ def test_goodbye_idle_breathing_ball_shape_contract_is_present():
     _assert_source_order(
         app_auto_goodbye_listener_block,
         "breathing ball state change sends one desktop bridge payload",
-        "const container = getVisibleIdleReturnBallContainer();",
-        "if (getNekoGoodbyeIdleAppearance() === NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {",
+        "const container = rt.getVisibleIdleReturnBallContainer();",
+        "if (getNekoGoodbyeIdleAppearance() === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {",
         "syncGoodbyeIdleAppearanceForReturnButtons('goodbye-idle-appearance-visual-tier');",
         "return;\n        }\n        if (container && container.__nekoLive2DPeekEdgeAnchor) {",
-        "scheduleIdleReturnBallDesktopBridge(",
+        "rt.scheduleIdleReturnBallDesktopBridge(",
     )
     dispatch_return_ball_block = _source_slice_between(
         app_ui_source,
@@ -1268,10 +1268,10 @@ def test_goodbye_idle_breathing_ball_shape_contract_is_present():
         dispatch_return_ball_block,
         "desktop return ball skips cat smoke in ball appearance",
         "const dispatchClickEvent = () => {",
-        "if (getReturnButtonAppearance(container) === NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {",
+        "if (rt.getReturnButtonAppearance(container) === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {",
         "dispatchClickEvent();",
-        "return;\n            }\n            playNekoModelCatTransition({",
-        "playNekoModelCatTransition({",
+        "return;\n            }\n            rt.playNekoModelCatTransition({",
+        "rt.playNekoModelCatTransition({",
     )
 
     assert "_NEKO_GOODBYE_IDLE_APPEARANCE_BALL = 'ball'" in avatar_source
@@ -1327,7 +1327,7 @@ def test_pngtuber_return_restores_pointer_events():
 
     assert "prepareModelReturnContainer(pngtuberContainer, modelReturnEnterRect, { clearPointerEvents: true });" in branch
     assert "pngtuberContainer.style.setProperty('pointer-events', 'none', 'important');" in branch
-    assert "pngtuberContainer.querySelectorAll('.pngtuber-image').forEach((pngtuberImage) => {" in branch
+    assert "pngtuberContainer.querySelectorAll<HTMLElement>('.pngtuber-image').forEach((pngtuberImage) => {" in branch
     assert "pngtuberImage.style.removeProperty('transition');" in branch
     assert "pngtuberImage.style.removeProperty('opacity');" in branch
     assert "pngtuberImage.style.setProperty('visibility', 'visible', 'important');" in branch
@@ -1343,11 +1343,11 @@ def test_pngtuber_return_replays_model_enter_animation_after_preparing_container
         source.index("const live2dContainerPngtuber = document.getElementById('live2d-container');")
     ]
 
-    assert "const modelReturnEnterRect = pngtuberContainer ? consumeModelReturnEnterRect() : null;" in branch
+    assert "const modelReturnEnterRect = pngtuberContainer ? rt.consumeModelReturnEnterRect() : null;" in branch
     assert branch.count("consumeModelReturnEnterRect()") == 1
-    assert branch.index("await window.loadPNGTuberAvatar(pngtuberConfig, { isCurrent });") < branch.index("const modelReturnEnterRect = pngtuberContainer ? consumeModelReturnEnterRect() : null;")
+    assert branch.index("await (window.loadPNGTuberAvatar as any)(pngtuberConfig, { isCurrent });") < branch.index("const modelReturnEnterRect = pngtuberContainer ? rt.consumeModelReturnEnterRect() : null;")
     assert "prepareModelReturnContainer(pngtuberContainer, modelReturnEnterRect, { clearPointerEvents: true });" in branch
-    assert "if (modelReturnEnterRect || (options.prepareModelForm === true && !shouldAnimateModelCatTransition())) {" in branch
+    assert "if (modelReturnEnterRect || (options.prepareModelForm === true && !rt.shouldAnimateModelCatTransition())) {" in branch
     assert "playModelReturnEnter(pngtuberContainer, modelReturnEnterRect);" in branch
     assert branch.index("prepareModelReturnContainer(pngtuberContainer, modelReturnEnterRect, { clearPointerEvents: true });") < branch.index("playModelReturnEnter(pngtuberContainer, modelReturnEnterRect);")
 
@@ -1841,30 +1841,30 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
 
     native_finish_block = _source_slice_between(
         app_ui_source,
-        "async function finishDrag(screenX, screenY)",
-        "function isThoughtBubbleEventTarget(event) {",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
+        "function isThoughtBubbleEventTarget(event: any) {",
         "native return-ball drag finish",
     )
     _assert_source_order(
         native_finish_block,
         "native cat1 edge peek before desktop drag end",
-        "const placement = isNekoIdleCat1EdgePeekEligible(container)",
-        "if (!applyNekoIdleCat1EdgePeek(container, placement)) {",
-        "scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);",
+        "const placement = rt.isNekoIdleCat1EdgePeekEligible(container)",
+        "if (!rt.applyNekoIdleCat1EdgePeek(container, placement)) {",
+        "rt.scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);",
     )
     assert "getNekoIdleCat1EdgePeekPlacement(" in native_finish_block
 
     native_begin_block = _source_slice_between(
         app_ui_source,
-        "function beginDrag(screenX, screenY, event)",
-        "function updateDrag(screenX, screenY, sourcePoint = null)",
+        "function beginDrag(screenX: any, screenY: any, event?: any)",
+        "function updateDrag(screenX: any, screenY: any, sourcePoint: any = null)",
         "native return-ball drag start",
     )
     _assert_source_order(
         native_begin_block,
         "native return-ball drag start restores edge peek before dispatch",
         "const dragStarted = window.nekoPetDrag.start(screenX, screenY);",
-        "restoreNekoIdleCat1EdgePeekBeforeDrag(container);",
+        "rt.restoreNekoIdleCat1EdgePeekBeforeDrag(container);",
         "window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {",
         "state.isDragging = true;",
     )
@@ -1886,10 +1886,10 @@ def test_model_goodbye_exit_shrinks_in_place_instead_of_sliding_right():
     assert "height 0ms var(--neko-model-visibility-delay)" in source
     assert "transform-origin: var(--neko-model-exit-origin-x, 50%) var(--neko-model-exit-origin-y, 50%);" in source
     assert source.count("transform-origin: var(--neko-model-exit-origin-x, 50%) var(--neko-model-exit-origin-y, 50%);") >= 3
-    assert "function setModelExitTransformOrigin(container, rect)" in app_ui_source
+    assert "function setModelExitTransformOrigin(container: any, rect: any)" in app_ui_source
     assert "function playModelGoodbyeExit(container, rect)" in app_ui_source
-    assert "function applyModelGoodbyeVisualFade(container, options = {})" in app_ui_source
-    assert "visualLayer.style.transition = NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION" in app_ui_source
+    assert "function applyModelGoodbyeVisualFade(container: any, options: Record<string, any> = {})" in app_ui_source
+    assert "visualLayer.style.transition = rt.NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION" in app_ui_source
     assert "if (options.restart !== false)" in app_ui_source
     assert "visualLayer.style.opacity = '0'" in app_ui_source
     assert "applyModelGoodbyeVisualFade(container, { restart: false })" in app_ui_source
@@ -1924,7 +1924,7 @@ def test_desktop_return_ball_drag_viewport_preserves_measured_cat_size():
 def test_desktop_return_ball_drag_stops_native_drag_without_waiting_for_frame():
     source = read_js_parts(APP_UI_PATH)
 
-    finish_index = source.index("async function finishDrag(screenX, screenY)")
+    finish_index = source.index("async function finishDrag(screenX: any, screenY: any, finishOptions?: any)")
     hide_index = source.index("container.style.visibility = 'hidden';", finish_index)
     flush_index = source.index("void container.offsetWidth;", hide_index)
     stop_index = source.index("await window.nekoPetDrag.stop(screenX, screenY)", flush_index)
@@ -1956,7 +1956,7 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     assert "runWhenStable({ timedOut: true })" in source
     assert "function revealReturnBallDragWindow()" in source
     assert "window.nekoPetDrag.reveal" in source
-    assert "function dispatchReturnBallRevealFailed(reason, error)" in source
+    assert "function dispatchReturnBallRevealFailed(reason?: any, error?: any)" in source
     assert "'return-ball-reveal-failed'" in source
     assert "'neko:return-ball-reveal-failed'" in source
     assert "Promise.resolve(revealResult)" in source
@@ -1976,15 +1976,15 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     assert "document.documentElement.classList.contains('neko-niri-pet-physical-crop')" in niri_active_block
     assert "const dragStarted = window.nekoPetDrag.start(screenX, screenY)" in source
     assert "if (dragStarted === false)" in source
-    assert "state.niriPhysicalCropDrag = isNiriPhysicalCropReturnBallDragActive();" in source
-    assert "function sendReturnBallNativeDragMove(screenX, screenY)" in source
+    assert "state.niriPhysicalCropDrag = rt.isNiriPhysicalCropReturnBallDragActive();" in source
+    assert "function sendReturnBallNativeDragMove(screenX: any, screenY: any)" in source
     assert "typeof window.nekoPetDrag.move !== 'function'" in source
     assert "window.nekoPetDrag.move(screenX, screenY);" in source
-    assert "function syncIdleReturnBallDesktopStateFromManualMove(detail)" in source
+    assert "function syncIdleReturnBallDesktopStateFromManualMove(detail: any)" in source
     assert "reason.startsWith('return-ball-drag-')" in source
-    assert "scheduleIdleReturnBallDesktopDragState(container, screenRect);" in source
-    assert "scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);" in source
-    assert "scheduleIdleReturnBallDesktopBridge(reason, container);" in source
+    assert "rt.scheduleIdleReturnBallDesktopDragState(container, screenRect);" in source
+    assert "rt.scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);" in source
+    assert "rt.scheduleIdleReturnBallDesktopBridge(reason, container);" in source
     cleanup_block = _source_slice_between(
         source,
         "function cleanupMultiWindowReturnBallDrag()",
@@ -1995,15 +1995,15 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     _assert_source_order(
         source,
         "manual return-ball drag publishes desktop state",
-        "function syncIdleReturnBallDesktopStateFromManualMove(detail)",
+        "function syncIdleReturnBallDesktopStateFromManualMove(detail: any)",
         "if (reason === 'return-ball-drag-motion')",
-        "scheduleIdleReturnBallDesktopDragState(container, screenRect);",
-        "scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);",
+        "rt.scheduleIdleReturnBallDesktopDragState(container, screenRect);",
+        "rt.scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);",
         "window.addEventListener('neko:return-ball-manual-move', (event) => {",
-        "syncIdleReturnBallDesktopStateFromManualMove(event && event.detail);",
+        "syncIdleReturnBallDesktopStateFromManualMove(detail);",
     )
 
-    begin_index = source.index("function beginDrag(screenX, screenY, event)")
+    begin_index = source.index("function beginDrag(screenX: any, screenY: any, event?: any)")
     native_start_index = source.index("const dragStarted = window.nekoPetDrag.start(screenX, screenY)", begin_index)
     dispatch_start_index = source.index("reason: 'return-ball-drag-start'", begin_index)
     drag_style_index = source.index("document.body.dataset.nekoBallDrag = '1'", begin_index)
@@ -2011,8 +2011,8 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     assert begin_index < native_start_index < dispatch_start_index < drag_style_index
     begin_block = _source_slice_between(
         source,
-        "function beginDrag(screenX, screenY, event)",
-        "function sendReturnBallNativeDragMove(screenX, screenY)",
+        "function beginDrag(screenX: any, screenY: any, event?: any)",
+        "function sendReturnBallNativeDragMove(screenX: any, screenY: any)",
         "native return-ball drag start",
     )
     niri_begin_block = _source_slice_between(
@@ -2031,8 +2031,8 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     assert "setTimeout(() => {\n                state.pendingLongPressTimer" not in source
     update_drag_block = _source_slice_between(
         source,
-        "function updateDrag(screenX, screenY, sourcePoint = null)",
-        "async function finishDrag(screenX, screenY)",
+        "function updateDrag(screenX: any, screenY: any, sourcePoint: any = null)",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
         "native return-ball drag move",
     )
     _assert_source_order(
@@ -2045,8 +2045,8 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     )
     mouse_move_block = _source_slice_between(
         source,
-        "state.handleMouseMove = (event) => {",
-        "state.handleMouseUp = (event) => {",
+        "state.handleMouseMove = (event: any) => {",
+        "state.handleMouseUp = (event: any) => {",
         "native return-ball mousemove handler",
     )
     _assert_source_order(
@@ -2057,14 +2057,14 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
     )
     mouse_up_block = _source_slice_between(
         source,
-        "state.handleMouseUp = (event) => {",
-        "state.handlePointerMove = (event) => {",
+        "state.handleMouseUp = (event: any) => {",
+        "state.handlePointerMove = (event: any) => {",
         "native return-ball mouseup handler",
     )
-    assert mouse_up_block.strip() == "state.handleMouseUp = (event) => {\n            void finishDrag(event.screenX, event.screenY);\n        };"
+    assert mouse_up_block.strip() == "state.handleMouseUp = (event: any) => {\n            void finishDrag(event.screenX, event.screenY);\n        };"
     click_guard_block = _source_slice_between(
         source,
-        "state.handleClick = (event) => {",
+        "state.handleClick = (event: any) => {",
         "container.addEventListener('mousedown', state.handleMouseDown, true);",
         "native return-ball click guard",
     )
@@ -2081,14 +2081,14 @@ def test_desktop_return_ball_drag_lifecycle_waits_for_restored_viewport_before_r
         "setReturnBallDomClickSuppressed(false);",
     )
 
-    finish_index = source.index("async function finishDrag(screenX, screenY)")
+    finish_index = source.index("async function finishDrag(screenX: any, screenY: any, finishOptions?: any)")
     no_move_start = source.index("if (!state.hasMoved) {", finish_index)
     no_move_end = source.index("const finalBounds = await resolveFinalWindowBounds", no_move_start)
     no_move_block = source[no_move_start:no_move_end]
     finish_block = _source_slice_between(
         source,
-        "async function finishDrag(screenX, screenY)",
-        "function isThoughtBubbleEventTarget(event) {",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
+        "function isThoughtBubbleEventTarget(event: any) {",
         "native return-ball drag finish",
     )
     hide_guard_block = _source_slice_between(
@@ -2147,7 +2147,7 @@ def test_desktop_return_ball_drag_recovers_when_mouse_release_is_lost():
     assert "Number.isFinite(value) ? value : fallback" in source
     assert "state.releaseScreenX || state.startScreenX" not in source
     assert "state.releaseScreenY || state.startScreenY" not in source
-    assert "function finishDragIfMouseButtonReleased(event, reason)" in source
+    assert "function finishDragIfMouseButtonReleased(event: any, reason?: any)" in source
     assert "event.pointerType && event.pointerType !== 'mouse'" in source
     assert "event.buttons !== 0" in source
     window_blur_start = source.index("state.handleWindowBlur = () => {")
@@ -2361,9 +2361,9 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
         ),
         (
             app_ui_source,
-            "function startReturnBallDragActivity(dragToken, screenX, screenY)",
-            "function recordReturnBallDragActivityPoint(dragToken, screenX, screenY)",
-            "function finishReturnBallDragActivity(dragToken, screenX, screenY)",
+            "function startReturnBallDragActivity(dragToken: any, screenX: any, screenY: any)",
+            "function recordReturnBallDragActivityPoint(dragToken: any, screenX: any, screenY: any)",
+            "function finishReturnBallDragActivity(dragToken: any, screenX: any, screenY: any)",
         ),
     ):
         assert start_name in source
@@ -2395,8 +2395,8 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
 
     native_finish = _source_slice_between(
         app_ui_source,
-        "async function finishDrag(screenX, screenY)",
-        "function isThoughtBubbleEventTarget(event) {",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
+        "function isThoughtBubbleEventTarget(event: any) {",
         "native drag terminal summary",
     )
     assert native_finish.count("...dragActivityFacts") == 3
@@ -2404,8 +2404,8 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
     assert "movedDistancePx: 0" in native_finish
     native_motion = _source_slice_between(
         app_ui_source,
-        "function updateDrag(screenX, screenY, sourcePoint = null)",
-        "async function finishDrag(screenX, screenY)",
+        "function updateDrag(screenX: any, screenY: any, sourcePoint: any = null)",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
         "native drag motion",
     )
     assert "...dragActivityFacts" not in native_motion
@@ -3194,8 +3194,8 @@ def test_cat1_rapid_drag_reaction_is_same_drag_motion_only():
 
     native_drag_motion_block = _source_slice_between(
         app_ui_source,
-        "function updateDrag(screenX, screenY, sourcePoint = null)",
-        "async function finishDrag(screenX, screenY)",
+        "function updateDrag(screenX: any, screenY: any, sourcePoint: any = null)",
+        "async function finishDrag(screenX: any, screenY: any, finishOptions?: any)",
         "native return-ball drag motion",
     )
     _assert_source_order(
@@ -3528,8 +3528,8 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
     )
     native_drag_block = _source_slice_between(
         app_ui_source,
-        "function isThoughtBubbleEventTarget(event) {",
-        "state.handleMouseMove = (event) => {",
+        "function isThoughtBubbleEventTarget(event: any) {",
+        "state.handleMouseMove = (event: any) => {",
         "desktop native return-ball drag thought bubble guard",
     )
     _assert_source_order(
@@ -3537,19 +3537,19 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
         "desktop native return-ball drag thought bubble guard",
         "const bubble = target.closest('.neko-idle-thought-bubble');",
         "return !!(bubble && bubble.closest('.neko-idle-return-btn.is-thought-bubble-active'));",
-        "state.handleMouseDown = (event) => {",
+        "state.handleMouseDown = (event: any) => {",
         "if (isThoughtBubbleEventTarget(event)) return;",
         "beginDrag(event.screenX, event.screenY, event);",
     )
     assert (
-        "state.handleTouchStart = (event) => {"
+        "state.handleTouchStart = (event: any) => {"
         "\n            if (isVisitCatSceneActiveForReturnBallDrag()) return;"
         "\n            if (isThoughtBubbleEventTarget(event)) return;"
     ) in app_ui_source
     native_touch_drag_block = _source_slice_between(
         app_ui_source,
-        "state.handleTouchStart = (event) => {",
-        "state.handleTouchMove = (event) => {",
+        "state.handleTouchStart = (event: any) => {",
+        "state.handleTouchMove = (event: any) => {",
         "desktop native return-ball touch drag start",
     )
     native_touch_lock_block = _source_slice_between(
@@ -4590,7 +4590,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
 
 
 def test_desktop_welcome_back_toast_routes_through_host_bridge():
-    source = (APP_UI_PATH / "surface-floating-controls.js").read_text(encoding="utf-8")
+    source = read_path_or_parts(APP_UI_PATH / "surface-floating-controls.js")
     welcome_toast = _source_slice_between(
         source,
         "const welcomeBackText = window.t",
@@ -4604,8 +4604,8 @@ def test_desktop_welcome_back_toast_routes_through_host_bridge():
         "const welcomeBackText = window.t",
         "if (typeof window.showStatusToast === 'function') {",
         "window.showStatusToast(welcomeBackText, 3000);",
-        "} else if (typeof I.showStatusToast === 'function') {",
-        "I.showStatusToast(welcomeBackText, 3000);",
+        "} else if (typeof rt.showStatusToast === 'function') {",
+        "rt.showStatusToast(welcomeBackText, 3000);",
     )
     assert "const showWelcomeBackToast" not in source
 
@@ -4746,7 +4746,7 @@ def test_live2d_renderer_ignores_and_recovers_return_ball_viewport_size():
 
     viewport_ready_block = _source_slice_between(
         app_ui_source,
-        "function recoverLive2DRendererFromReturnBallViewport(reason)",
+        "function recoverLive2DRendererFromReturnBallViewport(reason?: any)",
         "// --- showCurrentModel ---",
         "app-ui model viewport ready",
     )
@@ -4804,7 +4804,7 @@ def test_cat1_minimized_ball_inside_cat_finishes_without_side_retarget_jitter():
 
 
 def test_return_button_idle_tier_assets_are_version_tracked():
-    for path in (APP_UI_PATH, COMMON_UI_HUD_PATH,
+    for path in (COMMON_UI_HUD_PATH,
                  APP_REACT_CHAT_WINDOW_PATH,
                  CAT1_ASSET_PATH, CAT1_CLICK_ASSET_PATH,
                  CAT2_ASSET_PATH, CAT2_CLICK_ASSET_PATH,
@@ -4831,14 +4831,16 @@ def test_return_button_idle_tier_assets_are_version_tracked():
             assert path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
             assert path.is_file()
 
-    # app-interpage migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
+    # app-interpage and app-ui migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
     assert not tuple(APP_INTERPAGE_PATH.glob("*.js"))
+    assert not tuple(APP_UI_PATH.glob("*.js"))
     assert pages_router._APP_SHELL_ASSET_VERSION_PATHS
     assert all(
         bundle_path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
         for bundle_path in pages_router._APP_SHELL_ASSET_VERSION_PATHS
     )
     assert APP_INTERPAGE_PATH not in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
+    assert APP_UI_PATH not in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
 
 
 def test_sleep_sound_assets_match_current_tier_assignment():

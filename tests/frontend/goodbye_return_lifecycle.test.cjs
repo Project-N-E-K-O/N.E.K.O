@@ -5,8 +5,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const read = name => fs.readFileSync(path.join(root, 'static/app/app-ui', name), 'utf8');
-const surfaceSource = read('surface-floating-controls.js');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+    repoRoot: root,
+    transpile: true,
+});
 const types = ['live2d', 'vrm', 'mmd', 'pngtuber'];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -60,7 +63,7 @@ function harness(type = 'live2d') {
     const snaps = [];
     const model = { destroyed: false };
     const window = {
-        appUi: {}, __appUiParts: { mod: {}, S: {} },
+        appUi: {},
         innerWidth: 1706, innerHeight: 1066, screenX: 1, screenY: 1,
         lanlan_config: { model_type: type, lanlan_name: 'test' },
         addEventListener() {}, removeEventListener() {},
@@ -108,10 +111,11 @@ function harness(type = 'live2d') {
         'screenshotButton', 'resetSessionButton', 'muteButton', 'stopButton']) {
         context[name] = { disabled: false, classList: { remove() {} } };
     }
-    for (const file of ['model-display.js', 'return-transitions.js', 'surface-floating-controls.js']) {
-        vm.runInContext(read(file), context, { filename: file });
-    }
-    const I = window.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/model-display.js', context, { repoRoot: root }).initModelDisplay(rt);
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot: root }).initReturnTransitions(rt);
+    runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', context, { repoRoot: root }).initSurfaceFloatingControls(rt);
+    const I = rt;
     I.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS = 1160;
     I.NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS = 180;
     I.NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE = 0.38;
@@ -123,16 +127,18 @@ function harness(type = 'live2d') {
     I.isNekoModelCatTransitionActive = () => false;
     // Exercise the production handler, including its finally and terminal events.
     const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-    const end = surfaceSource.indexOf('// 统一监听各模型类型的回来事件', start);
+    const end = surfaceSource.indexOf('window.addEventListener("live2d-return-click", handleReturnClick);', start);
+    assert.ok(start >= 0 && end > start, 'canonical return handler slice found');
     vm.runInContext(`${surfaceSource.slice(start, end)}\nwindow.handleReturnClick = handleReturnClick;`,
-        Object.assign(context, { I }));
+        Object.assign(context, { rt }));
     const dispatchReturn = () => window.handleReturnClick(new CustomEvent(`${type}-return-click`));
     // Use the real departure entry through cancellation; the remaining departure
     // UI is irrelevant to the stale-return race under test.
-    const goodbyeStart = surfaceSource.indexOf("window.addEventListener('live2d-goodbye-click', (event) => {");
-    const goodbyeEnd = surfaceSource.indexOf('// 第零步：', goodbyeStart);
+    const goodbyeStart = surfaceSource.indexOf('window.addEventListener("live2d-goodbye-click", (event) => {');
+    const goodbyeEnd = surfaceSource.indexOf('const requestedRestoreRect =', goodbyeStart);
+    assert.ok(goodbyeStart >= 0 && goodbyeEnd > goodbyeStart, 'goodbye entry slice found');
     const goodbyeBody = surfaceSource.slice(goodbyeStart, goodbyeEnd)
-        .replace("window.addEventListener('live2d-goodbye-click', (event) => {", 'window.beginGoodbye = (event = {}) => {');
+        .replace('window.addEventListener("live2d-goodbye-click", (event) => {', 'window.beginGoodbye = (event = {}) => {');
     I.reserveNekoModelCatTransition = () => 1;
     vm.runInContext(`${goodbyeBody}\n};`, context);
     return { window, I, manager, model, elements, events, snaps, saves, context, dispatchReturn,

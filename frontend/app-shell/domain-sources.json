@@ -9,6 +9,13 @@
         "nekoCrossWindowBus",
         "YuiGuideCommon"
       ]
+    },
+    "ui": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
     }
   },
   "directories": {
@@ -30,6 +37,22 @@
         "frontend/app-shell/src/interpage/guide-targets.ts",
         "frontend/app-shell/src/interpage/listeners-and-api.ts"
       ]
+    },
+    "static/app/app-ui": {
+      "domain": "ui",
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ],
+      "sources": [
+        "frontend/app-shell/src/ui/bootstrap-goodbye-and-toasts.ts",
+        "frontend/app-shell/src/ui/model-display.ts",
+        "frontend/app-shell/src/ui/return-transitions.ts",
+        "frontend/app-shell/src/ui/return-window-drag.ts",
+        "frontend/app-shell/src/ui/surface-floating-controls.ts",
+        "frontend/app-shell/src/ui/wrapup-final-guards.ts"
+      ]
     }
   },
   "files": {
@@ -39,6 +62,12 @@
     "static/app/app-interpage/guide-message-relay.js": "frontend/app-shell/src/interpage/guide-message-relay.ts",
     "static/app/app-interpage/guide-overlay.js": "frontend/app-shell/src/interpage/guide-overlay.ts",
     "static/app/app-interpage/guide-targets.js": "frontend/app-shell/src/interpage/guide-targets.ts",
-    "static/app/app-interpage/listeners-and-api.js": "frontend/app-shell/src/interpage/listeners-and-api.ts"
+    "static/app/app-interpage/listeners-and-api.js": "frontend/app-shell/src/interpage/listeners-and-api.ts",
+    "static/app/app-ui/bootstrap-goodbye-and-toasts.js": "frontend/app-shell/src/ui/bootstrap-goodbye-and-toasts.ts",
+    "static/app/app-ui/model-display.js": "frontend/app-shell/src/ui/model-display.ts",
+    "static/app/app-ui/return-transitions.js": "frontend/app-shell/src/ui/return-transitions.ts",
+    "static/app/app-ui/return-window-drag.js": "frontend/app-shell/src/ui/return-window-drag.ts",
+    "static/app/app-ui/surface-floating-controls.js": "frontend/app-shell/src/ui/surface-floating-controls.ts",
+    "static/app/app-ui/wrapup-final-guards.js": "frontend/app-shell/src/ui/wrapup-final-guards.ts"
   }
 }

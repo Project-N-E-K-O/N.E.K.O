@@ -653,6 +653,7 @@ test('NekoPointerGate: CSS cascade overrides inline auto and downgrades residual
     assert.equal(computePointerEvents(legacyCanvas, rules), 'auto');
 
     // Static guard: migrated avatar/tutorial callers must not pin inline auto !important
+    const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
     const checkedFiles = [
         'static/app/app-ui/model-display.js',
         'static/vrm/vrm-core.js',
@@ -661,7 +662,9 @@ test('NekoPointerGate: CSS cascade overrides inline auto and downgrades residual
         'static/tutorial/yui-guide/director/avatar-rounds.js'
     ];
     for (const rel of checkedFiles) {
-        const src = fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf8');
+        const src = rel.startsWith('static/app/app-ui/')
+            ? readMigratedPartSource(rel, { repoRoot: PROJECT_ROOT })
+            : fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf8');
         assert.equal(
             /\.style\.setProperty\(\s*['"]pointer-events['"]\s*,\s*['"]auto['"]\s*,\s*['"]important['"]\s*\)/.test(src),
             false,
@@ -1312,7 +1315,11 @@ test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye bl
     const sb = createGateSandbox();
     const win = sb.window;
     const gate = win.NekoPointerGate;
-    const surfaceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'), 'utf8');
+    const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+    const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+        repoRoot: PROJECT_ROOT,
+        transpile: true
+    });
 
     const vrmCanvas = createFakeElement('canvas', { id: 'vrm-canvas' });
     const live2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
@@ -1344,7 +1351,6 @@ test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye bl
     Object.assign(win, {
         document: doc,
         appUi: {},
-        __appUiParts: { mod: {}, S: {} },
         innerWidth: 1280,
         innerHeight: 720,
         screenX: 0,
@@ -1379,8 +1385,9 @@ test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye bl
         'screenshotButton', 'resetSessionButton', 'muteButton', 'stopButton']) {
         ctx[name] = { disabled: false, classList: { remove() {} } };
     }
-    vm.runInContext(surfaceSource, ctx, { filename: 'surface-floating-controls.js' });
-    const I = win.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', ctx, { repoRoot: PROJECT_ROOT }).initSurfaceFloatingControls(rt);
+    const I = rt;
     I.publishCatLocalActive = () => {};
     I.restoreGoodbyeResourceSuspend = () => {};
     I.hideReturnBallContainer = () => {};
@@ -1393,10 +1400,11 @@ test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye bl
     I.settleReturnedModelBounds = async () => {};
 
     const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-    const end = surfaceSource.indexOf('// 统一监听各模型类型的回来事件', start);
+    const end = surfaceSource.indexOf('window.addEventListener("live2d-return-click", handleReturnClick);', start);
+    assert.ok(start >= 0 && end > start, 'canonical return handler slice found');
     vm.runInContext(
         `${surfaceSource.slice(start, end)}\nwindow.handleReturnClick = handleReturnClick;`,
-        Object.assign(ctx, { I })
+        Object.assign(ctx, { rt })
     );
 
     await win.handleReturnClick(new CustomEvent('vrm-return-click'));
@@ -1414,9 +1422,7 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
     const win = sb.window;
     const gate = win.NekoPointerGate;
     const rules = sb.getRules();
-    const surfaceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'), 'utf8');
-    const modelDisplaySource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/model-display.js'), 'utf8');
-    const returnTransitionsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/return-transitions.js'), 'utf8');
+    const { runMigratedPartInContext } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
 
     const live2dContainer = createFakeElement('div', { id: 'live2d-container' });
     const live2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
@@ -1468,7 +1474,6 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
     Object.assign(win, {
         document: doc,
         appUi: {},
-        __appUiParts: { mod: {}, S: {} },
         innerWidth: 1280,
         innerHeight: 720,
         lanlan_config: { model_type: 'vrm', lanlan_name: 'Alice' },
@@ -1504,10 +1509,11 @@ test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state
         'screenshotButton', 'resetSessionButton', 'muteButton', 'stopButton']) {
         ctx[name] = { disabled: false, classList: { remove() {} } };
     }
-    vm.runInContext(returnTransitionsSource, ctx, { filename: 'return-transitions.js' });
-    vm.runInContext(modelDisplaySource, ctx, { filename: 'model-display.js' });
-    vm.runInContext(surfaceSource, ctx, { filename: 'surface-floating-controls.js' });
-    const I = win.__appUiParts;
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', ctx, { repoRoot: PROJECT_ROOT }).initReturnTransitions(rt);
+    runMigratedPartInContext('static/app/app-ui/model-display.js', ctx, { repoRoot: PROJECT_ROOT }).initModelDisplay(rt);
+    runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', ctx, { repoRoot: PROJECT_ROOT }).initSurfaceFloatingControls(rt);
+    const I = rt;
     I.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
     I.ensureActiveModelOverlayControls = () => ({ floatingButtons: null, lockIcon: null });
     I.consumeModelReturnEnterRect = () => null;
@@ -2247,7 +2253,6 @@ test('clearGoodbyePointerBlocks preserves locked Live2D inline pointer-events: n
     const win = {
         NekoPointerGate: gate,
         appUi: {},
-        __appUiParts: { mod: {}, S: {} },
         appState: {},
         appConst: {},
         appUtils: {},
@@ -2282,14 +2287,7 @@ test('clearGoodbyePointerBlocks preserves locked Live2D inline pointer-events: n
         removeEventListener() {}
     };
 
-    const sfcSrc = fs.readFileSync(
-        path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'),
-        'utf8'
-    );
-    const mdSrc = fs.readFileSync(
-        path.join(PROJECT_ROOT, 'static/app/app-ui/model-display.js'),
-        'utf8'
-    );
+    const { runMigratedPartInContext } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
     let fetchCalls = 0;
     const ctx = vm.createContext({
         window: win,
@@ -2306,10 +2304,11 @@ test('clearGoodbyePointerBlocks preserves locked Live2D inline pointer-events: n
             return { ok: false, json: async () => ({}) };
         }
     });
-    vm.runInContext(sfcSrc, ctx, { filename: 'surface-floating-controls.js' });
-    vm.runInContext(mdSrc, ctx, { filename: 'model-display.js' });
+    const rt = { mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', ctx, { repoRoot: PROJECT_ROOT }).initSurfaceFloatingControls(rt);
+    runMigratedPartInContext('static/app/app-ui/model-display.js', ctx, { repoRoot: PROJECT_ROOT }).initModelDisplay(rt);
 
-    const I = win.__appUiParts;
+    const I = rt;
     I.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
 
     // (a) Live2D locked (inline pointer-events: none written by live2d-interaction.js:1216, NO 'goodbye' token)

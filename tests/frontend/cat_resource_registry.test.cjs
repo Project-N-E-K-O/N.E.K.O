@@ -660,10 +660,13 @@ test('missing optional hover art preserves the cat and does not pause or cancel 
 });
 
 test('return transition restarts canonical cat animations and preserves their version', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({ URL, window: { location: { href: 'http://localhost/' } } });
   vm.runInContext(source.slice(start, end), context);
@@ -680,10 +683,13 @@ test('return transition restarts canonical cat animations and preserves their ve
 });
 
 test('return transition reuses a few reveal URLs and never one another return art shows', () => {
-  const source = fs.readFileSync(path.join(PROJECT_ROOT,
-    'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const source = readMigratedPartSource('static/app/app-ui/return-transitions.js', {
+    repoRoot: PROJECT_ROOT,
+    transpile: true,
+  });
   const start = source.indexOf('function buildNekoModelCatRevealPlaybackUrl(');
-  const end = source.indexOf('I.restartNekoModelCatRevealArt =', start);
+  const end = source.indexOf('rt.restartNekoModelCatRevealArt =', start);
   const arts = [];
   const makeArt = (src) => {
     const art = { attrs: { src }, getAttribute(name) { return this.attrs[name] ?? null; } };

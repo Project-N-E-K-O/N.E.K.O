@@ -7,6 +7,8 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect
 
+from tests.static_app_parts import add_js_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AVATAR_UI_BUTTONS_DIR = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
@@ -1118,12 +1120,7 @@ def playground_gesture_page(playground_lifecycle_page: Page):
         });
         window.addEventListener('neko:idle-return-ball-state', event => desktopBridgeFacts.push(event.detail));
         window.appInterpage = {nekoBroadcastChannel: {postMessage: fact => desktopChannelFacts.push(fact)}};
-        window.__appUiParts = {
-            normalizeNekoGoodbyeIdleAppearance: value => value === 'ball' ? 'ball' : 'cat',
-            getVisibleIdleReturnBallContainer: () => container,
-            NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball',
-            NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: 'data-neko-goodbye-idle-appearance'
-        };
+        window.appState = window.appState || { dom: {} };
         container.setAttribute('data-neko-return-visible', 'true');
     }""")
     page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
@@ -1135,7 +1132,7 @@ def playground_gesture_page(playground_lifecycle_page: Page):
             nekoAutoGoodbye.setVisualTier(tier, {source: 'gesture-test'});
         };
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-ui/return-transitions.js"))
+    add_js_parts(page, PROJECT_ROOT / "static/app/app-ui")
     yield page
     assert errors == []
 

@@ -71,9 +71,9 @@ def test_character_switch_clears_goodbye_state_only_after_commit():
 def test_app_ui_exposes_shared_return_ball_hide_helper():
     source = read_js_parts(APP_UI_PATH)
 
-    assert "function hideReturnBallContainer(container, reason = 'return-ball-hide')" in source
+    assert "function hideReturnBallContainer(container" in source
     assert "scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container)" in source
-    assert "window.hideNekoReturnBallContainer = hideReturnBallContainer" in source
+    assert "window.hideNekoReturnBallContainer = rt.hideReturnBallContainer" in source
     assert "window.hideAllNekoReturnBallContainers = function(reason = 'return-ball-hide')" in source
     assert "ensureMultiWindowReturnBallDrag(null)" in source
 

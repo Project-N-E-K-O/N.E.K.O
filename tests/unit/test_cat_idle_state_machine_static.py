@@ -5,6 +5,7 @@ import textwrap
 from pathlib import Path
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -21,11 +22,7 @@ AVATAR_UI_BUTTONS_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons
 
 
 def _read(path: Path) -> str:
-    if path.is_dir():
-        part_paths = tuple(sorted(path.glob("*.js")))
-        assert part_paths, f"avatar UI button parts not found: {path}"
-        return "\n".join(part.read_text(encoding="utf-8") for part in part_paths)
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
@@ -60,18 +57,15 @@ def test_cat_mind_contract_script_loads_before_behavior_modules():
 
     assert index_source.index('/static/app/app-state.js') < index_source.index('/static/app/app-cat-mind.js')
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-cat-mind-debug.js')
-    first_app_ui_part = '/static/app/app-ui/bootstrap-goodbye-and-toasts.js'
-    last_app_ui_part = '/static/app/app-ui/wrapup-final-guards.js'
-    assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(first_app_ui_part)
-    assert index_source.index(first_app_ui_part) < index_source.index(last_app_ui_part)
-    assert index_source.index(last_app_ui_part) < index_source.index('/static/app/app-chat-text-utils.js')
+    ui_domain_init = 'data-init-domain="ui"'
+    assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(ui_domain_init)
+    assert index_source.index(ui_domain_init) < index_source.index('/static/app/app-chat-text-utils.js')
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-websocket.js')
     assert index_source.index('/static/app/app-websocket.js') < index_source.index('/static/app/app-auto-goodbye.js')
     assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
     assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
-    assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(first_app_ui_part)
-    assert chat_source.index(first_app_ui_part) < chat_source.index(last_app_ui_part)
-    assert chat_source.index(last_app_ui_part) < chat_source.index('/static/app/app-chat-text-utils.js')
+    assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(ui_domain_init)
+    assert chat_source.index(ui_domain_init) < chat_source.index('/static/app/app-chat-text-utils.js')
 
 
 def test_cat_mind_contract_is_in_static_asset_version_inputs():
@@ -171,7 +165,7 @@ def test_cat_mind_runtime_keeps_dom_free_observation_and_request_boundaries():
 def test_cat_mind_return_lifecycle_uses_committed_and_completed_boundaries():
     surface_source = _read(RETURN_SURFACE_PATH)
     auto_goodbye_source = _read(APP_AUTO_GOODBYE_PATH)
-    handler_start = surface_source.index("const handleReturnClick = async (event) => {")
+    handler_start = surface_source.index("const handleReturnClick = async (event")
     handler_end = surface_source.index(
         "window.addEventListener('live2d-return-click', handleReturnClick)",
         handler_start,
@@ -179,8 +173,8 @@ def test_cat_mind_return_lifecycle_uses_committed_and_completed_boundaries():
     handler = surface_source[handler_start:handler_end]
 
     viewport_guard = handler.index("if (!preReturnViewportReady.ready) {")
-    commit = handler.index("I.publishCatLocalActive(false")
-    show_model = handler.index("modelDisplayReady = await I.showCurrentModel(")
+    commit = handler.index("rt.publishCatLocalActive(false")
+    show_model = handler.index("modelDisplayReady = await rt.showCurrentModel(")
     show_model_guard = handler.index("if (modelDisplayReady === false) {")
     composer_restore = handler.index(
         "postGoodbyeChatComposerHiddenState(false, 'return-complete')"
@@ -200,10 +194,10 @@ def test_ball_appearance_stops_cat_cycle_without_requiring_a_visible_return_cont
     handler_end = source.index("window.addEventListener('resize'", handler_start)
     handler = source[handler_start:handler_end]
 
-    ball_stop = handler.index("I.nekoGoodbyeIdleAppearance === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL")
-    visible_container_lookup = handler.index("const visibleContainer = I.getVisibleIdleReturnBallContainer()")
+    ball_stop = handler.index("rt.nekoGoodbyeIdleAppearance === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL")
+    visible_container_lookup = handler.index("const visibleContainer = rt.getVisibleIdleReturnBallContainer()")
     assert ball_stop < visible_container_lookup
-    assert "I.publishCatLocalActive(false" in handler[ball_stop:visible_container_lookup]
+    assert "rt.publishCatLocalActive(false" in handler[ball_stop:visible_container_lookup]
 
 
 def test_cat_mind_phase0_declares_first_action_and_observation_ids():

@@ -26,8 +26,9 @@ def test_model_display_overlay_state(model_type, hidden, pending_return_config, 
         "pendingReturnConfig": pending_return_config,
     }) + ";\n" + r"""
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
+const { runMigratedPartInContext } = require(path.join(process.cwd(), 'static/app-part-test-utils.cjs'));
 const elements = new Map();
 const writes = [];
 const calls = { load: 0, setup: 0, unlock: 0 };
@@ -90,7 +91,7 @@ const document = {
 const config = { lanlan_name: 'test', model_type: prefix };
 const errors = [];
 const window = {
-  appUi: {}, __appUiParts: { mod: {} }, lanlan_config: config,
+  appUi: {}, lanlan_config: config,
   innerWidth: scenario.mobile ? 400 : 1200, isMobileWidth: () => scenario.mobile,
 };
 window[`${prefix}Manager`] = manager;
@@ -107,8 +108,8 @@ const context = vm.createContext({
   setTimeout: () => 1, clearTimeout() {},
   fetch: async () => ({ ok: true, json: async () => ({ '猫娘': { test: config } }) }),
 });
-vm.runInContext(fs.readFileSync('static/app/app-ui/model-display.js', 'utf8'), context);
-const ui = window.__appUiParts;
+const ui = { mod: {}, S: {} };
+runMigratedPartInContext('static/app/app-ui/model-display.js', context, { repoRoot: process.cwd() }).initModelDisplay(ui);
 if (scenario.pendingReturnConfig) ui.pendingPngtuberReturnConfig = { offset_x: 73 };
 ui.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
 ui.consumeModelReturnEnterRect = () => null;

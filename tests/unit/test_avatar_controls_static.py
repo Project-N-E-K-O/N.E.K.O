@@ -4,13 +4,16 @@ from pathlib import Path
 import pytest
 
 
+from tests.static_app_parts import read_path_or_parts
+
+
 pytestmark = pytest.mark.unit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read(relative_path: str) -> str:
-    return (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    return read_path_or_parts(PROJECT_ROOT / relative_path)
 
 
 def test_mobile_avatar_layout_keeps_screen_share_control_for_every_renderer():
@@ -48,7 +51,7 @@ def test_mobile_screen_share_state_reconciles_after_capture_attempts():
     assert "sessionControl.isScreenSharing()" in state_source
     assert "this.setButtonActive('screen', readSessionScreenSharing());" in state_source
     assert re.search(
-        r"window\.addEventListener\('live2d-screen-toggle', async \(e\) => \{.*?"
+        r"window\.addEventListener\('live2d-screen-toggle', async \(e(?::\s*any)?\) => \{.*?"
         r"\} finally \{\s*"
         r"if \(typeof window\.syncFloatingScreenButtonState === 'function'\) \{\s*"
         r"window\.syncFloatingScreenButtonState\(isScreenSharingActive\(\)\);",

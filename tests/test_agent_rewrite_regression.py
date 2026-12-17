@@ -1741,14 +1741,14 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "currentModel.alpha = 1;" in interpage_source
     assert "ticker.start();" in interpage_source
     assert "ticker.update();" in interpage_source
-    assert "function restoreLive2DDisplaySurface(reason)" in app_ui_source
-    assert "function activateLive2DRenderForDisplay(reason)" in app_ui_source
-    assert "function scheduleLive2DDisplayActivation(reason)" in app_ui_source
+    assert "function restoreLive2DDisplaySurface(_reason?: any)" in app_ui_source
+    assert "function activateLive2DRenderForDisplay(reason?: any)" in app_ui_source
+    assert "function scheduleLive2DDisplayActivation(reason?: any)" in app_ui_source
     assert "restoreLive2DDisplaySurface('show-live2d-fast-path');" in app_ui_source
     assert "scheduleLive2DDisplayActivation('show-live2d-fast-path');" in app_ui_source
     assert "scheduleLive2DDisplayActivation('show-live2d');" in app_ui_source
-    restore_live2d_surface_block = app_ui_source.split("function restoreLive2DDisplaySurface(reason)", 1)[1].split(
-        "function activateLive2DRenderForDisplay(reason)",
+    restore_live2d_surface_block = app_ui_source.split("function restoreLive2DDisplaySurface(_reason?: any)", 1)[1].split(
+        "function activateLive2DRenderForDisplay(reason?: any)",
         1,
     )[0]
     assert "shouldPreserveYuiGuideLive2DPreparing()" in app_ui_source
