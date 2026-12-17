@@ -63,11 +63,16 @@ REGEX_PRECEDING_KEYWORDS = frozenset(
     }
 )
 REGEX_PRECEDING_CHARS = frozenset("([{,;:=!&|?+-*%^~<>}")
-OPEN_WINDOW_DOT_RE = re.compile(r"(?:\?\.|\.)\s*openWindow\s*(?:\?\.)?\s*\(")
+GROUPING_PAREN_PRECEDING_CHARS = frozenset(";{}=,([?:!&|+-*%^~<>")
+CONTROL_HEADER_KEYWORDS = frozenset({"if", "while", "for", "with"})
+OPEN_WINDOW_DOT_RE = re.compile(r"""(?:\?\.|\.)\s*openWindow(?:\s*\))*\s*(?:\?\.)?\s*\(""")
 OPEN_WINDOW_BRACKET_RE = re.compile(
-    r"\[\s*(?:'[^']*'|" + r'"[^"]*"' + r")\s*\]\s*(?:\?\.)?\s*\("
+    r"""\[\s*(?:'[^']*'|"[^"]*")\s*\](?:\s*\))*\s*(?:\?\.)?\s*\("""
 )
 STRING_LITERAL_RE = re.compile(r"""^(?:'([^'\\]*)'|"([^"\\]*)")$""")
+SOURCE_ACCESSOR_RE = re.compile(
+    r"""^(?:(?:async\s+)?\*?\s*)?(?:get\s+|set\s+)?(?:source|['"]source['"])\s*\("""
+)
 
 
 @dataclass(frozen=True)
@@ -107,17 +112,37 @@ def _collect_production_files() -> list[Path]:
     return files
 
 
-def _parse_launch_source_priority() -> dict[str, int]:
-    text = COORDINATOR_PATH.read_text(encoding="utf-8")
-    match = re.search(
-        r"LAUNCH_SOURCE_PRIORITY\s*=\s*Object\.freeze\(\s*\{(.*?)\}\s*\)",
-        text,
-        flags=re.DOTALL,
+def _parse_launch_source_priority_from_text(text: str) -> dict[str, int]:
+    """Parse every top-level entry of LAUNCH_SOURCE_PRIORITY = Object.freeze({ ... })."""
+    structure, no_comment = _mask_js_source(text)
+    match = re.search(r"LAUNCH_SOURCE_PRIORITY\s*=\s*Object\.freeze\s*\(\s*\{", structure)
+    assert match is not None, (
+        "Could not locate LAUNCH_SOURCE_PRIORITY = Object.freeze({ ... }) "
+        "in bootstrap-03-launch-coordinator.js"
     )
-    assert match is not None, "Could not locate LAUNCH_SOURCE_PRIORITY in bootstrap-03-launch-coordinator.js"
-    entries = re.findall(r"""['"]([a-z0-9-]+)['"]\s*:\s*(\d+)""", match.group(1))
-    assert entries, "Parsed zero entries from LAUNCH_SOURCE_PRIORITY"
-    return {name: int(priority) for name, priority in entries}
+    brace_start = match.end() - 1
+    brace_end = _find_balanced_close(structure, brace_start, "{", "}")
+    assert brace_end != -1, "Unterminated LAUNCH_SOURCE_PRIORITY object literal"
+
+    props = _extract_top_level_object_properties(
+        structure[brace_start : brace_end + 1],
+        no_comment[brace_start : brace_end + 1],
+    )
+    assert props, "Parsed zero entries from LAUNCH_SOURCE_PRIORITY"
+
+    parsed: dict[str, int] = {}
+    for kind, key_name, raw_val in props:
+        assert kind == "prop", f"Unexpected non-property entry in LAUNCH_SOURCE_PRIORITY: {raw_val!r}"
+        assert key_name not in parsed, f"Duplicate key in LAUNCH_SOURCE_PRIORITY: {key_name!r}"
+        assert re.fullmatch(r"\d+", raw_val), (
+            f"Non-integer priority for LAUNCH_SOURCE_PRIORITY[{key_name!r}]: {raw_val!r}"
+        )
+        parsed[key_name] = int(raw_val)
+    return parsed
+
+
+def _parse_launch_source_priority() -> dict[str, int]:
+    return _parse_launch_source_priority_from_text(COORDINATOR_PATH.read_text(encoding="utf-8"))
 
 
 def _mask_js_source(text: str) -> tuple[str, str]:
@@ -336,11 +361,19 @@ def _extract_top_level_object_properties(
             start = idx + 1
     entries.append((start, len(inner_struct)))
 
-    props: list[tuple[str, str]] = []
+    props: list[tuple[str, str, str]] = []
     for seg_start, seg_end in entries:
         seg_struct = inner_struct[seg_start:seg_end]
         seg_raw = inner_raw[seg_start:seg_end]
-        if not seg_raw.strip():
+        seg_raw_stripped = seg_raw.strip()
+        if not seg_raw_stripped:
+            continue
+        seg_struct_stripped = seg_struct.strip()
+        if seg_struct_stripped.startswith("..."):
+            props.append(("spread", seg_raw_stripped, seg_raw_stripped))
+            continue
+        if seg_struct_stripped.startswith("["):
+            props.append(("computed", seg_raw_stripped, seg_raw_stripped))
             continue
         # Find top-level ':' inside this property segment
         colon_pos = -1
@@ -362,16 +395,77 @@ def _extract_top_level_object_properties(
                 colon_pos = idx
                 break
         if colon_pos == -1:
+            if SOURCE_ACCESSOR_RE.match(seg_raw_stripped):
+                props.append(("accessor", "source", seg_raw_stripped))
+                continue
             # Shorthand property (e.g. `{ source }`) has no explicit string literal value.
-            key_name = seg_raw.strip()
-            props.append((key_name, key_name))
+            props.append(("prop", seg_raw_stripped, seg_raw_stripped))
             continue
         raw_key = seg_raw[:colon_pos].strip()
         key_match = STRING_LITERAL_RE.match(raw_key)
         key_name = (key_match.group(1) or key_match.group(2)) if key_match else raw_key
         raw_val = seg_raw[colon_pos + 1 :].strip()
-        props.append((key_name, raw_val))
+        props.append(("prop", key_name, raw_val))
     return props
+
+
+def _find_matching_open_paren(structure: str, close_idx: int) -> int:
+    depth = 1
+    idx = close_idx - 1
+    while idx >= 0:
+        ch = structure[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return idx
+        idx -= 1
+    return -1
+
+
+def _read_identifier_left(structure: str, end_idx: int) -> str:
+    start = end_idx
+    while start >= 0 and (structure[start].isalnum() or structure[start] in "_$"):
+        start -= 1
+    return structure[start + 1 : end_idx + 1]
+
+
+def _is_valid_parenthesized_member_call(structure: str, match_start: int, open_paren: int) -> bool:
+    """Confirm any `)` between `.openWindow` and `(` closes grouping parens, not a call/if header."""
+    closing_parens = [idx for idx in range(match_start, open_paren) if structure[idx] == ")"]
+    if not closing_parens:
+        return True
+
+    outermost_open = match_start
+    for close_idx in closing_parens:
+        open_idx = _find_matching_open_paren(structure, close_idx)
+        if open_idx == -1 or open_idx >= match_start:
+            return False
+        if open_idx < outermost_open:
+            outermost_open = open_idx
+
+    pos = outermost_open - 1
+    while pos >= 0 and structure[pos].isspace():
+        pos -= 1
+    if pos < 0:
+        return True
+    ch = structure[pos]
+    if ch in GROUPING_PAREN_PRECEDING_CHARS:
+        return True
+    if ch.isalnum() or ch in "_$":
+        return _read_identifier_left(structure, pos) in REGEX_PRECEDING_KEYWORDS
+    if ch == ")":
+        # Allow `if (cond) (host.openWindow)()` while excluding `fn()(host.openWindow)()`.
+        prev_open = _find_matching_open_paren(structure, pos)
+        if prev_open == -1:
+            return False
+        kpos = prev_open - 1
+        while kpos >= 0 and structure[kpos].isspace():
+            kpos -= 1
+        if kpos >= 0 and (structure[kpos].isalnum() or structure[kpos] in "_$"):
+            return _read_identifier_left(structure, kpos) in CONTROL_HEADER_KEYWORDS
+    return False
 
 
 def scan_open_window_calls(
@@ -385,12 +479,16 @@ def scan_open_window_calls(
     call_open_positions: list[tuple[int, int]] = []
 
     for match in OPEN_WINDOW_DOT_RE.finditer(structure):
-        call_open_positions.append((match.start(), match.end() - 1))
+        open_paren = match.end() - 1
+        if _is_valid_parenthesized_member_call(structure, match.start(), open_paren):
+            call_open_positions.append((match.start(), open_paren))
 
     for match in OPEN_WINDOW_BRACKET_RE.finditer(structure):
+        open_paren = match.end() - 1
         raw_bracket = no_comment[match.start() : match.end()]
-        if re.match(r"""^\[\s*['"]openWindow['"]\s*\]\s*(?:\?\.)?\s*\($""", raw_bracket):
-            call_open_positions.append((match.start(), match.end() - 1))
+        if re.match(r"""^\[\s*['"]openWindow['"]\s*\](?:\s*\))*\s*(?:\?\.)?\s*\($""", raw_bracket):
+            if _is_valid_parenthesized_member_call(structure, match.start(), open_paren):
+                call_open_positions.append((match.start(), open_paren))
 
     call_open_positions.sort(key=lambda item: item[0])
     calls: list[OpenWindowCall] = []
@@ -455,8 +553,11 @@ def scan_open_window_calls(
             )
             continue
 
-        # Reject multi-argument or non-single-object calls like `openWindow({}, extra)`.
-        if _find_balanced_close(args_struct, 0, "{", "}") != len(args_struct) - 1:
+        # Allow a single object literal with an optional trailing comma (`openWindow({ ... },)`),
+        # while rejecting extra arguments like `openWindow({}, extra)`.
+        obj_end = _find_balanced_close(args_struct, 0, "{", "}")
+        trailing_args = args_struct[obj_end + 1 :].strip() if obj_end != -1 else ""
+        if obj_end == -1 or trailing_args not in ("", ","):
             calls.append(
                 OpenWindowCall(
                     line=line_no,
@@ -468,9 +569,29 @@ def scan_open_window_calls(
             )
             continue
 
-        props = _extract_top_level_object_properties(args_struct, args_raw)
-        source_vals = [val for key, val in props if key == "source"]
-        if len(source_vals) != 1:
+        props = _extract_top_level_object_properties(
+            args_struct[: obj_end + 1],
+            args_raw[: obj_end + 1],
+        )
+        accessor_hits = [raw for kind, _, raw in props if kind == "accessor"]
+        if accessor_hits:
+            calls.append(
+                OpenWindowCall(
+                    line=line_no,
+                    snippet=snippet,
+                    args_text=args_raw,
+                    explicit_source=None,
+                    violation=(
+                        f"openWindow({args_raw}) defines dynamic `source` accessor {accessor_hits[0]!r}"
+                    ),
+                )
+            )
+            continue
+
+        source_indices = [
+            idx for idx, (kind, key, _) in enumerate(props) if kind == "prop" and key == "source"
+        ]
+        if len(source_indices) != 1:
             calls.append(
                 OpenWindowCall(
                     line=line_no,
@@ -482,7 +603,27 @@ def scan_open_window_calls(
             )
             continue
 
-        str_match = STRING_LITERAL_RE.match(source_vals[0])
+        source_idx = source_indices[0]
+        later_overwrites = [
+            raw for kind, _, raw in props[source_idx + 1 :] if kind in ("spread", "computed", "accessor")
+        ]
+        if later_overwrites:
+            calls.append(
+                OpenWindowCall(
+                    line=line_no,
+                    snippet=snippet,
+                    args_text=args_raw,
+                    explicit_source=None,
+                    violation=(
+                        f"openWindow({args_raw}) has trailing spread/computed entry "
+                        f"{later_overwrites[0]!r} after explicit `source` that can overwrite it at runtime"
+                    ),
+                )
+            )
+            continue
+
+        source_raw_val = props[source_idx][2]
+        str_match = STRING_LITERAL_RE.match(source_raw_val)
         if str_match is None:
             calls.append(
                 OpenWindowCall(
@@ -490,7 +631,7 @@ def scan_open_window_calls(
                     snippet=snippet,
                     args_text=args_raw,
                     explicit_source=None,
-                    violation=f"openWindow `source` must be a string literal in lattice, got {source_vals[0]!r}",
+                    violation=f"openWindow `source` must be a string literal in lattice, got {source_raw_val!r}",
                 )
             )
             continue
@@ -525,12 +666,44 @@ def scan_open_window_calls(
 
 
 def test_launch_source_priority_lattice_matches_closed_contract():
-    """Pin the closed 7-entry LAUNCH_SOURCE_PRIORITY lattice in bootstrap-03-launch-coordinator.js."""
+    """Pin the closed 7-entry LAUNCH_SOURCE_PRIORITY lattice and deferred resume payload."""
     parsed = _parse_launch_source_priority()
     assert parsed == EXPECTED_LAUNCH_SOURCE_PRIORITY
 
+    # Verify the parser also captures unquoted keys so adding e.g. `diagnostic: 7` breaks the contract.
+    mutated_table = "var LAUNCH_SOURCE_PRIORITY = Object.freeze({ 'auto': 0, diagnostic: 7 });"
+    assert _parse_launch_source_priority_from_text(mutated_table) == {"auto": 0, "diagnostic": 7}
+
     coordinator_text = COORDINATOR_PATH.read_text(encoding="utf-8")
-    assert "source: resumed.source," in coordinator_text
+    structure, no_comment = _mask_js_source(coordinator_text)
+    fn_match = re.search(r"function\s+handleModelManagerHiddenChange\s*\([^)]*\)\s*\{", structure)
+    assert fn_match is not None, "Could not locate handleModelManagerHiddenChange"
+    fn_end = _find_balanced_close(structure, fn_match.end() - 1, "{", "}")
+    assert fn_end != -1
+    fn_struct = structure[fn_match.start() : fn_end + 1]
+    fn_raw = no_comment[fn_match.start() : fn_end + 1]
+
+    call_match = re.search(r"\bopenWindow\s*\(\s*\{", fn_struct)
+    assert call_match is not None, "Could not locate resume openWindow({ ... }) call"
+    obj_start = call_match.end() - 1
+    obj_end = _find_balanced_close(fn_struct, obj_start, "{", "}")
+    assert obj_end != -1
+    resume_props = _extract_top_level_object_properties(
+        fn_struct[obj_start : obj_end + 1],
+        fn_raw[obj_start : obj_end + 1],
+    )
+    source_entries = [
+        (idx, val) for idx, (kind, key, val) in enumerate(resume_props) if kind == "prop" and key == "source"
+    ]
+    assert len(source_entries) == 1 and source_entries[0][1] == "resumed.source", (
+        f"Expected single `source: resumed.source` in handleModelManagerHiddenChange, got {resume_props}"
+    )
+    later_overwrites = [
+        raw
+        for kind, _, raw in resume_props[source_entries[0][0] + 1 :]
+        if kind in ("spread", "computed", "accessor")
+    ]
+    assert not later_overwrites, f"Unexpected overwrite after resumed.source: {later_overwrites}"
 
 
 def test_repo_wide_open_window_calls_require_explicit_valid_source():
@@ -592,6 +765,11 @@ def test_c4_seven_files_pass_exact_semantic_launch_sources():
         ("host?.openWindow();", "bare openWindow()"),
         ("host.openWindow?.();", "bare openWindow()"),
         ("host?.openWindow?.();", "bare openWindow()"),
+        ("(host.openWindow)();", "bare openWindow()"),
+        ("((host.openWindow))();", "bare openWindow()"),
+        ("await (host?.openWindow)?.();", "bare openWindow()"),
+        ("if (ready) (host.openWindow)();", "bare openWindow()"),
+        ("(host['openWindow'])();", "bare openWindow()"),
         ("host.openWindow(  /* comment */ );", "bare openWindow()"),
         ("host['openWindow']();", "bare openWindow()"),
         ("host['openWindow']?.();", "bare openWindow()"),
@@ -600,12 +778,20 @@ def test_c4_seven_files_pass_exact_semantic_launch_sources():
         ("host.openWindow({});", "missing a single top-level explicit `source`"),
         ("host.openWindow({ auto: true });", "missing a single top-level explicit `source`"),
         ("host.openWindow({ nested: { source: 'tutorial' } });", "missing a single top-level explicit `source`"),
+        ("host.openWindow({ ['source']: 'tutorial' });", "missing a single top-level explicit `source`"),
+        ("host.openWindow({ source: 'tutorial', source: 'user' });", "missing a single top-level explicit `source`"),
+        ("host.openWindow({ source: 'tutorial', ...options });", "trailing spread/computed entry"),
+        ("host.openWindow({ source: 'tutorial', ...cond ? a : b });", "trailing spread/computed entry"),
+        ("host.openWindow({ source: 'tutorial', ['source']: undefined });", "trailing spread/computed entry"),
+        ("host.openWindow({ source: 'tutorial', [dynamicKey]: 'user' });", "trailing spread/computed entry"),
+        ("host.openWindow({ source: 'tutorial', get source() { return 'user'; } });", "dynamic `source` accessor"),
         ("host.openWindow({ source });", "must be a string literal"),
         ("host.openWindow({ source: 'new_user_icebreaker' });", "not in LAUNCH_SOURCE_PRIORITY"),
         ("host.openWindow({ source: 'unknown' });", "not in LAUNCH_SOURCE_PRIORITY"),
         ("host.openWindow(undefined);", "must pass an object literal"),
         ("host.openWindow({ source: 'tutorial' }, extra);", "single object literal"),
         ("host.openWindow({ source: 'tutorial' }, { extra: 1 });", "single object literal"),
+        ("host.openWindow({ source: 'tutorial' },,);", "single object literal"),
     ],
 )
 def test_scanner_self_test_rejects_invalid_and_bare_forms(
@@ -623,13 +809,17 @@ def test_scanner_self_test_rejects_invalid_and_bare_forms(
     ("sample", "expected_sources"),
     [
         ("host.openWindow({ source: 'tutorial' });", ["tutorial"]),
+        ("host.openWindow({ source: 'tutorial' },);", ["tutorial"]),
+        ("host.openWindow({ ...options, source: 'tutorial' });", ["tutorial"]),
+        ("(host.openWindow)({ source: 'tutorial' });", ["tutorial"]),
         ('host.openWindow({ source: "nekopower-ask" });', ["nekopower-ask"]),
         (
             "chatHost.openWindow({\n  source: 'theater',\n  desiredCompactState: 'input'\n});",
             ["theater"],
         ),
         ("host.openWindow({ auto: true, source: 'auto' });", ["auto"]),
-        ("function openWindow() { return true; }\nopenWindow();", []),
+        ("function openWindow() { return true; }\nopenWindow();\n(openWindow)();", []),
+        ("register(host.openWindow)(arg);\nif (host.openWindow) (noop());\nfn()(host.openWindow)(arg);", []),
         ("// host.openWindow()\n/* host.openWindow() */\nconst s = 'host.openWindow()';", []),
         ("const re = /host\\.openWindow\\(\\)/;\nhost.openWindow({ source: 'user' });", ["user"]),
         ("const t = `prefix ${host.openWindow({ source: 'tutorial' })} suffix`;", ["tutorial"]),

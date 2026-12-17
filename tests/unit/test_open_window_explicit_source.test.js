@@ -1,10 +1,11 @@
 'use strict';
 
 // Behavioral regression tests for #4902 C4 peripheral openWindow({ source }) closure:
-// verifies every one of the 7 newly closed production files (8 call sites) passes its
-// exact launch-lattice `source` at runtime, and proves end-to-end against the real
-// ChatWindowLaunchCoordinator that lower-priority callers no longer degenerate to
-// `'user'` (priority 6) and preempt theater/tutorial opens during boot.
+// verifies the first 6 newly closed production files (7 call sites) pass their exact
+// launch-lattice `source` at runtime (the 7th file, static/tutorial/icebreaker/new-user-icebreaker.js,
+// is covered at runtime in tests/unit/new_user_icebreaker_stale_session.test.js), and proves
+// end-to-end against the real ChatWindowLaunchCoordinator that lower-priority callers obey
+// the closed 7-entry lattice both during boot and after model-manager unblock resume.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -379,8 +380,9 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
     filename: 'bootstrap-03-launch-coordinator.js',
   });
 
-  function makeCoordinatorWithGate() {
+  function makeCoordinatorWithGate({ initiallyHiddenByModelManager = false } = {}) {
     let releaseBoot;
+    let modelManagerHidden = initiallyHiddenByModelManager;
     const bootGate = new Promise((resolve) => {
       releaseBoot = resolve;
     });
@@ -402,7 +404,7 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
       mountWindow: () => true,
       isElectronChatWindow: () => false,
       isSameWindowChatHost: () => false,
-      isMainUIHiddenByModelManager: () => false,
+      isMainUIHiddenByModelManager: () => modelManagerHidden,
       shouldDelayCompactSurfaceOpenForModel: () => false,
       dispatchWindowOpened() {},
       refetchGalgameOptionsAfterOpen() {},
@@ -412,8 +414,25 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
       scheduleMobileContentLayout() {},
       prewarmUserDisplayName() {},
     });
-    return { coordinator, releaseBoot };
+    return {
+      coordinator,
+      releaseBoot,
+      setModelManagerHidden(next) {
+        modelManagerHidden = next;
+      },
+    };
   }
+
+  // Runtime contract: exact closed 7-entry LAUNCH_SOURCE_PRIORITY table (catches unquoted/extra keys)
+  assert.deepEqual(plain(parts.LAUNCH_SOURCE_PRIORITY), {
+    auto: 0,
+    interpage: 1,
+    'nekopower-ask': 2,
+    audio: 3,
+    theater: 4,
+    tutorial: 5,
+    user: 6,
+  });
 
   // Scenario A: theater (4) + nekopower-ask (2) -> theater wins (bare openWindow() would have been user=6 and hijacked!)
   {
@@ -448,5 +467,37 @@ test('C4 end-to-end lattice: explicit nekopower-ask/theater/tutorial intents obe
     const res = await p1;
     assert.equal(res.opened, true);
     assert.equal(res.intent.source, 'user');
+  }
+
+  // Scenario C: deferred theater (4) queued while blocked by model manager resumes as theater (4), never 'user' (6)
+  {
+    const { coordinator, releaseBoot, setModelManagerHidden } = makeCoordinatorWithGate({
+      initiallyHiddenByModelManager: true,
+    });
+    const d1 = await coordinator.openWindow({ source: 'theater', desiredCompactState: 'input' });
+    assert.equal(d1.opened, false);
+    assert.equal(d1.deferred, 'model-manager-hidden');
+    const d2 = await coordinator.openWindow({ source: 'nekopower-ask' });
+    assert.equal(d2.opened, false);
+    assert.equal(d2.deferred, 'model-manager-hidden');
+    assert.equal(coordinator.getState().pendingDeferredIntent.source, 'theater');
+    assert.equal(coordinator.getState().pendingDeferredIntent.priority, 4);
+
+    setModelManagerHidden(false);
+    const resumed = coordinator.handleModelManagerHiddenChange(false);
+    assert.equal(resumed, true);
+    const mid = coordinator.getState();
+    assert.equal(mid.pendingDeferredIntent, null);
+    assert.equal(mid.pendingIntent.source, 'theater');
+    assert.equal(mid.pendingIntent.priority, 4);
+    assert.equal(mid.pendingIntent.desiredCompactState, 'input');
+
+    releaseBoot();
+    await new Promise((resolve) => setImmediate(resolve));
+    const finalState = coordinator.getState();
+    assert.equal(finalState.bootPhase, 'ready');
+    assert.equal(finalState.lastResolvedIntent.source, 'theater');
+    assert.equal(finalState.lastResolvedIntent.priority, 4);
+    assert.equal(finalState.lastResolvedIntent.desiredCompactState, 'input');
   }
 });
