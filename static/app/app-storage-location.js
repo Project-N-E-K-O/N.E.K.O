@@ -153,6 +153,21 @@
         } catch (_) {}
     }
 
+    function retainedHobbyPaths(migration) {
+        var paths = migration && migration.retained_hobby_paths;
+        if (!Array.isArray(paths)) return [];
+        return Array.from(new Set(paths.filter(function (path) {
+            return typeof path === 'string' && path.trim();
+        })));
+    }
+
+    function withRetainedHobbyPaths(message, migration) {
+        var paths = retainedHobbyPaths(migration);
+        if (!paths.length) return message;
+        return [message, translate('storage.retainedHobbyPaths',
+            '继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。'), ...paths].filter(Boolean).join('\n');
+    }
+
     function buildCompletionNoticeDismissKey(notice) {
         if (!notice || typeof notice !== 'object') {
             return '';
@@ -175,6 +190,8 @@
         if (skipped) {
             parts.push(skipped);
         }
+        var copies = retainedHobbyPaths(notice);
+        if (copies.length) parts.push(copies);
         return JSON.stringify(parts);
     }
 
@@ -765,6 +782,20 @@
         }
     }
 
+    function needsMigrationUpgrade(payload) {
+        var migration = payload && payload.migration;
+        var currentRoot = payload && (payload.current_root || payload.effective_root);
+        return !!(migration && migration.status === 'failed'
+            && migration.error_code === 'migration_requires_newer_version'
+            && (!payload.migration_stage || payload.migration_stage === 'failed')
+            && (!currentRoot || pathEquals(currentRoot, migration.source_root)));
+    }
+
+    function migrationUpgradeMessage() {
+        return translate('storage.migrationRequiresNewerVersion',
+            '当前版本无法迁移作品。请选择“保持当前路径”继续使用原目录，更新到支持作品迁移的版本后再发起迁移。');
+    }
+
     function updateSelectionSummary() {
         if (!state.bootstrap) return;
 
@@ -794,7 +825,10 @@
             );
         } else if (state.bootstrap.recovery_required) {
             state.banner.hidden = false;
-            state.banner.textContent = translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            var recovery = needsMigrationUpgrade(state.bootstrap)
+                ? migrationUpgradeMessage()
+                : translate('storage.recoveryRequired', '检测到需要恢复的存储状态，请先重新确认本次使用的存储位置。');
+            state.banner.textContent = withRetainedHobbyPaths(recovery, state.bootstrap.migration);
         } else {
             state.banner.hidden = true;
             state.banner.textContent = '';
@@ -1159,7 +1193,15 @@
                     percent = 100;
                     activeIndex = 2;
                     var migrationPayload = statusPayload && statusPayload.migration;
-                    if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
+                    if (needsMigrationUpgrade(statusPayload)) {
+                        label = migrationUpgradeMessage();
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_keep_failed') {
+                        label = translate('storage.progressHobbyKeepFailed', '未能另存作品。请保留原件和下方事务目录，关闭占用相关文件的程序后重启应用重试。若仍无法恢复，请联系支持人员。');
+                        if (migrationPayload.transaction_root) label += '\n' + migrationPayload.transaction_root;
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
+                        label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
+                            + ' ' + maintenanceTransactionPath(migrationPayload);
+                    } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
                         label = translate('storage.progressSourceMissing', '原始数据目录或其中的数据不见了，迁移已暂停，新旧两边的数据都原样保留。请把原始数据目录恢复原样后重启：')
@@ -1178,6 +1220,7 @@
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
+                    label = withRetainedHobbyPaths(label, migrationPayload);
                     break;
                 default:
                     percent = isRebindOnly ? 38 : 14;
@@ -1365,7 +1408,7 @@
             return !!(
                 target
                 && target.closest
-                && target.closest('button, a, input, textarea, select, [role="button"]')
+                && target.closest('button, a, input, textarea, select, [role="button"], .storage-location-completion-skipped')
             );
         }
 
@@ -1464,7 +1507,7 @@
         state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
             || !String(state.completionNotice.retained_root || '').trim();
         state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
-        var skippedText = describeV1CatchUpSkipped(state.completionNotice);
+        var skippedText = withRetainedHobbyPaths(describeV1CatchUpSkipped(state.completionNotice), state.completionNotice);
         state.completionSkipped.textContent = skippedText;
         state.completionSkipped.hidden = !skippedText;
         card.hidden = false;
@@ -1508,7 +1551,13 @@
             var statusPayload = await fetchStorageLocationStatus();
             if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
-                applyCompletionNotice(statusPayload.completion_notice);
+                var notice = statusPayload.completion_notice;
+                if (notice && statusPayload.migration && statusPayload.migration.status === 'completed') {
+                    notice = Object.assign({}, notice, {
+                        retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
+                    });
+                }
+                applyCompletionNotice(notice);
                 return !!(
                     statusPayload.completion_notice
                     && statusPayload.completion_notice.completed === true
@@ -1771,10 +1820,10 @@
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
-                    // A repaired root can still require /select in the restarted process.
-                    // Keep the barrier and poll ownership until we have its current paths.
-                    var refreshSelection = readRetryMs !== null && !statusPayload.error_code
-                        && shouldShowSelectionView(statusPayload);
+                    // A repaired root or a safely stopped migration can require /select.
+                    // Keep the barrier and poll ownership until we have the current paths.
+                    var refreshSelection = (readRetryMs !== null || needsMigrationUpgrade(statusPayload))
+                        && !statusPayload.error_code && shouldShowSelectionView(statusPayload);
                     if (refreshSelection) {
                         statusPayload = await fetchStorageLocationBootstrap();
                         if (state.maintenancePollPromise !== poll) return;

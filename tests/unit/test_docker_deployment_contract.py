@@ -21,6 +21,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -165,6 +166,188 @@ def test_backup_inventory_covers_every_persistent_storage_root():
     assert not missing_migrated, (
         f"backup.sh MUST_LIST missed MIGRATED_RUNTIME_ENTRY_NAMES entries: {missing_migrated}"
     )
+
+
+@pytest.mark.parametrize(
+    "layout", [
+        "present", "absent", "parent_file", "leaf_file", "parent_link", "leaf_link",
+        "linked_state_absent", "linked_state_present",
+    ],
+)
+def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
+    """Dry-run a private copy so neither Docker nor an operator's home is touched."""
+    shell = shutil.which("sh")
+    if not shell or not shutil.which("stat") or subprocess.run(
+        ["stat", "-c", "%u", "."], cwd=tmp_path, capture_output=True
+    ).returncode:
+        pytest.skip("requires a POSIX shell and GNU stat")
+
+    script = shutil.copy(ROOT / "docker" / "backup.sh", tmp_path)
+    state = tmp_path / "neko-home" / ".local" / "share" / "N.E.K.O"
+    if layout.startswith("linked_state_"):
+        state.parent.mkdir(parents=True)
+        (tmp_path / "neko-home" / "data").mkdir()
+        try:
+            state.symlink_to(Path("..") / ".." / "data", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("requires directory links")
+    (state / "config").mkdir(parents=True)
+    parent = state / "companion"
+    hobbies = parent / "hobbies"
+    if layout in ("present", "linked_state_present"):
+        hobbies.mkdir(parents=True)
+        (hobbies / "drawing.txt").write_text("test", encoding="utf-8")
+    elif layout not in ("absent", "linked_state_absent"):
+        entry = parent if layout.startswith("parent") else hobbies
+        entry.parent.mkdir(exist_ok=True)
+        if layout.endswith("file"):
+            entry.touch()
+        else:
+            # Even an alias inside this synthetic home is not a direct child.
+            alias = state / "alias"
+            (alias / "hobbies").mkdir(parents=True)
+            try:
+                entry.symlink_to(alias, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("requires directory links")
+
+    result = subprocess.run(
+        [shell, script, "--dry-run"], cwd=tmp_path, capture_output=True, encoding="utf-8"
+    )
+    if layout in ("present", "absent", "linked_state_absent"):
+        assert result.returncode == 0, result.stderr
+        inventory = next(line for line in result.stdout.splitlines() if "将打包:" in line)
+        assert "config" in inventory.split()
+        assert "companion/hobbies.neko-kept-*" in result.stdout
+        assert ("companion/hobbies" in inventory.split()) == (layout == "present")
+    else:
+        assert result.returncode != 0
+        assert "companion/hobbies" in result.stderr
+        assert "将打包:" not in result.stdout
+    assert not (tmp_path / "backups").exists()
+
+
+@pytest.mark.parametrize(
+    "layout,area",
+    [(layout, "backup") for layout in ("absent", "present", "removed", "replaced", "pending", "pending_empty")]
+    + [
+        (layout, area)
+        for area in ("backup", "trash", "stage")
+        for layout in ("published", "published_empty", "late", "unrelated", "shell")
+    ],
+)
+def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
+    """Run both inventories on private files. No Docker daemon is contacted."""
+    shell = shutil.which("sh")
+    if not shell or not shutil.which("stat") or subprocess.run(
+        ["stat", "-c", "%u", "."], cwd=tmp_path, capture_output=True
+    ).returncode:
+        pytest.skip("requires a POSIX shell and GNU stat")
+    if b"GNU tar" not in subprocess.run(
+        [shell, "-c", "tar --version"], cwd=tmp_path, capture_output=True
+    ).stdout:
+        pytest.skip("requires GNU tar")
+
+    shutil.copy(ROOT / "docker" / "backup.sh", tmp_path)
+    home = tmp_path / "neko-home"
+    state = home / ".local" / "share" / "N.E.K.O"
+    config = state / "config" / "profile.txt"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(b"settings")
+    out = tmp_path / "backups"
+    out.mkdir()
+    work = state / "companion" / "hobbies" / "drawing.txt"
+    published = layout in ("published", "published_empty", "late")
+    pending = published or layout in ("pending", "pending_empty")
+    empty = layout in ("pending_empty", "published_empty")
+    if layout not in ("absent", "unrelated", "shell"):
+        work.parent.mkdir(parents=True)
+        if not empty:
+            work.write_bytes(b"original work")
+    if layout in ("removed", "replaced") or pending:
+        old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
+        with tarfile.open(old, "w:gz") as archive:
+            archive.add(state, arcname=state.relative_to(home).as_posix())
+        os.utime(old, (1, 1))
+        before = old.read_bytes()
+
+    tx = state / ".smtx" / "0123456789ab"
+    held = tx / area / "companion"
+    if pending:
+        if area != "backup":
+            # The target is restored but another copy is waiting to be retained.
+            (tx / "backup" / "companion").mkdir(parents=True)
+        held.mkdir(parents=True)
+        work.parent.rename(held / ("waiting" if layout == "late" else "hobbies"))
+        if published:
+            work.parent.mkdir()
+            work.write_bytes(b"active work")
+    elif layout == "shell":
+        # Only empty ancestors remain. Even an empty hobbies directory is still held.
+        held.mkdir(parents=True)
+    elif layout == "unrelated":
+        (held / "other").mkdir(parents=True)
+        (held / "other" / "note.txt").write_bytes(b"other")
+
+    retained = state / "companion" / "hobbies.neko-kept-123456789abc" / "manual.txt"
+    retained.parent.mkdir(parents=True)
+    retained.write_bytes(b"save separately")
+
+    # The script calls inspect between inventories even with --no-stop.
+    wrapper = """
+        docker() {
+            if [ "$LAYOUT" = late ]; then
+                held="$state/.smtx/0123456789ab/$AREA/companion"
+                mv "$held/waiting" "$held/hobbies" || return 1
+            fi
+            if [ "$LAYOUT" = removed ] || [ "$LAYOUT" = replaced ]; then
+                mv "$state/companion/hobbies" "$state/companion/parked" || return 1
+            fi
+            if [ "$LAYOUT" = replaced ]; then
+                mkdir "$state/companion/hobbies" || return 1
+                echo replacement > "$state/companion/hobbies/drawing.txt"
+            fi
+            echo false
+        }
+        . ./backup.sh
+    """
+    result = subprocess.run(
+        [shell, "-c", wrapper, "./backup.sh", "--container", "sample", "--no-stop", "--keep", "1"],
+        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks", "LAYOUT": layout, "AREA": area},
+        capture_output=True, encoding="utf-8", timeout=30,
+    )
+    archives = list(out.glob("*.tar.gz"))
+    assert retained.read_bytes() == b"save separately"
+    if pending:
+        assert (held / "hobbies").is_dir()
+        if published:
+            assert work.read_bytes() == b"active work"
+        else:
+            assert not work.parent.exists()
+        if not empty:
+            assert (held / "hobbies" / work.name).read_bytes() == b"original work"
+        assert result.returncode != 0 and "companion/hobbies" in result.stderr
+        assert "迁移事务" in result.stderr and "联系维护者" in result.stderr
+        assert ("将打包:" in result.stdout) == (layout == "late")
+        assert archives == [old] and old.read_bytes() == before
+        return
+    assert "companion/hobbies.neko-kept-*" in result.stdout
+    if layout in ("removed", "replaced"):
+        assert (work.parent.parent / "parked" / work.name).read_bytes() == b"original work"
+        if layout == "replaced":
+            assert work.read_bytes().strip() == b"replacement"
+        assert result.returncode != 0 and "companion/hobbies" in result.stderr
+        assert archives == [old] and old.read_bytes() == before
+    else:
+        assert result.returncode == 0, result.stderr
+        assert len(archives) == 1
+        with tarfile.open(archives[0]) as archive:
+            assert config.relative_to(home).as_posix() in archive.getnames()
+            assert retained.relative_to(home).as_posix() not in archive.getnames()
+            assert not any(".smtx" in name for name in archive.getnames())
+            if layout == "present":
+                drawing = archive.extractfile(work.relative_to(home).as_posix())
+                assert drawing and drawing.read() == b"original work"
 
 
 def test_entrypoint_ssl_preserves_existing_certs_by_default():
