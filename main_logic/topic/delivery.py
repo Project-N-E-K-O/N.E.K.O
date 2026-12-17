@@ -139,6 +139,8 @@ def build_topic_hook_callback(material: Mapping[str, Any], *, lang: str) -> dict
         },
         "context_type": "topic_hook",
     }
+    if summary:
+        callback["_speech_only"] = True
     release_available = material.get("_topic_release_available")
     if callable(release_available):
         callback["_topic_release_available"] = release_available

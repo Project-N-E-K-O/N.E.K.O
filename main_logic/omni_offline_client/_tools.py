@@ -1849,7 +1849,7 @@ class _ToolingMixin(_TurnContextMixin):
 
         if not generation_is_active():
             return
-        tools_payload = self._openai_tools_payload()
+        tools_payload = self._openai_tools_payload() if overrides.pop("_allow_tools", True) else None
         if tools_payload and getattr(self, "_openai_tools_unsupported_with_images", False):
             # Revoked screen evidence is released first, so the check below
             # sees the request the first round will send.

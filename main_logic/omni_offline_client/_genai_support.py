@@ -582,7 +582,8 @@ class _GenaiMixin:
         # Build tools once per session (registry is identity-stable
         # across iterations within one stream_text call).
         tools_payload: list = []
-        if self.has_tools():
+        allow_tools = overrides.pop("_allow_tools", True)
+        if allow_tools and self.has_tools():
             decls = [t.to_gemini_function_declaration() for t in self._request_tool_definitions()]
             tools_payload = [types.Tool(function_declarations=decls)]
 
@@ -753,7 +754,7 @@ class _GenaiMixin:
                             continue
                         text = getattr(part, "text", None) or ""
                         fn_call = getattr(part, "function_call", None)
-                        if fn_call is not None:
+                        if allow_tools and fn_call is not None:
                             if proposal is not None:
                                 proposal.invalidate()
                             saw_tool_call_fragment = True

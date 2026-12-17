@@ -653,3 +653,35 @@ async def test_think_flush_gibberish_tail_preserves_prefix_once(monkeypatch, too
     history = [text for role, text, _ in _history_shape(client) if role in {"ai", "assistant"}]
     assert spoken and "x" not in spoken
     assert history == [spoken]
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_research_opener_only_speaks_and_next_turn_keeps_registered_tools(provider):
+    from main_logic.topic.delivery import build_topic_hook_callback
+    from tests.unit.test_proactive_sm_integration import _make_mgr
+
+    executed = []
+    client = _seeded(_client(provider, handler=_recording_handler(executed)))
+    manager = _make_mgr(session=client)
+    callback = build_topic_hook_callback(
+        {"hook_id": "sky", "interest": "星图", "_research_summary": "今晚可以看到猎户座。"},
+        lang="zh-CN",
+    )
+    client.script = [
+        _text_step(provider, "今晚一起看星星吗？"),
+        _round_step(provider, "c1"),
+        _text_step(provider, "查好啦。"),
+    ]
+    if provider == "gemini":
+        transport = client._genai_client.aio.models
+        method = "generate_content_stream"
+    else:
+        transport = client.llm
+        method = "astream"
+
+    with patch.object(transport, method, wraps=getattr(transport, method)) as request:
+        assert await manager._deliver_agent_callbacks_text([callback]) is True
+        assert request.call_count == 1 and not executed
+        first = request.call_args.kwargs
+        assert not (first["config"].tools if provider == "gemini" else first.get("tools"))
+        assert await client.prompt_ephemeral(_INSTRUCTION) is True
+        assert executed == ["c1"] and request.call_count == 3

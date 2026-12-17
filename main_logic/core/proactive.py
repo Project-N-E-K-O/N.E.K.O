@@ -3456,7 +3456,11 @@ class ProactiveMixin:
             # retry of a failed attempt binds it to the retry's turn.
             from main_logic.toolkit.turn_check import bind_grant
 
-            bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
+            # One prompt covers the whole batch. A prepared research report
+            # needs expression only, even when delivered beside another result.
+            speech_only = any(cb.get("_speech_only") for cb in active_callbacks)
+            if not speech_only:
+                bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
             try:
                 try:
                     delivered = await self.session.prompt_ephemeral(
@@ -3464,6 +3468,7 @@ class ProactiveMixin:
                         images=_proactive_images or None,
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
+                        **({"allow_tools": False} if speech_only else {}),
                     )
                 except asyncio.CancelledError:
                     # If prompt_ephemeral already acknowledged delivery before
