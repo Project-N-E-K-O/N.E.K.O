@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from threading import Lock
@@ -20,6 +20,7 @@ def _limit(key: str, default: int, *, maximum=3600) -> int:
 
 
 WINDOW_SECONDS = 3600
+RECENT_ROLE_LIMIT = 256  # Idle counters per external kind, separate from latency sampling.
 # These producers keep their own cadence. Their calls only occupy a slot.
 _EXTERNAL_QUOTAS = {
     "proactive": "proactive_round",
@@ -81,6 +82,11 @@ class InferenceBudget:
         self._limits, self._local = limits, local
         self._total = self._empty()
         self._roles = {}
+        # Diagnostics alone must not keep a role in the scheduling or fairness
+        # tables. Move the same counters back on the next admitted request.
+        self._recent: dict[str, OrderedDict[str, tuple[float, _Counts]]] = {
+            kind: OrderedDict() for kind in _EXTERNAL_QUOTAS
+        }
         self._starts = deque()
         self._peak = 0
         self._priority_until = self._next_priority = float("-inf")
@@ -100,6 +106,9 @@ class InferenceBudget:
         return sum(row.active for row in self._total.values())
 
     def _expire(self, now):
+        for recent in self._recent.values():
+            while recent and next(iter(recent.values()))[0] <= now - WINDOW_SECONDS:
+                recent.popitem(last=False)
         while self._starts and self._starts[0][0] <= now - WINDOW_SECONDS:
             _, role, kind = self._starts.popleft()
             self._total[kind].rolling -= 1
@@ -233,7 +242,9 @@ class InferenceBudget:
             now = self._clock()
             self._expire(now)
             role = self._roles.get(role_id) or self._empty()
-            rows = self._total[kind], role[kind]
+            recent = self._recent.get(kind)
+            prior = recent.get(role_id) if recent is not None else None
+            rows = self._total[kind], prior[1] if prior else role[kind]
             active = self._standard_active()
             reserved = not priority and now < self._priority_until
             metered_here = self._limits[kind] is not None
@@ -270,6 +281,8 @@ class InferenceBudget:
                     for row in rows:
                         row.local_refused += 1
             elif spend is None or spend() is True:
+                if prior is not None:
+                    role[kind] = recent.pop(role_id)[1]
                 self._roles[role_id] = role
                 if metered_here:
                     self._starts.append((now, role_id, kind))
@@ -309,6 +322,12 @@ class InferenceBudget:
                         row.active -= 1
                         if outcome:
                             setattr(row, outcome, getattr(row, outcome) + 1)
+                    if recent is not None and not rows[1].active:
+                        # Only the last concurrent release starts the idle window.
+                        recent[role_id] = self._clock(), rows[1]
+                        role[kind] = _Counts()
+                        if len(recent) > RECENT_ROLE_LIMIT:
+                            recent.popitem(last=False)
                     self._forget_idle(role_id)
 
     def record_usage(self, role_id, kind, *, input_tokens, output_tokens, cached_tokens=None, cache_write_tokens=None):
@@ -357,11 +376,16 @@ class InferenceBudget:
         }
 
     def snapshot(self, role_id=None):
-        """No role identifiers in results. Idle roles expire after their final rolling debit."""
+        """No identifiers in results. External counters expire after an idle window."""
         with self._lock:
             self._expire(self._clock())
-            rows = self._total if role_id is None else self._roles.get(role_id) or self._empty()
-            return self._snapshot(rows, local=role_id is not None)
+            if role_id is None:
+                return self._snapshot(self._total, local=False)
+            rows = self._roles[role_id].copy() if role_id in self._roles else self._empty()
+            for kind, recent in self._recent.items():
+                if role_id in recent:
+                    rows[kind] = recent[role_id][1]
+            return self._snapshot(rows, local=True)
 
 
 inference_budget = InferenceBudget()

@@ -12,7 +12,7 @@ from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
 from main_logic.research.session import ResearchBusy
 from main_logic.research.store import ResearchStore
 from main_logic.role_runtime import resources
-from main_logic.role_runtime.runtime import interrupt
+from main_logic.role_runtime.runtime import get_runtime, interrupt
 from main_logic.topic import delivery
 from main_logic.topic.pipeline import TopicHookPool
 from nekopower.runtime.loop import AssistantMessage, ToolCall
@@ -200,12 +200,23 @@ def bound_executor(application, monkeypatch):
 
 
 async def test_research_records_model_turns_once_and_serves_warm_report_while_busy(
-    application, bound_executor,
+    application, bound_executor, monkeypatch,
 ):
-    _, _, query, enrich = application
+    managers, _, query, enrich = application
     pool, provider, budget = bound_executor
+    role_id = get_runtime(managers["A"]).kernel.role_id
+    before_turn = []
+    stream = provider.stream_response
+
+    def observe(**kwargs):
+        row = budget.snapshot(role_id)["research"]
+        before_turn.append((row["attempts"], row["usage_reports"], row["input_tokens"]))
+        return stream(**kwargs)
+
+    monkeypatch.setattr(provider, "stream_response", observe)
     cold = _candidate()
     assert await pool._deepen_material("A", cold, "en") == "researched"
+    assert before_turn == [(1, 0, 0), (2, 1, 100), (3, 1, 100)]
     with budget.attempt("other", "proactive") as allowed:
         assert allowed
         warm = _candidate()
@@ -217,6 +228,8 @@ async def test_research_records_model_turns_once_and_serves_warm_report_while_bu
     assert (stats["input_tokens"], stats["output_tokens"], stats["cached_tokens"]) == (100, 5, 10)
     assert stats["busy"] == stats["active"] == 0
     assert stats["quota_owner"] == "research_session"
+    assert budget.snapshot(role_id)["research"] == budget.snapshot()["research"]
+    assert budget.snapshot(get_runtime(managers["B"]).kernel.role_id)["research"]["attempts"] == 0
     query.assert_not_awaited()
     enrich.assert_not_awaited()
 
