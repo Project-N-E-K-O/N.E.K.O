@@ -28,6 +28,7 @@ class ResearchBinding:
     execute: Executor | None = None
     budget: Budget = Budget()
     local_media: Mapping[str, Fetcher] | None = None
+    available: Callable[[], bool] | None = None
 
 
 ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
@@ -134,7 +135,7 @@ class TopicResearch:
             )
 
         def live():
-            return unchanged() and owner.current()
+            return unchanged() and owner.current() and (binding.available is None or binding.available())
 
         loop = asyncio.get_running_loop()
 
@@ -198,7 +199,7 @@ class TopicResearch:
             if binding.execute is None or deadline_reached():
                 return None, False
             session = ResearchSession(
-                binding.budget,
+                binding.budget, current=active,
                 attempt=lambda: resources.inference_budget.attempt(role_id, "research"),
             )
             finding = await session.run(brief, binding.execute)

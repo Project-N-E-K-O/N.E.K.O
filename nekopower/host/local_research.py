@@ -1,13 +1,9 @@
-"""Silent research over a supplied snapshot using the existing familiar loop.
-
-No task dispatch, family, task workspace or HUD. The host supplies its model,
-instructions and already available documents explicitly. This module never
-opens source addresses, imports the application or creates a service.
-"""
+"""One silent familiar loop for supplied snapshots and read-only topic research."""
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import aclosing
 from dataclasses import asdict, dataclass
 
 from nekopower.runtime.loop import (
@@ -73,55 +69,77 @@ def local_research(
         return None
     catalog = documents[:128]
 
+    async def lookup(query):
+        term = query.casefold()
+        return [doc for doc in catalog if term in doc.title.casefold() or term in doc.body.casefold()]
+
     async def execute(brief, session):
-        found: dict[str, Document] = {}
+        return await run_research(
+            brief, session, provider=provider, model=model, system=system,
+            lookup=lookup, on_turn=on_turn,
+        )
 
-        class Metered:
-            async def stream_response(self, **kwargs):
-                async with session.turn():
-                    async for event in provider.stream_response(**kwargs):
-                        yield event
+    return execute
 
-        async def search(tool_call_id, arguments, signal=None, on_update=None):
-            query = str(arguments.get("query") or "").strip().casefold()
-            rows = []
-            if query:
-                for doc in catalog:
-                    if query not in doc.title.casefold() and query not in doc.body.casefold():
-                        continue
-                    try:
-                        key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
-                    except ValueError:
-                        # At capacity, later matches can still reuse registered sources.
-                        continue
-                    found.setdefault(key, doc)
-                    rows.append({"id": key, "title": doc.title[:160]})
-                    if len(rows) == 6:
-                        break
-            return AgentToolResult(content=[TextContent(text=json.dumps(rows, ensure_ascii=False))])
 
-        async def read(tool_call_id, arguments, signal=None, on_update=None):
-            doc = found.get(str(arguments.get("id")))
-            return AgentToolResult(content=[TextContent(text=doc.body[:3000] if doc else "")])
+async def run_research(
+    brief, session, *, provider, model, system, lookup, on_turn, read_body=None,
+):
+    """Source IDs are per invocation. Only the host can turn them into a page read."""
+    found: dict[str, Document] = {}
+    bodies: dict[str, str] = {}
 
-        def tool(name, description, key, callback):
-            return AgentTool(
-                name=name, label=name, description=description,
-                parameters={
-                    "type": "object", "properties": {key: {"type": "string"}}, "required": [key]
-                },
-                execute_fn=callback,
-            )
+    class Metered:
+        async def stream_response(self, **kwargs):
+            async with session.turn():
+                async for event in provider.stream_response(**kwargs):
+                    yield event
 
-        messages = [UserMessage(content=json.dumps(asdict(brief), ensure_ascii=False))]
-        async for event in run_agent_loop(
-            provider=Metered(), model=model, system=system, messages=messages,
-            tools=[
-                tool("search", "Search the local catalog for source IDs.", "query", search),
-                tool("read", "Read a local source previously found by ID.", "id", read),
-            ],
-            max_turns=session.remaining, max_tool_calls_per_turn=4,
-        ):
+    async def search(tool_call_id, arguments, signal=None, on_update=None):
+        query = str(arguments.get("query") or "").strip()
+        rows = []
+        if query and session.active() and session.remaining:
+            for doc in await lookup(query):
+                try:
+                    key = session.observe({"title": doc.title, "url": doc.url, "type": doc.kind})
+                except ValueError:
+                    continue
+                found.setdefault(key, doc)
+                rows.append({"id": key, "title": found[key].title[:160]})
+                if len(rows) == 6:
+                    break
+        return AgentToolResult(content=[TextContent(text=json.dumps(rows, ensure_ascii=False))])
+
+    async def read(tool_call_id, arguments, signal=None, on_update=None):
+        key = str(arguments.get("id"))
+        doc = found.get(key)
+        if doc is not None and key not in bodies and session.active() and session.remaining:
+            bodies[key] = ""
+            body = doc.body if read_body is None else await read_body(doc)
+            bodies[key] = body[:3000]
+        return AgentToolResult(content=[TextContent(text=bodies.get(key, ""))])
+
+    def tool(name, description, key, callback):
+        return AgentTool(
+            name=name, label=name, description=description,
+            parameters={
+                "type": "object", "properties": {key: {"type": "string"}}, "required": [key]
+            },
+            execute_fn=callback,
+            execution_mode="parallel" if name == "read" else "sequential",
+        )
+
+    messages = [UserMessage(content=json.dumps(asdict(brief), ensure_ascii=False))]
+    events = run_agent_loop(
+        provider=Metered(), model=model, system=system, messages=messages,
+        tools=[
+            tool("search", "Search for source IDs by keyword.", "query", search),
+            tool("read", "Read the text of a source previously found by ID.", "id", read),
+        ],
+        max_turns=session.remaining, max_tool_calls_per_turn=4,
+    )
+    async with aclosing(events):
+        async for event in events:
             if (on_turn is not None and isinstance(event, MessageEndEvent)
                     and isinstance(event.message, AssistantMessage)):
                 receipt = _receipt(event.message, model)
@@ -129,27 +147,31 @@ def local_research(
                     try:
                         on_turn(receipt)
                     except Exception:
-                        # Optional local accounting cannot fail or replay a report.
+                        # A broken observer must never replay a model call.
                         pass
-        final = messages[-1]
-        if not isinstance(final, AssistantMessage) or final.stop_reason != "stop" or final.tool_calls:
-            return None
-        try:
-            data = json.loads(final.text)
-        except ValueError:
-            return None
-        if not isinstance(data, dict):
-            return None
-        summary = data.get("summary")
-        ids = data.get("source_ids")
-        angle = data.get("online_angle", "")
-        media = data.get("media_intent", [])
-        if not (
-            isinstance(summary, str) and isinstance(angle, str)
-            and isinstance(ids, list) and isinstance(media, list)
-            and all(isinstance(key, str) for key in (*ids, *media))
-        ):
-            return None
-        return session.report(summary, angle, ids, media)
+            if not session.active():
+                return None
 
-    return execute
+    final = messages[-1]
+    if not isinstance(final, AssistantMessage) or final.stop_reason != "stop" or final.tool_calls:
+        return None
+    try:
+        data = json.loads(final.text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    summary = data.get("summary")
+    ids = data.get("source_ids")
+    angle = data.get("online_angle", "")
+    media = data.get("media_intent", [])
+    if not (
+        isinstance(summary, str) and isinstance(angle, str)
+        and isinstance(ids, list) and isinstance(media, list)
+        and all(isinstance(key, str) for key in (*ids, *media))
+    ):
+        return None
+    if read_body is not None:
+        # A search title alone is not evidence of what a page says.
+        ids = [key for key in ids if bodies.get(key, "").strip()]
+    return session.report(summary, angle, ids, media)
