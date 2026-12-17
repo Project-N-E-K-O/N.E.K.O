@@ -1494,6 +1494,11 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             else None
                         )
                     )
+                    if (
+                        self._identified_voice_scope == self._tool_scope_generation
+                        and self._current_response_source in (None, "tool_result")
+                    ):
+                        self._announced_voice_epoch = self._current_turn_epoch
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":

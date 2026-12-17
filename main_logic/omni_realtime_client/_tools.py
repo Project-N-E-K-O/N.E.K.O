@@ -57,6 +57,7 @@ class _ToolBatchEntry:
     # the race against a tool that finishes right after being abandoned and
     # its result would still be collected.
     abandoned: bool = False
+    announced_voice: bool = False
 
 
 @dataclass
@@ -371,10 +372,8 @@ class _ToolingMixin:
 
     def capture_voice_tool(self, call: ToolCall) -> Callable[[], bool] | None:
         """Reuse the owner of a live tool from an identified speech start."""
-        if self._identified_voice_scope != self._tool_scope_generation:
-            return None
         entry = self._tool_batch_entries_by_task().get(asyncio.current_task())
-        if entry is None or entry.call is not call:
+        if entry is None or entry.call is not call or not entry.announced_voice:
             return None
         owner = entry.owner
         return lambda: self._tool_task_owner_is_current(owner)
@@ -384,6 +383,7 @@ class _ToolingMixin:
 
         self._tool_scope_generation = getattr(self, "_tool_scope_generation", 0) + 1
         self._identified_voice_scope = None
+        self._announced_voice_epoch = None
         self._scoped_transcript_task = None
         getattr(self, "_cancelled_tool_call_ids", set()).clear()
         # Batches are keyed by the scope they were opened in, so the entries
@@ -703,7 +703,13 @@ class _ToolingMixin:
 
         task = self._create_tool_task(_run(), call_ids=(call.call_id,))
         batch = self._open_raw_tool_batch(owner, response_id)
-        self._register_tool_batch_entry(batch, call, owner, task)
+        entry = self._register_tool_batch_entry(batch, call, owner, task)
+        # Capture at dispatch: response.done can clear the live ID before the
+        # handler runs. Seeing an announcement on an earlier reply is insufficient.
+        entry.announced_voice = (
+            response_id is not None and response_id == self._current_response_id
+            and self._announced_voice_epoch == self._current_turn_epoch
+        )
         if batch.collector is None:
             self._register_tool_batch_collector(
                 batch,
