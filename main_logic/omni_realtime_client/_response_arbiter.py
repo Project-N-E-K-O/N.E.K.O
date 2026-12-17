@@ -1655,7 +1655,7 @@ class RealtimeResponseArbiter:
             self._unmatched_vad_stops
             and fresh_id
             and owner is None
-            and self._current is None
+            and self._local_request_settled()
             and not self._protocol_capabilities.responds_to_conversation_items
             and not self._server_response_ids
             and self._idless_server_response_at is None
@@ -1764,6 +1764,23 @@ class RealtimeResponseArbiter:
     def server_vad_response_pending(self) -> bool:
         """Whether an automatic response is still awaiting its announcement."""
         return self._server_vad_response_pending
+
+    def _local_request_settled(self) -> bool:
+        # The receiving task detaches the owner on its terminal. The queue
+        # worker may still hold that finished request until its next turn.
+        current = self._current
+        if current is None:
+            return True
+        terminal = current.terminal
+        return (
+            current.response_id is not None
+            and not current.interrupted
+            and terminal is not None
+            and terminal.done()
+            and not terminal.cancelled()
+            and terminal.exception() is None
+            and current.terminal_error is None
+        )
 
     def identifies_vad_response(self, event: dict[str, Any]) -> bool:
         """Only a single outstanding stop can identify a new announcement."""
@@ -2021,7 +2038,7 @@ class RealtimeResponseArbiter:
         elif response_id is not None:
             if response_id == self._late_vad_response_id:
                 self._late_vad_response_id = None
-                if self._current is None and response_id in self._server_response_ids:
+                if self._local_request_settled() and response_id in self._server_response_ids:
                     self._unmatched_vad_stops -= 1
             # No owner: a server-initiated response reached its terminal
             # state, so its id no longer holds the lane.

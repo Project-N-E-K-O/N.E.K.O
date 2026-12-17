@@ -204,7 +204,16 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 if third:
                     speech("B")
                     socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
-                if third or order == "timeout_late":
+                    await query("prior-query", "first")
+                    await transcript("B")
+                    release.set()
+                    await _wait_for_tool_tasks(client)
+                    # The explicit tool continuation must not count as the
+                    # missing automatic reply, even after it terminates.
+                    socket.feed({"type": "response.created", "response": {"id": "explicit"}})
+                    socket.feed({"type": "response.done", "response": {"id": "explicit"}})
+                    await arbiter.wait_until_idle(timeout=1)
+                if order == "timeout_late":
                     socket.feed({"type": "response.created", "response": {"id": "first"}})
                     socket.feed({"type": "response.done", "response": {"id": "first"}})
                 if order in {"timeout_pair", "timeout_duplicate"}:
@@ -295,7 +304,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         await owner.aclose()
 
     call_ids = ["lookup-b", "lookup-b2"] if order == "sequential" else ["lookup-b"]
-    assert manager._post_to_task_system.await_count == len(call_ids)
+    assert manager._post_to_task_system.await_count == len(call_ids) + int(third)
     manager._focus_inline_decision.assert_not_called()
     manager._start_turn_context.assert_not_called()
     outputs = [
@@ -306,6 +315,10 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     # The item itself starts the proxy's continuation. Raw GPT needs one explicit create.
     assert continuations == (len(outputs) if provider == "raw" else 0)
     assert sum(event["type"] == "conversation.item.create" for event in socket.sent) == len(outputs)
+    if third:
+        earlier = outputs.pop(0)
+        assert earlier["call_id"] == "prior-query"
+        assert json.loads(earlier["output"]) == {"error": "task_query_unavailable", "retry": False}
     if order == "sequential" and not full_turn:
         # The first result completed before the transcript. Its continuation
         # was announced, but the original call itself was never confirmed.
