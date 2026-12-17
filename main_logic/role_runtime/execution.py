@@ -47,7 +47,7 @@ async def _read_turn(host, slot, request, project, *, live, pending=None, preemp
             revision = 0
             if pending is not None:
                 revision = host.kernel.publish(branch, pending, ttl=slot.ttl, expected_revision=0)
-            result = await slot.wait_read(host, branch, lambda _: request(), current=live, revision=revision)
+            result = await slot.wait_read(host, branch, request, current=live, revision=revision)
             if not live():
                 return None
             if result is None:
@@ -99,7 +99,7 @@ def capture_query(manager, session, call):
 
     async def invoke():
         result = await _read_turn(
-            host, _QUERY, lambda: manager.tool_registry.execute(call), _query_view,
+            host, _QUERY, lambda _: manager.tool_registry.execute(call), _query_view,
             live=live,
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
@@ -116,7 +116,7 @@ async def read_messenger(manager, request, *, preempted):
         _log.warning("Messenger role runtime installation failed")
         return None
     if host is None:
-        return None if unavailable(manager) else await request()
+        return None if unavailable(manager) else await request(lambda: not preempted())
     return await _read_turn(
         host, _MESSENGER, request,
         lambda outcome: {"text": outcome.text} if outcome.succeeded else {"fallback": True},

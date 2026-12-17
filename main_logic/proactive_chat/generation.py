@@ -923,16 +923,14 @@ async def _messenger_candidate(
 ):
     from main_logic.role_runtime.settings import enabled
 
-    partitioned = enabled()
-
-    async def request():
-        # Both saved preferences and the live choice can change while queued.
-        if partitioned and recheck_consent is not None:
+    async def request(current: Callable[[], bool] | None = None):
+        if current is not None and recheck_consent is not None:
             try:
                 await recheck_consent()
             except Exception:
                 raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY) from None
-            if preempted():
+            # A settings read can outlive the partition even when the turn is current.
+            if not current():
                 return None
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
@@ -943,7 +941,7 @@ async def _messenger_candidate(
             on_model_reply()
         return outcome
 
-    if not partitioned:
+    if not enabled():
         return await request()
     from main_logic.role_runtime.execution import read_messenger
 
