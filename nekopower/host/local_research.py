@@ -7,12 +7,14 @@ opens source addresses, imports the application or creates a service.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 from nekopower.runtime.loop import (
     AgentTool,
     AgentToolResult,
     AssistantMessage,
+    MessageEndEvent,
     TextContent,
     UserMessage,
     run_agent_loop,
@@ -27,7 +29,45 @@ class Document:
     kind: str = "article"
 
 
-def local_research(*, provider, model: str, system: str, documents: tuple[Document, ...]):
+@dataclass(frozen=True, slots=True)
+class ResearchTurn:
+    """One timed model response. Input includes both cache components."""
+
+    model: str
+    status: str
+    elapsed_ms: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
+
+
+def _receipt(message: AssistantMessage, model: str) -> ResearchTurn | None:
+    # Only provider responses carry timing. Tool results and loop-generated
+    # notices must not add a model call to the host's local counters.
+    if message.timing is None:
+        return None
+    actual = message.response_model or (model if message.model == "unknown" else message.model)
+    fields = (actual, message.stop_reason, message.timing.total_duration_ms)
+    usage = message.usage
+    present = usage.model_fields_set
+    if not {"input", "output"} <= present or min(
+        usage.input, usage.output, usage.cache_read, usage.cache_write,
+    ) < 0:
+        return ResearchTurn(*fields)
+    return ResearchTurn(
+        *fields,
+        input_tokens=usage.input + usage.cache_read + usage.cache_write,
+        output_tokens=usage.output,
+        cached_tokens=usage.cache_read if "cache_read" in present else None,
+        cache_write_tokens=usage.cache_write if "cache_write" in present else None,
+    )
+
+
+def local_research(
+    *, provider, model: str, system: str, documents: tuple[Document, ...],
+    on_turn: Callable[[ResearchTurn], None] | None = None,
+):
     """Create the executor for one role. No provider or documents means unavailable."""
     if provider is None or not model or not system or not documents:
         return None
@@ -74,7 +114,7 @@ def local_research(*, provider, model: str, system: str, documents: tuple[Docume
             )
 
         messages = [UserMessage(content=json.dumps(asdict(brief), ensure_ascii=False))]
-        async for _ in run_agent_loop(
+        async for event in run_agent_loop(
             provider=Metered(), model=model, system=system, messages=messages,
             tools=[
                 tool("search", "Search the local catalog for source IDs.", "query", search),
@@ -82,7 +122,15 @@ def local_research(*, provider, model: str, system: str, documents: tuple[Docume
             ],
             max_turns=session.remaining, max_tool_calls_per_turn=4,
         ):
-            pass
+            if (on_turn is not None and isinstance(event, MessageEndEvent)
+                    and isinstance(event.message, AssistantMessage)):
+                receipt = _receipt(event.message, model)
+                if receipt is not None:
+                    try:
+                        on_turn(receipt)
+                    except Exception:
+                        # Optional local accounting cannot fail or replay a report.
+                        pass
         final = messages[-1]
         if not isinstance(final, AssistantMessage) or final.stop_reason != "stop" or final.tool_calls:
             return None

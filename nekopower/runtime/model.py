@@ -855,12 +855,12 @@ def to_wire_tools(tools: Sequence[AgentTool]) -> list[dict[str, Any]]:
 def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
     """Map the model layer's usage dict onto the loop's ``Usage``."""
 
-    def number(*keys: str) -> int:
+    def number(*keys: str) -> int | None:
         for key in keys:
             value = metadata.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 return int(value)
-        return 0
+        return None
 
     def sub_number(container: Any, key: str) -> int | None:
         if not isinstance(container, dict):
@@ -912,17 +912,17 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         ephemeral_1h = sub_number(creation, "ephemeral_1h_input_tokens")
         if ephemeral_1h is not None:
             cache_write_1h = ephemeral_1h
-        if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
+        if (cache_write or 0) <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
-        cache_read = 0
+        cache_read = None
         for details in (prompt_details, input_details):
             if isinstance(details, dict):
                 raw_cached = details.get("cached_tokens")
                 if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
                     cache_read = raw_cached
                     break
-        if cache_read == 0:
+        if not cache_read:
             fallback_keys = (
                 ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
                 if metadata.get("input_tokens") is not None
@@ -938,26 +938,29 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
                 if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
                     cache_read = raw_top
                     break
-        cache_write = 0
+        cache_write = None
         for details in (prompt_details, input_details):
             if isinstance(details, dict):
                 raw_created = details.get("cache_creation_input_tokens")
                 if isinstance(raw_created, int) and not isinstance(raw_created, bool) and raw_created >= 0:
                     cache_write = raw_created
                     break
-        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read - cache_write)
+        prompt = number("prompt_tokens", "input_tokens")
+        cached = (cache_read or 0) + (cache_write or 0)
+        fresh = prompt - cached if prompt is not None and prompt >= cached else None
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
     if isinstance(completion_details, dict) and isinstance(
         completion_details.get("reasoning_tokens"), int
     ):
         reasoning = int(completion_details["reasoning_tokens"])
-    total = number("total_tokens") or fresh + cache_read + cache_write + output
+    # Keep the wire defaults while preserving the difference between an
+    # omitted component and an explicit zero in Usage.model_fields_set.
+    components = {"input": fresh, "output": output, "cache_read": cache_read, "cache_write": cache_write}
+    reported = {key: value for key, value in components.items() if value is not None}
+    total = number("total_tokens") or sum(reported.values())
     return Usage(
-        input=fresh,
-        output=output,
-        cache_read=cache_read,
-        cache_write=cache_write,
+        **reported,
         cache_write_1h=cache_write_1h,
         reasoning=reasoning,
         total_tokens=total,

@@ -81,19 +81,34 @@ class TopicResearch:
         if self._store is not None:
             await asyncio.to_thread(self._clear, name)
 
-    async def prepare(
-        self, name: str, material: dict, lang: str, *,
-        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
-    ) -> ResearchStatus | None:
-        """Report the actual source without adding internal fields to the candidate."""
+    def _binding(self, name: str) -> ResearchBinding | None:
         resolve = self._resolve or _resolve
         if resolve is None:
             return None
         try:
-            binding = resolve(name)
+            return resolve(name)
         except Exception as exc:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
+
+    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced"]:
+        """Only a live binding can establish that a different role took over."""
+        if role_id is None:  # Ordinary topics have no research binding.
+            return "ready"
+        binding = self._binding(name)
+        if binding is None or not binding.owner.current():
+            return "unavailable"
+        return "ready" if binding.owner.kernel.role_id == role_id else "replaced"
+
+    def owns_report(self, name: str, role_id: str | None) -> bool:
+        return self.report_state(name, role_id) == "ready"
+
+    async def prepare(
+        self, name: str, material: dict, lang: str, *,
+        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
+    ) -> ResearchStatus | None:
+        """Bind a prepared report to its role until delivery is confirmed."""
+        binding = self._binding(name)
         if binding is None:
             return None
         if binding.execute is None and self._store is None:
@@ -151,6 +166,8 @@ class TopicResearch:
                     if deadline_reached():
                         return "timeout"
                 material.update(result)
+                if status in ("cached", "researched"):
+                    material["_research_role_id"] = owner.kernel.role_id
                 return status
         except TimeoutError:
             return "interrupted" if not live() else "timeout"
