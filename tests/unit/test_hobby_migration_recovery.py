@@ -381,11 +381,12 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
         if window == "final_edit":
             changed = _edit_journal(current)
             return cleanup(path)
-        # Simulate a cleanup interrupted after just one file has gone.
-        fragment = withdrawn / extra if withdrawn.exists() else path / "cleanup-progress"
-        if not fragment.exists():
-            fragment.write_bytes(b"unrelated progress")
-        fragment.rename(tmp_path / "cleaned-file")
+        # B has already been restored. Remove its now-empty backup parent
+        # from the actual transaction before interrupting recursive cleanup.
+        fragment = path / "backup" / "companion"
+        assert fragment.is_dir() and not any(fragment.iterdir())
+        fragment.rename(tmp_path / "cleaned-backup-parent")
+        assert not fragment.exists()
         raise _PowerLoss
 
     def keep(staged, destination, **kwargs):
@@ -542,3 +543,112 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     assert (target / _BOOK).read_bytes() == b
     if event == "occupied":
         assert (attempts[0] / _BOOK.name).read_bytes() == b"earlier copy"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("same_bytes", [False, True])
+def test_rollback_rechecks_the_restored_hobby_directory_on_restart(tmp_path, monkeypatch, same_bytes):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    original = (target / _ENTRY).stat()
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    checkpoint = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+
+    def stop_at_cleanup(path):
+        assert path == transaction and (target / _BOOK).read_bytes() == b
+        raise _PowerLoss
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_remove_transaction", stop_at_cleanup)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    kept = _kept_book(manager, target)
+    c = _edit_journal(kept)
+    saved = tmp_path / "restored-B"
+    (target / _ENTRY).rename(saved)
+    assert os.path.samestat(original, saved.stat())
+    if same_bytes:
+        (target / _ENTRY).mkdir()
+        (target / _BOOK).write_bytes(b)
+        d = b
+    else:
+        d = _original(target, "different D")
+    replacement = (target / _ENTRY).stat()
+    assert not os.path.samestat(original, replacement)
+
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert result["error_code"] == "migration_publish_conflict"
+        assert migration.is_storage_migration_pending(result["payload"])
+        assert result["payload"]["txid"] == checkpoint["txid"]
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+        assert transaction.is_dir() and os.path.samestat(replacement, (target / _ENTRY).stat())
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == d
+        assert (saved / _BOOK.name).read_bytes() == b and kept.read_bytes() == c
+
+    # A user puts the confirmed original back. Recovery may now finish.
+    other = tmp_path / "separate-D"
+    (target / _ENTRY).rename(other)
+    saved.rename(target / _ENTRY)
+    retry = migration.run_pending_storage_migration(manager)
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert not transaction.exists() and (target / _BOOK).read_bytes() == b
+    assert (other / _BOOK.name).read_bytes() == d and kept.read_bytes() == c
+    assert (source / _BOOK).read_bytes() == a and _kept_book(manager, target) == kept
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("number", ["zero", "changed"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_rollback_keeps_one_copy_with_unstable_directory_numbers(tmp_path, monkeypatch, number, interrupted):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    withdrawn = transaction / "trash" / _ENTRY
+    lstat = Path.lstat
+    publish = migration._publish_without_overwrite
+    moved = []
+
+    def read_number(path):
+        info = lstat(path)
+        retained = path.parent == target / "companion" and path.name.startswith("hobbies.neko-kept-")
+        if not retained and path != withdrawn:
+            return info
+        ino = 0 if number == "zero" else info.st_ino + int(retained)
+        return os.stat_result((info.st_mode, ino, *info[2:]))
+
+    def retain(original, destination, **kwargs):
+        publish(original, destination, **kwargs)
+        if original == withdrawn:
+            moved.append(destination)
+            if interrupted:
+                raise _PowerLoss
+
+    monkeypatch.setattr(Path, "lstat", read_number)
+    monkeypatch.setattr(migration, "_publish_without_overwrite", retain)
+    if interrupted:
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+        for _ in range(2):
+            refusal = migration.run_pending_storage_migration(manager)
+            assert refusal["error_code"] == "migration_hobby_keep_failed"
+            assert migration.is_storage_migration_pending(refusal["payload"])
+            assert transaction.is_dir() and not refusal["payload"].get("retained_hobby_paths")
+    else:
+        result = migration.run_pending_storage_migration(manager)
+        assert result["error_code"] == "migration_requires_newer_version"
+        assert not transaction.exists() and _kept_book(manager, target).parent == moved[0]
+    kept, = moved
+    assert list((target / "companion").glob("hobbies.neko-kept-*")) == [kept]
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert (source / _BOOK).read_bytes() == (kept / _BOOK.name).read_bytes() == a
+    assert (target / _BOOK).read_bytes() == b
