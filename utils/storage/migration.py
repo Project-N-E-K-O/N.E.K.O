@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection
 
-from utils.file_utils import _fsync_directory, atomic_write_json, read_json
+from utils.file_utils import PublishedFileSyncError, _fsync_directory, atomic_write_json, read_json
 from utils.logger_config import get_module_logger
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
@@ -820,7 +820,16 @@ def _move_entry_keeping_mode(
                 os.chmod(source, mode)
         raise
     if verify_moved is not None:
-        verify_moved()
+        try:
+            verify_moved()
+        except (OSError, StorageMigrationError):
+            # A transient read failure may leave the original at destination.
+            # Never restore a mode by name alone after a failed verification.
+            if borrowed and source_stat.st_ino:
+                with suppress(OSError):
+                    if os.path.samestat(source_stat, destination.lstat()):
+                        os.chmod(destination, mode)
+            raise
     if borrowed:
         os.chmod(destination, mode)
 
@@ -1560,7 +1569,7 @@ def _keep_hobby_copy(
     barrier = transaction_root / "hobby-handoff.pending"
 
     def confirm(path: Path, receipt: dict[str, Any]) -> None:
-        if not matches_retained_hobby(path, receipt):
+        if not isinstance(receipt, dict) or not matches_retained_hobby(path, receipt):
             raise OSError("Cannot confirm the retained work directory")
         kept = list(payload.get("retained_hobby_paths") or [])
         receipts = dict(payload.get("retained_hobby_receipts") or {})
@@ -1584,7 +1593,13 @@ def _keep_hobby_copy(
                 # until the receipt on the anchor has been synced successfully.
                 receipts = payload.get("retained_hobby_receipts")
                 if receipts and not _path_is_absent(barrier):
-                    checkpoint(retained_hobby_receipts=receipts)
+                    kept = payload.get("retained_hobby_paths") or []
+                    if not kept:
+                        raise OSError("Missing work handoff location")
+                    last = Path(kept[-1])
+                    if last.parent != parent or not re.fullmatch(r"hobbies\.neko-kept-[0-9a-f]{12}", last.name):
+                        raise OSError("Invalid work handoff location")
+                    confirm(last, receipts[str(last)])
                 return
             slot = pending["slot"]
             if slot == "withdraw":
@@ -1598,6 +1613,11 @@ def _keep_hobby_copy(
                 _require_recovery_parents(entry, transaction_root / slot, target_root)
                 previous = transaction_root / slot / entry
                 destination = parent / f"hobbies.neko-kept-{token}"
+                if "verified" in pending:
+                    # A successful rename already provided an identity. Do not
+                    # compare its destination with the *pre*-rename inode.
+                    confirm(destination, pending["verified"])
+                    return
 
             def matches_pending(path: Path) -> bool:
                 info = _hobby_directory_info(path)
@@ -1648,6 +1668,12 @@ def _keep_hobby_copy(
                 )
             except FileExistsError:
                 continue
+            # The live rename is the last point where a file witness can
+            # establish a new directory number. Keep this evidence pending
+            # until both the destination and confirmation are synced.
+            pending = {**payload["retaining_hobby"], "verified": receipt}
+            payload["retaining_hobby"] = pending
+            checkpoint(retaining_hobby=pending)
             confirm(destination, receipt)
             return
         raise FileExistsError("No available work retention destination")
@@ -3624,9 +3650,15 @@ def run_pending_storage_migration(
 
     def _record_rollback(**updates: Any) -> None:
         # Recovery and the outer retry handler share the same durable state.
-        payload.update(_persist_migration_payload(
-            config_manager, payload, anchor_root=normalized_anchor_root, **updates,
-        ))
+        try:
+            payload.update(_persist_migration_payload(
+                config_manager, payload, anchor_root=normalized_anchor_root, **updates,
+            ))
+        except PublishedFileSyncError:
+            # The replace succeeded. The retry handler must not overwrite
+            # the published receipt with its previous in-memory image.
+            payload.update(updates)
+            raise
 
     def _finish_success(
         *,
@@ -4694,6 +4726,7 @@ def delete_storage_migration(
                 if key in payload
             }
             config_manager.save_root_state(state)
+            _fsync_directory(Path(config_manager.root_state_path).parent)
         _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         with suppress(FileNotFoundError):
             os.unlink(migration_path)

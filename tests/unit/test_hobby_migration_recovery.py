@@ -436,6 +436,95 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["directory", "receipt"])
+@pytest.mark.parametrize("new_number", ["changed", "zero"])
+def test_hobby_handoff_resumes_a_verified_rename_on_sync_error(tmp_path, monkeypatch, boundary, new_number):
+    from utils import file_utils
+
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = tx / "hobby-handoff.pending"
+    parent = target / "companion"
+    anchor = migration.get_storage_migration_path(manager).parent
+    lstat = Path.lstat
+    sync = file_utils._fsync_directory
+    faults = []
+
+    def renumber(path):
+        info = lstat(path)
+        if path.parent == parent and path.name.startswith("hobbies.neko-kept-"):
+            return os.stat_result((info.st_mode, 0 if new_number == "zero" else info.st_ino + 1, *info[2:]))
+        return info
+
+    def fault(path):
+        if (boundary == "directory" and path == parent) or (
+            boundary == "receipt" and Path(path) == anchor and marker.exists()
+            and migration.load_storage_migration(manager).get("retained_hobby_receipts")
+        ):
+            faults.append(path)
+            raise OSError("transient sync error")
+        return sync(path)
+
+    monkeypatch.setattr(Path, "lstat", renumber)
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", fault)
+        stop.setattr(file_utils, "_fsync_directory", fault)
+        paused = migration.run_pending_storage_migration(manager)
+        assert faults and paused["error_code"] == "migration_hobby_keep_failed"
+        assert marker.is_dir()
+    kept, = parent.glob("hobbies.neko-kept-*")
+    # A same-name directory with identical bytes must not complete the handoff.
+    parked = tmp_path / "held-copy"
+    kept.rename(parked)
+    kept.mkdir()
+    (kept / _BOOK.name).write_bytes(a)
+    conflict = migration.run_pending_storage_migration(manager)
+    assert conflict["error_code"] == "migration_hobby_keep_failed" and marker.is_dir()
+    assert (kept / _BOOK.name).read_bytes() == (parked / _BOOK.name).read_bytes() == a
+    kept.rename(tmp_path / "replacement")
+    parked.rename(kept)
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert _kept_book(manager, target).parent == kept and not tx.exists()
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert (kept / _BOOK.name).read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replaced", [True, False])
+@pytest.mark.parametrize("classified", [False, True])
+def test_hobby_handoff_mode_without_descriptor_only_restores_original(tmp_path, monkeypatch, replaced, classified):
+    source, kept = tmp_path / "source", tmp_path / "kept"
+    source.mkdir()
+    modes = []
+    lstat = Path.lstat
+
+    def read_mode(path):
+        info = lstat(path)
+        return os.stat_result((stat.S_IFDIR | 0o550, *info[1:])) if path == source else info
+
+    def verify():
+        if replaced:
+            kept.rename(tmp_path / "parked")
+            kept.mkdir()
+        if classified:
+            raise migration.StorageMigrationError("migration_rollback_required", "transient read failure")
+        raise OSError("transient read failure")
+
+    fake = SimpleNamespace(**{**vars(os), "supports_fd": set(), "chmod": lambda p, m: modes.append((p, m))})
+    monkeypatch.setattr(migration, "os", fake)
+    monkeypatch.setattr(Path, "lstat", read_mode)
+    with pytest.raises((OSError, migration.StorageMigrationError), match="transient read"):
+        migration._move_entry_keeping_mode(source, kept, overwrite=False, verify_moved=verify)
+    assert modes == ([(source, 0o750)] if replaced else [(source, 0o750), (kept, 0o550)])
+
+
+@pytest.mark.unit
 def test_hobby_handoff_restores_the_borrowed_mode_on_the_original_object(tmp_path, monkeypatch):
     source = tmp_path / "original"
     kept = tmp_path / "kept"

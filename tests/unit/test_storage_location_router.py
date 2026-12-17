@@ -3691,6 +3691,16 @@ def test_hobby_handoff_unreadable_checkpoint_is_not_discarded(tmp_path, monkeypa
         with pytest.raises(OSError):
             migration.delete_storage_migration(manager)
     assert path.read_bytes() == before
+
+    def fail_sync(parent):
+        assert parent == Path(manager.root_state_path).parent
+        raise OSError("failed location sync")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(migration, "_fsync_directory", fail_sync)
+        with pytest.raises(OSError, match="location sync"):
+            migration.delete_storage_migration(manager)
+    assert path.read_bytes() == before
     migration.delete_storage_migration(manager)
     assert manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
 
