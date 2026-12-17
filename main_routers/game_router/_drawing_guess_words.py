@@ -1201,7 +1201,8 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
     from . import drawing_guess as _dg
     lanlan_name = str(session.get("lanlan_name") or "")
     session_id = str(session.get("session_id") or "")
-    if _dg._drawing_guess_sessions.get(_dg._session_key(lanlan_name, session_id)) is not session:
+    key = _dg._session_key(lanlan_name, session_id)
+    if _dg._drawing_guess_sessions.get(key) is not session:
         return
     state = _dg._get_active_game_route_state(lanlan_name, "drawing_guess") if lanlan_name else None
     if not isinstance(state, dict):
@@ -1217,6 +1218,34 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
     state["client_round_token"] = session.get("client_round_token")
     state["i18n_language"] = locale
     state["last_activity"] = _dg.time.time()
+
+    # The server owns the guessing clock. A client frame cannot start it.
+    from main_logic.role_runtime.settings import deliberation_enabled
+
+    if not deliberation_enabled():
+        return
+
+    from main_logic.role_runtime import game_clock
+    from main_routers.shared_state import get_session_manager
+
+    from .route_lifecycle import _route_heartbeat_expired
+
+    owner = getattr(get_session_manager().get(lanlan_name), "_role_runtime", None)
+    activation = state.get("_route_activation_id")
+    round_id = session.get("round_id")
+    guessing = session.get("phase") == "user_guessing" and activation and round_id
+    scene = f"{activation}/{round_id}" if guessing else None
+
+    def is_current():
+        return (
+            _dg._get_active_game_route_state(lanlan_name, "drawing_guess") is state
+            and state.get("_route_activation_id") == activation and not state.get("_exit_flow_started")
+            and not _route_heartbeat_expired(state, _dg.time.time())
+            and _dg._drawing_guess_sessions.get(key) is session
+            and session.get("round_id") == round_id and session.get("phase") == "user_guessing"
+        )
+
+    game_clock.observe(owner, scene, _dg.ROUND_GUESS_SECONDS, is_current=is_current)
 
 
 def _ensure_user_word_options(session: dict[str, Any]) -> list[str]:

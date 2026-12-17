@@ -22,6 +22,20 @@
         "unavailable": "Marcador indisponível. No dispositivo de controle local, ative o temporizador de foco no modo de trabalho."
     },
     "companionSession": {
+        "gameHandbook": {
+            "source_badminton": "Badminton · Tutorial do jogo",
+            "source_soccer": "Futebol · Tutorial do jogo",
+            "interrupted": "Não foi possível mostrar o resultado do comando. Consulte a partida atual novamente.",
+            "hintNotSaved": "Não foi possível salvar sua preferência de dicas para as próximas partidas. Tente novamente.",
+            "hintChoice": "Preferência de dicas recebida. Esta partida e as próximas têm configurações separadas.",
+            "saveHelp": "Para guardar a dica para a próxima partida, diga “Salve esta dica do jogo”.",
+            "saved": "Dica salva. Na próxima partida, diga “Mostre suas notas do jogo” para ler o texto ou “Uma dica das notas do jogo” para ver só o tema.",
+            "hint": "Carregar a força",
+            "missing": "Não há uma dica salva que corresponda a este jogo.",
+            "needPage": "Diga “Abra o manual do jogo” e leia a dica antes de salvá-la.",
+            "forgotten": "Não há mais uma dica salva para este jogo.",
+            "unavailable": "O manual do jogo está indisponível no momento."
+        },
         "album": {
             "title": "Caderno dela",
             "localCopy": "Cópia local",

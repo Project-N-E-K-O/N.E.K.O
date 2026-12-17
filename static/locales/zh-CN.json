@@ -22,6 +22,20 @@
         "unavailable": "当前无法使用思路书签。请在本机主控的工作模式下开启专注计时功能。"
     },
     "companionSession": {
+        "gameHandbook": {
+            "source_badminton": "羽毛球 · 内置教程",
+            "source_soccer": "足球 · 内置教程",
+            "interrupted": "未能显示这次游戏指令的结果，请在当前对局重新查看。",
+            "hintNotSaved": "没能保存长期提示偏好，请再试一次。",
+            "hintChoice": "已收到主动提示偏好。本局和长期设置分别生效。",
+            "saveHelp": "想留到下局，可以说「收藏这条游戏教程」。",
+            "saved": "已收藏。下局说「看看你的游戏笔记」可读原文，说「只提示笔记的主题」只看提示。",
+            "hint": "蓄力",
+            "missing": "这款游戏没有可核对的收藏。",
+            "needPage": "请先说「打开游戏手册」，看到教程后再收藏。",
+            "forgotten": "这款游戏的教程收藏已清空。",
+            "unavailable": "暂时无法使用游戏手册。"
+        },
         "album": {
             "title": "她的兴趣册",
             "localCopy": "本地副本",

@@ -542,6 +542,11 @@ async def _route_external_transcript_to_game(
 
     mgr = _rt.get_session_manager().get(lanlan_name)
     game_type = str(state.get("game_type") or "soccer")
+    if kind == "user-voice" and game_type in {"badminton", "soccer"} and mgr is not None:
+        # An accepted transcript intervenes between showing and saving a guide.
+        from main_logic.role_runtime.runtime import interrupt
+
+        interrupt(mgr)
     session_id = str(state.get("session_id") or "default")
     memory_enabled = _rt._game_memory_player_interaction_enabled(state, game_type)
     _rt._append_game_session_debug_log(
@@ -915,6 +920,12 @@ async def route_external_stream_message(
 
     if input_type == "text":
         text = str(message.get("data") or "").strip()
+        owner = getattr(mgr, "_role_runtime", None)
+        if text and owner is not None and game_type in {"badminton", "soccer"}:
+            from main_logic.role_runtime import install_game
+
+            if await install_game.try_routed_text(owner, state, message):
+                return True
         return await _rt._route_external_transcript_to_game(
             lanlan_name,
             state,
