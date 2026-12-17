@@ -671,6 +671,11 @@
             return 'pngtuber';
         }
 
+        var live2dContainer = document.getElementById('live2d-container');
+        if (live2dContainer && live2dContainer.style.display !== 'none' && !live2dContainer.classList.contains('hidden')) {
+            return 'live2d';
+        }
+
         var host = getAvatarHost();
         var hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
         if (hostKind === 'vrm' || hostKind === 'mmd' || hostKind === 'pngtuber') {

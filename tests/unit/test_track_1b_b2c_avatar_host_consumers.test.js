@@ -1161,6 +1161,18 @@ test('5. Peripheral consumers route lip-sync, emotion, tutorial lock, UI return-
     audHost.markActive('mmd', { source: 'audio-test' });
     audWin.appAudioPlayback.clearAudioQueueWithoutDecoderReset();
     assert.deepEqual(hostMmdLipStops, ['mmd']);
+
+    // Visible Live2D (e.g. after VRM->Live2D hot reload or tutorial temporary Live2D) must win
+    // over a stale AvatarRuntimeHost activeKind='vrm' so lip-sync does not target hidden VRM.
+    audDoc.getElementById('mmd-container').style.display = 'none';
+    audDoc.getElementById('vrm-container').style.display = 'none';
+    audDoc.getElementById('live2d-container').style.display = 'block';
+    audWin.lanlan_config.model_type = 'live2d';
+    audWin.lanlan_config.live3d_sub_type = '';
+    audHost.markActive('vrm', { source: 'stale-vrm-before-live2d-hot-reload' });
+    const vrmStopsBeforeLive2d = hostVrmLipStops.length;
+    audWin.appAudioPlayback.clearAudioQueueWithoutDecoderReset();
+    assert.equal(hostVrmLipStops.length, vrmStopsBeforeLive2d, 'visible Live2D must prevent stale host kind from targeting hidden VRM');
     cleanupAud();
 
     // (5C) tutorial/core/interaction-takeover.js face-forward lock routes through AvatarRuntimeHost.
