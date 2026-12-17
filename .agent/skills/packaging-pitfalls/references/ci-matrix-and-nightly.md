@@ -52,7 +52,7 @@ Steam 的原生库在仓库里只有 x86-64 一份，非 x86_64 的 Linux 上构
 
 ### 发布条件
 
-`nightly` 任务的条件是：不是 push 触发、没被取消、`build-python` 整体成功、`build-electron` 不是 failure。试验腿带 `continue-on-error`，红了不影响这两个结果，但它的 artifact 不会上传，所以发布说明里的 arm64 两行是按 `artifacts/` 下对应目录是否存在动态拼出来的。
+`nightly` 任务的条件是：不是 push 触发、`success()` 且 `build-python` 与 `build-electron` 均整体成功（不能写成 `always()` 配 `!= 'failure'`，否则某条正式平台腿因抢不到 runner 被系统标成 `cancelled` 时仍会放行，删掉完整旧版并发布残缺包；#302/#303/#310 均因此中招）。下载产物后、`Organize release files` 之前还有一步 `Verify required platform artifacts` 校验所有必需平台的后端与桌面 artifact 目录及载荷齐全。试验腿带 `continue-on-error`，步骤红了不影响 `success` 结论，但它的 artifact 不会上传，所以发布说明里的 arm64 两行仍按 `artifacts/` 下对应目录是否存在动态拼出来。
 
 定时触发的构建一律不签名：`CSC_IDENTITY_AUTO_DISCOVERY` 设为 `false`，macOS 腿还会把壳的签名身份、hardened runtime、entitlements 和公证钩子从打包配置里去掉。
 
