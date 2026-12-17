@@ -9,8 +9,8 @@ origin. This does not test the initial activeTab gesture.
 import asyncio
 import base64
 import json
+import shutil
 import socket
-import subprocess
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from playwright.async_api import async_playwright, expect
 
 from main_routers.browser_viewing import paired_caption_extension
+from tests.node_harness import run_node_script
 from tests.unit.test_browser_viewing import _REPLY, client, desk as desk, say, until
 from utils.host_origin_guard import HostOriginGuardMiddleware
 
@@ -52,8 +53,10 @@ def webm():
 
 def _build(folder, port):
     root = Path(__file__).resolve().parents[2]
-    subprocess.run(
-        ["node", str(root / "adapters/media/extension/build.mjs"), str(folder)],
+    builder = root / "adapters/media/extension/build.mjs"
+    run_node_script(
+        shutil.which("node") or "node",
+        f"process.argv.push({json.dumps(str(folder))});\nimport({json.dumps(builder.as_uri())});",
         check=True, timeout=15, cwd=root,
     )
     manifest = folder / "manifest.json"
