@@ -6,6 +6,7 @@ import logging
 import sqlite3
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,9 +106,17 @@ class TopicResearch:
     def owns_report(self, name: str, role_id: str | None) -> bool:
         return self.report_state(name, role_id) == "ready"
 
+    def fallback_slot(self, name: str):
+        """A released model turn cannot lend its slot to the single-query fallback."""
+        binding = self._binding(name)
+        if binding is None or not binding.owner.current():
+            return nullcontext(False)
+        return resources.inference_budget.attempt(binding.owner.kernel.role_id, "research")
+
     async def prepare(
         self, name: str, material: dict, lang: str, *,
-        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
+        current: Callable[[], bool],
+        fallback: Callable[[dict], Awaitable[bool | None]],
     ) -> ResearchStatus | None:
         """Bind a prepared report to its role until delivery is confirmed."""
         binding = self._binding(name)
@@ -167,7 +176,8 @@ class TopicResearch:
                         return "missing_executor"
                     # Preserve the floor even if the total deadline cancels a partial fallback.
                     result = deepcopy(material)
-                    await fallback(result)
+                    if await fallback(result) is False:
+                        return "busy"
                     if not live():
                         return "interrupted"
                     if deadline_reached():

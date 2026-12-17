@@ -1,14 +1,15 @@
-# 本地研究会话（#3430）
+# 深话题与临时使魔（#3430）
 
-研究会话复用主线已有的角色分区与角色宿主。默认关闭，原有话题行为不变。此次验收截止于候选素材的准备与复用。
+新版默认关闭。打开后，角色可以在适合聊天时查资料，先整理一条有依据的切入点。用户开口时立即让路，已有报告可在稍后复用。语音不等待研究。
 
-## 如何接入
+## 如何使用和关闭
 
-1. 在服务启动前同时设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_RESEARCH=1`。保留原有话题池的深搜与丰富开关。
-2. `app/main_server/character_runtime.py` 注册按角色名查找会话的回调。开关生效后，角色无需重新绑定执行器即可复用独立研究库里仍有效的同题报告。启动时不会创建使魔服务。
-3. 要生成新报告，本地宿主须对每个角色调用一次 `app.main_server.topic_research.install_local_research(manager, provider=..., model=..., system=..., documents=...)`。传入本地适配器、模型名、既有指令和最多 128 条只读 `nekopower.host.local_research.Document` 快照。角色重建后需重新装配。此版本没有自动提供正文和模型的本地宿主。若没有可用执行器且未命中有效报告，保留原单查路径。
-4. 研究工具只有查询该快照的 `search(query)` 与按已查编号读取正文的 `read(id)`。最后一轮返回 JSON，含 `summary`、`source_ids` 字符串数组，可选 `online_angle` 字符串和 `media_intent` 数组。链接只从查到的编号及匹配模态的本地资料生成。不会打开资料地址。
-5. 关闭任一开关并重启即可回退。未接入外部宿主、外站检索或报告投递，保留这些验收缺口。
+1. 在启动服务前同时设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_RESEARCH=1`，保留原话题池的深搜和在线丰富开关。启用多轮研究可能增加模型和检索用量。
+2. 普通启动通过 `app/main_server/character_runtime.py` 注册角色查询函数。开启当前角色的使魔和插件开关，配置好 `memory` 模型和已有 `web_search` 插件，即可尝试生成新报告。只有角色仍有效、资料库未命中时才创建临时模型客户端。不会创建任务卡、项目、常驻使魔或普通使魔工作目录。
+3. 临时使魔使用既有 `run_agent_loop`。它根据话题和关键词规划检索，通过 `search(query)` 查询至多两个短关键词组，以 `read(id)` 读取至多四篇正文，必要时补查。模型只能按编号引用这次读过的非空正文。链接来自对应的检索结果，正文不会直接进入聊天或记忆。
+4. 原本接入本地快照的宿主仍可调用 `install_local_research`，提供模型、指令和最多 128 条只读 `Document`。同一角色优先使用显式快照，再次安装返回 `False`，不替换已有实例。快照检索与阅读不联网。
+5. 关闭任一环境开关并重启即可回退。未开启角色的使魔和插件、配置不完整或研究失败时，仍可使用原有的单次查询。关闭研究不会禁用原话题池的其他在线功能。
+6. 按普通话题发送，消息确认接收后才记为使用。研究期间被打断时，按原排期重试，不发送未经研究的旧提示。一次明确拒收可复用报告重排。
 
 ## 如何区分结果
 
@@ -17,9 +18,10 @@
 | 状态 | 条件及行为 |
 | --- | --- |
 | `cached` | 同一角色名及 ID，同一兴趣、语言、关键词和切入角度。报告未过期、内容摘要校验一致、有结论和来源。在角色分区内读回，不发起新研究。 |
-| `missing_executor` | 未命中有效报告且没有本地执行器，沿用原单查。 |
+| `missing_executor` | 仅有快照读取能力的宿主未命中有效报告且没有本地执行器，沿用原单查。 |
 | `researched` | 已绑定的执行器返回带本轮来源的新报告。 |
 | `fallback` | 执行失败或证据不足，剩余时间内回到单查。 |
+| `busy` | 研究或回退时没有空余模型名额，保留原素材，不另发模型请求。 |
 | `timeout`、`interrupted` | 总窗口结束或当前结果失效，保持原素材。 |
 
 ## 调用和存储
@@ -34,28 +36,22 @@
 | 资料不足且还可回退 | 1–4 | 最多 1 | 与回退共用 24 秒 |
 | 总时限已用尽 | 最多 4 | 0 | 24 秒 |
 
-只计逻辑请求次数，未测真实供应方的计费、延迟或内容表现。研究结果保存在话题信号文件同目录的 `topic_signals.research.sqlite3`。无信号路径则不落盘。按名称、角色 ID 和研究题目区分，保留 30 天、至多 512 条、单条报告 32 KiB、报告合计 4 MiB。容量限制不含 SQLite 索引与文件开销。清空角色或全部话题信号时同步失效并清理该缓存。
+普通入口研究模型每轮输出上限 686 tokens，四轮加旧查询 256 tokens 合计不超过 3,000 的请求限额。按实际请求内容和工具定义预估累计输入，为旧查询预留 2,048，研究可用 22,528 tokens。保守按预估量和实际回执中的较大值扣除。这些是请求预算，不保证供应商的实际计费。
+
+多轮请求使用一次性准入。同一轮不会因流式端点失败而自动再发一份非流式请求。回退时重新申请共享名额，媒体查询不占模型名额。资源池的 `attempts` 计算获准的尝试，含回退和请求在发送前被预算拒绝的情况。`usage_reports` 只统计有完整用量的研究回执。研究调用在 TokenTracker 单独标记 `topic_research`，旧查询沿用 `topic_deep_search`，不重复入账。
+
+研究结果保存在话题信号文件同目录的 `topic_signals.research.sqlite3`。无信号路径则不落盘。按名称、角色 ID 和研究题目区分，保留 30 天、至多 512 条、单条报告 32 KiB、报告合计 4 MiB。容量限制不含 SQLite 索引与文件开销。清空角色或全部话题信号时同步失效并清理该缓存。
 
 ## 本地复验
 
-以下目标在隔离临时目录运行，共 14 项通过。使用真实的角色内核、`TopicHookPool._deepen_material`、使魔循环和 SQLite。角色、资料、模型回复和单查取数均为合成数据。已装配执行器的用例由测试显式注入本地回调。
-
-在仓库根目录准备好离线 Python 环境后，运行以下命令。
+在准备好离线 Python 环境的仓库根目录执行。所有测试只用合成档案。
 
 ```powershell
 uv run --offline --no-sync --no-env-file python -B -m pytest -p no:cacheprovider -q `
-  tests/unit/test_topic_research_prepared.py::test_same_topic_concurrently_reuses_only_the_prepared_role `
-  tests/unit/test_topic_research_prepared.py::test_read_two_bodies_follow_up_then_reopen_without_provider `
-  tests/unit/test_topic_local_research.py::test_role_branch_with_real_familiar_loop_and_cache `
-  tests/unit/test_topic_local_research.py::test_disabled_and_missing_executor_restore_legacy_once `
-  tests/unit/test_topic_local_research.py::test_four_request_exhaustion_leaves_one_legacy_attempt `
-  tests/unit/test_research_local_session.py::test_report_requires_observed_evidence_and_single_use `
-  tests/unit/test_research_local_session.py::test_report_projects_a_short_topic_hint_only_when_angle_missing `
-  tests/unit/test_topic_pipeline.py::test_deepen_material_uses_derived_query_and_overrides_floor `
-  tests/unit/test_topic_pipeline.py::test_deepen_material_keeps_floor_when_deep_search_finds_nothing `
-  tests/unit/test_topic_pipeline.py::test_deepen_material_idempotent_and_respects_disable
+  tests/unit/test_topic_agent.py tests/unit/test_topic_research_handoff.py `
+  tests/unit/test_topic_research_deadline.py tests/unit/test_topic_research_delivery.py
 ```
 
-- 新报告使用本地资料完成检索、阅读两篇正文、补查和合成。重开时移除执行器，仍能读到同一份报告及引用。
-- 两个角色在同一话题池并发查找同一题目，分别持有自己的研究分区。交换已备报告的角色后，命中方依然复用原报告，另一方只调用一次原查询推导和素材丰富。重复准备同一素材未增加调用，结束后两个研究分区均已回收。
-- 此处只验证候选素材的准备与复用。未测试同时运行插件或查询任务的场景，也未评估真实模型效果和最终播报。
+- `test_topic_agent.py` 通过普通注册入口和实际模型适配器，替换模型配置、底层客户端、检索、正文和计量出口。覆盖禁用、未读来源、回退争用、超预算拒发、流提前关闭、取消和客户端回收。
+- `test_topic_research_handoff.py` 使用真实的角色内核、话题池、使魔循环、SQLite 和投递队列。模型及资料为替身，模拟入库时的短暂打断、拒收、成功回执和重开去重。核实四次模型请求、两篇正文、补查及同一份报告复用。
+- 未验证公网搜索、线上模型表现、实际费用、安装包和真人收听。实际来源的质量与模型对原文的理解仍须另验。

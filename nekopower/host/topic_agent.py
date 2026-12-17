@@ -47,7 +47,23 @@ async def run_topic_agent(brief, session, *, search, on_turn):
     if config is None or not session.active():
         return None
 
+    # Across all requests, including repeated context and tool schemas. Leave
+    # one small single-query derivation outside the research model's allowance.
+    remaining = 24_576 - 2_048
+    reserved = 0
+
+    def admit(estimate):
+        nonlocal remaining, reserved
+        if not session.active() or estimate > remaining:
+            return False
+        remaining -= estimate
+        reserved = estimate
+        return True
+
     def record(turn):
+        nonlocal remaining
+        if turn.input_tokens is not None:
+            remaining -= max(0, turn.input_tokens - reserved)
         on_turn(turn)
         _track(turn)
 
@@ -94,7 +110,7 @@ async def run_topic_agent(brief, session, *, search, on_turn):
     prompt = RESEARCH_INSTRUCTIONS[normalize_prompt_locale(brief.lang)]
     request = replace(brief, interest=brief.interest[:512], floor_angle="",
                       keywords=tuple(k[:128] for k in brief.keywords[:8]))
-    provider = LLMClientProvider(config)
+    provider = LLMClientProvider(config, admit_single_attempt=admit)
     try:
         return await run_research(
             request, session, provider=provider, model=config.model, system=prompt,

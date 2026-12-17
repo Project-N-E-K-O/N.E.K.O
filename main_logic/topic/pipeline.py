@@ -16,6 +16,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
@@ -1060,7 +1061,9 @@ class TopicHookPool:
             status = await self._research.prepare(
                 name, material, lang,
                 current=lambda: self._purge_generation.get(name, 0) == generation,
-                fallback=lambda candidate: self._deepen_single(name, candidate, lang),
+                fallback=lambda candidate: self._deepen_single(
+                    name, candidate, lang, slot=self._research.fallback_slot(name),
+                ),
             )
         if status is not None:
             logger.debug("Topic research outcome: %s", status)
@@ -1072,21 +1075,27 @@ class TopicHookPool:
             await self._deepen_single(name, material, lang)
         return status
 
-    async def _deepen_single(self, name: str, material: dict[str, Any], lang: str) -> None:
+    async def _deepen_single(
+        self, name: str, material: dict[str, Any], lang: str, *,
+        slot: AbstractContextManager[bool] | None = None,
+    ) -> bool:
         if self._enable_deep_search:
-            try:
-                from main_logic.activity.llm_enrichment import derive_deep_search_query
-                query = await derive_deep_search_query(
-                    interest=str(material.get("interest") or ""),
-                    keywords=list(material.get("keywords") or []),
-                    floor_angle=str(material.get("online_angle") or ""),
-                    lang=lang,
-                )
-            except Exception as exc:
-                logger.debug("[%s] deep search query derivation failed: %s", name, exc)
-                query = ""
-            if query:
-                material["deep_query"] = query
+            with slot if slot is not None else nullcontext(True) as admitted:
+                if not admitted:
+                    return False
+                try:
+                    from main_logic.activity.llm_enrichment import derive_deep_search_query
+                    query = await derive_deep_search_query(
+                        interest=str(material.get("interest") or ""),
+                        keywords=list(material.get("keywords") or []),
+                        floor_angle=str(material.get("online_angle") or ""),
+                        lang=lang,
+                    )
+                except Exception as exc:
+                    logger.debug("[%s] deep search query derivation failed: %s", name, exc)
+                    query = ""
+                if query:
+                    material["deep_query"] = query
         # Re-run online enrichment with the derived query. Clear the floor hint
         # so the deeper result can replace it; restore the floor if the deep
         # fetch turns up nothing.
@@ -1106,6 +1115,7 @@ class TopicHookPool:
                     material[key] = deep[key]
         elif floor_hint is not None:
             material["material_hint"] = floor_hint
+        return True
 
     def _delivery_available_now(
         self,

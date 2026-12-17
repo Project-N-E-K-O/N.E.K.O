@@ -1,10 +1,18 @@
 """Synthetic topic runs through the application's default familiar binding."""
 
-from unittest.mock import AsyncMock
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.main_server.topic_research import install_local_research
+from main_logic.role_runtime import resources
+from main_logic.role_runtime.runtime import get_runtime
 from main_logic.topic.pipeline import TopicHookPool
+from nekopower.host.local_research import Document
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
 from tests.unit.test_topic_research_prepared import _candidate, application as application
 
 pytestmark = pytest.mark.asyncio
@@ -27,3 +35,230 @@ async def test_ordinary_host_picks_memory_only_for_enabled_roles(application, mo
         await pool._deepen_material("A", _candidate(), "en")
     assert model.await_count == 1
     assert derive.await_count == enrich.await_count == 4
+
+
+@pytest.fixture
+def transport(application, monkeypatch):
+    managers, path, derive, enrich = application
+    managers["A"].agent_flags = {"agent_enabled": True, "user_plugin_enabled": True}
+    config = {"model": "fake", "base_url": "https://example.invalid", "api_key": "test"}
+    monkeypatch.setattr("nekopower.host.role_models.PluginModelSlots.host_tier", AsyncMock(return_value=config))
+    llm = ScriptedLLM()
+    llm.aclose = AsyncMock()
+    create_client = AsyncMock(return_value=llm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", create_client)
+    search = AsyncMock(return_value={"success": True, "results": [
+        {"title": "Opening", "url": "https://example.invalid/opening"},
+        {"title": "Never read", "url": "https://example.invalid/unread"},
+    ]})
+    read = AsyncMock(return_value=SimpleNamespace(
+        status=200, kind="html", content="<p>Winter starts on a bass note.</p>",
+    ))
+    monkeypatch.setattr("utils.web_scraper.search_gateway.search_via_plugin", search)
+    monkeypatch.setattr("nekopower.runtime.tools.web.fetch_page", read)
+    tracker = Mock()
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: tracker)
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    return SimpleNamespace(
+        llm=llm, create=create_client, read=read, search=search, tracker=tracker, derive=derive, enrich=enrich,
+        pool=TopicHookPool(signal_store_path=path), manager=managers["A"],
+    )
+
+
+def _search_and_read(llm):
+    llm.add(call("search", {"query": "Winter"}, "s"), finish("tool_calls"), usage(100))
+    llm.add(call("read", {"id": "1"}, "r"), finish("tool_calls"), usage(120))
+
+
+async def test_real_model_adapter_receives_only_read_tools_and_observed_citations(transport):
+    host = transport
+    _search_and_read(host.llm)
+    host.llm.add(say(json.dumps({"summary": "Bass note.", "source_ids": ["1", "2", "unknown"]})),
+                 finish(), usage(160))
+    material = _candidate()
+    assert await host.pool._deepen_material("A", material, "en") == "researched"
+    assert material["material_hint"]["links"] == [
+        {"title": "Opening", "type": "article", "url": "https://example.invalid/opening"}
+    ]
+    host.read.assert_awaited_once_with("https://example.invalid/opening")
+    assert "Winter starts on a bass note" in str(host.llm.last_request())
+    assert _candidate()["online_angle"] not in str(host.llm.requests[0])
+    assert len(host.llm.requests) == host.llm.closed_streams == 3
+    assert {item["function"]["name"] for item in host.llm.overrides[0]["tools"]} == {"search", "read"}
+    assert host.create.await_args.kwargs["max_retries"] == 0
+    assert host.create.await_args.kwargs["timeout"] == 6
+    host.llm.aclose.assert_awaited_once()
+    assert host.tracker.record.call_count == 3
+    assert sum(c.kwargs["prompt_tokens"] for c in host.tracker.record.call_args_list) == 380
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "cached"
+    host.create.assert_awaited_once()
+    host.derive.assert_not_awaited()
+    host.enrich.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["empty", "not_found", "timeout", "unread", "unknown"])
+async def test_web_source_must_be_read_before_it_can_support_a_report(transport, case):
+    host = transport
+    _search_and_read(host.llm)
+    if case == "empty":
+        host.read.return_value.content = ""
+    if case == "not_found":
+        host.read.return_value.status = 404
+    if case == "timeout":
+        host.read.side_effect = TimeoutError()
+    key = {"unknown": "999", "unread": "2"}.get(case, "1")
+    host.llm.add(say(json.dumps({"summary": "I made it up.", "source_ids": [key]})), finish())
+    material = _candidate()
+    assert await host.pool._deepen_material("A", material, "en") == "fallback"
+    assert material["material_hint"] == {"summary": "floor"}
+    host.derive.assert_awaited_once()
+    host.enrich.assert_awaited_once()
+    host.llm.aclose.assert_awaited_once()
+
+
+async def test_disabling_plugin_mid_read_prevents_another_model_turn_or_fallback(transport):
+    host = transport
+    _search_and_read(host.llm)
+
+    async def disable(url):
+        host.manager.agent_flags["user_plugin_enabled"] = False
+        return SimpleNamespace(kind="text", status=200, content="not for the model")
+
+    host.read.side_effect = disable
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "interrupted"
+    assert len(host.llm.requests) == 2
+    host.llm.aclose.assert_awaited_once()
+    host.derive.assert_not_awaited()
+    host.enrich.assert_not_awaited()
+
+
+async def test_cancellation_closes_ephemeral_client_and_releases_shared_slot(transport):
+    host = transport
+    inside = asyncio.Event()
+
+    async def wait_for_cancel():
+        inside.set()
+        await asyncio.Future()
+
+    host.llm.add(wait_for_cancel)
+    running = asyncio.create_task(host.pool._deepen_material("A", _candidate(), "en"))
+    await asyncio.wait_for(inside.wait(), timeout=5)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert host.llm.closed_streams == 1
+    host.llm.aclose.assert_awaited_once()
+    stats = resources.inference_budget.diagnostics()["classes"]["research"]
+    assert stats["active"] == 0 and stats["cancelled"] == 1
+    host.derive.assert_not_awaited()
+
+
+async def test_one_research_turn_does_not_replay_a_stream_as_a_second_request(transport):
+    host = transport
+    host.llm.ainvoke_raw = AsyncMock(side_effect=RuntimeError("second request"))
+    refused = RuntimeError("unavailable")
+    refused.status_code = 404
+    host.llm.add(refused)
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "fallback"
+    assert len(host.llm.requests) == 1
+    host.llm.ainvoke_raw.assert_not_awaited()
+    host.derive.assert_awaited_once()
+    host.enrich.assert_awaited_once()
+
+
+async def test_research_estimates_the_last_wire_input_before_another_send(transport, monkeypatch):
+    host = transport
+    _search_and_read(host.llm)
+    # The two estimates would exceed the cumulative limit after reserving
+    # the old single query. Do not send the second model request.
+    estimate = Mock(side_effect=[13_000, 10_000])
+    monkeypatch.setattr("nekopower.runtime.model._estimate_wire_tokens", estimate)
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "fallback"
+    assert len(host.llm.requests) == 1
+    host.read.assert_not_awaited()
+    host.enrich.assert_awaited_once()
+    host.derive.assert_awaited_once()
+    assert host.tracker.record.call_count == 1
+
+
+async def test_explicit_snapshot_wins_and_second_install_is_a_noop(transport):
+    host = transport
+    manager = host.manager
+    docs = (Document("Local", "https://example.invalid/local", "Winter"),)
+    assert install_local_research(manager, provider=object(), model="fake", system="read", documents=docs)
+    binding = get_runtime(manager).component("local_research")
+    assert not install_local_research(manager, provider=object(), model="fake", system="other", documents=docs)
+    assert host.pool._research._binding("A") is binding
+    host.create.assert_not_awaited()
+
+
+async def test_turn_slot_is_released_if_loop_consumer_stops_mid_stream(transport, monkeypatch):
+    async def stop_early(*, provider, model, system, messages, tools, **kwargs):
+        stream = provider.stream_response(model=model, system=system, messages=messages, tools=tools)
+        # Hold the iterator beyond the call just like an early-exiting consumer.
+        transport.stalled = stream
+        yield await anext(stream)
+        yield await anext(stream)
+
+    monkeypatch.setattr("nekopower.host.local_research.run_agent_loop", stop_early)
+    assert await transport.pool._deepen_material("A", _candidate(), "en") == "fallback"
+    assert resources.inference_budget.snapshot()["research"]["active"] == 0
+    transport.llm.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("wrapper, expected", [
+    ("```json\n{}\n```", "researched"),
+    ("```\n{}\n```", "researched"),
+    ("```json\n{}\n``` extra", "fallback"),
+])
+async def test_only_a_complete_json_report_is_allowed(transport, wrapper, expected):
+    host = transport
+    _search_and_read(host.llm)
+    content = json.dumps({"summary": "Bass note.", "source_ids": ["1"]})
+    host.llm.add(say(wrapper.format(content)), finish())
+    assert await host.pool._deepen_material("A", _candidate(), "en") == expected
+
+
+async def test_fallback_does_not_jump_a_slot_taken_during_client_close(transport, monkeypatch):
+    host = transport
+    budget = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", budget)
+    host.llm.add(say("{}"), finish())
+    closing = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause():
+        closing.set()
+        await resume.wait()
+
+    host.llm.aclose.side_effect = pause
+    material = _candidate()
+    pending = asyncio.create_task(host.pool._deepen_material("A", material, "en"))
+    await asyncio.wait_for(closing.wait(), timeout=5)
+    with budget.attempt("B", "proactive") as admitted:
+        assert admitted
+        resume.set()
+        assert await pending == "busy"
+    assert material["material_hint"] == {"summary": "floor"}
+    host.derive.assert_not_awaited()
+    host.enrich.assert_not_awaited()
+    assert budget.snapshot()["research"]["attempts"] == 1
+
+
+async def test_single_query_only_holds_the_shared_slot_while_deriving(transport):
+    host = transport
+    host.llm.add(say("{}"), finish())
+    active = []
+
+    async def derive(**kwargs):
+        active.append(resources.inference_budget.snapshot()["research"]["active"])
+        return "winter"
+
+    async def enrich(rows, **kwargs):
+        active.append(resources.inference_budget.snapshot()["research"]["active"])
+        return rows
+
+    host.derive.side_effect = derive
+    host.enrich.side_effect = enrich
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "fallback"
+    assert active == [1, 0]

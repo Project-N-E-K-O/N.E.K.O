@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from dataclasses import asdict, dataclass
 
 from nekopower.runtime.loop import (
@@ -90,10 +90,23 @@ async def run_research(
     bodies: dict[str, str] = {}
 
     class Metered:
-        async def stream_response(self, **kwargs):
+        def stream_response(self, **kwargs):
+            # The loop can leave a stream part-way through. Release its slot
+            # and timeout in the calling task, not in a later GC finalizer.
+            stream = self._turn(**kwargs)
+            streams.push_async_callback(stream.aclose)
+            return stream
+
+        async def _turn(self, **kwargs):
             async with session.turn():
-                async for event in provider.stream_response(**kwargs):
-                    yield event
+                source = provider.stream_response(**kwargs)
+                try:
+                    async for event in source:
+                        yield event
+                finally:
+                    close = getattr(source, "aclose", None)
+                    if close is not None:
+                        await close()
 
     async def search(tool_call_id, arguments, signal=None, on_update=None):
         query = str(arguments.get("query") or "").strip()
@@ -138,7 +151,7 @@ async def run_research(
         ],
         max_turns=session.remaining, max_tool_calls_per_turn=4,
     )
-    async with aclosing(events):
+    async with AsyncExitStack() as streams, aclosing(events):
         async for event in events:
             if (on_turn is not None and isinstance(event, MessageEndEvent)
                     and isinstance(event.message, AssistantMessage)):
@@ -155,8 +168,12 @@ async def run_research(
     final = messages[-1]
     if not isinstance(final, AssistantMessage) or final.stop_reason != "stop" or final.tool_calls:
         return None
+    text = final.text.strip()
+    lines = text.splitlines()
+    if len(lines) >= 3 and lines[0].strip().lower() in {"```", "```json"} and lines[-1] == "```":
+        text = "\n".join(lines[1:-1])
     try:
-        data = json.loads(final.text)
+        data = json.loads(text)
     except ValueError:
         return None
     if not isinstance(data, dict):
