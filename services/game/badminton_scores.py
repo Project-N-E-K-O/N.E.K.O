@@ -703,11 +703,18 @@ def get_badminton_leaderboard(
     opener = _open_badminton_scores_db if open_db_fn is None else open_db_fn
     with closing(opener(game_type)) as conn:
         _ensure_badminton_scores_schema(conn)
-        rows = _badminton_score_rows(conn, limit=clean_limit, offset=clean_offset)
-        total_players = _badminton_leaderboard_total_players(conn)
-        total_scores = _badminton_leaderboard_total_scores(conn)
-        top = [_badminton_row_to_public_dict(row, _badminton_rank_for_row(conn, row)) for row in rows]
-        your_best = _badminton_personal_best(conn, lanlan_name, session_id)
+        started_tx = not conn.in_transaction
+        if started_tx:
+            conn.execute("BEGIN DEFERRED")
+        try:
+            rows = _badminton_score_rows(conn, limit=clean_limit, offset=clean_offset)
+            total_players = _badminton_leaderboard_total_players(conn)
+            total_scores = _badminton_leaderboard_total_scores(conn)
+            top = [_badminton_row_to_public_dict(row, _badminton_rank_for_row(conn, row)) for row in rows]
+            your_best = _badminton_personal_best(conn, lanlan_name, session_id)
+        finally:
+            if started_tx and conn.in_transaction:
+                conn.rollback()
     return {
         "ok": True,
         "top": top,
@@ -754,6 +761,23 @@ async def aget_badminton_leaderboard(
     )
 
 
+def _persist_reserved_badminton_score(
+    data: dict[str, Any],
+    insert_data: dict[str, Any],
+    *,
+    game_type: str,
+    inserter: Callable[..., tuple[int, int, bool]],
+) -> tuple[int, int, bool]:
+    """Persist a reserved score and atomically consume or release its reservation."""
+    try:
+        result = inserter(insert_data, game_type=game_type)
+    except BaseException:
+        _release_badminton_score_session_reservation(data)
+        raise
+    _consume_badminton_score_session(data)
+    return result
+
+
 def submit_badminton_score(
     game_type: str,
     data: dict[str, Any],
@@ -769,12 +793,12 @@ def submit_badminton_score(
         return {"ok": False, "reason": "invalid_session"}
     insert_data = _badminton_score_data_for_insert(data)
     inserter = _badminton_insert_score if insert_score_fn is None else insert_score_fn
-    try:
-        rank, total_players, is_personal_best = inserter(insert_data, game_type=game_type)
-    except Exception:
-        _release_badminton_score_session_reservation(data)
-        raise
-    _consume_badminton_score_session(data)
+    rank, total_players, is_personal_best = _persist_reserved_badminton_score(
+        data,
+        insert_data,
+        game_type=game_type,
+        inserter=inserter,
+    )
     return {
         "ok": True,
         "rank": rank,
@@ -795,21 +819,20 @@ async def asubmit_badminton_score(
     if not isinstance(data, dict) or not data:
         return {"ok": False, "reason": "invalid_body"}
     # Reserve synchronously on the event loop before yielding to the worker thread
-    # so concurrent duplicate submissions are rejected immediately.
+    # so concurrent duplicate submissions are rejected immediately. The worker owns
+    # both the insert and the final consume-or-release step so caller cancellation
+    # cannot leave the reservation wedged or allow duplicate writes mid-flight.
     if not _badminton_score_submission_allowed(data, reserve=True):
         return {"ok": False, "reason": "invalid_session"}
     insert_data = _badminton_score_data_for_insert(data)
     inserter = _badminton_insert_score if insert_score_fn is None else insert_score_fn
-    try:
-        rank, total_players, is_personal_best = await asyncio.to_thread(
-            inserter,
-            insert_data,
-            game_type=game_type,
-        )
-    except Exception:
-        _release_badminton_score_session_reservation(data)
-        raise
-    _consume_badminton_score_session(data)
+    rank, total_players, is_personal_best = await asyncio.to_thread(
+        _persist_reserved_badminton_score,
+        data,
+        insert_data,
+        game_type=game_type,
+        inserter=inserter,
+    )
     return {
         "ok": True,
         "rank": rank,

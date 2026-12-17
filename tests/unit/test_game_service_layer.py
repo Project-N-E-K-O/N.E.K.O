@@ -824,3 +824,177 @@ def test_sync_submit_badminton_score_concurrent_threads_single_consume() -> None
         sys.setswitchinterval(old_interval)
         svc_scores._badminton_recent_score_sessions.clear()
         svc_scores._badminton_recent_score_sessions.update(sessions_backup)
+
+
+@pytest.mark.asyncio
+async def test_asubmit_badminton_score_cancellation_releases_on_worker_failure_and_consumes_on_success() -> None:
+    """Cancelling ``asubmit_badminton_score`` mid-flight lets the worker finish its release/consume step."""
+    sessions_backup = dict(svc_scores._badminton_recent_score_sessions)
+    svc_scores._badminton_recent_score_sessions.clear()
+    try:
+        # Case 1: Caller cancels while worker is running, then worker fails -> reservation must be released.
+        started_fail = threading.Event()
+        proceed_fail = threading.Event()
+        finished_fail = threading.Event()
+
+        def _failing_worker(_data, *, game_type="badminton"):
+            assert game_type == "badminton"
+            started_fail.set()
+            proceed_fail.wait(timeout=5.0)
+            try:
+                raise RuntimeError("disk_full")
+            finally:
+                finished_fail.set()
+
+        payload_fail = {
+            "session_id": "cancel-fail",
+            "lanlan_name": "Lan",
+            "mode": "duel",
+            "score": 45,
+            "streak": 3,
+            "max_distance_px": 150.0,
+        }
+        svc_scores._remember_badminton_score_session(
+            "Lan",
+            "cancel-fail",
+            "duel",
+            {"score": 45, "streak": 3, "max_distance_px": 150.0},
+        )
+        task_fail = asyncio.create_task(
+            svc_scores.asubmit_badminton_score("badminton", payload_fail, insert_score_fn=_failing_worker)
+        )
+        assert await asyncio.to_thread(started_fail.wait, 5.0)
+        task_fail.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_fail
+
+        # While the original worker is still running, duplicate submissions must still be rejected.
+        dup_midflight = await svc_scores.asubmit_badminton_score(
+            "badminton",
+            payload_fail,
+            insert_score_fn=lambda _d, *, game_type="badminton": (1, 1, True),
+        )
+        assert dup_midflight == {"ok": False, "reason": "invalid_session"}
+
+        # Let the cancelled worker fail; it must release the reservation so a retry can succeed.
+        proceed_fail.set()
+        assert await asyncio.to_thread(finished_fail.wait, 5.0)
+        for _ in range(50):
+            meta = svc_scores._badminton_recent_score_sessions.get(("Lan", "cancel-fail"))
+            if meta is not None and not meta.get("reserved"):
+                break
+            await asyncio.sleep(0.01)
+
+        retry_res = await svc_scores.asubmit_badminton_score(
+            "badminton",
+            payload_fail,
+            insert_score_fn=lambda _d, *, game_type="badminton": (1, 1, True),
+        )
+        assert retry_res == {"ok": True, "rank": 1, "total_players": 1, "is_personal_best": True}
+
+        # Case 2: Caller cancels while worker is running, then worker succeeds -> session must be consumed.
+        started_ok = threading.Event()
+        proceed_ok = threading.Event()
+        finished_ok = threading.Event()
+
+        def _succeeding_worker(_data, *, game_type="badminton"):
+            assert game_type == "badminton"
+            started_ok.set()
+            proceed_ok.wait(timeout=5.0)
+            try:
+                return 1, 1, True
+            finally:
+                finished_ok.set()
+
+        payload_ok = {
+            "session_id": "cancel-ok",
+            "lanlan_name": "Lan",
+            "mode": "duel",
+            "score": 88,
+            "streak": 6,
+            "max_distance_px": 220.0,
+        }
+        svc_scores._remember_badminton_score_session(
+            "Lan",
+            "cancel-ok",
+            "duel",
+            {"score": 88, "streak": 6, "max_distance_px": 220.0},
+        )
+        task_ok = asyncio.create_task(
+            svc_scores.asubmit_badminton_score("badminton", payload_ok, insert_score_fn=_succeeding_worker)
+        )
+        assert await asyncio.to_thread(started_ok.wait, 5.0)
+        task_ok.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_ok
+
+        proceed_ok.set()
+        assert await asyncio.to_thread(finished_ok.wait, 5.0)
+        for _ in range(50):
+            if ("Lan", "cancel-ok") not in svc_scores._badminton_recent_score_sessions:
+                break
+            await asyncio.sleep(0.01)
+        assert ("Lan", "cancel-ok") not in svc_scores._badminton_recent_score_sessions
+    finally:
+        svc_scores._badminton_recent_score_sessions.clear()
+        svc_scores._badminton_recent_score_sessions.update(sessions_backup)
+
+
+def test_get_badminton_leaderboard_reads_consistent_snapshot_in_transaction(tmp_path) -> None:
+    """``get_badminton_leaderboard`` must read rows, counts, ranks, and personal best in one transaction."""
+    db_path = tmp_path / "snapshot.db"
+    with closing(svc_scores._open_badminton_scores_db("badminton", db_path_override=db_path)) as conn:
+        svc_scores._ensure_badminton_scores_schema(conn)
+        conn.execute(
+            "INSERT INTO badminton_scores (session_id, lanlan_name, score, streak, max_distance_px, mode) "
+            "VALUES ('s1', 'Alice', 50, 3, 120.0, 'duel')"
+        )
+
+    observed_in_tx: list[bool] = []
+    writer_ran = False
+    orig_rows_fn = svc_scores._badminton_score_rows
+
+    def _intercept_open(game_type="badminton"):
+        return svc_scores._open_badminton_scores_db(game_type, db_path_override=db_path)
+
+    class _TxSpyConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+        def execute(self, sql: str, *args, **kwargs):
+            nonlocal writer_ran
+            res = self._inner.execute(sql, *args, **kwargs)
+            if "FROM badminton_scores" in sql and "ORDER BY" in sql:
+                observed_in_tx.append(self._inner.in_transaction)
+                if not writer_ran:
+                    writer_ran = True
+                    # Attempt a concurrent write from another connection while the read snapshot is open.
+                    # Under a real read transaction (rollback journal SHARED lock), this write either blocks/fails
+                    # with OperationalError or stays invisible to this snapshot (WAL).
+                    try:
+                        with closing(sqlite3.connect(str(db_path), timeout=0.05, isolation_level=None)) as wconn:
+                            wconn.execute("BEGIN IMMEDIATE")
+                            wconn.execute(
+                                "INSERT INTO badminton_scores (session_id, lanlan_name, score, streak, max_distance_px, mode) "
+                                "VALUES ('s2', 'Bob', 99, 9, 300.0, 'duel')"
+                            )
+                            wconn.commit()
+                    except sqlite3.OperationalError:
+                        pass
+            return res
+
+    _ = orig_rows_fn
+    board = svc_scores.get_badminton_leaderboard(
+        "badminton",
+        lanlan_name="Alice",
+        open_db_fn=lambda gt="badminton": _TxSpyConn(_intercept_open(gt)),
+    )
+    assert observed_in_tx and all(observed_in_tx), "leaderboard queries ran outside a read transaction"
+    assert board["total_scores"] == 1
+    assert board["total_players"] == 1
+    assert len(board["top"]) == 1
+    assert board["top"][0]["rank"] == 1
+    assert board["your_best"] == {"rank": 1, "score": 50}
