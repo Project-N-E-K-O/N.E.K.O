@@ -767,8 +767,14 @@ def _persist_reserved_badminton_score(
     *,
     game_type: str,
     inserter: Callable[..., tuple[int, int, bool]],
+    worker_state: dict[str, bool] | None = None,
 ) -> tuple[int, int, bool]:
     """Persist a reserved score and atomically consume or release its reservation."""
+    if worker_state is not None:
+        with _BADMINTON_SESSION_LOCK:
+            if worker_state.get("aborted"):
+                return 0, 0, False
+            worker_state["started"] = True
     try:
         result = inserter(insert_data, game_type=game_type)
     except BaseException:
@@ -819,20 +825,32 @@ async def asubmit_badminton_score(
     if not isinstance(data, dict) or not data:
         return {"ok": False, "reason": "invalid_body"}
     # Reserve synchronously on the event loop before yielding to the worker thread
-    # so concurrent duplicate submissions are rejected immediately. The worker owns
-    # both the insert and the final consume-or-release step so caller cancellation
-    # cannot leave the reservation wedged or allow duplicate writes mid-flight.
+    # so concurrent duplicate submissions are rejected immediately. Coordinate with
+    # the worker via ``worker_state`` under ``_BADMINTON_SESSION_LOCK`` so:
+    # - if cancelled before the worker starts, the reservation is released and the
+    #   queued worker becomes a no-op if it later runs;
+    # - if cancelled after the worker starts, the worker owns the final consume or
+    #   release step so concurrent retries cannot double-insert mid-flight.
     if not _badminton_score_submission_allowed(data, reserve=True):
         return {"ok": False, "reason": "invalid_session"}
     insert_data = _badminton_score_data_for_insert(data)
     inserter = _badminton_insert_score if insert_score_fn is None else insert_score_fn
-    rank, total_players, is_personal_best = await asyncio.to_thread(
-        _persist_reserved_badminton_score,
-        data,
-        insert_data,
-        game_type=game_type,
-        inserter=inserter,
-    )
+    worker_state = {"started": False, "aborted": False}
+    try:
+        rank, total_players, is_personal_best = await asyncio.to_thread(
+            _persist_reserved_badminton_score,
+            data,
+            insert_data,
+            game_type=game_type,
+            inserter=inserter,
+            worker_state=worker_state,
+        )
+    except BaseException:
+        with _BADMINTON_SESSION_LOCK:
+            if not worker_state["started"]:
+                worker_state["aborted"] = True
+                _release_badminton_score_session_reservation(data)
+        raise
     return {
         "ok": True,
         "rank": rank,

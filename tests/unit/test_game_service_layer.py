@@ -935,6 +935,72 @@ async def test_asubmit_badminton_score_cancellation_releases_on_worker_failure_a
                 break
             await asyncio.sleep(0.01)
         assert ("Lan", "cancel-ok") not in svc_scores._badminton_recent_score_sessions
+
+        # Case 3: Default executor is occupied so the queued submission is cancelled BEFORE
+        # the worker ever starts -> reservation must be released immediately and the aborted
+        # queued job must never insert if scheduled later.
+        from concurrent.futures import ThreadPoolExecutor
+
+        loop = asyncio.get_running_loop()
+        orig_executor = getattr(loop, "_default_executor", None)
+        blocker_started = threading.Event()
+        blocker_release = threading.Event()
+        queued_insert_calls: list[dict] = []
+
+        single_executor = ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(single_executor)
+        try:
+            blocker_fut = loop.run_in_executor(
+                None,
+                lambda: (blocker_started.set(), blocker_release.wait(timeout=5.0)),
+            )
+            assert blocker_started.wait(timeout=5.0)
+
+            payload_queued = {
+                "session_id": "cancel-queued",
+                "lanlan_name": "Lan",
+                "mode": "duel",
+                "score": 66,
+                "streak": 4,
+                "max_distance_px": 170.0,
+            }
+            svc_scores._remember_badminton_score_session(
+                "Lan",
+                "cancel-queued",
+                "duel",
+                {"score": 66, "streak": 4, "max_distance_px": 170.0},
+            )
+            task_queued = asyncio.create_task(
+                svc_scores.asubmit_badminton_score(
+                    "badminton",
+                    payload_queued,
+                    insert_score_fn=lambda d, *, game_type="badminton": (
+                        queued_insert_calls.append(dict(d)) or (1, 1, True)
+                    ),
+                )
+            )
+            # Let the task reserve and queue onto the busy 1-worker executor.
+            await asyncio.sleep(0)
+            task_queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task_queued
+
+            # Unblock the executor and ensure the cancelled job never ran the inserter.
+            blocker_release.set()
+            await blocker_fut
+            assert queued_insert_calls == []
+
+            # The reservation must have been released so a retry succeeds cleanly.
+            retry_queued = await svc_scores.asubmit_badminton_score(
+                "badminton",
+                payload_queued,
+                insert_score_fn=lambda _d, *, game_type="badminton": (1, 1, True),
+            )
+            assert retry_queued == {"ok": True, "rank": 1, "total_players": 1, "is_personal_best": True}
+        finally:
+            blocker_release.set()
+            loop.set_default_executor(orig_executor)
+            single_executor.shutdown(wait=True)
     finally:
         svc_scores._badminton_recent_score_sessions.clear()
         svc_scores._badminton_recent_score_sessions.update(sessions_backup)
