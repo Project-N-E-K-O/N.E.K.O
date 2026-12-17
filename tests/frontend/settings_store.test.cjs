@@ -3924,8 +3924,12 @@ test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564228/4955564241/4955564251):
 
         assert.equal(h.store.get('screenshotLocalSave'), false, 'pc=4956134850: store must converge to authoritative false');
         const shotBroadcasts = h.busPublishes.filter((e) => e.payload && e.payload.kind === 'screenshot-local-save');
+        assert.ok(
+            shotBroadcasts.length > 0,
+            'pc=4956134850: pending screenshot broadcast must be emitted after post-settle reconcile',
+        );
         assert.equal(
-            shotBroadcasts.length > 0 && shotBroadcasts[shotBroadcasts.length - 1].payload.enabled,
+            shotBroadcasts[shotBroadcasts.length - 1].payload.enabled,
             false,
             'pc=4956134850: pending screenshot broadcast must flush with authoritative false',
         );
