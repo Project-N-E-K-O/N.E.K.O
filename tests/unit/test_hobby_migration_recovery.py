@@ -1,0 +1,106 @@
+"""An older workbench-free build must leave both sets of originals recoverable."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from tests.unit.test_storage_migration import _make_config_manager
+from utils import storage_migration as migration
+from utils.storage_policy import load_storage_policy, save_storage_policy
+
+_ENTRY = "companion/hobbies"
+_BOOK = Path(_ENTRY) / "same-role.sqlite3"
+
+
+class _PowerLoss(BaseException):
+    """Stop at a publish boundary without running the normal exception rollback."""
+
+
+def _original(root, title):
+    path = root / _BOOK
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE works (title TEXT)")
+        db.execute("INSERT INTO works VALUES (?)", (title,))
+    return path.read_bytes()
+
+
+def _schedule(manager, source, target):
+    return migration.create_pending_storage_migration(
+        manager, source_root=source, target_root=target,
+        selection_source="custom", confirmed_existing_target_content=True,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["backed_up", "published"])
+def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monkeypatch, boundary):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    assert a != b
+    sibling = target / "companion" / "unrelated.txt"
+    sibling.write_text("stay", encoding="utf-8")
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+
+    # Only the publishing list changes between these builds. Both sides use the
+    # real migration engine and its on-disk checkpoint, including the backup.
+    older = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+    writer = (*older, _ENTRY)
+    publish = migration._publish_without_overwrite
+
+    def stop_before_publish(staged, destination, **kwargs):
+        if Path(destination) == target / _ENTRY:
+            raise _PowerLoss
+        return publish(staged, destination, **kwargs)
+
+    def stop_before_switch(*args, **kwargs):
+        assert Path(kwargs["selected_root"]) == target
+        raise _PowerLoss
+
+    with monkeypatch.context() as writing:
+        writing.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", writer)
+        scheduled = _schedule(manager, source, target)
+        if boundary == "backed_up":
+            writing.setattr(migration, "_publish_without_overwrite", stop_before_publish)
+        else:
+            writing.setattr(migration, "save_storage_policy", stop_before_switch)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    checkpoint = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    assert (transaction / "backup" / _BOOK).read_bytes() == b
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    if boundary == "backed_up":
+        assert checkpoint["publishing_entry"] == _ENTRY
+        assert not (target / _BOOK).exists()
+    else:
+        assert checkpoint["status"] == "committing"
+        assert _ENTRY in checkpoint["published_entries"]
+        assert (target / _BOOK).read_bytes() == a
+
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
+    for first in (True, False):
+        result = migration.run_pending_storage_migration(manager)
+        assert (source / _BOOK).read_bytes() == a
+        assert (target / _BOOK).read_bytes() == b
+        assert sibling.read_text(encoding="utf-8") == "stay"
+        assert result["attempted"] is first and not result["completed"]
+        assert result["payload"]["status"] == "failed"
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert not migration.is_storage_migration_pending(result["payload"])
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+
+    # A new, explicit overwrite decision may now replace B with A.
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", writer)
+    assert _schedule(manager, source, target)["txid"] != scheduled["txid"]
+    result = migration.run_pending_storage_migration(manager)
+    assert result["completed"] and _ENTRY in result["payload"]["copied_entries"]
+    assert Path(load_storage_policy(manager)["selected_root"]) == target
+    assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a
+    assert sibling.read_text(encoding="utf-8") == "stay"
