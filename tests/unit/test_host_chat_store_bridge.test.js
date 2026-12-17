@@ -21,11 +21,13 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '../..');
 const GEOMETRY_PATH = path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js');
 const ACTIONS_PATH = path.join(ROOT, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
 const GEOMETRY_SRC = fs.readFileSync(GEOMETRY_PATH, 'utf8');
 const ACTIONS_SRC = fs.readFileSync(ACTIONS_PATH, 'utf8');
+const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
 const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
 
@@ -82,6 +84,7 @@ function createInstrumentedChatStore(options = {}) {
     removeMessages: 0,
     replaceMessages: 0,
     setCaption: 0,
+    setTurnLifecycle: 0,
     patchSurface: 0,
     patchComposer: 0,
     patchExtensions: 0,
@@ -96,6 +99,7 @@ function createInstrumentedChatStore(options = {}) {
   let snapshot = Object.freeze({
     messages: Object.freeze([]),
     caption: null,
+    turnLifecycle: null,
     surface: Object.freeze({}),
     composer: Object.freeze({}),
     extensions: Object.freeze({ avatarToolRequests: Object.freeze({}) }),
@@ -208,6 +212,12 @@ function createInstrumentedChatStore(options = {}) {
       calls.push({ op: 'setCaption', turnId: caption ? caption.turnId : null });
       const next = caption ? deepCloneAndFreeze(caption) : null;
       commitSlice('caption', next);
+    },
+    setTurnLifecycle(lifecycle) {
+      counts.setTurnLifecycle += 1;
+      calls.push({ op: 'setTurnLifecycle', turnId: lifecycle ? lifecycle.turnId : null });
+      const next = lifecycle ? deepCloneAndFreeze(lifecycle) : null;
+      commitSlice('turnLifecycle', next);
     },
     patchSurface(patch) {
       counts.patchSurface += 1;
@@ -337,6 +347,7 @@ function createHostHarness(options = {}) {
     overlayHidden = false,
     withAdapter = false,
     storeOptions = {},
+    fetchImpl = null,
   } = options;
 
   const listeners = new Map();
@@ -607,6 +618,7 @@ function createHostHarness(options = {}) {
       return true;
     },
     getCurrentTimeString: () => '12:00:00',
+    fetch: fetchImpl || (async () => ({ ok: true, json: async () => ({ options: [] }) })),
   };
   windowObj.window = windowObj;
   windowObj.document = documentObj;
@@ -616,6 +628,7 @@ function createHostHarness(options = {}) {
     self: windowObj,
     document: documentObj,
     localStorage: localStorageObj,
+    fetch: windowObj.fetch,
     console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
     Event: FakeEvent,
     CustomEvent: FakeCustomEvent,
@@ -659,6 +672,7 @@ function createHostHarness(options = {}) {
     setCompactHistoryOpen: I.setCompactHistoryOpen,
     setCompactCaption: I.setCompactCaption,
     getCompactCaption: I.getCompactCaption,
+    setTurnLifecycle: I.setTurnLifecycle,
     deactivateAvatarTool: I.deactivateAvatarTool,
     rollbackLastDraft: I.rollbackLastDraft,
     appendMessage: I.appendMessage,
@@ -2129,4 +2143,173 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
   assert.equal(h.I.state.compactCaption, null);
   assert.equal(h.host.getCompactCaption(), null);
   assert.equal(store.getSnapshot().caption, null);
+});
+
+test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and resize-drag listeners forward turnLifecycle to store', () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: false });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  // 1) CR #2 host mirror: repeated segment text (s1='Hello', s2='Hello', s2='Hello Hello') must not be dropped
+  h.host.setCompactCaption({ turnId: 'turn-dup-host', segmentId: 's1', text: 'Hello', isEnded: false });
+  h.host.setCompactCaption({ turnId: 'turn-dup-host', segmentId: 's2', text: 'Hello', isEnded: false });
+  assert.equal(h.I.state.compactCaption.text, 'Hello Hello');
+  h.host.setCompactCaption({ turnId: 'turn-dup-host', segmentId: 's2', text: 'Hello Hello', isEnded: false });
+  assert.equal(h.I.state.compactCaption.text, 'Hello Hello Hello');
+  assert.equal(h.I.state.compactCaption.segments.length, 2);
+  // Explicit settlementOnly updates end flags without modifying segments
+  h.host.setCompactCaption({
+    turnId: 'turn-dup-host',
+    segmentId: 's2',
+    text: 'Hello Hello',
+    isEnded: true,
+    isTurnEnded: false,
+    settlementOnly: true,
+  });
+  assert.equal(h.I.state.compactCaption.text, 'Hello Hello Hello');
+  assert.equal(h.I.state.compactCaption.isEnded, true);
+  assert.equal(h.I.state.compactCaption.isTurnEnded, false);
+
+  // 2) CR #1 host turnLifecycle bridge: execute real turn/game listeners from resize-drag-and-api.js
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
+  const sliceStart = RESIZE_SRC.indexOf(startAnchor);
+  const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
+  assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn/game listeners');
+  const listenerSlice = RESIZE_SRC.slice(sliceStart, sliceEnd);
+
+  vm.runInNewContext(
+    `(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`,
+    {
+      window: h.window,
+      I: h.I,
+      Date,
+      Object,
+      String,
+      Boolean,
+      Array,
+    },
+  );
+
+  // Start mirrored minigame turn -> pushes turnLifecycle to store
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-start',
+    detail: {
+      turnId: 'turn-bridge-game-1',
+      meta: { source: 'game_llm', mirror: { session_id: 'sess-bridge-1' } },
+    },
+  });
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'turn-bridge-game-1',
+    acceptStreaming: true,
+    turnEnded: false,
+  });
+
+  // Turn ending -> acceptStreaming=false, turnEnded=false
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-ending',
+    detail: { turnId: 'turn-bridge-game-1' },
+  });
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'turn-bridge-game-1',
+    acceptStreaming: false,
+    turnEnded: false,
+  });
+
+  // Turn end -> turnEnded=true
+  h.window.dispatchEvent({
+    type: 'neko-assistant-turn-end',
+    detail: { turnId: 'turn-bridge-game-1' },
+  });
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'turn-bridge-game-1',
+    acceptStreaming: false,
+    turnEnded: true,
+  });
+
+  // Game window closes -> clears caption and emits gameClosed=true turnLifecycle to store
+  h.host.setCompactCaption({ turnId: 'turn-bridge-game-1', segmentId: 'g1', text: '落子完成', isEnded: false });
+  h.window.dispatchEvent({
+    type: 'neko-game-window-state-change',
+    detail: { action: 'closed', sessionId: 'sess-bridge-1', gameType: 'gomoku' },
+  });
+  assert.equal(store.getSnapshot().caption, null);
+  assert.deepEqual({ ...store.getSnapshot().turnLifecycle }, {
+    turnId: 'game-closed:sess-bridge-1',
+    acceptStreaming: false,
+    turnEnded: true,
+    gameClosed: true,
+  });
+
+  // clearMessages resets store turnLifecycle to null
+  h.host.clearMessages();
+  assert.equal(store.getSnapshot().turnLifecycle, null);
+});
+
+test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit time (blocks readonly handover during async wait)', async () => {
+  const fetchUrls = [];
+  let isReadonly = false;
+  const h = createHostHarness({
+    storeMode: 'store',
+    withAdapter: true,
+    fetchImpl: async (url) => {
+      fetchUrls.push(url);
+      return { ok: true, json: async () => ({ options: ['选项A', '选项B'] }) };
+    },
+  });
+  h.window.nekoTerminalControl = {
+    isReadonly: () => isReadonly,
+  };
+  assert.equal(h.I.mountWindow(), true);
+  h.overlayEl.hidden = false;
+  h.I.state.galgameModeEnabled = true;
+
+  const pipeline = h.window.AssistantTurnPipeline;
+
+  // 1) Direct call when readonly -> blocked before hitting /api/galgame/options
+  h.host.appendMessage({
+    id: 'msg-gal-readonly-1',
+    role: 'assistant',
+    turnId: 'turn-gal-ro-1',
+    blocks: [{ type: 'text', text: '今天想去哪里逛逛？' }],
+    status: 'sent',
+  });
+  isReadonly = true;
+  h.I.fetchGalgameOptionsForLatestTurn();
+  await flushMicrotasks();
+  assert.equal(fetchUrls.length, 0, 'readonly terminal must never call /api/galgame/options');
+
+  // 2) Rollback scheduled while controller, then terminal becomes readonly BEFORE bubbles drain -> must block submit
+  isReadonly = false;
+  h.I.state.galgameOptionsLoading = true;
+  const snap = h.host.captureSwitchSnapshot();
+  h.host.clearMessages();
+
+  pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
+  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(fetchUrls.length, 0, 'fetch should wait for queued bubbles first');
+
+  // Handover happens mid-wait: this terminal loses control
+  isReadonly = true;
+  pipeline.flushNow();
+  await flushMicrotasks();
+  assert.equal(
+    fetchUrls.length,
+    0,
+    'terminal that became readonly while waiting for bubbles to flush must NOT submit /api/galgame/options',
+  );
+
+  // 3) Control test: when terminal stays controller through bubble drain, /api/galgame/options IS submitted
+  isReadonly = false;
+  h.host.clearMessages();
+  pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
+  h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  pipeline.flushNow();
+  await flushMicrotasks();
+  assert.equal(fetchUrls.length, 1, 'controller terminal must submit /api/galgame/options after bubbles flush');
+  assert.equal(fetchUrls[0], '/api/galgame/options');
 });

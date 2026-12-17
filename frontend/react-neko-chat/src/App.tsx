@@ -103,6 +103,7 @@ import {
   type ChatCaptionSlice,
   type ChatStore,
   type ChatStoreSlices,
+  type ChatTurnLifecycleSlice,
 } from './chat-store';
 import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
 import {
@@ -736,6 +737,7 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
 
 const selectMessages = (s: ChatStoreSlices) => s.messages;
 const selectCaptionSlice = (s: ChatStoreSlices) => s.caption;
+const selectTurnLifecycleSlice = (s: ChatStoreSlices) => s.turnLifecycle;
 const selectSurfaceSlice = (s: ChatStoreSlices) => s.surface;
 const selectExtensionsSlice = (s: ChatStoreSlices) => s.extensions;
 const selectIsFullSurface = (s: ChatStoreSlices) => s.surface.chatSurfaceMode === 'full';
@@ -894,10 +896,12 @@ function StoreScreenVisibilityHost({
 }) {
   const messages = useChatStoreSelector(store, selectMessages);
   const caption = useChatStoreSelector(store, selectCaptionSlice);
+  const turnLifecycle = useChatStoreSelector(store, selectTurnLifecycleSlice);
   return (
     <ChatScreenVisibilityProvider
       messages={messages as ChatMessage[]}
       storeCaption={caption}
+      storeTurnLifecycle={turnLifecycle}
       captionManagedByStore={captionManagedByStore}
     >
       {children}
@@ -1014,14 +1018,12 @@ const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
 }: StoreCompactBridgeProps) {
   const messages = useChatStoreSelector(store, selectMessages);
   const caption = useChatStoreSelector(store, selectCaptionSlice);
+  const turnLifecycle = useChatStoreSelector(store, selectTurnLifecycleSlice);
   const surface = useChatStoreSelector(store, selectSurfaceSlice);
   const composer = useChatStoreSelector(store, selectCompactComposerFields, shallowEqualObject);
   const extensions = useChatStoreSelector(store, selectExtensionsSlice);
   const chrome = useChatStoreSelector(store, selectCompactChromeFields, shallowEqualObject);
   const handlers = useChatStoreSelector(store, selectCompactHandlersFields, shallowEqualObject);
-  const handleClearStoreCaption = useCallback(() => {
-    store.setCaption(null);
-  }, [store]);
 
   return (
     <CompactChatApp
@@ -1029,8 +1031,8 @@ const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
       audioMessageActive={audioMessageActive}
       messages={messages as ChatMessage[]}
       storeCaption={caption}
+      storeTurnLifecycle={turnLifecycle}
       captionManagedByStore={captionManagedByStore}
-      onClearStoreCaption={handleClearStoreCaption}
       chatSurfaceMode={surface.chatSurfaceMode}
       compactChatState={surface.compactChatState}
       compactMinimizeCancelSeq={surface.compactMinimizeCancelSeq}
@@ -1180,16 +1182,16 @@ export function StoreChatWindowRoot({
 
 type CompactChatAppProps = ChatWindowProps & {
   storeCaption?: Readonly<ChatCaptionSlice> | null;
+  storeTurnLifecycle?: Readonly<ChatTurnLifecycleSlice> | null;
   captionManagedByStore?: boolean;
-  onClearStoreCaption?: () => void;
 };
 
 function CompactChatApp({
   audioMessageControl,
   audioMessageActive = false,
   storeCaption = null,
+  storeTurnLifecycle = null,
   captionManagedByStore = false,
-  onClearStoreCaption,
   title = i18n('chat.title', 'N.E.K.O Chat'),
   iconSrc = '/static/icons/chat_icon.png',
   messages = defaultMessages,
@@ -1376,10 +1378,13 @@ function CompactChatApp({
       }
       // An empty host replacement also starts a fresh conversation. Keep the
       // turn guard during ordinary snapshots, which may contain stale streams.
-      if (event.type === 'react-chat-window:messages-cleared'
-        || detail?.conversationReset === true
-        || (event.type === 'react-chat-window:set-messages'
-          && Array.isArray(detail?.messages) && detail.messages.length === 0)) {
+      // In store mode, conversation reset clears turnLifecycle directly on the store
+      // so global window events never leak across isolated mountWithStore instances.
+      if (!captionManagedByStore
+        && (event.type === 'react-chat-window:messages-cleared'
+          || detail?.conversationReset === true
+          || (event.type === 'react-chat-window:set-messages'
+            && Array.isArray(detail?.messages) && detail.messages.length === 0))) {
         setCompactAssistantStreamingGap(null);
       }
     };
@@ -1394,7 +1399,32 @@ function CompactChatApp({
     // whole turn. Keep those phases separate so a terminal, text-less mirror
     // turn can release the empty-state copy without exposing stale streams.
     turnEnded: boolean;
-  } | null>(null);
+  } | null>(() => (
+    captionManagedByStore && storeTurnLifecycle
+      ? {
+        turnId: storeTurnLifecycle.turnId,
+        acceptStreaming: storeTurnLifecycle.acceptStreaming,
+        turnEnded: storeTurnLifecycle.turnEnded,
+      }
+      : null
+  ));
+  useEffect(() => {
+    if (!captionManagedByStore) return;
+    if (!storeTurnLifecycle) {
+      setCompactAssistantStreamingGap(null);
+      return;
+    }
+    if (storeTurnLifecycle.gameClosed) {
+      compactSpeechPreviewIdRef.current = '';
+      compactSpeechPreviewTextRef.current = '';
+      compactSpeechPreviewTurnIdRef.current = '';
+    }
+    setCompactAssistantStreamingGap({
+      turnId: storeTurnLifecycle.turnId,
+      acceptStreaming: storeTurnLifecycle.acceptStreaming,
+      turnEnded: storeTurnLifecycle.turnEnded,
+    });
+  }, [captionManagedByStore, storeTurnLifecycle]);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
   // 挂在条外面的那一串按钮开着没有
   const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
@@ -2467,8 +2497,12 @@ function CompactChatApp({
     && compactMessagePreview.turnId === compactAssistantStreamingGap.turnId;
   const compactPreservedSpeechMatchesEndingGap = !!compactAssistantStreamingGap
     && !compactAssistantStreamingGap.acceptStreaming
-    && !!compactSpeechPreviewTurnIdRef.current
-    && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId;
+    && (
+      (!!compactSpeechPreviewTurnIdRef.current
+        && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId)
+      || (!!compactCaptionPreview?.turnId
+        && compactCaptionPreview.turnId === compactAssistantStreamingGap.turnId)
+    );
   const compactRichCompanionBypassesEndedGap = !!compactMessagePreview?.isRichCompanion
     && !!compactAssistantStreamingGap?.turnEnded;
   const compactSuppressAssistantFallback = !!compactAssistantStreamingGap
@@ -2621,6 +2655,12 @@ function CompactChatApp({
   }, [speechPlaybackState]);
 
   useEffect(() => {
+    // Store-managed instances consume caption + turn lifecycle strictly from their
+    // own ChatStore so global window turn/caption/game events never leak across
+    // sibling mountWithStore trees; legacy mount() retains window fallback below.
+    if (captionManagedByStore) {
+      return undefined;
+    }
     const handleAssistantTurnStart = (event: Event) => {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
       const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-${Date.now()}`;
@@ -2641,11 +2681,9 @@ function CompactChatApp({
       // can be stale until reconnect reconciliation completes, so inheriting it
       // would let an ordinary assistant response be cleared as game dialogue.
       compactAssistantTurnGameSessionIdRef.current = mirroredGameSessionId;
-      if (!captionManagedByStore) {
-        setLegacyCompactCaptionState(current => (
-          current?.turnId === turnId ? current : null
-        ));
-      }
+      setLegacyCompactCaptionState(current => (
+        current?.turnId === turnId ? current : null
+      ));
       setCompactAssistantStreamingGap({
         turnId,
         acceptStreaming: true,
@@ -2653,7 +2691,6 @@ function CompactChatApp({
       });
     };
     const settleCompactCaption = (turnId: string, isTurnEnded: boolean) => {
-      if (captionManagedByStore) return;
       setLegacyCompactCaptionState(current => (
         current?.turnId === turnId
           ? {
@@ -2715,11 +2752,7 @@ function CompactChatApp({
         return;
       }
       compactAssistantTurnGameSessionIdRef.current = '';
-      if (captionManagedByStore) {
-        onClearStoreCaption?.();
-      } else {
-        setLegacyCompactCaptionState(null);
-      }
+      setLegacyCompactCaptionState(null);
       compactSpeechPreviewIdRef.current = '';
       compactSpeechPreviewTextRef.current = '';
       compactSpeechPreviewTurnIdRef.current = '';
@@ -2743,31 +2776,31 @@ function CompactChatApp({
       if (!turnId || !text) {
         return;
       }
+      const isReplay = detail?.__replay === true;
+      const isEnded = isReplay && detail?.isEnded === true;
+      const isTurnEnded = isEnded && detail?.isTurnEnded === true;
       setLegacyCompactCaptionState(current => applyChatCaptionUpdate(current, {
         turnId,
         segmentId: explicitSegmentId || null,
         text,
-        isEnded: false,
+        isEnded,
+        isTurnEnded,
       }));
     };
 
     window.addEventListener('neko-assistant-turn-start', handleAssistantTurnStart);
     window.addEventListener('neko-assistant-turn-ending', handleAssistantTurnEnding);
     window.addEventListener('neko-assistant-turn-end', handleAssistantTurnEnd);
-    if (!captionManagedByStore) {
-      window.addEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
-    }
+    window.addEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
     window.addEventListener('neko-game-window-state-change', handleGameWindowStateChange);
     return () => {
       window.removeEventListener('neko-assistant-turn-start', handleAssistantTurnStart);
       window.removeEventListener('neko-assistant-turn-ending', handleAssistantTurnEnding);
       window.removeEventListener('neko-assistant-turn-end', handleAssistantTurnEnd);
-      if (!captionManagedByStore) {
-        window.removeEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
-      }
+      window.removeEventListener('neko-compact-caption-update', handleCompactCaptionUpdate);
       window.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
     };
-  }, [captionManagedByStore, onClearStoreCaption]);
+  }, [captionManagedByStore]);
 
   // Focus 凝神 indicator: reflect backend enter/exit. The bridge in
   // app-websocket.js translates the `focus_state` ws message into this event.

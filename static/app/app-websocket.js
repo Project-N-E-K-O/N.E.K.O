@@ -1687,7 +1687,7 @@
         if (appendedToReact) {
             if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnBubbles === 'function') {
                 window.AssistantTurnPipeline.setTurnBubbles([{
-                    dataset: { reactChatMessageId: messageId },
+                    dataset: { reactChatMessageId: messageId, reactChatMessageStatus: 'failed' },
                     parentNode: null,
                     isConnected: true,
                     textContent: '[' + timeStr + '] \u{1F380} ' + cleanText,

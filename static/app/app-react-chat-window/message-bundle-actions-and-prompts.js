@@ -853,6 +853,9 @@
             if (I.state.compactCaption && typeof store.setCaption === 'function') {
                 store.setCaption(I.state.compactCaption);
             }
+            if (I.state.turnLifecycle && typeof store.setTurnLifecycle === 'function') {
+                store.setTurnLifecycle(I.state.turnLifecycle);
+            }
             nextSyncState.hadCatMessages = hasCatMessages;
             nextSyncState.lastHostMessagesRef = hostMessages;
             nextSyncState.messagesDirty = false;
@@ -927,6 +930,24 @@
             };
         }
 
+        if (incoming.settlementOnly === true) {
+            if (!current || current.turnId !== turnId) {
+                return current || null;
+            }
+            var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+                : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+            return {
+                turnId: turnId,
+                segmentId: current.segmentId || settledSegments[settledSegments.length - 1].segmentId,
+                lastSegmentText: current.lastSegmentText || settledSegments[settledSegments.length - 1].text,
+                segments: settledSegments,
+                text: current.text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+            };
+        }
+
         var text = normalizeHostCompactCaptionText(incoming.text);
         if (!text) return null;
 
@@ -946,18 +967,6 @@
         var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
             ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
             : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
-
-        if (text === current.text && (!explicitSegmentId || explicitSegmentId === current.segmentId)) {
-            return {
-                turnId: turnId,
-                segmentId: current.segmentId || currentSegments[currentSegments.length - 1].segmentId,
-                lastSegmentText: current.lastSegmentText || currentSegments[currentSegments.length - 1].text,
-                segments: currentSegments,
-                text: current.text,
-                isEnded: isEnded,
-                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
-            };
-        }
 
         var prevSegText = current.lastSegmentText || '';
         var resolvedSegId = explicitSegmentId || (
@@ -997,7 +1006,8 @@
             var turnId = caption.turnId ? String(caption.turnId) : null;
             var text = typeof caption.text === 'string' ? caption.text : '';
             var hasSegments = Array.isArray(caption.segments) && caption.segments.length > 0;
-            if (turnId && (text || hasSegments)) {
+            var settlementOnly = caption.settlementOnly === true;
+            if (turnId && (text || hasSegments || settlementOnly)) {
                 incoming = {
                     turnId: turnId,
                     segmentId: caption.segmentId ? String(caption.segmentId) : null,
@@ -1005,6 +1015,9 @@
                     isEnded: caption.isEnded === true,
                     isTurnEnded: caption.isTurnEnded === true
                 };
+                if (settlementOnly) {
+                    incoming.settlementOnly = true;
+                }
                 if (hasSegments) {
                     incoming.segments = caption.segments.map(function (seg) {
                         return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
@@ -1047,6 +1060,28 @@
         }
         current = I.state && I.state.compactCaption ? I.state.compactCaption : null;
         return current ? accumulateHostCompactCaption(null, current) : null;
+    };
+
+    I.setTurnLifecycle = function setTurnLifecycle(lifecycle) {
+        var next = null;
+        if (lifecycle && typeof lifecycle === 'object') {
+            var turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
+            if (turnId) {
+                next = {
+                    turnId: turnId,
+                    acceptStreaming: lifecycle.acceptStreaming === true,
+                    turnEnded: lifecycle.turnEnded === true
+                };
+                if (lifecycle.gameClosed === true) {
+                    next.gameClosed = true;
+                }
+            }
+        }
+        I.state.turnLifecycle = next;
+        if (I.chatStore && typeof I.chatStore.setTurnLifecycle === 'function') {
+            I.chatStore.setTurnLifecycle(next);
+        }
+        return next;
     };
 
     I.mountWindow = function mountWindow(renderHint) {
@@ -2324,6 +2359,12 @@
         var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
         if (isGalgameModeTemporarilyDisabled()) return;
         if (!I.state.galgameModeEnabled) return;
+        // Re-verify terminal control at submit time: a terminal that lost control
+        // while waiting for bubbles to flush must not submit /api/galgame/options.
+        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                && window.nekoTerminalControl.isReadonly()) {
+            return;
+        }
         // 小剧场演绎期间选项槽由剧场推荐输入占用；普通聊天的 A/B/C 既不显示也不应再花一次 summary 模型调用。
         if (isTheaterPresentationActive(I.state.viewProps)) return;
         // icebreaker 脚本选项激活期间不抢选项槽——含揭示延迟内 prompt 已就位、按钮尚未
@@ -3255,6 +3296,9 @@
                 I.setCompactCaption(null);
             }
         }
+        if (I.state.messages.length === 0 && typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
             detail: {
                 conversationReset: I.state.messages.length === 0,
@@ -3912,6 +3956,9 @@
         cancelMessageReactions();
         I.state.messages = [];
         I.setCompactCaption(null);
+        if (typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         I._sortKeySeq = 0;
@@ -4046,6 +4093,10 @@
                         }
                         if (!I.state.galgameModeEnabled) return;
                         if (I.state._galgameRequestSeq !== seqAtRollback) return;
+                        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                                && window.nekoTerminalControl.isReadonly()) {
+                            return;
+                        }
                         var overlayNow = I.getOverlay();
                         if (!overlayNow || overlayNow.hidden) return;
                         if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {

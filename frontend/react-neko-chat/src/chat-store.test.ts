@@ -1066,4 +1066,40 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     const remountedFullTextarea = container.querySelector('textarea') as HTMLTextAreaElement | null;
     expect(remountedFullTextarea?.value).toBe('');
   });
+
+  it('replaces segment text even when segment text equals previous cumulative text, and reserves settlement for settlementOnly/segments', () => {
+    const store = createChatStore();
+
+    store.setCaption({ turnId: 't-dup', segmentId: 's1', text: 'Hello', isEnded: false });
+    store.setCaption({ turnId: 't-dup', segmentId: 's2', text: 'Hello', isEnded: false });
+    expect(store.getSnapshot().caption?.text).toBe('Hello Hello');
+
+    // Updating s2 to 'Hello Hello' (matching old cumulative text) must still replace s2 -> 'Hello Hello Hello'
+    store.setCaption({ turnId: 't-dup', segmentId: 's2', text: 'Hello Hello', isEnded: false });
+    expect(store.getSnapshot().caption?.text).toBe('Hello Hello Hello');
+    expect(store.getSnapshot().caption?.segments).toEqual([
+      { segmentId: 's1', text: 'Hello' },
+      { segmentId: 's2', text: 'Hello Hello' },
+    ]);
+
+    // Explicit settlementOnly updates end flags without altering segment breakdown
+    store.setCaption({ turnId: 't-dup', isEnded: true, isTurnEnded: true, settlementOnly: true });
+    expect(store.getSnapshot().caption?.text).toBe('Hello Hello Hello');
+    expect(store.getSnapshot().caption?.isEnded).toBe(true);
+    expect(store.getSnapshot().caption?.isTurnEnded).toBe(true);
+    expect(store.getSnapshot().caption?.segments).toEqual([
+      { segmentId: 's1', text: 'Hello' },
+      { segmentId: 's2', text: 'Hello Hello' },
+    ]);
+
+    // Turn lifecycle slice normalizes, deduplicates, and clears independently
+    store.setTurnLifecycle({ turnId: 't-dup', acceptStreaming: true, turnEnded: false });
+    const firstLifecycle = store.getSnapshot().turnLifecycle;
+    expect(firstLifecycle).toEqual({ turnId: 't-dup', acceptStreaming: true, turnEnded: false });
+    store.setTurnLifecycle({ turnId: 't-dup', acceptStreaming: true, turnEnded: false });
+    expect(store.getSnapshot().turnLifecycle).toBe(firstLifecycle);
+    store.setTurnLifecycle(null);
+    expect(store.getSnapshot().turnLifecycle).toBeNull();
+    store.dispose();
+  });
 });

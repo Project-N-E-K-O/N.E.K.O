@@ -114,7 +114,12 @@ def test_session_ended_by_server_stops_assistant_text_output():
     assert "_state.fullText = '';" in pipeline_stop_block
     assert "_state.isProcessingQueue = false;" in pipeline_stop_block
     assert "_state.processingOwner = null;" in pipeline_stop_block
-    assert "setReactMessageStatus(bubble, 'assistant', 'sent');" in pipeline_stop_block
+    assert "_finalizeStreamingBubble(bubble);" in pipeline_stop_block
+    finalize_helper_block = adapter_source.split("function _finalizeStreamingBubble(element)", 1)[1].split(
+        "function setReactMessageStatus(",
+        1,
+    )[0]
+    assert "setReactMessageStatus(element, 'assistant', 'sent');" in finalize_helper_block
     assert "_clearPendingHostMessagesByIds(currentBubbleIds);" in pipeline_stop_block
     assert "_state.activeBubble = null;" in pipeline_stop_block
     assert "_state.turnBubbles = [];" in pipeline_stop_block

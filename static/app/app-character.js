@@ -993,9 +993,44 @@
         let previousReactSwitchSnapshot = null;
         let previousDocumentTitle = document.title;
         let previousChatTurnState = null;
+        let previousAssistantTurnLifecycle = null;
 
         const restorePreviousChatUi = () => {
-            if (!chatUiClearedForSwitch || switchHasCommitted) return;
+            if (switchHasCommitted) return;
+            const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
+            if (!chatUiClearedForSwitch) {
+                // Early failure before chat UI clear: emitAssistantSpeechCancel already
+                // cleared S.assistantTurnId / pending server ID / awaiting flag at try entry.
+                // Restore them when the original socket still owns the session and no newer
+                // turn has taken over.
+                if (previousAssistantTurnLifecycle
+                        && socketStillBelongsToOldSession
+                        && !S.assistantTurnId
+                        && !S.assistantPendingTurnServerId
+                        && !S.assistantTurnAwaitingBubble) {
+                    const pipelineNow = window.AssistantTurnPipeline;
+                    const activePipeTurnId = (pipelineNow && typeof pipelineNow.getTurnId === 'function')
+                        ? (pipelineNow.getTurnId() || '')
+                        : '';
+                    if (!activePipeTurnId
+                            || !previousAssistantTurnLifecycle.assistantTurnId
+                            || activePipeTurnId === previousAssistantTurnLifecycle.assistantTurnId) {
+                        if (previousAssistantTurnLifecycle.assistantTurnId) {
+                            S.assistantTurnId = previousAssistantTurnLifecycle.assistantTurnId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                            S.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                            S.assistantTurnAwaitingBubble = true;
+                        }
+                        if (!S.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                            S.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                        }
+                    }
+                }
+                return;
+            }
             chatUiClearedForSwitch = false;
 
             try {
@@ -1008,7 +1043,6 @@
                     && typeof pipeline.hasActiveTurnState === 'function'
                     && pipeline.hasActiveTurnState()
                 );
-                const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
                         && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
@@ -1178,6 +1212,12 @@
         (async () => {
         try {
             window.appChatAvatarState?.beginCharacterSwitch(myAttemptId);
+            previousAssistantTurnLifecycle = {
+                assistantTurnId: S.assistantTurnId || null,
+                assistantPendingTurnServerId: S.assistantPendingTurnServerId || null,
+                assistantTurnAwaitingBubble: Boolean(S.assistantTurnAwaitingBubble),
+                assistantTurnRequestId: S.assistantTurnRequestId || null,
+            };
             emitAssistantSpeechCancel('character_switch');
             // VRM applyLighting retry ownership token：无论新角色是 VRM/Live2D/MMD 都先刷新。
             // 之前只在 VRM 分支刷的话，VRM→Live2D/MMD 时旧 VRM retry 仍持有相同 token →
@@ -1539,6 +1579,20 @@
             previousChatTurnState = (turnPipeline && typeof turnPipeline.captureSwitchSnapshot === 'function')
                 ? turnPipeline.captureSwitchSnapshot()
                 : null;
+            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {
+                if (!previousChatTurnState.assistantTurnId && previousAssistantTurnLifecycle.assistantTurnId) {
+                    previousChatTurnState.assistantTurnId = previousAssistantTurnLifecycle.assistantTurnId;
+                }
+                if (!previousChatTurnState.assistantPendingTurnServerId && previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                    previousChatTurnState.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                }
+                if (!previousChatTurnState.assistantTurnAwaitingBubble && previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                    previousChatTurnState.assistantTurnAwaitingBubble = true;
+                }
+                if (!previousChatTurnState.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                    previousChatTurnState.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                }
+            }
             chatUiClearedForSwitch = true;
 
             // 清空聊天记录和相关全局状态（流式状态统一走 AssistantTurnPipeline）

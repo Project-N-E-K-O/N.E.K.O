@@ -864,15 +864,26 @@
                     I.setCompactCaption(null);
                 }
             }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: nextTurnId || ('assistant-gap-' + Date.now()),
+                    acceptStreaming: true,
+                    turnEnded: false
+                });
+            }
         });
 
         window.addEventListener('neko-game-window-state-change', function (event) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
             var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
+            if (!I.state._closedCompactGameSessionIds || typeof I.state._closedCompactGameSessionIds !== 'object') {
+                I.state._closedCompactGameSessionIds = Object.create(null);
+            }
             if (detail && detail.action === 'opened') {
                 if (sessionId && gameType) {
                     I.state._activeCompactGameSessionId = sessionId;
+                    delete I.state._closedCompactGameSessionIds[sessionId];
                 }
                 return;
             }
@@ -886,6 +897,7 @@
                 ? sessionId
                 : (!sessionId && !gameType ? trackedSessionId : '');
             if (!resolvedSessionId) return;
+            I.state._closedCompactGameSessionIds[resolvedSessionId] = true;
             if (I.state._activeCompactGameSessionId === resolvedSessionId) {
                 I.state._activeCompactGameSessionId = '';
             }
@@ -893,6 +905,14 @@
             I.state._compactCaptionGameSessionId = '';
             if (typeof I.setCompactCaption === 'function') {
                 I.setCompactCaption(null);
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: 'game-closed:' + resolvedSessionId,
+                    acceptStreaming: false,
+                    turnEnded: true,
+                    gameClosed: true
+                });
             }
         });
 
@@ -908,6 +928,13 @@
                     isEnded: true,
                     isTurnEnded: Boolean(I.state.compactCaption.isTurnEnded || isTurnEnd)
                 }));
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: endedTurnId || ('assistant-gap-ended-' + Date.now()),
+                    acceptStreaming: false,
+                    turnEnded: Boolean(isTurnEnd)
+                });
             }
         }
         window.addEventListener('neko-assistant-turn-ending', function (event) {
@@ -1472,6 +1499,13 @@
         setCompactChatState: I.setCompactChatState,
         setCompactCaption: I.setCompactCaption,
         getCompactCaption: I.getCompactCaption,
+        getCompactCaptionGameSessionId: function () {
+            return String((I.state && I.state._compactCaptionGameSessionId) || '');
+        },
+        isCompactCaptionGameSessionRevoked: function (sessionId) {
+            var normalized = sessionId ? String(sessionId).trim() : '';
+            return Boolean(normalized && I.state && I.state._closedCompactGameSessionIds && I.state._closedCompactGameSessionIds[normalized]);
+        },
         setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
         syncGoodbyeComposerHidden: I.syncGoodbyeComposerHidden,
         setGalgameModeEnabled: function (enabled, options) {

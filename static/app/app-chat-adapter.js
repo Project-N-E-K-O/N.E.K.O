@@ -73,6 +73,14 @@
     var _turnSeq = 0;
     var _syncFlushSeq = 0;
     var _suspendedSwitchSnapshot = null;
+    // Minigame caption revocation tracking (survives switch pipeline resets so a
+    // failed switch rollback never re-publishes a mirrored minigame caption whose
+    // game window closed between snapshot capture and rollback).
+    var _activeTurnGameSessionTurnId = '';
+    var _activeTurnGameSessionId = '';
+    var _activeOpenGameSessionId = '';
+    var _closedGameSessionIds = Object.create(null);
+    var _gameCaptionRevocationEpoch = 0;
 
     function _arraysMatchSnapshotRefs(val, savedList) {
         if (!Array.isArray(val) || !Array.isArray(savedList) || val.length === 0 || savedList.length === 0) {
@@ -1213,6 +1221,8 @@
         };
         if (opts.replay === true) {
             detail.__replay = true;
+            detail.isEnded = isEnded;
+            detail.isTurnEnded = isTurnEnded;
         }
         window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
             detail: detail
@@ -2617,7 +2627,7 @@
         }
         for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
             try {
-                setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+                _finalizeStreamingBubble(bubblesToFinalize[bi]);
             } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
         _state.endSealed = true;
@@ -2742,7 +2752,7 @@
         }
         for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
             try {
-                setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+                _finalizeStreamingBubble(bubblesToFinalize[bi]);
             } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
         _state.endSealed = true;
@@ -2798,7 +2808,7 @@
         currentBubbles.forEach(function (bubble) {
             if (!bubble) return;
             try {
-                setReactMessageStatus(bubble, 'assistant', 'sent');
+                _finalizeStreamingBubble(bubble);
             } catch (_) { /* keep session-end cleanup resilient */ }
             var id = bubble.dataset && bubble.dataset.reactChatMessageId;
             if (id) currentBubbleIds.push(id);
@@ -2913,7 +2923,9 @@
 
     function captureSwitchSnapshot() {
         var currentTurnId = _state.turnId ? String(_state.turnId) : null;
+        var appState = window.appState;
         var capturedCaption = null;
+        var captionGameSessionId = '';
         var host = getHost();
         if (currentTurnId && host && typeof host.getCompactCaption === 'function') {
             try {
@@ -2921,6 +2933,13 @@
                 if (hostCap && hostCap.turnId === currentTurnId) {
                     capturedCaption = hostCap;
                 }
+            } catch (_) {}
+        }
+        if (currentTurnId && _activeTurnGameSessionTurnId === currentTurnId && _activeTurnGameSessionId) {
+            captionGameSessionId = _activeTurnGameSessionId;
+        } else if (currentTurnId && host && typeof host.getCompactCaptionGameSessionId === 'function') {
+            try {
+                captionGameSessionId = String(host.getCompactCaptionGameSessionId() || '').trim();
             } catch (_) {}
         }
         if (!capturedCaption
@@ -2938,6 +2957,14 @@
         }
         return {
             turnId: currentTurnId,
+            assistantTurnId: (appState && appState.assistantTurnId) ? String(appState.assistantTurnId) : null,
+            assistantPendingTurnServerId: (appState && appState.assistantPendingTurnServerId)
+                ? String(appState.assistantPendingTurnServerId)
+                : null,
+            assistantTurnAwaitingBubble: Boolean(appState && appState.assistantTurnAwaitingBubble),
+            assistantTurnRequestId: (appState && appState.assistantTurnRequestId)
+                ? String(appState.assistantTurnRequestId)
+                : null,
             activeBubble: _state.activeBubble || null,
             fullText: typeof _state.fullText === 'string' ? _state.fullText : '',
             endSealed: Boolean(_state.endSealed),
@@ -2953,8 +2980,29 @@
                 ? _state.captionSegmentSeq
                 : 0,
             captionSegmentId: typeof _state.captionSegmentId === 'string' ? _state.captionSegmentId : '',
+            captionGameSessionId: captionGameSessionId,
+            captionGameRevocationEpoch: _gameCaptionRevocationEpoch,
             compactCaption: capturedCaption
         };
+    }
+
+    function _isSnapshotCaptionRevokedByGameClose(snapshot) {
+        var gameSessionId = (snapshot && snapshot.captionGameSessionId)
+            ? String(snapshot.captionGameSessionId).trim()
+            : '';
+        if (!gameSessionId) return false;
+        if (_closedGameSessionIds[gameSessionId] === true) return true;
+        if (typeof snapshot.captionGameRevocationEpoch === 'number'
+                && _gameCaptionRevocationEpoch > snapshot.captionGameRevocationEpoch) {
+            return true;
+        }
+        var host = getHost();
+        if (host && typeof host.isCompactCaptionGameSessionRevoked === 'function') {
+            try {
+                if (host.isCompactCaptionGameSessionRevoked(gameSessionId) === true) return true;
+            } catch (_) {}
+        }
+        return false;
     }
 
     function restoreSwitchSnapshot(snapshot) {
@@ -2987,39 +3035,73 @@
         _state.captionSegmentsTurnId = '';
         _state.captionSegments = [];
 
+        // Restore appState turn lifecycle IDs cleared by emitAssistantSpeechCancel so
+        // unsealed continuation frames followed by a normal `turn end` still resolve
+        // the lifecycle ID and emit `neko-assistant-turn-end`.
+        if (appState
+                && !appState.assistantTurnId
+                && !appState.assistantPendingTurnServerId
+                && !appState.assistantTurnAwaitingBubble) {
+            var restoredAppTurnId = snapshot.assistantTurnId
+                ? String(snapshot.assistantTurnId)
+                : (!_state.endSealed && _state.turnId ? _state.turnId : null);
+            if (restoredAppTurnId) {
+                appState.assistantTurnId = restoredAppTurnId;
+            }
+            if (snapshot.assistantPendingTurnServerId) {
+                appState.assistantPendingTurnServerId = String(snapshot.assistantPendingTurnServerId);
+            }
+            if (snapshot.assistantTurnAwaitingBubble) {
+                appState.assistantTurnAwaitingBubble = true;
+            }
+            if (!appState.assistantTurnRequestId && snapshot.assistantTurnRequestId) {
+                appState.assistantTurnRequestId = String(snapshot.assistantTurnRequestId);
+            }
+        }
+
         // Restore full compact caption slice (including earlier segments and end flags)
         // when captured, falling back to current-segment text for minimal snapshots.
-        var restoredSlice = _cloneCompactCaptionSlice(snapshot.compactCaption);
-        if (_state.turnId && restoredSlice && restoredSlice.turnId === _state.turnId) {
-            if (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
-                _state.captionSegmentsTurnId = _state.turnId;
-                _state.captionSegments = restoredSlice.segments.map(function (seg) {
-                    return { segmentId: seg.segmentId, text: seg.text };
-                });
-            }
-            var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
-            var replaySegments = (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0)
-                ? restoredSlice.segments
-                : [{ segmentId: restoredSlice.segmentId || _state.captionSegmentId || '', text: restoredSlice.text }];
-            for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
-                window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-                    detail: {
+        // Skip caption re-publication if the snapshot came from a mirrored minigame
+        // whose window closed between snapshot capture and rollback.
+        if (!_isSnapshotCaptionRevokedByGameClose(snapshot)) {
+            var restoredSlice = _cloneCompactCaptionSlice(snapshot.compactCaption);
+            if (_state.turnId && restoredSlice && restoredSlice.turnId === _state.turnId) {
+                if (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0) {
+                    _state.captionSegmentsTurnId = _state.turnId;
+                    _state.captionSegments = restoredSlice.segments.map(function (seg) {
+                        return { segmentId: seg.segmentId, text: seg.text };
+                    });
+                }
+                var syncedToStore = _syncCompactCaptionToHost(restoredSlice);
+                var replaySegments = (Array.isArray(restoredSlice.segments) && restoredSlice.segments.length > 0)
+                    ? restoredSlice.segments
+                    : [{ segmentId: restoredSlice.segmentId || _state.captionSegmentId || '', text: restoredSlice.text }];
+                for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
+                    var isLastReplaySeg = segIdx === replaySegments.length - 1;
+                    var replayDetail = {
                         turnId: restoredSlice.turnId,
                         segmentId: replaySegments[segIdx].segmentId || '',
                         text: replaySegments[segIdx].text,
                         __syncedToStore: syncedToStore,
                         __replay: true
+                    };
+                    if (isLastReplaySeg) {
+                        replayDetail.isEnded = Boolean(restoredSlice.isEnded);
+                        replayDetail.isTurnEnded = Boolean(restoredSlice.isTurnEnded);
                     }
-                }));
-            }
-        } else {
-            var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
-            if (_state.turnId && restoredCaptionText) {
-                emitCompactCaptionUpdate(restoredCaptionText, {
-                    isEnded: _state.endSealed,
-                    isTurnEnded: _state.endSealed,
-                    replay: true
-                });
+                    window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+                        detail: replayDetail
+                    }));
+                }
+            } else {
+                var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
+                if (_state.turnId && restoredCaptionText) {
+                    emitCompactCaptionUpdate(restoredCaptionText, {
+                        isEnded: _state.endSealed,
+                        isTurnEnded: _state.endSealed,
+                        replay: true
+                    });
+                }
             }
         }
         _notifySubscribers({
@@ -3035,6 +3117,31 @@
 
     // ======================== setReactMessageStatus（覆盖） ========================
 
+    function _resolveBubbleMessageStatus(element) {
+        if (!element || !element.dataset) return '';
+        if (typeof element.dataset.reactChatMessageStatus === 'string' && element.dataset.reactChatMessageStatus) {
+            return element.dataset.reactChatMessageStatus;
+        }
+        var messageId = element.dataset.reactChatMessageId;
+        if (!messageId) return '';
+        try {
+            var found = _findMessageById(messageId);
+            if (found && found.message && typeof found.message.status === 'string' && found.message.status) {
+                return found.message.status;
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    function _finalizeStreamingBubble(element) {
+        if (!element) return;
+        var currentStatus = _resolveBubbleMessageStatus(element);
+        if (currentStatus && currentStatus !== 'streaming') {
+            return;
+        }
+        setReactMessageStatus(element, 'assistant', 'sent');
+    }
+
     function setReactMessageStatus(element, role, status) {
         var host = getHost();
         var messageId = element && element.dataset && element.dataset.reactChatMessageId;
@@ -3043,6 +3150,9 @@
             // host 未挂载时消息还在待发队列里，就地改写；否则 turn end 的
             // 状态更新会静默丢失（Codex P2）。
             _patchPendingHostMessage(messageId, { status: status });
+            if (element.dataset && typeof status === 'string') {
+                element.dataset.reactChatMessageStatus = status;
+            }
             return;
         }
         // host 刚挂载但待发队列尚未重放时，真实 host.updateMessage 会显式返回 null；
@@ -3050,6 +3160,9 @@
         var updated = host.updateMessage(messageId, { status: status });
         if (updated === null) {
             _patchPendingHostMessage(messageId, { status: status });
+        }
+        if (element.dataset && typeof status === 'string') {
+            element.dataset.reactChatMessageStatus = status;
         }
     }
 
@@ -4214,6 +4327,51 @@
     window.addEventListener('neko:tutorial-chat-identity-changed', refreshReactAssistantAvatars);
     window.addEventListener('neko-character-switch-settled', function () {
         _suspendedSwitchSnapshot = null;
+    });
+    window.addEventListener('neko-assistant-turn-start', function (event) {
+        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        var nextTurnId = detail && detail.turnId ? String(detail.turnId).trim() : '';
+        var meta = detail && detail.meta && typeof detail.meta === 'object' ? detail.meta : null;
+        var mirror = meta && meta.mirror && typeof meta.mirror === 'object' ? meta.mirror : null;
+        var metaSource = meta && meta.source ? String(meta.source).trim() : '';
+        var isGameMirror = metaSource === 'game_route'
+            || metaSource === 'game_llm'
+            || metaSource === 'game-llm-result';
+        var mirroredSessionId = (isGameMirror && mirror && mirror.session_id)
+            ? String(mirror.session_id).trim()
+            : '';
+        _activeTurnGameSessionTurnId = mirroredSessionId ? nextTurnId : '';
+        _activeTurnGameSessionId = mirroredSessionId;
+    });
+    window.addEventListener('neko-game-window-state-change', function (event) {
+        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
+        var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
+        if (detail && detail.action === 'opened') {
+            if (sessionId && gameType) {
+                _activeOpenGameSessionId = sessionId;
+                delete _closedGameSessionIds[sessionId];
+            }
+            return;
+        }
+        if (!detail || detail.action !== 'closed') return;
+        var trackedSessionId = _activeTurnGameSessionId || _activeOpenGameSessionId || '';
+        var resolvedSessionId = (sessionId && gameType)
+            ? sessionId
+            : (!sessionId && !gameType ? trackedSessionId : '');
+        if (resolvedSessionId) {
+            _closedGameSessionIds[resolvedSessionId] = true;
+            _gameCaptionRevocationEpoch += 1;
+            if (_activeOpenGameSessionId === resolvedSessionId) {
+                _activeOpenGameSessionId = '';
+            }
+            if (_activeTurnGameSessionId === resolvedSessionId) {
+                _activeTurnGameSessionId = '';
+                _activeTurnGameSessionTurnId = '';
+            }
+        } else if (!sessionId && !gameType) {
+            _gameCaptionRevocationEpoch += 1;
+        }
     });
     // init() 的 chat-avatar-preview-updated 事件可能在本脚本或 reactChatWindowHost 就绪前触发，
     // 延迟到所有同步脚本加载完成后主动刷新一次

@@ -113,23 +113,109 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     storeB.dispose();
   });
 
-  it('preserves legacy window neko-compact-caption-update fallback for legacy mount()', async () => {
+  it('isolates turn lifecycle events across sibling mountWithStore instances and ignores global window turn events', async () => {
+    vi.useFakeTimers();
+    const containerA = createContainer();
+    const containerB = createContainer();
+    const storeA = createChatStore();
+    const storeB = createChatStore();
+
+    storeA.patchSurface({ chatSurfaceMode: 'compact' });
+    storeB.patchSurface({ chatSurfaceMode: 'compact' });
+
+    act(() => {
+      mountWithStore(containerA, storeA);
+      mountWithStore(containerB, storeB);
+    });
+
+    act(() => {
+      storeA.setTurnLifecycle({ turnId: 'turn-a', acceptStreaming: true, turnEnded: false });
+      storeA.setCaption({ turnId: 'turn-a', segmentId: 'seg-a1', text: 'CaptionForA', isEnded: false });
+      storeB.setTurnLifecycle({ turnId: 'turn-b', acceptStreaming: true, turnEnded: false });
+      storeB.setCaption({ turnId: 'turn-b', segmentId: 'seg-b1', text: 'CaptionForB', isEnded: false });
+    });
+    await advanceCaptionReveal(25, 150);
+
+    expect(containerA.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('CaptionForA');
+    expect(containerB.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('CaptionForB');
+
+    // Global window turn events for turn-a (and storeA's own turn lifecycle transitions)
+    // must NEVER install a mismatched streaming gap on storeB or blank CaptionForB.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'turn-a' } }));
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', { detail: { turnId: 'turn-a' } }));
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-a' } }));
+      storeA.setTurnLifecycle({ turnId: 'turn-a-next', acceptStreaming: false, turnEnded: true });
+      storeA.setCaption(null);
+    });
+    await advanceCaptionReveal(15, 150);
+
+    expect(containerB.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('CaptionForB');
+    expect(containerA.querySelector('.compact-chat-capsule-text')?.textContent ?? '').not.toContain('CaptionForA');
+
+    storeA.dispose();
+    storeB.dispose();
+  });
+
+  it('preserves legacy window neko-compact-caption-update fallback and __replay end flags for legacy mount()', async () => {
     vi.useFakeTimers();
     const container = createContainer();
 
     act(() => {
-      mount(container, { chatSurfaceMode: 'compact', messages: [] });
+      mount(container, {
+        chatSurfaceMode: 'compact',
+        messages: [
+          {
+            id: 'legacy-rich-1',
+            role: 'assistant',
+            author: 'Neko',
+            time: '12:00',
+            turnId: 'turn-legacy-replay',
+            status: 'sent',
+            blocks: [
+              { type: 'text', text: 'LegacyRichCompanion' },
+              { type: 'image', url: 'https://example.com/legacy.png', alt: 'legacy' },
+            ],
+          },
+        ],
+      });
     });
 
+    // Normal streaming update (without __replay) stays streaming (isEnded=false), holding priority over rich companion
     act(() => {
       window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-        detail: { turnId: 'turn-legacy-fallback', segmentId: 'seg-1', text: 'Legacy fallback.' },
+        detail: {
+          turnId: 'turn-legacy-replay',
+          segmentId: 'seg-1',
+          text: 'LegacyStreamingLine',
+          isEnded: true,
+          isTurnEnded: true,
+        },
       }));
     });
     await advanceCaptionReveal(30, 150);
 
     expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '')
-      .toContain('Legacy fallback.');
+      .toContain('LegacyStreamingLine');
+
+    // Replay event with __replay: true & isEnded/isTurnEnded=true preserves end state so rich companion takes over
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+        detail: {
+          turnId: 'turn-legacy-replay',
+          segmentId: 'seg-1',
+          text: 'LegacyStreamingLine',
+          __replay: true,
+          isEnded: true,
+          isTurnEnded: true,
+        },
+      }));
+    });
+    await advanceCaptionReveal(15, 150);
+
+    const afterReplayText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+    expect(afterReplayText).toContain('LegacyRichCompanion');
+    expect(afterReplayText).not.toContain('LegacyStreamingLine');
   });
 
   it('accumulates batched multi-segment updates inside one act() without dropping the first segment', async () => {
@@ -251,7 +337,7 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     store.dispose();
   });
 
-  it('clears store.caption when a mirrored game window closes so compact -> full -> compact never resurrects it', async () => {
+  it('clears store.caption and installs store-scoped game-closed lifecycle so compact -> full -> compact never resurrects it', async () => {
     vi.useFakeTimers();
     const container = createContainer();
     const store = createChatStore();
@@ -262,25 +348,21 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     });
 
     act(() => {
-      window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-        detail: { action: 'opened', sessionId: 'game-sess-1', gameType: 'gomoku' },
-      }));
-      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-        detail: {
-          turnId: 'turn-game-1',
-          meta: { source: 'game_llm', mirror: { session_id: 'game-sess-1' } },
-        },
-      }));
+      store.setTurnLifecycle({ turnId: 'turn-game-1', acceptStreaming: true, turnEnded: false });
       store.setCaption({ turnId: 'turn-game-1', segmentId: 'seg-g1', text: 'GameLineTwo', isEnded: false });
     });
     await advanceCaptionReveal(25, 150);
     expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('GameLineTwo');
 
-    // Closing the game window clears store.caption so subsequent remount stays clean
+    // Host clears store.caption and publishes terminal gameClosed lifecycle when the game window closes
     act(() => {
-      window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-        detail: { action: 'closed', sessionId: 'game-sess-1', gameType: 'gomoku' },
-      }));
+      store.setCaption(null);
+      store.setTurnLifecycle({
+        turnId: 'game-closed:game-sess-1',
+        acceptStreaming: false,
+        turnEnded: true,
+        gameClosed: true,
+      });
     });
     expect(store.getSnapshot().caption).toBeNull();
 
@@ -295,7 +377,7 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     store.dispose();
   });
 
-  it('keeps turn-2 caption and streaming bubbles hidden when screen is cleared after turn-start before first caption arrives', async () => {
+  it('keeps turn-2 caption and streaming bubbles hidden when screen is cleared after store turn-start before first caption arrives', async () => {
     vi.useFakeTimers();
     localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
     try {
@@ -319,13 +401,11 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
         mountWithStore(container, store);
       });
 
-      // Step 2 & 3 from cloud-pr-review: neko-assistant-turn-start(turn-2) fires; host clears store caption to null
-      // while ChatScreenVisibilityProvider records turn-2 in captionTurnRef.
+      // Step 2 & 3 from cloud-pr-review: turn-2 starts on the store and host clears store caption to null
+      // while ChatScreenVisibilityProvider tracks turn-2 via storeTurnLifecycle.
       act(() => {
         store.setCaption(null);
-        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
-          detail: { turnId: 'turn-2' },
-        }));
+        store.setTurnLifecycle({ turnId: 'turn-2', acceptStreaming: true, turnEnded: false });
       });
 
       // Step 5: User clicks Clear screen BEFORE turn-2's first caption or bubble arrives

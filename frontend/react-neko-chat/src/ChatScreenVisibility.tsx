@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { ChatCaptionSlice } from './chat-store';
+import type { ChatCaptionSlice, ChatTurnLifecycleSlice } from './chat-store';
 import { i18n } from './i18n';
 import { hasVisibleMessageContent, type ChatMessage } from './message-schema';
 
@@ -44,23 +44,34 @@ export function isConversationResetEvent(event: Event) {
 export function ChatScreenVisibilityProvider({
   messages,
   storeCaption = null,
+  storeTurnLifecycle = null,
   captionManagedByStore = false,
   children,
 }: {
   messages: ChatMessage[];
   storeCaption?: Readonly<ChatCaptionSlice> | null;
+  storeTurnLifecycle?: Readonly<ChatTurnLifecycleSlice> | null;
   captionManagedByStore?: boolean;
   children: ReactNode;
 }) {
-  const captionTurnRef = useRef(captionManagedByStore && storeCaption?.turnId ? String(storeCaption.turnId) : '');
+  const initialStoreTurnId = captionManagedByStore
+    ? (storeCaption?.turnId
+      ? String(storeCaption.turnId)
+      : (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed
+        ? String(storeTurnLifecycle.turnId)
+        : ''))
+    : '';
+  const captionTurnRef = useRef(initialStoreTurnId);
   const [hiddenMessageIds, setHiddenMessageIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   const [hiddenTurnIds, setHiddenTurnIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   useEffect(() => {
     if (!captionManagedByStore) return;
     if (storeCaption?.turnId) {
       captionTurnRef.current = String(storeCaption.turnId);
+    } else if (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed) {
+      captionTurnRef.current = String(storeTurnLifecycle.turnId);
     }
-  }, [captionManagedByStore, storeCaption]);
+  }, [captionManagedByStore, storeCaption, storeTurnLifecycle]);
   useEffect(() => {
     // A real host reset starts a new conversation; a visual clear never emits it.
     const reset = (event: Event) => {
@@ -75,14 +86,14 @@ export function ChatScreenVisibilityProvider({
       if (turnId) captionTurnRef.current = String(turnId);
     };
     CONVERSATION_RESET_EVENTS.forEach(name => window.addEventListener(name, reset));
-    window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
     if (!captionManagedByStore) {
+      window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
       window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
     }
     return () => {
       CONVERSATION_RESET_EVENTS.forEach(name => window.removeEventListener(name, reset));
-      window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
       if (!captionManagedByStore) {
+        window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
         window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
       }
     };
@@ -91,8 +102,12 @@ export function ChatScreenVisibilityProvider({
     (message: ChatMessage) => isHiddenMessage(message, hiddenMessageIds, hiddenTurnIds),
     [hiddenMessageIds, hiddenTurnIds],
   );
-  const activeStoreCaptionTurnId = captionManagedByStore && storeCaption?.turnId
-    ? String(storeCaption.turnId)
+  const activeStoreCaptionTurnId = captionManagedByStore
+    ? (storeCaption?.turnId
+      ? String(storeCaption.turnId)
+      : (storeTurnLifecycle?.turnId && !storeTurnLifecycle.gameClosed
+        ? String(storeTurnLifecycle.turnId)
+        : ''))
     : '';
   const value = useMemo(() => ({
     hiddenMessageIds,

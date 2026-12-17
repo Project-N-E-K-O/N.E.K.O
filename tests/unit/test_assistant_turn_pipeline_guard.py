@@ -39,23 +39,26 @@ MIGRATED_PERIPHERAL_FILES: tuple[str, ...] = (
     "app-buttons.js",
 )
 
+_STREAMING_GLOBALS_SET = frozenset(STREAMING_GLOBALS)
 _GLOBALS_ALT = "|".join(re.escape(name) for name in STREAMING_GLOBALS)
 _GLOBAL_ACCESS_EXPR = (
     rf"(?:window|globalThis|self)\s*"
-    rf"(?:\.\s*(?:{_GLOBALS_ALT})\b"
-    rf"|\[\s*(?:'(?:{_GLOBALS_ALT})'|\"(?:{_GLOBALS_ALT})\"|`(?:{_GLOBALS_ALT})`)\s*\])"
+    rf"(?:\??\.\s*(?:{_GLOBALS_ALT})\b"
+    rf"|(?:\?\.)?\s*\[\s*(?:'(?:{_GLOBALS_ALT})'|\"(?:{_GLOBALS_ALT})\"|`(?:{_GLOBALS_ALT})`)\s*\])"
 )
+_INDEX_SUFFIX_EXPR = r"(?:\?\.)?\s*\[(?:[^\[\]]|\[[^\[\]]*\])+\]"
+_ASSIGN_OP_EXPR = r"(?:(?:\+\+|--)|(?:[+\-*/%&|^]|<<|>>|>>>|\*\*|&&|\|\||\?\?)?=(?!=))"
 _WINDOW_REF_RE = re.compile(rf"\b{_GLOBAL_ACCESS_EXPR}")
 _WINDOW_WRITE_RE = re.compile(
     rf"(?:"
-    rf"(?:\+\+|--)\s*{_GLOBAL_ACCESS_EXPR}"
-    rf"|"
-    rf"\b{_GLOBAL_ACCESS_EXPR}\s*"
+    rf"(?:\+\+|--)\s*{_GLOBAL_ACCESS_EXPR}(?:\s*\??\.\s*length\b|\s*{_INDEX_SUFFIX_EXPR})?"
+    rf"|\bdelete\s+{_GLOBAL_ACCESS_EXPR}(?:\s*{_INDEX_SUFFIX_EXPR})?"
+    rf"|\b{_GLOBAL_ACCESS_EXPR}\s*"
     rf"(?:"
-    rf"(?:\+\+|--)"
-    rf"|(?:[+\-*/%&|^]|&&|\|\||\?\?)?=(?!=)"
-    rf"|\.\s*(?:push|pop|shift|unshift|splice)\s*\("
-    rf"|\.\s*length\s*="
+    rf"{_ASSIGN_OP_EXPR}"
+    rf"|\??\.\s*(?:push|pop|shift|unshift|splice|reverse|sort|fill|copyWithin)\s*\("
+    rf"|\??\.\s*length\s*{_ASSIGN_OP_EXPR}"
+    rf"|{_INDEX_SUFFIX_EXPR}\s*{_ASSIGN_OP_EXPR}"
     rf")"
     rf")"
 )
@@ -63,6 +66,11 @@ _SET_INTERVAL_POLL_TARGETS: tuple[str, ...] = (
     "_realisticGeminiQueue",
     "isAssistantTextResponseInFlight",
 )
+_SET_INTERVAL_POLL_TARGET_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (target, re.compile(rf"\b{re.escape(target)}\b")) for target in _SET_INTERVAL_POLL_TARGETS
+)
+_BARE_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+_BOUND_IDENT_RE = re.compile(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*bind\s*\(")
 
 _REGEX_PREFIX_KEYWORDS = frozenset({
     "return",
@@ -92,30 +100,102 @@ def _can_start_regex_literal(last_token: str | None) -> bool:
     return len(last_token) == 1 and last_token in _REGEX_PREFIX_PUNCT
 
 
-def _strip_js_comments_preserving_strings(source: str) -> str:
-    """Remove // and /* */ comments while keeping string, template, and regex literals intact."""
+def _mask_preserving_newlines(text: str) -> str:
+    """Replace non-newline characters with spaces so line numbers stay exact."""
+    return "".join("\n" if c == "\n" else " " for c in text)
+
+
+def _strip_js_comments_and_mask_literals(source: str) -> str:
+    """Strip JS comments and mask string/template/regex interiors while preserving bracket global keys.
+
+    String and interpolation-free template literals immediately preceded by '[' whose exact text
+    matches one of STREAMING_GLOBALS are preserved so bracket-property accesses such as
+    ``window['_realisticGeminiQueue']`` remain detectable. Executable ``${...}`` expressions inside
+    template literals are also preserved so writes inside interpolations are still caught.
+    """
     out: list[str] = []
     i = 0
     n = len(source)
     last_token: str | None = None
+    last_non_ws: str = ""
+    template_expr_brace_depths: list[int] = []
+    brace_depth = 0
+
+    def _scan_template_tail(start_idx: int, preserve_if_global_key: bool) -> int:
+        nonlocal last_token, last_non_ws, brace_depth
+        idx = start_idx
+        buf: list[str] = []
+        while idx < n:
+            c = source[idx]
+            if c == "\\" and idx + 1 < n:
+                buf.append(c)
+                buf.append(source[idx + 1])
+                idx += 2
+                continue
+            if c == "$" and idx + 1 < n and source[idx + 1] == "{":
+                out.append(_mask_preserving_newlines("".join(buf)))
+                out.append("${")
+                idx += 2
+                brace_depth += 1
+                template_expr_brace_depths.append(brace_depth)
+                last_token = "{"
+                last_non_ws = "{"
+                return idx
+            if c == "`":
+                body = "".join(buf)
+                if preserve_if_global_key and body in _STREAMING_GLOBALS_SET:
+                    out.append(body)
+                else:
+                    out.append(_mask_preserving_newlines(body))
+                out.append("`")
+                last_token = "LITERAL"
+                last_non_ws = "`"
+                return idx + 1
+            buf.append(c)
+            idx += 1
+        out.append(_mask_preserving_newlines("".join(buf)))
+        last_token = "LITERAL"
+        return idx
+
     while i < n:
         ch = source[i]
         nxt = source[i + 1] if i + 1 < n else ""
-        if ch in ("'", '"', "`"):
+        if ch in ("'", '"'):
             quote = ch
+            preserve_key = last_non_ws == "["
             out.append(ch)
             i += 1
+            buf: list[str] = []
             while i < n:
                 c = source[i]
-                out.append(c)
                 if c == "\\" and i + 1 < n:
-                    out.append(source[i + 1])
+                    buf.append(c)
+                    buf.append(source[i + 1])
                     i += 2
                     continue
                 i += 1
                 if c == quote:
                     break
+                buf.append(c)
+            body = "".join(buf)
+            if preserve_key and body in _STREAMING_GLOBALS_SET:
+                out.append(body)
+            else:
+                out.append(_mask_preserving_newlines(body))
+            out.append(quote)
             last_token = "LITERAL"
+            last_non_ws = quote
+            continue
+        if ch == "`":
+            preserve_key = last_non_ws == "["
+            out.append("`")
+            i = _scan_template_tail(i + 1, preserve_key)
+            continue
+        if ch == "}" and template_expr_brace_depths and brace_depth == template_expr_brace_depths[-1]:
+            template_expr_brace_depths.pop()
+            brace_depth -= 1
+            out.append("}")
+            i = _scan_template_tail(i + 1, False)
             continue
         if ch == "/" and nxt == "/":
             i += 2
@@ -136,23 +216,44 @@ def _strip_js_comments_preserving_strings(source: str) -> str:
             in_char_class = False
             while i < n:
                 c = source[i]
-                out.append(c)
                 if c == "\\" and i + 1 < n:
-                    out.append(source[i + 1])
+                    out.append(" ")
+                    out.append("\n" if source[i + 1] == "\n" else " ")
                     i += 2
                     continue
                 if c == "\n":
+                    out.append("\n")
                     i += 1
                     break
                 if c == "[":
                     in_char_class = True
+                    out.append(" ")
                 elif c == "]":
                     in_char_class = False
+                    out.append(" ")
                 elif c == "/" and not in_char_class:
+                    out.append("/")
                     i += 1
                     break
+                else:
+                    out.append(" ")
                 i += 1
             last_token = "LITERAL"
+            last_non_ws = "/"
+            continue
+        if ch == "{":
+            brace_depth += 1
+            out.append(ch)
+            last_token = ch
+            last_non_ws = ch
+            i += 1
+            continue
+        if ch == "}":
+            brace_depth = max(0, brace_depth - 1)
+            out.append(ch)
+            last_token = ch
+            last_non_ws = ch
+            i += 1
             continue
         if ch.isalpha() or ch in ("_", "$"):
             start = i
@@ -160,93 +261,214 @@ def _strip_js_comments_preserving_strings(source: str) -> str:
                 out.append(source[i])
                 i += 1
             last_token = source[start:i]
+            last_non_ws = source[i - 1]
             continue
         if ch.isdigit():
             while i < n and (source[i].isalnum() or source[i] in (".", "_")):
                 out.append(source[i])
                 i += 1
             last_token = "NUMBER"
+            last_non_ws = source[i - 1]
             continue
         if ch in ("+", "-") and nxt == ch:
             out.append(ch)
             out.append(nxt)
             i += 2
             last_token = ch + nxt
+            last_non_ws = nxt
             continue
         out.append(ch)
         if not ch.isspace():
             last_token = ch
+            last_non_ws = ch
         i += 1
     return "".join(out)
 
 
 def _find_balanced_close(code: str, start_idx: int, open_ch: str, close_ch: str) -> int:
-    """Return index just past the matching close_ch, skipping string/template/regex literals."""
+    """Return index just past the matching close_ch on already-masked JS code."""
     depth = 1
     idx = start_idx
     n = len(code)
-    last_token: str | None = open_ch
     while idx < n and depth > 0:
         ch = code[idx]
-        if ch in ("'", '"', "`"):
-            quote = ch
-            idx += 1
-            while idx < n:
-                c = code[idx]
-                if c == "\\" and idx + 1 < n:
-                    idx += 2
-                    continue
-                idx += 1
-                if c == quote:
-                    break
-            last_token = "LITERAL"
-            continue
-        if ch == "/" and _can_start_regex_literal(last_token):
-            idx += 1
-            in_char_class = False
-            while idx < n:
-                c = code[idx]
-                if c == "\\" and idx + 1 < n:
-                    idx += 2
-                    continue
-                if c == "\n":
-                    idx += 1
-                    break
-                if c == "[":
-                    in_char_class = True
-                elif c == "]":
-                    in_char_class = False
-                elif c == "/" and not in_char_class:
-                    idx += 1
-                    break
-                idx += 1
-            last_token = "LITERAL"
-            continue
         if ch == open_ch:
             depth += 1
-            last_token = ch
-            idx += 1
-            continue
-        if ch == close_ch:
+        elif ch == close_ch:
             depth -= 1
-            last_token = ch
-            idx += 1
-            continue
-        if ch.isalpha() or ch in ("_", "$"):
-            start = idx
-            while idx < n and (code[idx].isalnum() or code[idx] in ("_", "$")):
-                idx += 1
-            last_token = code[start:idx]
-            continue
-        if ch.isdigit():
-            while idx < n and (code[idx].isalnum() or code[idx] in (".", "_")):
-                idx += 1
-            last_token = "NUMBER"
-            continue
-        if not ch.isspace():
-            last_token = ch
         idx += 1
     return idx
+
+
+def _build_brace_scopes(code: str) -> list[tuple[int, int]]:
+    """Return all brace-delimited lexical scopes plus the file-wide root scope."""
+    scopes: list[tuple[int, int]] = [(0, len(code))]
+    stack: list[int] = []
+    for idx, ch in enumerate(code):
+        if ch == "{":
+            stack.append(idx)
+        elif ch == "}" and stack:
+            open_idx = stack.pop()
+            scopes.append((open_idx, idx + 1))
+    return scopes
+
+
+def _enclosing_scopes(pos: int, scopes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return scopes enclosing pos sorted from innermost to outermost."""
+    containing = [scope for scope in scopes if scope[0] <= pos < scope[1]]
+    containing.sort(key=lambda s: (s[1] - s[0], -s[0]))
+    return containing
+
+
+def _split_first_call_arg(args_body: str) -> str:
+    """Extract the first top-level argument from a call argument list."""
+    paren = 0
+    brace = 0
+    bracket = 0
+    for idx, ch in enumerate(args_body):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "," and paren == 0 and brace == 0 and bracket == 0:
+            return args_body[:idx].strip()
+    return args_body.strip()
+
+
+def _extract_arrow_expr_end(code: str, expr_start: int) -> int:
+    """Return end index of an expression-bodied arrow function."""
+    idx = expr_start
+    n = len(code)
+    paren = 0
+    brace = 0
+    bracket = 0
+    while idx < n:
+        ch = code[idx]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren == 0:
+                break
+            paren -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            if brace == 0:
+                break
+            brace -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket == 0:
+                break
+            bracket -= 1
+        elif paren == 0 and brace == 0 and bracket == 0 and ch in (";", ",", "\n"):
+            break
+        idx += 1
+    return idx
+
+
+def _collect_callback_bindings(
+    code: str, scopes: list[tuple[int, int]]
+) -> dict[str, list[tuple[tuple[int, int], str]]]:
+    """Collect named function/arrow/alias bindings mapped to their defining lexical scope."""
+    bindings: dict[str, list[tuple[tuple[int, int], str]]] = {}
+
+    def _add(name: str, decl_pos: int, body: str) -> None:
+        defining_scope = _enclosing_scopes(decl_pos, scopes)[0]
+        bindings.setdefault(name, []).append((defining_scope, body))
+
+    # 1) function decl: function poll(...) { ... }
+    fn_decl_re = re.compile(r"\b(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(")
+    for match in fn_decl_re.finditer(code):
+        name = match.group(1)
+        params_end = _find_balanced_close(code, match.end(), "(", ")")
+        brace_idx = params_end
+        while brace_idx < len(code) and code[brace_idx].isspace():
+            brace_idx += 1
+        if brace_idx < len(code) and code[brace_idx] == "{":
+            body_end = _find_balanced_close(code, brace_idx + 1, "{", "}")
+            _add(name, match.start(), code[brace_idx:body_end])
+
+    # 2) variable / assignment to function expression, arrow function, or identifier alias
+    assign_re = re.compile(
+        r"(?:\b(?:const|let|var)\s+|(?<![.\w$]))([A-Za-z_$][A-Za-z0-9_$]*)\s*=(?!=)\s*"
+    )
+    for match in assign_re.finditer(code):
+        name = match.group(1)
+        rhs_start = match.end()
+        rhs = code[rhs_start:]
+
+        fn_expr_match = re.match(
+            r"(?:async\s+)?function\s*\*?(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s*\(", rhs
+        )
+        if fn_expr_match:
+            params_end = _find_balanced_close(code, rhs_start + fn_expr_match.end(), "(", ")")
+            brace_idx = params_end
+            while brace_idx < len(code) and code[brace_idx].isspace():
+                brace_idx += 1
+            if brace_idx < len(code) and code[brace_idx] == "{":
+                body_end = _find_balanced_close(code, brace_idx + 1, "{", "}")
+                _add(name, match.start(), code[brace_idx:body_end])
+            continue
+
+        arrow_match = re.match(
+            r"(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>\s*", rhs
+        )
+        if arrow_match:
+            body_start = rhs_start + arrow_match.end()
+            if body_start < len(code) and code[body_start] == "{":
+                body_end = _find_balanced_close(code, body_start + 1, "{", "}")
+            else:
+                body_end = _extract_arrow_expr_end(code, body_start)
+            _add(name, match.start(), code[body_start:body_end])
+            continue
+
+        alias_match = re.match(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\.\s*bind\s*\(|[;,\n}])", rhs)
+        if alias_match:
+            _add(name, match.start(), alias_match.group(1))
+
+    return bindings
+
+
+def _resolve_callback_bodies(
+    ident: str,
+    call_pos: int,
+    scopes: list[tuple[int, int]],
+    bindings: dict[str, list[tuple[tuple[int, int], str]]],
+    visited: set[str] | None = None,
+) -> list[str]:
+    """Resolve visible bindings for ident from innermost enclosing scope outward."""
+    if visited is None:
+        visited = set()
+    if ident in visited:
+        return []
+    visited.add(ident)
+    candidates = bindings.get(ident)
+    if not candidates:
+        return []
+    for scope in _enclosing_scopes(call_pos, scopes):
+        matched = [body for def_scope, body in candidates if def_scope == scope]
+        if matched:
+            resolved: list[str] = []
+            for body in matched:
+                stripped = body.strip()
+                if _BARE_IDENT_RE.match(stripped):
+                    resolved.extend(
+                        _resolve_callback_bodies(stripped, scope[0], scopes, bindings, visited)
+                    )
+                else:
+                    resolved.append(body)
+            return resolved
+    return []
 
 
 def _extract_set_interval_calls(code: str) -> list[str]:
@@ -257,6 +479,39 @@ def _extract_set_interval_calls(code: str) -> list[str]:
         end = _find_balanced_close(code, start, "(", ")")
         bodies.append(code[start : max(start, end - 1)])
     return bodies
+
+
+def _find_forbidden_set_interval_polls(source: str) -> list[str]:
+    """Find setInterval calls polling forbidden targets via inline or in-scope named callbacks."""
+    code = _strip_js_comments_and_mask_literals(source)
+    scopes = _build_brace_scopes(code)
+    bindings = _collect_callback_bindings(code, scopes)
+    findings: list[str] = []
+
+    for match in re.finditer(r"\bsetInterval\s*\(", code):
+        call_pos = match.start()
+        start = match.end()
+        end = _find_balanced_close(code, start, "(", ")")
+        args_body = code[start : max(start, end - 1)]
+        lineno = code.count("\n", 0, call_pos) + 1
+
+        chunks_to_check = [args_body]
+        first_arg = _split_first_call_arg(args_body)
+        callback_ident: str | None = None
+        if _BARE_IDENT_RE.match(first_arg):
+            callback_ident = first_arg
+        else:
+            bound_match = _BOUND_IDENT_RE.match(first_arg)
+            if bound_match:
+                callback_ident = bound_match.group(1)
+        if callback_ident:
+            chunks_to_check.extend(_resolve_callback_bodies(callback_ident, call_pos, scopes, bindings))
+
+        for target, target_re in _SET_INTERVAL_POLL_TARGET_RES:
+            if any(target_re.search(chunk) for chunk in chunks_to_check):
+                via = f" via {callback_ident}" if callback_ident and not target_re.search(args_body) else ""
+                findings.append(f"line {lineno}: setInterval polls {target}{via}")
+    return findings
 
 
 def test_app_chat_js_is_split_and_physically_removed() -> None:
@@ -283,7 +538,7 @@ def test_no_bare_streaming_global_writes_outside_adapter() -> None:
     for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
         if js_file.resolve() == ADAPTER_PATH.resolve():
             continue
-        code = _strip_js_comments_preserving_strings(js_file.read_text(encoding="utf-8"))
+        code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
         rel = js_file.relative_to(REPO_ROOT).as_posix()
         for match in _WINDOW_WRITE_RE.finditer(code):
             lineno = code.count("\n", 0, match.start()) + 1
@@ -301,7 +556,7 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
     for filename in MIGRATED_PERIPHERAL_FILES:
         js_file = STATIC_APP_DIR / filename
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
-        code = _strip_js_comments_preserving_strings(js_file.read_text(encoding="utf-8"))
+        code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
         for match in _WINDOW_REF_RE.finditer(code):
             lineno = code.count("\n", 0, match.start()) + 1
             snippet = " ".join(match.group(0).split())
@@ -316,17 +571,15 @@ def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     """Ensure static/app/ has zero setInterval loops polling queue or text-response inflight state."""
     violations: list[str] = []
     for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
-        code = _strip_js_comments_preserving_strings(js_file.read_text(encoding="utf-8"))
+        source = js_file.read_text(encoding="utf-8")
         rel = js_file.relative_to(REPO_ROOT).as_posix()
-        for body in _extract_set_interval_calls(code):
-            for target in _SET_INTERVAL_POLL_TARGETS:
-                if target in body:
-                    violations.append(f"{rel}: setInterval polls {target}")
+        for finding in _find_forbidden_set_interval_polls(source):
+            violations.append(f"{rel}: {finding}")
     assert not violations, (
         "Found forbidden setInterval polling in static/app/:\n" + "\n".join(violations)
     )
 
-    buttons_code = _strip_js_comments_preserving_strings(
+    buttons_code = _strip_js_comments_and_mask_literals(
         (STATIC_APP_DIR / "app-buttons.js").read_text(encoding="utf-8")
     )
     fn_start = buttons_code.index("function waitForAssistantTurnEnd(")
@@ -337,35 +590,108 @@ def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     assert "AssistantTurnPipeline" in wait_fn, "waitForAssistantTurnEnd must subscribe to AssistantTurnPipeline"
 
 
-def test_scanner_handles_regex_literals_bracket_access_and_string_parens() -> None:
-    """Verify the static scanner catches regex-line writes, bracket access, and quoted parens."""
+def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_and_named_callbacks() -> None:
+    """Verify static guard catches optional chaining, element writes, and named callbacks without false positives."""
     regex_line = "const urlRe = /https?:\\/\\//; window._realisticGeminiQueue = [];"
-    stripped = _strip_js_comments_preserving_strings(regex_line)
+    stripped = _strip_js_comments_and_mask_literals(regex_line)
     assert _WINDOW_WRITE_RE.search(stripped) is not None
 
-    bracket_samples = (
+    # CR #7: dot, bracket, and optional-chaining references/writes must all match
+    access_write_samples = (
         "window['_realisticGeminiQueue'] = [];",
         'window["_realisticGeminiQueue"].push(item);',
         "globalThis[`_realisticGeminiVersion`] += 1;",
         "++self['_realisticGeminiVersion'];",
+        "window?._realisticGeminiQueue?.push(item);",
+        "window?.['_realisticGeminiQueue']?.splice(0, 1);",
+        'globalThis?.["_realisticGeminiQueue"].length = 0;',
+        "window._realisticGeminiQueue[0] = item;",
+        "window?._realisticGeminiQueue?.[idx] = item;",
+        "window._realisticGeminiQueue[queue.length - 1] += delta;",
+        "window[`_realisticGeminiQueue`][0] = item;",
+        "const s = `${window._realisticGeminiQueue = []}`;",
     )
-    for sample in bracket_samples:
-        assert _WINDOW_WRITE_RE.search(sample) is not None, f"missed write: {sample}"
-        assert _WINDOW_REF_RE.search(sample) is not None, f"missed ref: {sample}"
+    for sample in access_write_samples:
+        clean = _strip_js_comments_and_mask_literals(sample)
+        assert _WINDOW_WRITE_RE.search(clean) is not None, f"missed write: {sample}"
+        assert _WINDOW_REF_RE.search(clean) is not None, f"missed ref: {sample}"
 
-    interval_sample = "setInterval(function () { console.log(')'); if (isAssistantTextResponseInFlight()) {} }, 200);"
-    bodies = _extract_set_interval_calls(_strip_js_comments_preserving_strings(interval_sample))
-    assert len(bodies) == 1
-    assert "isAssistantTextResponseInFlight" in bodies[0]
+    optional_read_samples = (
+        "const q = window?._realisticGeminiQueue;",
+        "const q = window?.['_realisticGeminiQueue'];",
+        'const q = globalThis?.["_geminiTurnSpokenText"];',
+        "const q = self?.[`_nekoAssistantTurnId`];",
+    )
+    for sample in optional_read_samples:
+        clean = _strip_js_comments_and_mask_literals(sample)
+        assert _WINDOW_REF_RE.search(clean) is not None, f"missed optional-chain ref: {sample}"
+        assert _WINDOW_WRITE_RE.search(clean) is None, f"false write on optional-chain read: {sample}"
+
+    # CR #8: read-only comparisons and text inside string/template literals must NOT trigger write errors
+    non_write_samples = (
+        "if (window._realisticGeminiQueue.length === 0) return;",
+        "if (window._realisticGeminiQueue.length == 0) return;",
+        "if (window._realisticGeminiQueue.length !== 0) return;",
+        "if (window?._realisticGeminiQueue?.length != 0) return;",
+        "if (window._realisticGeminiQueue[0] === item) return;",
+        'const doc = "window._realisticGeminiQueue[0] = item";',
+        "const doc = 'window._realisticGeminiQueue.length = 0';",
+        "const doc = `window._realisticGeminiQueue = []; window['_realisticGeminiQueue'].push(x);`;",
+        "const re = /window\\._realisticGeminiQueue = \\[\\]/;",
+    )
+    for sample in non_write_samples:
+        clean = _strip_js_comments_and_mask_literals(sample)
+        assert _WINDOW_WRITE_RE.search(clean) is None, f"false positive write on: {sample}"
+
+    # CR #9: unified _find_forbidden_set_interval_polls rejects both inline and in-scope named callbacks
+    inline_sample = "setInterval(function () { console.log(')'); if (isAssistantTextResponseInFlight()) {} }, 200);"
+    assert _find_forbidden_set_interval_polls(inline_sample), "must reject inline callback polling"
+
+    named_fn_decl = """
+    function wrap() {
+        function poll() { return isAssistantTextResponseInFlight(); }
+        setInterval(poll, 200);
+    }
+    """
+    assert _find_forbidden_set_interval_polls(named_fn_decl), "must reject named function declaration callback"
+
+    named_arrow = """
+    const pollQueue = () => window._realisticGeminiQueue.length > 0;
+    setInterval(pollQueue, 100);
+    """
+    assert _find_forbidden_set_interval_polls(named_arrow), "must reject named arrow callback"
+
+    named_bound_alias = """
+    const checkBusy = function () { return isAssistantTextResponseInFlight(); };
+    const aliased = checkBusy;
+    setInterval(aliased.bind(null), 200);
+    """
+    assert _find_forbidden_set_interval_polls(named_bound_alias), "must reject aliased/bound named callback"
+
+    scoped_benign = """
+    function otherScope() {
+        function poll() { return isAssistantTextResponseInFlight(); }
+        return poll;
+    }
+    function benignScope() {
+        function poll() { return Date.now(); }
+        setInterval(poll, 200);
+    }
+    setInterval(() => console.log("isAssistantTextResponseInFlight"), 200);
+    """
+    assert not _find_forbidden_set_interval_polls(scoped_benign), (
+        "must not false-positive on benign in-scope callback or string literal"
+    )
 
     multiline_samples = (
         "const a = 1;\nwindow._geminiTurnFullText\n  = 'text';",
         "window\n  ._realisticGeminiQueue\n  .push(item);",
         "window.\n  _nekoAssistantTurnId\n  = 'turn-1';",
         "window\n  ['_realisticGeminiQueue']\n  .length = 0;",
+        "window\n  ?._realisticGeminiQueue\n  ?.[0] = item;",
     )
     for sample in multiline_samples:
-        clean = _strip_js_comments_preserving_strings(sample)
+        clean = _strip_js_comments_and_mask_literals(sample)
         write_match = _WINDOW_WRITE_RE.search(clean)
         ref_match = _WINDOW_REF_RE.search(clean)
         assert write_match is not None, f"missed multiline write: {sample!r}"
