@@ -1049,6 +1049,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         err_event_id,
                         error_msg,
                         item_id=err_item_id,
+                        error_code=err_obj.get("code"),
                     )
 
                     # Fatal classification inspects semantic fields only, never echoed event_id (see

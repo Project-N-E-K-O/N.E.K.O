@@ -2149,6 +2149,8 @@ class RealtimeResponseArbiter:
         event_id: str | None,
         message: str,
         item_id: str | None = None,
+        *,
+        error_code: str | None = None,
     ) -> None:
         if self._reject_pending_item_delete(event_id, item_id, message):
             return
@@ -2181,6 +2183,21 @@ class RealtimeResponseArbiter:
                 if self._trace:
                     self._trace_error(event_id, target, "late_pre_response_error")
                 return
+            # A rejected create has no response ID or terminal. Retire only
+            # its own unreserved origin, once, before closing the start future.
+            # The broader message-only fallback above may fail a ticket but
+            # cannot prove which write the provider refused.
+            if (
+                error_code == "response_already_active"
+                and target is owner
+                and target.server_vad_won_during_response_send
+                and not target.item_driven
+                and target.response_event.get("type") == "response.create"
+                and event_id and event_id == target.response_event.get("event_id")
+                and all(item.get("event_id") != event_id for item in target.events_before_response)
+                and self._unmatched_voice_origins > sum(self._seen_response_ids.values())
+            ):
+                self._unmatched_voice_origins -= 1
             target.ticket.started.set_exception(exc)
             if self._trace:
                 self._trace_error(event_id, target, "started_failed")
