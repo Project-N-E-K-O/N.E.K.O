@@ -402,11 +402,12 @@
             if (receipt.applied && isCurrentRole()) {
                 // 候选模型已被服务端正式提交，清除临时形象标记，避免长期屏蔽跨类型兜底。
                 window.__nekoTemporaryAvatarOverrideActive = false;
-                enteredTemporaryReload = false;
             } else if (!receipt.applied && isCurrentRole()) {
                 failed = true;
-                await window.handleModelReload(name, { suppressToast: true });
-                enteredTemporaryReload = false;
+                var syncedRollbackOk = await window.handleModelReload(name, { suppressToast: true });
+                if (syncedRollbackOk === false) {
+                    window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
+                }
             }
         } catch (_) {
             failed = true;
@@ -420,7 +421,6 @@
                     if (!rolledBack && enteredTemporaryReload) {
                         window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
                     }
-                    enteredTemporaryReload = false;
                 }
             }
         } finally {
