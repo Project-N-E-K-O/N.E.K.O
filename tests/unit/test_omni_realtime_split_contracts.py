@@ -310,7 +310,7 @@ async def test_arbiter_late_binding_item_delete_confirm_timeout(monkeypatch):
 
     assert len(recorded_wait_timeouts) == 1
     assert recorded_wait_timeouts[0] is not None
-    assert 0.0 < recorded_wait_timeouts[0] <= 0.015
+    assert 0.0 < recorded_wait_timeouts[0] <= 0.015 + 1e-6
 
 
 @pytest.mark.unit

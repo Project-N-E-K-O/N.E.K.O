@@ -88,15 +88,12 @@ class RealtimeTransportAdapter(Protocol):
 
     def live_handle(self, client: Any) -> Any | None:
         """Return the active provider handle owned by the current connection."""
-        ...
 
     def is_connected(self, client: Any) -> bool:
         """Whether this transport currently holds an attached provider handle."""
-        ...
 
     def seize_teardown_handles(self, client: Any) -> tuple[Any | None, Any | None]:
         """Synchronously detach active transport handles for teardown."""
-        ...
 
     async def connect(
         self,
@@ -106,11 +103,9 @@ class RealtimeTransportAdapter(Protocol):
         native_audio: bool = True,
     ) -> None:
         """Open the underlying transport and configure the session."""
-        ...
 
     async def run_receive_loop(self, client: Any) -> None:
         """Run the receive loop for this transport."""
-        ...
 
     async def send_audio_pcm16(
         self,
@@ -122,11 +117,9 @@ class RealtimeTransportAdapter(Protocol):
         require_output_commit: bool = False,
     ) -> bool | None:
         """Send one 16kHz PCM audio chunk over this transport."""
-        ...
 
     async def clear_audio_buffer(self, client: Any) -> None:
         """Clear server-side input audio buffer if the transport supports it."""
-        ...
 
     async def cancel_response(
         self,
@@ -137,7 +130,6 @@ class RealtimeTransportAdapter(Protocol):
         send_guard: Any = None,
     ) -> None:
         """Cancel the currently active model response on this transport."""
-        ...
 
     async def release_retired_connection(
         self,
@@ -147,7 +139,6 @@ class RealtimeTransportAdapter(Protocol):
         gemini_close_task: Any = None,
     ) -> None:
         """Physically release the transport resources detached for teardown."""
-        ...
 
     async def finish_close(
         self,
@@ -158,7 +149,6 @@ class RealtimeTransportAdapter(Protocol):
         retired_gemini_contexts: tuple[Any, ...],
     ) -> None:
         """Run the final transport-specific teardown step of ``close()``."""
-        ...
 
 
 class WebSocketRealtimeTransportAdapter:
