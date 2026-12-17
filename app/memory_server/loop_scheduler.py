@@ -273,7 +273,11 @@ def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | Non
     if not callable(cancel_fn):
         return False
     task_loop = _get_task_loop(task)
-    if task_loop is not None and current_loop is not None and task_loop is not current_loop:
+    if (
+        task_loop is not None
+        and task_loop is not current_loop
+        and callable(getattr(task_loop, "call_soon_threadsafe", None))
+    ):
         if task_loop.is_closed():
             return False
         tracked_weakly = False
@@ -352,7 +356,9 @@ class BackgroundLoopScheduler:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._retiring_tasks: dict[str, set[asyncio.Task[Any]]] = {}
         self._slot_generations: dict[str, int] = {}
-        self._task_generations: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+        self._task_generations: weakref.WeakKeyDictionary[Any, dict[str, int]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     def _discard_retiring_task(self, name: str, task: asyncio.Task[Any]) -> None:
         bucket = self._retiring_tasks.get(name)
@@ -531,6 +537,8 @@ class BackgroundLoopScheduler:
         previous = self._prune_stale_task(name)
         if previous is task:
             return task
+        if task in self._retiring_tasks.get(name, ()):
+            return task
         if previous is not None:
             try:
                 running_loop = asyncio.get_running_loop()
@@ -542,7 +550,9 @@ class BackgroundLoopScheduler:
         self._tasks[name] = task
         existing_gen: int | None = None
         try:
-            existing_gen = self._task_generations.get(task)
+            task_gen_map = self._task_generations.get(task)
+            if task_gen_map is not None:
+                existing_gen = task_gen_map.get(name)
         except TypeError:
             existing_gen = None
         if previous is None and existing_gen is not None and existing_gen == self._slot_generations.get(name):
@@ -550,7 +560,7 @@ class BackgroundLoopScheduler:
         else:
             gen = self._next_slot_generation(name)
             try:
-                self._task_generations[task] = gen
+                self._task_generations.setdefault(task, {})[name] = gen
             except TypeError:
                 pass
         stats.running = True
@@ -851,7 +861,7 @@ class BackgroundLoopScheduler:
         )
 
         current_task = asyncio.current_task()
-        tracked_now = self._tasks.get(spec.name)
+        tracked_now = self._prune_stale_task(spec.name)
         if current_task is not None and (
             current_task in self._retiring_tasks.get(spec.name, ())
             or (tracked_now is not None and tracked_now is not current_task)
@@ -863,14 +873,14 @@ class BackgroundLoopScheduler:
         if current_task is not None and tracked_now is current_task:
             run_generation = self._slot_generations.get(spec.name, 0)
             try:
-                self._task_generations[current_task] = run_generation
+                self._task_generations.setdefault(current_task, {})[spec.name] = run_generation
             except TypeError:
                 pass
         else:
             run_generation = self._next_slot_generation(spec.name)
             if current_task is not None:
                 try:
-                    self._task_generations[current_task] = run_generation
+                    self._task_generations.setdefault(current_task, {})[spec.name] = run_generation
                 except TypeError:
                     pass
         def _is_generation_current() -> bool:

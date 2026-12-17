@@ -1260,11 +1260,58 @@ async def test_r5_review_idempotent_track_task_and_unstarted_evicted_task_isolat
         task_b = asyncio.create_task(scheduler.run_loop("evict_unstarted"))
         scheduler.track_task("evict_unstarted", task_b)
         await b_first_entered.wait()
-        # Resume paused_loop: A runs its first step before cancel delivery, must exit immediately without invalidating B!
-        paused_loop.run_until_complete(asyncio.gather(unstarted_a, return_exceptions=True))
+        # Resume paused_loop: A runs its first step before cancel delivery, must exit cleanly (None) without invalidating B!
+        a_results = paused_loop.run_until_complete(asyncio.gather(unstarted_a, return_exceptions=True))
+        assert a_results == [None]
         b_first_release.set()
         await asyncio.wait_for(b_second_seen.wait(), timeout=2.0)
         assert await scheduler.stop_loop("evict_unstarted", timeout=2.0) is True
         assert b_ticks >= 2
     finally:
         paused_loop.close()
+
+    # 3. Stale closed-loop task in _tasks must be pruned before run_loop() checks slot ownership,
+    #    and re-tracking a retiring task must not evict the active replacement.
+    closed_loop = asyncio.new_event_loop()
+    try:
+        stale_task = closed_loop.create_task(asyncio.sleep(10.0))
+        scheduler.track_task("stale_prune_run", stale_task)
+    finally:
+        stale_task.cancel()
+        closed_loop.run_until_complete(asyncio.gather(stale_task, return_exceptions=True))
+        closed_loop.close()
+
+    ran_after_stale = False
+
+    async def _after_stale_tick() -> None:
+        nonlocal ran_after_stale
+        ran_after_stale = True
+        raise asyncio.CancelledError
+
+    scheduler.register(PollingLoopSpec(name="stale_prune_run", tick=_after_stale_tick, interval=1.0, sleep_first=False))
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler.run_loop("stale_prune_run")
+    assert ran_after_stale is True
+
+    # Re-tracking a retiring task must NOT cancel or replace the active slot owner.
+    t_old_entered = asyncio.Event()
+    t_old_release = asyncio.Event()
+
+    async def _retiring_body() -> None:
+        t_old_entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await t_old_release.wait()
+            raise
+
+    t_old = asyncio.create_task(_retiring_body())
+    scheduler.track_task("no_revive_retiring", t_old)
+    await t_old_entered.wait()
+    t_active = asyncio.create_task(asyncio.Event().wait())
+    scheduler.track_task("no_revive_retiring", t_active)
+    assert scheduler.track_task("no_revive_retiring", t_old) is t_old
+    assert scheduler.active_tasks().get("no_revive_retiring") is t_active
+    assert not t_active.cancelling()
+    t_old_release.set()
+    await scheduler.stop_loop("no_revive_retiring", timeout=2.0)
