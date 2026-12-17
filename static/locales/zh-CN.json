@@ -3779,7 +3779,7 @@
         "restartPreviewReminder": "更改存储位置后会重启，旧数据默认保留。",
         "restartScheduleFailed": "受控重启安排失败，请稍后重试。",
         "restartUnavailable": "当前应用暂时无法执行受控重启，请稍后重试。",
-        "retainedHobbyPaths": "下列作品副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理这些副本。",
+        "retainedHobbyPaths": "继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。",
         "retainedRoot": "旧数据目录",
         "retainedSourceCleanupFailed": "清理旧数据保留目录失败，请稍后重试。",
         "retainedSourceCleanupIncomplete": "已清理能确认复制完整的部分。以下条目与新目录不一致或缺少复制记录，已原样保留，请手动确认并删除后再点一次「清理旧数据」：",

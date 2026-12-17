@@ -165,7 +165,7 @@
         var paths = retainedHobbyPaths(migration);
         if (!paths.length) return message;
         return [message, translate('storage.retainedHobbyPaths',
-            '下列作品副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理这些副本。'), ...paths].filter(Boolean).join('\n');
+            '继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。'), ...paths].filter(Boolean).join('\n');
     }
 
     function buildCompletionNoticeDismissKey(notice) {

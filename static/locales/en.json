@@ -3779,7 +3779,7 @@
         "restartPreviewReminder": "Changing the storage location will restart the app; old data is kept by default.",
         "restartScheduleFailed": "Failed to schedule the controlled restart. Please try again later.",
         "restartUnavailable": "The app cannot perform a controlled restart right now. Please try again later.",
-        "retainedHobbyPaths": "These copies stay in the folders listed below. They are not migrated, backed up or deleted automatically. Compare them with the originals before deciding whether to remove the copies manually. Keep the originals.",
+        "retainedHobbyPaths": "Note the locations below before continuing. Once you confirm the original folder, this notice disappears, but the copies stay where shown. They won’t be migrated, backed up or deleted automatically. Keep the originals and compare them with the copies before deciding whether to remove the copies manually.",
         "retainedRoot": "Old data directory",
         "retainedSourceCleanupFailed": "Failed to clean up the old data directory. Please try again later.",
         "retainedSourceCleanupIncomplete": "Cleaned up everything that could be confirmed as fully copied. The entries below differ from the new directory or have no copy record, so they were kept. Check and delete them manually, then click “Clean up old data” again:",

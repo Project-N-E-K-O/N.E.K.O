@@ -899,6 +899,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-16-work-timer-bookmarks",
         "2026-12-17-hobby-migration-recovery",
         "2026-12-17-hobby-stage-review",
+        "2026-12-17-retained-hobby-paths",
     }
 )
 

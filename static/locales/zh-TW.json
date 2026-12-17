@@ -3779,7 +3779,7 @@
         "restartPreviewReminder": "更改儲存位置後會重新啟動，舊資料預設保留。",
         "restartScheduleFailed": "受控重新啟動安排失敗，請稍後重試。",
         "restartUnavailable": "目前應用程式暫時無法執行受控重新啟動，請稍後重試。",
-        "retainedHobbyPaths": "下列作品副本不會隨資料移轉，也不會自動備份或刪除。請保留原件，核對後再決定是否要手動清理這些副本。",
+        "retainedHobbyPaths": "繼續前請記下作品副本的位置。確認使用原目錄後，這則提示會消失，副本仍會保留。副本不會隨資料移轉，也不會自動備份或刪除。請保留原件，核對後再決定是否要手動清理副本。",
         "retainedRoot": "舊資料目錄",
         "retainedSourceCleanupFailed": "清理舊資料保留目錄失敗，請稍後重試。",
         "retainedSourceCleanupIncomplete": "已清理能確認複製完整的部分。以下項目與新目錄不一致或缺少複製紀錄，已原樣保留，請手動確認並刪除後再點一次「清理舊資料」：",

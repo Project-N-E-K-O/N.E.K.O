@@ -3779,7 +3779,7 @@
         "restartPreviewReminder": "Ao alterar o local de armazenamento, o app será reiniciado; os dados antigos são mantidos por padrão.",
         "restartScheduleFailed": "Não foi possível agendar o reinício controlado. Tente novamente mais tarde.",
         "restartUnavailable": "O app não pode realizar um reinício controlado neste momento. Tente novamente mais tarde.",
-        "retainedHobbyPaths": "As cópias das obras nas pastas abaixo não são transferidas com os dados, incluídas no backup automático nem excluídas automaticamente. Mantenha os originais e compare as cópias com eles antes de decidir se deseja excluí-las manualmente.",
+        "retainedHobbyPaths": "Anote os locais abaixo antes de continuar. Ao confirmar a pasta original, este aviso desaparecerá, mas as cópias continuarão nesses locais. Elas não serão transferidas com os dados, incluídas no backup automático nem excluídas automaticamente. Mantenha os originais e compare as cópias com eles antes de decidir se deseja excluí-las manualmente.",
         "retainedRoot": "Diretório de dados antigo",
         "retainedSourceCleanupFailed": "Não foi possível limpar o diretório de dados antigo. Tente novamente mais tarde.",
         "retainedSourceCleanupIncomplete": "Foi limpo tudo o que pôde ser confirmado como copiado por completo. Os itens abaixo diferem do novo diretório ou não têm registro de cópia, por isso foram mantidos. Verifique-os, exclua-os manualmente e clique novamente em “Limpar dados antigos”:",

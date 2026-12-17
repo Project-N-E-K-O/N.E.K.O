@@ -3779,7 +3779,7 @@
         "restartPreviewReminder": "Al cambiar la ubicación de almacenamiento, la app se reiniciará; los datos antiguos se conservan por defecto.",
         "restartScheduleFailed": "No se pudo programar el reinicio controlado. Inténtalo de nuevo más tarde.",
         "restartUnavailable": "La app no puede realizar un reinicio controlado ahora mismo. Inténtalo de nuevo más tarde.",
-        "retainedHobbyPaths": "Las copias de las obras que se indican abajo no se trasladan con los datos, ni se incluyen en las copias de seguridad automáticas ni se eliminan automáticamente. Conserva los originales y compáralos con estas copias antes de decidir si quieres eliminarlas manualmente.",
+        "retainedHobbyPaths": "Anota las ubicaciones antes de continuar. Al confirmar la carpeta original, este aviso desaparecerá, pero las copias seguirán en su sitio. No se trasladarán con los datos ni se guardarán en copias de seguridad ni se eliminarán automáticamente. Conserva los originales y compáralos con las copias antes de decidir si quieres eliminarlas manualmente.",
         "retainedRoot": "Directorio de datos antiguo",
         "retainedSourceCleanupFailed": "No se pudo limpiar el directorio de datos antiguo. Inténtalo de nuevo más tarde.",
         "retainedSourceCleanupIncomplete": "Se limpió todo lo que se pudo confirmar como copiado por completo. Las entradas siguientes difieren del nuevo directorio o no tienen registro de copia, así que se han conservado. Revísalas, elimínalas manualmente y vuelve a pulsar «Limpiar datos antiguos»:",
