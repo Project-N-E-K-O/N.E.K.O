@@ -203,8 +203,8 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
         ("unchanged", "off", "off_on", "saved_off", "read_error", "takeover"),
         ("image", "screen_text", "plain", "activity"),
     ),
-    ("unchanged", "activity_only"),
-    ("saved_off", "activity_only"),
+    *product(("unchanged", "saved_off"), ("activity_only", "plain_activity")),
+    ("unchanged", "private"),
 ])
 async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, tmp_path, material, switch):
     from types import SimpleNamespace
@@ -216,7 +216,8 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
 
     manager.state = SimpleNamespace(is_proactive_preempted=lambda _: False)
     activity = material in ("activity", "activity_only")
-    manager._proactive_vision_enabled = material != "activity_only"
+    tier = {"private": "private", "activity_only": "activity", "plain_activity": "activity"}.get(material, "screen")
+    manager._proactive_vision_enabled = tier != "activity"
     manager._proactive_vision_revocation_epoch = 0
     host = get_runtime(manager)
     pool = resources.InferenceBudget(max_concurrent=1)
@@ -289,8 +290,8 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
         assert bool(payload["images"]) == (material == "image")
         assert (marker in payload["prompt_text"]) == (material == "screen_text")
         assert (activity_marker in payload["prompt_text"]) == activity
-        if activity:
-            assert payload["context_tier"] == ("activity" if material == "activity_only" else "screen")
+        # Even a plain turn can reuse earlier screen or activity history.
+        assert payload["context_tier"] == tier
         # Queued after preparation, before the partition's scheduled request.
         asyncio.get_running_loop().call_soon(switch_screen)
         return payload
@@ -310,15 +311,16 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             dynamic_context="", screenshot_b64="data:image/png;base64,VEVTVA==" if material == "image" else None,
             focus_thinking=False, expects_source_tag=True, active_channels=[], selected_music_link=None,
             selected_meme_link=None, music_content=None, meme_content=None, is_playing_music=False,
-            music_cooldown=False, messenger_privacy_mode_check=activity_privacy if activity else AsyncMock(return_value=False),
+            music_cooldown=False,
+            messenger_privacy_mode_check=activity_privacy if activity else AsyncMock(return_value=tier == "private"),
             vision_consent_required=material == "screen_text", prompt_context=context, on_model_reply=reply,
         )
-        stopped = switch != "unchanged" and material != "plain"
+        stopped = switch != "unchanged" and tier != "private"
         assert prepared
         if switch == "saved_off":
             assert saved[0].success and saved[0].snapshot.settings["proactiveVisionEnabled"] is False
-        if material == "plain":
-            settings.assert_awaited_once_with(strict=True)
+        if tier == "private":
+            settings.assert_not_awaited()
         assert manager._proactive_vision_revocation_epoch == int(switch in ("off", "off_on"))
         assert request.await_count == reply.call_count == int(not stopped)
         assert pool.snapshot()["proactive"]["attempts"] == int(not stopped)
