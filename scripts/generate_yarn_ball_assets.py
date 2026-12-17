@@ -115,7 +115,7 @@ def build_tail(length: float, ang_deg: float, curl: float) -> list[tuple[float, 
 
 
 def smooth(pts: list[tuple[float, float]], steps: int = 6) -> list[tuple[float, float]]:
-    """Same curve as smoothPath() in yarn-ball.js, sampled into a dense polyline."""
+    """Same curve as smoothPath() in yarn-ball.ts, sampled into a dense polyline."""
     out = [pts[0]]
     cur = pts[0]
     for i in range(1, len(pts) - 1):

@@ -635,6 +635,20 @@ def test_frontend_builder_copies_every_cross_project_import(dockerfile, frontend
     )
 
 
+@pytest.mark.parametrize("dockerfile", DOCKERFILES)
+def test_frontend_builder_copy_sources_exist(dockerfile):
+    """Ensure every non-wildcard Stage-1 COPY source path exists in the repo."""
+    missing = [
+        src
+        for src, _ in _builder_copies(dockerfile)
+        if not any(ch in src for ch in "*?[") and not (ROOT / src).exists()
+    ]
+    assert not missing, (
+        f"docker/{dockerfile} frontend-builder contains dangling COPY source path(s) "
+        f"that no longer exist in the repository: {missing}"
+    )
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
