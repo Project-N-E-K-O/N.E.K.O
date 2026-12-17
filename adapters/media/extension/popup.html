@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>N.E.K.O.</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.mjs"></script>
+</head>
+<body>
+  <header><span aria-hidden="true">◉</span><h1 data-label="name"></h1></header>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="choices">
+    <label><input type="checkbox" id="captions" required><span data-label="captions"></span></label>
+    <label><input type="checkbox" id="analysis" required><span data-label="analysis"></span></label>
+    <button type="submit" id="start" disabled data-label="start"></button>
+  </form>
+  <button id="stop" hidden data-label="stop"></button>
+  <footer>
+    <span data-label="setup"></span>
+    <code id="extensionId"></code>
+  </footer>
+</body>
+</html>

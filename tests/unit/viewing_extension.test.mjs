@@ -1,0 +1,733 @@
+// Offline. Run the unpacked worker and isolated script against local doubles.
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { getEventListeners, setMaxListeners } from "node:events";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+
+const root = mkdtempSync(join(tmpdir(), "neko-visible-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+const out = join(root, "unpacked");
+const media = new URL("../../adapters/media/", import.meta.url);
+const build = () => spawnSync(process.execPath, [fileURLToPath(new URL("extension/build.mjs", media)), out]);
+const first = build();
+assert.equal(first.status, 0, first.stderr.toString());
+const read = file => readFileSync(join(out, file), "utf8");
+const worker = read("worker.mjs"), observer = read("observe.js");
+
+test("new directory only, eight complete locales, single reader and restricted host", () => {
+    assert.notEqual(build().status, 0);
+    const manifest = JSON.parse(read("manifest.json"));
+    assert.deepEqual(manifest.permissions, ["activeTab", "scripting"]);
+    assert.equal(manifest.incognito, "not_allowed");
+    assert.equal(manifest.manifest_version, 3);
+    assert.equal(manifest.version, "0.2.0");
+    for (const key of ["host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"]) {
+        assert.equal(manifest[key], undefined);
+    }
+    assert.ok(observer.includes(readFileSync(new URL("visible-cues.mjs", media), "utf8")
+        .replace("export function observeVisibleCues(", "function observeVisibleCues(")));
+    assert.ok(observer.includes(readFileSync(new URL("extension/player.js", media), "utf8")));
+    assert.doesNotMatch(observer, /window\.postMessage|innerHTML|WebSocket|fetch\(|getSelection\(|\.cues\b/);
+    assert.match(manifest.content_security_policy.extension_pages, /connect-src ws:\/\/127\.0\.0\.1:48911$/);
+    for (const locale of ["en", "zh_CN", "zh_TW", "ja", "ko", "pt_BR", "es", "ru"]) {
+        const messages = JSON.parse(read("_locales/" + locale + "/messages.json"));
+        for (const key of ["name", "description", "idle", "captions", "analysis", "start", "stop",
+            "connecting", "sharing", "unsupported", "offline", "setup"]) {
+            assert.ok(messages[key].message.trim());
+        }
+    }
+});
+
+class Signal {
+    listeners = new Set();
+    addListener = fn => this.listeners.add(fn);
+    removeListener = fn => this.listeners.delete(fn);
+    emit = message => { for (const fn of this.listeners) fn(message); };
+}
+
+function portPair() {
+    const pair = [0, 1].map(() => ({ onMessage: new Signal(), onDisconnect: new Signal() }));
+    let closed = false;
+    for (const [i, port] of pair.entries()) {
+        port.postMessage = value => {
+            assert.ok(!closed);
+            pair[1 - i].onMessage.emit(structuredClone(value));
+        };
+        port.disconnect = () => {
+            if (closed) return;
+            closed = true;
+            pair[1 - i].onDisconnect.emit();
+        };
+    }
+    return pair;
+}
+
+class Element extends EventTarget {
+    isConnected = true;
+    style = {};
+    dataset = {};
+    checkVisibility() { return this.isConnected; }
+    closest() { return null; }
+    getBoundingClientRect() { return { left: 10, top: 20, right: 410, bottom: 270 }; }
+    attachShadow({ mode }) {
+        assert.equal(mode, "closed");
+        return { append: node => { this.tag = node; } };
+    }
+    remove() { this.isConnected = false; }
+}
+
+function fixture({ incognito = false, count = 1, mode = "showing", paused = false } = {}) {
+    const id = "test-extension", badge = [], messages = [], sockets = [], overlays = [];
+    const workerPort = new Signal(), playerPort = new Signal();
+    const scripts = [];
+    const times = new Map(), paints = new Set();
+    let now = 10000, reads = 0, injections = 0;
+    const timer = (fn, ms) => { times.set(fn, ms); return fn; };
+    const common = {
+        Date: { now: () => now }, setTimeout: timer, setInterval: timer,
+        clearInterval: fn => times.delete(fn), clearTimeout: fn => times.delete(fn),
+    };
+    const window = new EventTarget();
+    window.navigation = Object.assign(new EventTarget(), { currentEntry: {} });
+    const dialogs = [];
+    const document = Object.assign(new EventTarget(), {
+        hidden: false, defaultView: window, createElement: () => new Element(),
+        getElementsByTagName: query => {
+            if (query === "dialog") return dialogs;
+            assert.equal(query, "video");
+            return players;
+        },
+        documentElement: { append: host => overlays.push(host) },
+    });
+    const track = Object.assign(new EventTarget(), { kind: "subtitles", mode });
+    let cues = [{ text: "already displayed", startTime: 0, endTime: 1 }];
+    Object.defineProperties(track, {
+        activeCues: { get() { reads++; return cues; } },
+        cues: { get() { assert.fail("full track accessed"); } },
+    });
+    const video = Object.assign(new Element(), {
+        ownerDocument: document, currentTime: 0.4, playbackRate: 1, readyState: 4, paused,
+        textTracks: Object.assign(new EventTarget(), { 0: track, length: 1 }),
+    });
+    const players = Array(count).fill(video);
+    let observer;
+    const isolated = {
+        MutationObserver: class {
+            constructor(callback) { this.changed = callback; observer = this; }
+            observe(node, options) {
+                assert.deepEqual(JSON.parse(JSON.stringify(options)), { attributes: true, attributeFilter: ["src"] });
+                this.node = node;
+            }
+            takeRecords() { return []; }
+            disconnect() { this.node = null; }
+        },
+        ...common, document, window, HTMLVideoElement: Element, innerWidth: 900, innerHeight: 600,
+        AbortController: class extends AbortController { constructor() { super(); setMaxListeners(0, this.signal); } },
+        crypto: { randomUUID }, chrome: { runtime: { id, onConnect: playerPort } },
+        requestAnimationFrame: fn => { paints.add(fn); return fn; },
+        cancelAnimationFrame: fn => paints.delete(fn),
+    };
+    class Socket {
+        static OPEN = 1;
+        bufferedAmount = 0;
+        sent = [];
+        constructor(url) { this.url = url; sockets.push(this); }
+        open() { this.readyState = 1; this.onopen(); }
+        send(text) { this.sent.push(JSON.parse(text)); }
+        receive(value) { this.onmessage({ data: JSON.stringify(value) }); }
+        close() { this.readyState = 3; this.onclose(); }
+    }
+    const chrome = {
+        action: { setBadgeBackgroundColor() {}, setBadgeText: item => badge.push(item.text), setTitle() {} },
+        i18n: { getMessage: key => key },
+        runtime: { id, getURL: path => "chrome-extension://" + id + "/" + path, onConnect: workerPort },
+        tabs: {
+            onActivated: new Signal(), onDetached: new Signal(),
+            query: async () => [{ id: 5, windowId: 1, incognito }],
+            connect(tab, { documentId, name }) {
+                assert.equal(tab, 5);
+                assert.equal(documentId, "selected-document");
+                const [local, remote] = portPair();
+                queueMicrotask(() => playerPort.emit(Object.assign(remote, { name, sender: { id } })));
+                return local;
+            },
+        },
+        scripting: {
+            async executeScript({ target, world, files }) {
+                scripts.push(...files);
+                injections++;
+                assert.deepEqual(structuredClone(target), { tabId: 5 });
+                assert.equal(world, "ISOLATED");
+                const result = runInNewContext(read(files[0]), isolated);
+                return [{ frameId: 0, documentId: "selected-document", result }];
+            },
+        },
+    };
+    runInNewContext(worker, { ...common, WebSocket: Socket, chrome });
+    const [panel, controls] = portPair();
+    controls.onMessage.addListener(state => messages.push(state));
+    workerPort.emit(Object.assign(panel, { name: "panel", sender: { id, url: chrome.runtime.getURL("popup.html") } }));
+    async function start(captions = true, analysis = true) {
+        const message = { kind: "start", captions, analysis };
+        controls.postMessage(message);
+        await new Promise(resolve => setImmediate(resolve));
+        return sockets[0];
+    }
+    return {
+        video, track, document, players, dialogs, sockets, paints, messages, badge, start, scripts, tabs: chrome.tabs,
+        async ready() { const ws = await start(); ws.open(); ws.receive({ kind: "ready" }); return ws; },
+        observer: () => observer,
+        get reads() { return reads; }, get injections() { return injections; },
+        get mounts() { return overlays.length; },
+        get visible() { return overlays.filter(node => node.isConnected); },
+        stop() { controls.postMessage({ kind: "stop" }); },
+        tick(ms) { for (const [fn, delay] of times) if (delay === ms) fn(); },
+        gap(at = 1.15) { video.currentTime = at; cues = []; track.dispatchEvent(new Event("cuechange")); },
+        change(notify = true) {
+            cues = [{ text: "next", startTime: 1.1, endTime: 3 }];
+            video.currentTime = 1.2;
+            if (notify) track.dispatchEvent(new Event("cuechange"));
+        },
+        paint(ms = 16) {
+            now += ms;
+            for (const fn of [...paints]) { paints.delete(fn); fn(); }
+        },
+    };
+}
+
+test("native file loading guards detach and never inspect a URL", async () => {
+    for (const action of ["stop", "rewrite", "error", "reload", "loading"]) {
+        const app = fixture();
+        const node = Object.assign(new EventTarget(), {
+            localName: "track", parentElement: app.video, track: app.track,
+            readyState: 1, LOADING: 1, LOADED: 2, ERROR: 3,
+        });
+        Object.defineProperty(node, "src", { get() { assert.fail("URL accessed"); } });
+        app.video.children = [node];
+        const ws = await app.ready();
+        const pending = app.observer();
+        assert.equal(pending.node, node);
+        if (action === "stop") app.stop();
+        else if (action === "rewrite") pending.changed();
+        else if (action === "error") node.dispatchEvent(new Event("error"));
+        else {
+            node.readyState = node.LOADED;
+            node.dispatchEvent(new Event("load"));
+            assert.equal(pending.node, null);
+            assert.equal(ws.readyState, 1);
+            if (action === "reload") node.dispatchEvent(new Event("load"));
+            else {
+                node.readyState = node.LOADING;
+                app.tick(125);
+            }
+        }
+        assert.equal(pending.node, null);
+        assert.equal(ws.readyState, 3);
+        for (const kind of ["load", "error"]) assert.equal(getEventListeners(node, kind).length, 0);
+        const reads = app.reads;
+        app.change();
+        assert.equal(app.reads, reads);
+    }
+});
+
+test("explicit dual consent, no private tabs, no ambiguous player or hidden track", async () => {
+    const f = fixture();
+    await f.start(false, true);
+    await f.start(true, false);
+    assert.equal(f.injections, 0);
+    const ambiguous = fixture();
+    const tracks = ambiguous.video.textTracks;
+    tracks[1] = { kind: "captions", mode: "showing" };
+    tracks.length++;
+    await ambiguous.start();
+    assert.equal(ambiguous.messages.at(-1), "unsupported");
+    assert.equal(ambiguous.reads, 0);
+    assert.equal(ambiguous.sockets.length, 0);
+    for (const options of [{ incognito: true }, { count: 0 }, { count: 2 }, { mode: "hidden" }]) {
+        const app = fixture(options);
+        await app.start();
+        assert.equal(app.messages.at(-1), "unsupported");
+        assert.equal(app.reads, 0);
+        assert.equal(app.sockets.length, 0);
+        if (options.incognito) assert.equal(app.injections, 0);
+    }
+});
+
+test("only after ready, fresh sequence, idle only while paused, stop detaches", async () => {
+    const app = fixture({ paused: true });
+    const ws = await app.start();
+    assert.equal(ws.url, "ws://127.0.0.1:48911/ws/companion/visible");
+    ws.open();
+    assert.deepEqual(ws.sent, [{ kind: "start", captions: true, analysis: true }]);
+    assert.equal(app.reads, 0);
+    assert.deepEqual(app.scripts, ["observe.js"]);
+    ws.receive({ kind: "ready" });
+    app.tick(10000);
+    assert.deepEqual(ws.sent.at(-1), { kind: "idle" });
+    app.video.paused = false;
+    app.video.dispatchEvent(new Event("playing"));
+    app.tick(125);
+    app.tick(10000);
+    app.video.dispatchEvent(new Event("seeking"));
+    app.tick(10000);
+    assert.deepEqual(ws.sent.map(x => x.kind), ["start", "idle", "resume", "frame", "pause", "idle"]);
+    assert.deepEqual(ws.sent.slice(2, 5).map(x => x.seq), [1, 2, 3]);
+    assert.equal(ws.sent[2].cue.text, "already displayed");
+    assert.equal(ws.sent[2].at, 10000);
+    assert.equal(app.badge.at(-1), "●");
+    app.stop();
+    const reads = app.reads;
+    app.change();
+    app.tick(125);
+    assert.equal(app.reads, reads);
+    assert.equal(ws.readyState, 3);
+    assert.equal(app.badge.at(-1), "");
+});
+
+const line = { kind: "line", seq: 2, line: "<b>literal</b>" };
+for (const phase of ["receive", "insert", "acknowledge"]) {
+    test("a new active cue wins before cuechange at " + phase, async () => {
+        const app = fixture();
+        const ws = await app.ready();
+        app.gap();
+        if (phase === "receive") app.change(false);
+        ws.receive(line);
+        if (phase === "insert") app.change(false);
+        app.paint();
+        assert.equal(app.visible.length, Number(phase === "acknowledge"));
+        if (phase === "acknowledge") app.change(false);
+        app.paint();
+        assert.equal(app.visible.length, 0);
+        assert.equal(ws.sent.some(packet => packet.kind === "shown"), false);
+        assert.equal(ws.sent.at(-1).cue, null);
+    });
+}
+
+test("gap reaction uses closed shadow text and one receipt after paint, cancellation is scoped", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    app.tick(125);
+    ws.receive(line);
+    app.paint();
+    assert.equal(app.visible[0].tag.textContent, line.line);
+    assert.equal(ws.sent.at(-1).kind, "frame");
+    app.paint();
+    assert.deepEqual(ws.sent.at(-1), { kind: "shown", phase: "mounted", seq: 2, at: 10032 });
+    ws.receive(line);
+    ws.receive({ kind: "cancel", seq: 1 });
+    assert.equal(app.visible.length, 1);
+    ws.receive({ kind: "cancel", seq: 2 });
+    assert.equal(app.visible.length, 0);
+    assert.equal(ws.sent.filter(x => x.kind === "shown").length, 1);
+});
+
+for (const loss of ["none", "hidden", "opacity", "seek", "rate", "stall", "lost-frame", "cue", "modal"]) {
+    test("only uninterrupted visible time in the same gap proves reading: " + loss, async () => {
+        const app = fixture();
+        const ws = await app.ready();
+        app.gap();
+        ws.receive({ ...line, line: "灯先睡了！" });
+        app.paint();
+        app.paint();
+        assert.equal(ws.sent.at(-1).phase, "mounted");
+        for (let frame = 1; frame <= 30; frame++) {
+            if (loss !== "stall") app.video.currentTime += .016;
+            if (frame === 5) {
+                if (loss === "modal") app.dialogs.push({ matches: q => q === ":modal" });
+                if (loss === "hidden") app.document.hidden = true;
+                if (loss === "opacity") app.visible[0].tag.checkVisibility = () => false;
+                if (loss === "seek") app.video.currentTime += 1;
+                if (loss === "rate") app.video.playbackRate = 2;
+                if (loss === "cue") app.change(false);
+            }
+            app.paint(frame === 5 && loss === "lost-frame" ? 250 : 16);
+            if (loss === "modal" && frame === 5) app.dialogs.length = 0;
+            if (frame <= 20) assert.equal(ws.sent.at(-1).phase, "mounted");
+        }
+        const readable = ws.sent.filter(x => x.phase === "readable");
+        assert.equal(readable.length, Number(loss === "none"));
+        if (loss === "none") {
+            assert.ok(readable[0].played >= 320 && readable[0].at - 10032 >= 320);
+        }
+        assert.equal(app.visible.length, Number(loss === "none"));
+        app.stop();
+    });
+}
+
+test("cancel before first paint never mounts a bubble, even without another sample", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    ws.receive(line);
+    assert.equal(app.paints.size, 1);
+    assert.equal(app.mounts, 0);
+    ws.receive({ kind: "cancel", seq: line.seq });
+    assert.equal(app.paints.size, 0);
+    app.paint();
+    app.paint();
+    assert.equal(app.mounts, 0);
+    assert.ok(!ws.sent.some(x => x.kind === "shown"));
+    assert.equal(app.sockets.length, 1);
+    app.tick(125);
+    assert.equal(ws.sent.at(-1).kind, "frame");
+});
+
+for (const action of ["change", "seek", "pause", "hide", "second-player", "cancel", "late", "disconnect", "stop"]) {
+    test("no stale shown after " + action, async () => {
+        const app = fixture();
+        const ws = await app.ready();
+        app.gap();
+        ws.receive(line);
+        app.paint();
+        if (action === "change") app.change();
+        if (action === "seek") app.video.dispatchEvent(new Event("seeking"));
+        if (action === "pause") app.video.dispatchEvent(new Event("pause"));
+        if (action === "hide") { app.document.hidden = true; app.document.dispatchEvent(new Event("visibilitychange")); }
+        if (action === "second-player") app.players.push(new Element());
+        if (action === "late") app.paint(500);
+        if (action === "cancel") ws.receive({ kind: "cancel", seq: 2 });
+        if (action === "stop") app.stop();
+        if (action === "disconnect") ws.close();
+        app.paint();
+        assert.equal(app.visible.length, 0);
+        assert.ok(!ws.sent.some(x => x.kind === "shown"));
+        assert.equal(app.sockets.length, 1);
+    });
+}
+
+test("handshake invalidated by replacement, no queued frames or automatic reconnect", async () => {
+    const switched = fixture();
+    const socket = await switched.start();
+    socket.open();
+    switched.video.dispatchEvent(new Event("loadstart"));
+    socket.receive({ kind: "ready" });
+    assert.equal(switched.reads, 0);
+    assert.equal(socket.readyState, 3);
+    for (const reason of ["pending", "unknown"]) {
+        const app = fixture();
+        const ws = await app.ready();
+        if (reason === "pending") { ws.bufferedAmount = 4097; app.tick(125); }
+        else ws.receive({ kind: "unexpected" });
+        app.tick(125);
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.sockets.length, 1);
+        assert.equal(ws.sent.length, 2);
+    }
+});
+
+test("a selected player intermission vetoes the next caption before even reading it", async () => {
+    for (const phase of ["start", "caption", "paint"]) {
+        const app = fixture();
+        let ad = phase === "start";
+        app.video.closest = selector => {
+            assert.equal(selector, ".html5-video-player");
+            return { matches: () => ad };
+        };
+        if (ad) {
+            await app.start();
+            assert.equal(app.messages.at(-1), "unsupported");
+            assert.equal(app.reads, 0);
+            continue;
+        }
+        const ws = await app.ready();
+        if (phase === "paint") {
+            app.gap();
+            ws.receive(line);
+            app.paint();
+        }
+        const reads = app.reads;
+        ad = true;
+        if (phase === "paint") app.paint();
+        else app.change();
+        assert.equal(app.reads, reads);
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.visible.length, 0);
+        assert.ok(!ws.sent.some(x => x.kind === "shown"));
+        ad = false;
+        app.change();
+        assert.equal(app.reads, reads);
+    }
+});
+
+test("video-only fullscreen and SPA navigation stop before a receipt", async () => {
+    const first = fixture();
+    first.document.fullscreenElement = first.video;
+    await first.start();
+    assert.equal(first.messages.at(-1), "unsupported");
+    assert.equal(first.reads, 0);
+    for (const reason of ["fullscreen", "entry", "navigation event"]) {
+        const app = fixture();
+        const ws = await app.ready();
+        app.gap();
+        ws.receive(line);
+        app.paint();
+        const { document } = app;
+        const { navigation } = document.defaultView;
+        if (reason === "fullscreen") document.fullscreenElement = app.video;
+        if (reason === "entry") navigation.currentEntry = {};
+        if (reason === "navigation event") navigation.dispatchEvent(new Event("currententrychange"));
+        app.paint();
+        assert.equal(app.visible.length, 0);
+        assert.equal(ws.readyState, 3);
+        assert.ok(!ws.sent.some(x => x.kind === "shown"));
+        const reads = app.reads;
+        app.change();
+        assert.equal(app.reads, reads);
+    }
+});
+
+test("a small socket burst is allowed, a stale buffer closes without catch-up", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    ws.bufferedAmount = 16;
+    app.gap();
+    assert.equal(ws.sent.at(-1).seq, 2);
+    app.paint(301);
+    app.tick(125);
+    assert.equal(ws.readyState, 3);
+    assert.equal(ws.sent.at(-1).seq, 2);
+});
+
+test("the popup requires both choices for each new sharing session", () => {
+    const html = read("popup.html");
+    for (const key of ["captions", "analysis"]) {
+        assert.ok(html.includes('id="' + key + '" required'));
+    }
+    const [worker, panel] = portPair();
+    const sent = [];
+    worker.onMessage.addListener(message => sent.push(message));
+    const nodes = Object.fromEntries(["captions", "analysis", "start", "choices", "status", "stop",
+        "extensionId"].map(id => [id, {}]));
+    const form = nodes.choices;
+    form.reset = () => { nodes.captions.checked = nodes.analysis.checked = false; };
+    form.checkValidity = () => nodes.captions.checked && nodes.analysis.checked;
+    runInNewContext(read("popup.mjs"), {
+        document: { documentElement: {}, querySelectorAll: () => [], getElementById: id => nodes[id] },
+        chrome: { i18n: { getMessage: key => key, getUILanguage: () => "en" }, runtime: { connect: () => panel } },
+    });
+    worker.postMessage("idle");
+    nodes.captions.checked = true;
+    form.onchange();
+    assert.equal(nodes.start.disabled, true);
+    nodes.analysis.checked = true;
+    form.onchange();
+    assert.equal(nodes.start.disabled, false);
+    form.onsubmit({ preventDefault() {}, submitter: nodes.start });
+    assert.equal(nodes.start.disabled, true);
+    worker.postMessage("sharing");
+    assert.ok(form.hidden && !nodes.stop.hidden);
+    nodes.stop.onclick();
+    worker.postMessage("idle");
+    assert.ok(!form.hidden && nodes.stop.hidden && nodes.start.disabled);
+    assert.ok(!nodes.captions.checked && !nodes.analysis.checked);
+    assert.deepEqual(sent, [{ kind: "start", captions: true, analysis: true }, { kind: "stop" }]);
+});
+
+test("tab switch stops even if the old document stays visible", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.tabs.onActivated.emit({ tabId: 6, windowId: 2 });
+    assert.equal(ws.readyState, 1);
+    app.tabs.onActivated.emit({ tabId: 6, windowId: 1 });
+    assert.equal(ws.readyState, 3);
+    const reads = app.reads;
+    app.change();
+    assert.equal(app.reads, reads);
+    assert.equal(app.badge.at(-1), "");
+});
+
+test("dragging the selected tab out or switching during injection cancels the selection", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.tabs.onDetached.emit(5);
+    assert.equal(ws.readyState, 3);
+    const race = fixture();
+    let n = 5;
+    race.tabs.query = async () => [{ id: n++, windowId: 1, incognito: false }];
+    await race.start();
+    assert.equal(race.sockets.length, 0);
+    assert.equal(race.reads, 0);
+});
+
+test("fullscreen container of the selected player can show the next reaction", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    ws.receive(line);
+    const wrapper = new Element();
+    wrapper.contains = video => video === app.video;
+    wrapper.append = child => { wrapper.child = child; };
+    app.document.fullscreenElement = wrapper;
+    app.document.dispatchEvent(new Event("fullscreenchange"));
+    app.paint();
+    app.paint();
+    assert.equal(wrapper.child, undefined);
+    assert.equal(ws.readyState, 1);
+    app.change();
+    app.gap(3.2);
+    ws.receive({ ...line, seq: ws.sent.at(-1).seq });
+    app.paint();
+    app.paint();
+    assert.equal(wrapper.child.tag.textContent, line.line);
+    assert.equal(ws.sent.at(-1).phase, "mounted");
+    app.document.fullscreenElement = null;
+    app.document.dispatchEvent(new Event("fullscreenchange"));
+    assert.equal(wrapper.child.isConnected, false);
+    assert.equal(ws.readyState, 1);
+    app.stop();
+});
+
+test("unrelated fullscreen and hidden containers cannot start or acknowledge", async () => {
+    for (const hidden of [true, false]) {
+        const app = fixture();
+        const wrapper = new Element();
+        wrapper.contains = () => hidden;
+        wrapper.checkVisibility = () => !hidden;
+        app.document.fullscreenElement = wrapper;
+        await app.start();
+        assert.equal(app.reads, 0);
+        assert.equal(app.sockets.length, 0);
+    }
+});
+
+
+test("native gap counts transport time and waits out a brief blank before mounting", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap(1.0625);
+    ws.receive(line);
+    app.paint();
+    assert.equal(app.mounts, 0);
+    // The delay includes one nominal frame beyond the 125 ms sample.
+    // Even if the wall timer fires, the media clock must clear that floor.
+    app.video.currentTime = 1.125;
+    app.tick(80);
+    app.paint();
+    assert.equal(app.mounts, 0);
+    app.video.currentTime = 1.14;
+    app.paint();
+    assert.equal(app.mounts, 0);
+    assert.equal(ws.sent.some(packet => packet.kind === "shown"), false);
+    app.video.currentTime = 1.142;
+    app.paint();
+    assert.equal(app.mounts, 1);
+    assert.equal(ws.sent.some(packet => packet.kind === "shown"), false);
+    app.paint();
+    assert.equal(ws.sent.filter(x => x.kind === "shown").length, 1);
+    app.stop();
+    assert.equal(app.paints.size, 0);
+});
+
+test("a native cue that becomes active before cuechange retires an acknowledged line", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    ws.receive(line);
+    app.paint();
+    app.paint();
+    assert.equal(ws.sent.at(-1).kind, "shown");
+    const sent = ws.sent.length;
+    const reads = app.reads;
+    app.paint();
+    assert.equal(app.visible.length, 1);
+    app.change(false);
+    app.paint();
+    assert.equal(app.visible.length, 0);
+    assert.equal(app.paints.size, 0);
+    assert.equal(ws.sent.length, sent);
+    assert.equal(app.reads, reads + 2);
+});
+
+for (const [clock, position, age] of [["transport", 1.15, 410], ["media", 2.24, 16]]) {
+    test("no first mount without time to acknowledge on the " + clock + " clock", async () => {
+        const app = fixture();
+        const ws = await app.ready();
+        app.gap(position);
+        ws.receive(line);
+        app.paint(age);
+        app.paint();
+        assert.equal(app.mounts, 0);
+        assert.equal(app.paints.size, 0);
+        assert.ok(!ws.sent.some(packet => packet.kind === "shown"));
+        app.stop();
+    });
+}
+
+test("a paused player loses its hold when a second player appears, without reading captions", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.video.paused = true;
+    app.video.dispatchEvent(new Event("pause"));
+    assert.equal(ws.sent.at(-1).hold, true);
+    const reads = app.reads;
+    const sent = ws.sent.length;
+    app.tick(125);
+    assert.equal(ws.readyState, 1);
+    app.players.push(new Element());
+    app.tick(125);
+    assert.equal(ws.readyState, 3);
+    app.players.pop();
+    app.video.paused = false;
+    app.video.dispatchEvent(new Event("playing"));
+    app.tick(125);
+    assert.equal(app.reads, reads);
+    assert.equal(ws.sent.length, sent);
+});
+
+test("a hidden player does not enable any fallback source", async () => {
+    const app = fixture();
+    app.video.isConnected = false;
+    await app.start();
+    assert.deepEqual(app.scripts, ["observe.js"]);
+    assert.equal(app.sockets.length, 0);
+    assert.equal(app.reads, 0);
+});
+
+test("fullscreen entry between cue and first paint cannot inherit a pending line", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    ws.receive(line);
+    const wrapper = new Element();
+    wrapper.contains = video => video === app.video;
+    wrapper.append = () => assert.fail("a stale bubble was mounted");
+    app.document.fullscreenElement = wrapper; // Event not yet dispatched.
+    app.paint();
+    app.paint();
+    assert.equal(ws.sent.some(x => x.kind === "shown"), false);
+    app.stop();
+});
+
+test("a bubble clipped by its player never counts as displayed", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    ws.receive(line);
+    app.paint();
+    app.visible[0].tag.getBoundingClientRect = () => ({ left: 15, top: 30, right: 200, bottom: 300 });
+    app.paint();
+    assert.equal(app.visible.length, 0);
+    assert.equal(ws.sent.some(x => x.kind === "shown"), false);
+    app.stop();
+});
+
+test("a new playback rate invalidates the previous gap", async () => {
+    const app = fixture();
+    const ws = await app.ready();
+    app.gap();
+    app.video.playbackRate = 1.5;
+    app.video.dispatchEvent(new Event("ratechange"));
+    ws.receive(line);
+    app.paint();
+    app.paint();
+    assert.equal(ws.sent.at(-1).rate, 1.5);
+    assert.equal(app.mounts, 0);
+    app.stop();
+});
