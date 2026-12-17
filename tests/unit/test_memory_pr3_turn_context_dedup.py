@@ -743,7 +743,7 @@ async def test_provider_wiring_sends_exclude_memory_ids_and_builds_memory_ids(mo
         }
 
     monkeypatch.setattr(main_tc, "_post_json", fake_post)
-    monkeypatch.setattr("main_logic.public_knowledge.tool_available", lambda: False)
+    monkeypatch.setattr("main_logic.public_knowledge.should_request_turn_context", lambda: False)
 
     async def settings():
         return {}

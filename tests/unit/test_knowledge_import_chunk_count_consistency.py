@@ -145,7 +145,8 @@ async def test_rebuild_uses_only_the_budgeted_count(service, monkeypatch, scenar
         await service._thread(service._restore_index_blocking, pack_id, record)
         assert service._pending_chunk_reconcile
     else:
-        broken, reconciled = await service._thread(service._reconcile_blocking, service._registry)
+        broken, reconciled, defer_guide_upgrade = await service._thread(service._reconcile_blocking, service._registry)
+        assert not defer_guide_upgrade
         assert pack_id in broken and reconciled.packs[pack_id] == record
     assert len(attempts) == 1 and attempts[0] != planned
     assert rows() == before

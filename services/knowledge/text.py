@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 
 from utils.prompt_fence import neutralize_fence, strip_chat_markup  # noqa: F401 - re-exported
 
@@ -44,14 +45,14 @@ _TITLE_SPACE_RE = re.compile(r"\s+")
 
 # CJK ideographs, kana and hangul are indexed as character bigrams; everything
 # else that is a word character is indexed as a whole lower-cased word.
-_CJK_RANGES = (
+_SPACELESS_CJK_RANGES = (
     "぀-ヿ"  # hiragana + katakana
     "㐀-䶿"  # CJK extension A
     "一-鿿"  # CJK unified ideographs
-    "가-힯"  # hangul syllables
     "豈-﫿"  # CJK compatibility ideographs
     "𠀀-𿿿"  # supplementary planes: CJK extensions B and later
 )
+_CJK_RANGES = _SPACELESS_CJK_RANGES + "가-힯"  # include Hangul syllables for indexing
 _TOKEN_RE = re.compile(rf"[{_CJK_RANGES}]+|[^\W_{_CJK_RANGES}]+")
 _CJK_RUN_RE = re.compile(rf"^[{_CJK_RANGES}]+$")
 MAX_QUERY_TOKENS = 128
@@ -96,6 +97,44 @@ def strict_surface(value: object) -> str:
     """
     normalized = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return _TITLE_SPACE_RE.sub(" ", normalized).strip()
+
+
+# Korean nouns may take a particle, optionally followed by polite 요.
+_KOREAN_PARTICLES = frozenset(
+    "은 는 이 가 을 를 의 와 과 도 만 에 에서 에게 한테 으로 로 부터 까지 에서는 에도 으로는 랑 이랑 하고 처럼 에는".split()
+)
+_MAX_KOREAN_SUFFIX = max(map(len, _KOREAN_PARTICLES)) + 1  # optional polite ending
+
+
+def is_korean_name_suffix(suffix: str) -> bool:
+    return suffix == "요" or suffix.removesuffix("요") in _KOREAN_PARTICLES
+
+
+def has_hangul(word: str) -> bool:
+    return any("가" <= ch <= "힣" for ch in word)
+
+
+def korean_word_bases(word: str) -> Iterator[str]:
+    """Possible nouns before a recognized particle or polite ending."""
+    for size in range(1, min(len(word) - 1, _MAX_KOREAN_SUFFIX) + 1):
+        if is_korean_name_suffix(word[-size:]):
+            yield word[:-size]
+
+
+def korean_topic_question_bases(query: str) -> list[str]:
+    """Return whole-name candidates for a polite Korean question, longest first."""
+    question = strict_surface(query)
+    if not question.endswith("요?"):
+        return []
+    core = question[:-2]
+    if not core or not ("가" <= core[-1] <= "힣"):
+        return []
+    bases = [core]
+    for particle in sorted(_KOREAN_PARTICLES, key=len):
+        base = core.removesuffix(particle)
+        if base and base != core:
+            bases.append(base)
+    return bases
 
 
 def is_cjk_token(token: str) -> bool:
@@ -154,16 +193,19 @@ def loose_surface(value: object) -> str:
     return "".join(ch for ch in core if ch.isalnum())
 
 
-_CJK_SPLIT_RE = re.compile(rf"([{_CJK_RANGES}]+)")
+_CJK_SPLIT_RE = re.compile(rf"([{_SPACELESS_CJK_RANGES}]+)")
+
+
+def is_spaceless_char(ch: str) -> bool:
+    return bool(_CJK_SPLIT_RE.fullmatch(ch))
 
 
 def split_cjk(value: str) -> list[tuple[str, bool]]:
     """Cut already-normalized text (see ``search_view``) into its CJK runs and
     the stretches between them, in order, as ``(piece, is_cjk)``.
 
-    Hangul is not cut out: ``search_view`` has decomposed its syllables into
-    jamo, which match as whole words like Latin text, and Korean is written
-    with spaces.
+    Korean words use spaces, so keep Hangul syllables together with their
+    punctuation when applying the word-boundary rules.
     """
     pieces = _CJK_SPLIT_RE.split(value)
     return [(piece, index % 2 == 1) for index, piece in enumerate(pieces) if piece]
@@ -357,7 +399,7 @@ def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
     return runs
 
 
-def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
+def unglued_tokens(value: object, *, unigrams: bool = True, whole_hangul: bool = False) -> list[str]:
     """Query tokens of word runs not touching a symbol.
 
     In "c++tutorial" or "c#developer" the "c" belongs to another name, so it
@@ -366,7 +408,10 @@ def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     tokens: list[str] = []
     for run in _unglued_runs(text):
-        tokens.extend(search_tokens(run, unigrams=unigrams))
+        if whole_hangul and has_hangul(run):
+            tokens.append(run)
+        else:
+            tokens.extend(search_tokens(run, unigrams=unigrams))
     return tokens
 
 
@@ -396,7 +441,10 @@ def unglued_cjk_text(value: str) -> str:
 
 def search_view(value: object) -> str:
     """Text normalized the way ``search_tokens`` normalizes each token."""
-    return _strip_marks(unicodedata.normalize("NFKC", str(value or "")).casefold())
+    # Restore Hangul syllables after removing accents. The FTS bigrams and
+    # the CJK phrase matcher both operate on syllables, not decomposed jamo.
+    folded = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return unicodedata.normalize("NFC", _strip_marks(folded))
 
 
 def search_tokens(value: object, *, unigrams: bool = False) -> list[str]:
@@ -462,6 +510,11 @@ def passage_view(value: object) -> str:
     return unicodedata.normalize("NFKC", str(value or "")).casefold()
 
 
+def coverage_tokens(value: str) -> list[str]:
+    """Keep Hangul words intact when deciding whether an FTS candidate qualifies."""
+    return _bounded_tokens(unglued_tokens(value, unigrams=False, whole_hangul=True))
+
+
 def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False) -> list[str]:
     """Distinct query tokens, at most ``MAX_QUERY_TOKENS`` of them.
 
@@ -470,6 +523,10 @@ def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False
     to a symbol (see ``unglued_tokens``).
     """
     tokens = unglued_tokens(value, unigrams=unigrams) if unglued else search_tokens(value, unigrams=unigrams)
+    return _bounded_tokens(tokens)
+
+
+def _bounded_tokens(tokens: Iterable[str]) -> list[str]:
     unique = list(dict.fromkeys(tokens))
     if len(unique) <= MAX_QUERY_TOKENS:
         return unique
