@@ -411,7 +411,7 @@ async def test_late_binding_runtime_behavior_observes_facade_patches(monkeypatch
             self.kw = kw
 
     fake_types = SimpleNamespace(
-        Content=lambda **kw: SimpleNamespace(**kw),
+        Content=SimpleNamespace,
         Part=_FakePart,
         GenerateContentConfig=_FakeGenerateContentConfig,
         HttpOptions=lambda **kw: ("http_options", kw),
