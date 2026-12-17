@@ -685,3 +685,37 @@ async def test_research_opener_only_speaks_and_next_turn_keeps_registered_tools(
         assert not (first["config"].tools if provider == "gemini" else first.get("tools"))
         assert await client.prompt_ephemeral(_INSTRUCTION) is True
         assert executed == ["c1"] and request.call_count == 3
+
+
+@pytest.mark.parametrize("research_first", [True, False])
+async def test_pending_toolkit_notice_runs_before_research_opener(research_first):
+    from main_logic.toolkit import turn_check
+    from main_logic.topic.delivery import build_topic_hook_callback
+    from tests.unit.test_proactive_sm_integration import DELIVERY_ACK_FUTURE_KEY, _make_mgr
+
+    client = _seeded(_client("openai", handler=_recording_handler([])))
+    manager = _make_mgr(session=client)
+    manager._user_turn_serial = 5
+    with patch.object(manager, "submit_proactive_callback") as submit:
+        assert turn_check.deliver_builtin_followup(
+            manager, verdict="promised", lang="en", user_turn_serial=5
+        ) == "not_called"
+    notice = submit.call_args.args[0]
+    report = build_topic_hook_callback(
+        {"hook_id": "sky", "interest": "stars", "_research_summary": "Orion is visible."},
+        lang="en",
+    )
+    notice_ack = notice[DELIVERY_ACK_FUTURE_KEY] = asyncio.get_running_loop().create_future()
+    report_ack = report[DELIVERY_ACK_FUTURE_KEY] = asyncio.get_running_loop().create_future()
+    batch = [report, notice] if research_first else [notice, report]
+    client.script = [_text_step("openai", "Checking that now.")]
+    with patch.object(client, "prompt_ephemeral", wraps=client.prompt_ephemeral) as prompt:
+        assert await manager._deliver_agent_callbacks_text(batch)
+        assert prompt.await_count == 1
+        assert prompt.await_args.kwargs.get("allow_tools", True)
+        assert notice["summary"] in prompt.await_args.args[0]
+        assert "Orion" not in prompt.await_args.args[0]
+
+    assert turn_check.grant_allows(manager, manager.current_speech_id)
+    assert notice_ack.result() is True
+    assert report_ack.result() is False  # TopicHookPool keeps it for another turn.

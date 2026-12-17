@@ -3270,6 +3270,18 @@ class ProactiveMixin:
                 callbacks_snapshot[:] = []
                 self.proactive_manager.release_inflight_noop()
                 return False
+            # An opener is optional. A queued follow-up may need tools to
+            # finish the user's request. Keep its prompt and receipt separate,
+            # handing the report back to TopicHookPool before showing a teaser.
+            reports = [
+                cb for cb in active_callbacks
+                if isinstance(cb, dict) and cb.get("channel") == "topic_hook" and cb.get("_speech_only")
+            ]
+            speech_only = bool(reports) and len(reports) == len(active_callbacks)
+            if reports and not speech_only:
+                self._retract_topic_hook_snapshots(reports)
+                active_callbacks = self.filter_deliverable_callbacks(active_callbacks)
+                callbacks_snapshot[:] = active_callbacks
             # Deep-topic teaser: now committed to opening (passed both re-gates
             # and the preempt check), surface the frontend-only "she has a topic
             # she'd like to bring up" bubble just before the opener streams. One
@@ -3456,9 +3468,6 @@ class ProactiveMixin:
             # retry of a failed attempt binds it to the retry's turn.
             from main_logic.toolkit.turn_check import bind_grant
 
-            # One prompt covers the whole batch. A prepared research report
-            # needs expression only, even when delivered beside another result.
-            speech_only = any(cb.get("_speech_only") for cb in active_callbacks)
             if not speech_only:
                 bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
             try:
@@ -5001,8 +5010,8 @@ class ProactiveMixin:
     def _retract_topic_hook_snapshots(self, callbacks: list) -> int:
         """Mark in-flight topic-hook snapshot entries retracted + ack False so the
         text delivery path drops them and ``TopicHookPool`` retries on a text
-        session. This is the voice-specific subset of the broader topic release
-        gate: a snapshot held by an in-flight ``trigger_agent_callbacks`` is in
+        session. Used on voice takeover and to defer research in mixed
+        batches. A snapshot held by an in-flight ``trigger_agent_callbacks`` is in
         neither pending queue, so the voice-start sweep can't reach it. Returns
         the number retracted."""
         n = 0
