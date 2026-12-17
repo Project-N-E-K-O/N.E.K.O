@@ -1995,7 +1995,15 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     }
                     const hostForPng = window.AvatarRuntimeHost;
                     const oldEffectiveKind = oldModelType === 'live3d' ? (oldLive3dSubType || 'vrm') : oldModelType;
-                    const hasPngOwnershipTransferred = (): boolean => {
+                    const prePngHostToken = typeof hostForPng?.getSwitchToken === 'function'
+                        ? hostForPng.getSwitchToken()
+                        : null;
+                    const getResultHostToken = (): number | null => (
+                        typeof pngtuberResult.hostToken === 'number'
+                            ? pngtuberResult.hostToken
+                            : null
+                    );
+                    const hasPngOwnershipTransferred = (ownedPostLoadToken: number | null = null): boolean => {
                         if (window.appState?.isSwitchingCatgirl) return true;
                         if ((window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt) return true;
                         if (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) return true;
@@ -2009,20 +2017,40 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         if (activeHostKind && activeHostKind !== 'pngtuber' && activeHostKind !== oldEffectiveKind) {
                             return true;
                         }
+                        const currentHostToken = typeof hostForPng?.getSwitchToken === 'function'
+                            ? hostForPng.getSwitchToken()
+                            : null;
+                        if (ownedPostLoadToken !== null
+                            && currentHostToken !== null
+                            && currentHostToken !== ownedPostLoadToken) {
+                            return true;
+                        }
                         return false;
                     };
-                    const restorePngModelTypeIfStillOwned = (): void => {
+                    const restorePngModelTypeIfStillOwned = (ownedPostLoadToken: number | null = null): void => {
                         if (!typeChanged || !window.lanlan_config || window.lanlan_config.model_type !== 'pngtuber') {
                             return;
                         }
-                        if (hasPngOwnershipTransferred()) {
+                        if (hasPngOwnershipTransferred(ownedPostLoadToken)) {
+                            return;
+                        }
+                        const activeHostKind = typeof hostForPng?.getActiveKind === 'function'
+                            ? (hostForPng.getActiveKind() || '')
+                            : '';
+                        const currentHostToken = typeof hostForPng?.getSwitchToken === 'function'
+                            ? hostForPng.getSwitchToken()
+                            : null;
+                        if (activeHostKind === 'pngtuber'
+                            && prePngHostToken !== null
+                            && currentHostToken !== null
+                            && currentHostToken !== prePngHostToken) {
                             return;
                         }
                         window.lanlan_config.model_type = oldModelType;
                         window.lanlan_config.live3d_sub_type = oldLive3dSubType || '';
                     };
                     const isPngReloadStale = (expectedPostLoadToken: number | null = null): boolean => {
-                        if (hasPngOwnershipTransferred()) return true;
+                        if (hasPngOwnershipTransferred(expectedPostLoadToken)) return true;
                         const latestHostKind = typeof hostForPng?.getLatestRequestedKind === 'function'
                             ? hostForPng.getLatestRequestedKind()
                             : '';
@@ -2047,30 +2075,28 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         await window.loadPNGTuberAvatar(pngtuberConfig, pngtuberLoadOptions);
                     } catch (pngLoadErr) {
                         if (pngtuberResult.stale === true) {
-                            restorePngModelTypeIfStillOwned();
+                            restorePngModelTypeIfStillOwned(getResultHostToken());
                             console.log('[Model] PNGTuber 热重载在异常路径已过期，跳过配置覆写与旧模型卸载');
                             return false;
                         }
                         throw pngLoadErr;
                     }
                     if (pngtuberResult.stale === true) {
-                        restorePngModelTypeIfStillOwned();
+                        restorePngModelTypeIfStillOwned(getResultHostToken());
                         console.log('[Model] PNGTuber 热重载已过期，跳过配置覆写与旧模型卸载');
                         return false;
                     }
                     if (pngtuberResult.aborted === true) {
-                        restorePngModelTypeIfStillOwned();
+                        restorePngModelTypeIfStillOwned(getResultHostToken());
                         console.log('[Model] PNGTuber 热重载已中止，跳过提交与回滚:', pngtuberResult.reason || '');
                         return false;
                     }
                     if (pngtuberResult.mounted === false && pngtuberResult.reason === 'load-failed') {
                         throw new Error('PNGTuber model load failed');
                     }
-                    const atomicPostLoadToken = typeof pngtuberResult.hostToken === 'number'
-                        ? pngtuberResult.hostToken
-                        : null;
+                    const atomicPostLoadToken = getResultHostToken();
                     if (isPngReloadStale(atomicPostLoadToken)) {
-                        restorePngModelTypeIfStillOwned();
+                        restorePngModelTypeIfStillOwned(atomicPostLoadToken);
                         console.log('[Model] PNGTuber 热重载在加载完成后已被新切换取代，跳过配置覆写与旧模型卸载');
                         return false;
                     }
@@ -2089,7 +2115,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             ? await unmountRes
                             : unmountRes;
                         if (settledUnmount?.stale || isPngReloadStale(postLoadHostToken)) {
-                            restorePngModelTypeIfStillOwned();
+                            restorePngModelTypeIfStillOwned(postLoadHostToken);
                             console.log('[Model] PNGTuber 卸载旧形象时已被新切换取代，跳过提交');
                             return false;
                         }

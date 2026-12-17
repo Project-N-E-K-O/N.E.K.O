@@ -2978,5 +2978,50 @@ describe('interpage app-shell domain contract', () => {
     expect(env.win._lastModelReloadResult).toBe(false);
     expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/newer-B.png');
     expect(toasts).toEqual([]);
+
+    // (6) Greptile P1: Cross-type reload A (VRM -> PNGTuber) superseded by direct loadPNGTuberAvatar B
+    // (advances hostToken without bumping _modelReloadGeneration) must NOT restore lanlan_config.model_type to 'vrm'.
+    activeHostKind = 'vrm';
+    latestRequestedHostKind = 'vrm';
+    hasPngAdapter = true;
+    (env.win.lanlan_config as Record<string, unknown>).model_type = 'live3d';
+    (env.win.lanlan_config as Record<string, unknown>).live3d_sub_type = 'vrm';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      // A mounts PNGTuber and records its hostToken
+      hostToken += 1;
+      activeHostKind = 'pngtuber';
+      latestRequestedHostKind = 'pngtuber';
+      if (opts?.resultTarget) {
+        opts.resultTarget.mounted = true;
+        opts.resultTarget.stale = false;
+        opts.resultTarget.hostToken = hostToken;
+      }
+      // Direct loadPNGTuberAvatar call B finishes before A resumes (advances hostToken, no _modelReloadGeneration change)
+      hostToken += 1;
+      (env.win.lanlan_config as Record<string, any>).pngtuber = { idle_image: '/direct-B.png' };
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect((env.win.lanlan_config as Record<string, any>).model_type).toBe('pngtuber');
+    expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/direct-B.png');
+
+    // (6b) Cross-type reload A (VRM -> PNGTuber) returns stale:true without hostToken while direct call B mounted PNGTuber
+    activeHostKind = 'vrm';
+    latestRequestedHostKind = 'vrm';
+    (env.win.lanlan_config as Record<string, unknown>).model_type = 'live3d';
+    (env.win.lanlan_config as Record<string, unknown>).live3d_sub_type = 'vrm';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      hostToken += 1;
+      activeHostKind = 'pngtuber';
+      latestRequestedHostKind = 'pngtuber';
+      if (opts?.resultTarget) {
+        opts.resultTarget.stale = true;
+      }
+      return null;
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect((env.win.lanlan_config as Record<string, any>).model_type).toBe('pngtuber');
   });
 });

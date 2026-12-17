@@ -2338,33 +2338,11 @@ test('11. R2 review fix (CodeRabbit 4963046174): handleCatgirlSwitch resumes pau
 
 test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards & PNGTuber switch stale retry', async () => {
     // (1)-(7) vrm-init.js checkAndLoadVRM guards:
-    const vrmContainer = makeFakeElement('vrm-container');
-    vrmContainer.style.display = 'none';
-    vrmContainer.classList.add('hidden');
-    const vrmCanvas = makeFakeElement('vrm-canvas');
-    vrmCanvas.style.visibility = 'hidden';
-    vrmCanvas.style.pointerEvents = 'none';
-    const live2dContainer = makeFakeElement('live2d-container');
-    live2dContainer.style.display = 'block';
-    const mmdContainer = makeFakeElement('mmd-container');
-    mmdContainer.style.display = 'none';
-    let floatingButtonsEl = null;
-    const doc = makeFakeDocument({
-        'vrm-container': vrmContainer,
-        'vrm-canvas': vrmCanvas,
-        'live2d-container': live2dContainer,
-        'mmd-container': mmdContainer,
-    });
-    const origGetEl = doc.getElementById;
-    doc.getElementById = (id) => {
-        if (id === 'vrm-floating-buttons') return floatingButtonsEl;
-        return origGetEl(id);
-    };
-
     let mainUIHidden = false;
     let loadCalls = 0;
     let loadShouldSetReady = true;
     let fetchHook = null;
+    let vmDoc = null;
     const vrmMgr = {
         _isInitialized: true,
         _isDisposed: false,
@@ -2376,7 +2354,7 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
         _activeLoadToken: 1,
         scene: {},
         camera: {},
-        renderer: { domElement: vrmCanvas },
+        renderer: { domElement: null },
         currentModel: null,
         resumeCalls: 0,
         pauseCalls: 0,
@@ -2385,7 +2363,9 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
         pauseRendering() { this.pauseCalls += 1; this._animationFrameId = null; },
         setupFloatingButtons() {
             this.setupButtonsCalls += 1;
-            floatingButtonsEl = makeFakeElement('vrm-floating-buttons');
+            if (vmDoc) {
+                vmDoc._elements.set('vrm-floating-buttons', makeFakeElement('vrm-floating-buttons'));
+            }
         },
         async loadModel(url) {
             loadCalls += 1;
@@ -2397,10 +2377,9 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
     const unmountCalls = [];
     let hostActiveKind = 'live2d';
     let hostToken = 1;
-    const { win, cleanup } = createHostVm(
+    const { win, doc, cleanup } = createHostVm(
         ['static/vrm/vrm-init.js'],
         {
-            document: doc,
             VRM_PATHS: { isLoaded: true },
             convertVRMModelPath: (p) => p,
             isMainUIHiddenByModelManager: () => mainUIHidden,
@@ -2438,6 +2417,18 @@ test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards
             },
         }
     );
+    vmDoc = doc;
+    const vrmContainer = doc.getElementById('vrm-container');
+    vrmContainer.style.display = 'none';
+    vrmContainer.classList.add('hidden');
+    const vrmCanvas = doc.getElementById('vrm-canvas');
+    vrmCanvas.style.visibility = 'hidden';
+    vrmCanvas.style.pointerEvents = 'none';
+    vrmMgr.renderer.domElement = vrmCanvas;
+    const live2dContainer = doc.getElementById('live2d-container');
+    live2dContainer.style.display = 'block';
+    const mmdContainer = doc.getElementById('mmd-container');
+    mmdContainer.style.display = 'none';
 
     try {
         win.VRM_PATHS.isLoaded = true;
