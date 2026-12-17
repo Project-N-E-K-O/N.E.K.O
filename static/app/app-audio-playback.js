@@ -672,7 +672,9 @@
         }
 
         var live2dContainer = document.getElementById('live2d-container');
-        if (live2dContainer && live2dContainer.style.display !== 'none' && !live2dContainer.classList.contains('hidden')) {
+        if (live2dContainer && live2dContainer.style.display !== 'none'
+            && !live2dContainer.classList.contains('hidden')
+            && !live2dContainer.classList.contains('minimized')) {
             return 'live2d';
         }
 

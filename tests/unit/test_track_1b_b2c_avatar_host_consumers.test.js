@@ -3555,3 +3555,180 @@ test('15. R10 CodeRabbit fixes: character switch pins effectiveModelType on comm
         }
     }
 });
+
+test('16. R12 cloud-pr-review R3 fixes: roll-forward resumes paused PNGTuber rendering, minimized Live2D does not hijack lip-sync, and cross-type VRM respects active non-VRM goodbye state', async () => {
+    // (1) PNGTuber A -> PNGTuber B switch where WS switches to B and B load fails -> roll-forward must clear _renderingPaused.
+    {
+        const pngMgr = {
+            _isDisposed: false,
+            _goodbyeClicked: false,
+            _isInReturnState: false,
+            _renderingPaused: false,
+            pauseRendering() { this._renderingPaused = true; },
+            resumeRendering() { this._renderingPaused = false; },
+            show() {},
+            hide() {},
+        };
+        const oldSock = { readyState: 1, send() {}, close() {} };
+        const newSock = { readyState: 1, send() {}, close() {} };
+        const rfAppState = {
+            socket: oldSock,
+            isSwitchingCatgirl: false,
+            _switchAttemptCounter: 0,
+            _currentSwitchAttemptId: null,
+            _pendingCatgirlSwitch: null,
+            heartbeatInterval: null,
+            autoReconnectTimeoutId: null,
+            incomingAudioEpoch: 0,
+            incomingAudioBlobQueue: [],
+            pendingAudioChunkMetaQueue: [],
+        };
+        const rfConnect = () => { rfAppState.socket = newSock; };
+        const rfVm = createHostVm(
+            ['static/avatar/avatar-runtime-host.js', 'static/app/app-character.js'],
+            {
+                WebSocket: { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 },
+                PNGTuberManager: function () { return pngMgr; },
+                pngtuberManager: pngMgr,
+                lanlan_config: { lanlan_name: 'PngA', model_type: 'pngtuber', live3d_sub_type: '' },
+                appState: rfAppState,
+                appConst: {},
+                appUtils: { isMobile: () => false },
+                showStatusToast() {},
+                invalidatePendingMusicSearch() {},
+                clearAudioQueue: async () => {},
+                connectWebSocket: rfConnect,
+                isMainUIHiddenByModelManager: () => false,
+                loadPNGTuberAvatar: async () => {
+                    throw new Error('pngtuber_b_load_failed');
+                },
+                fetch: async (url) => {
+                    if (String(url).includes('/api/characters')) {
+                        return {
+                            ok: true,
+                            json: async () => ({
+                                '猫娘': {
+                                    PngB: { model_type: 'pngtuber', pngtuber: { idle_image: '/b.png' } },
+                                },
+                            }),
+                        };
+                    }
+                    return { ok: true, json: async () => ({ success: true }) };
+                },
+            },
+            {
+                showStatusToast() {},
+                clearAudioQueue: async () => {},
+                connectWebSocket: rfConnect,
+                isMainUIHiddenByModelManager: () => false,
+                stopRecording() {},
+                syncFloatingMicButtonState() {},
+                syncFloatingScreenButtonState() {},
+            }
+        );
+        try {
+            const host = rfVm.win.AvatarRuntimeHost;
+            const pngReg = makeSimpleHostAdapter('pngtuber', { current: pngMgr });
+            pngReg.adapter.pauseRendering = () => pngMgr.pauseRendering();
+            pngReg.adapter.resumeRendering = () => pngMgr.resumeRendering();
+            host.registerAdapter(pngReg.adapter);
+
+            await rfVm.win.handleCatgirlSwitch('PngB', 'PngA');
+            assert.equal(rfVm.win.lanlan_config.lanlan_name, 'PngB', 'switch after connectWebSocket must roll forward to PngB');
+            assert.equal(pngMgr._renderingPaused, false, 'roll-forward must resume paused PNGTuber rendering');
+        } finally {
+            rfVm.cleanup();
+        }
+    }
+
+    // (2) app-audio-playback.js: minimized #live2d-container (inline display cleared + .minimized class) must not hijack stopLipSync from active PNGTuber.
+    {
+        const pngLipStops = [];
+        const l2dLipStops = [];
+        const audioVm = createHostVm(
+            ['static/avatar/avatar-runtime-host.js', 'static/app/app-audio-playback.js'],
+            {
+                appState: {
+                    lipSyncActive: true,
+                    incomingAudioEpoch: 0,
+                    audioQueue: [],
+                    audioBufferQueue: [],
+                    incomingAudioBlobQueue: [],
+                    scheduledSources: [],
+                    pendingAudioChunkMetaQueue: [],
+                },
+                appConst: {},
+                appUtils: {},
+                lanlan_config: { lanlan_name: 'Neko', model_type: 'pngtuber', live3d_sub_type: '' },
+                live2dManager: { setMouthOpenY() { l2dLipStops.push('live2d'); } },
+            }
+        );
+        try {
+            const audHost = audioVm.win.AvatarRuntimeHost;
+            audHost.registerAdapter(makeSimpleHostAdapter('pngtuber', {
+                current: { stopLipSync() { pngLipStops.push('pngtuber'); } },
+            }).adapter);
+            audHost.markActive('pngtuber', { source: 'audio-minimized-test' });
+            const l2dEl = audioVm.doc.getElementById('live2d-container');
+            l2dEl.style.display = '';
+            l2dEl.classList.remove('hidden');
+            l2dEl.classList.add('minimized');
+            const pngEl = audioVm.doc.getElementById('pngtuber-container');
+            pngEl.style.display = 'none';
+            pngEl.classList.add('hidden');
+
+            audioVm.win.appAudioPlayback.clearAudioQueueWithoutDecoderReset();
+            assert.deepEqual(pngLipStops, ['pngtuber'], 'minimized #live2d-container must not hijack stopLipSync away from active PNGTuber');
+            assert.deepEqual(l2dLipStops, []);
+        } finally {
+            audioVm.cleanup();
+        }
+    }
+
+    // (3) vrm-init.js: cross-type VRM fallback skips when current active Live2D/PNGTuber is in _goodbyeClicked state.
+    {
+        let vrmLoadCalls = 0;
+        const vrmMgr = {
+            _isInitialized: true,
+            _isDisposed: false,
+            _goodbyeClicked: false,
+            _isInReturnState: false,
+            scene: {},
+            camera: {},
+            renderer: { domElement: null },
+            currentModel: null,
+            async loadModel() { vrmLoadCalls += 1; },
+        };
+        const gbVm = createHostVm(
+            ['static/vrm/vrm-init.js'],
+            {
+                VRM_PATHS: { isLoaded: true },
+                convertVRMModelPath: (p) => p,
+                isMainUIHiddenByModelManager: () => false,
+                lanlan_config: { lanlan_name: 'Miko', model_type: 'pngtuber', live3d_sub_type: '' },
+                pngtuberManager: { _goodbyeClicked: true, _isInReturnState: false },
+                vrmManager: vrmMgr,
+                fetch: async () => ({
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            Miko: {
+                                model_type: 'live3d',
+                                live3d_sub_type: 'vrm',
+                                _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/miko.vrm' } } },
+                            },
+                        },
+                    }),
+                }),
+            }
+        );
+        try {
+            gbVm.win.VRM_PATHS.isLoaded = true;
+            gbVm.win.vrmManager = vrmMgr;
+            await gbVm.win.checkAndLoadVRM();
+            assert.equal(vrmLoadCalls, 0, 'cross-type VRM fallback must skip while active PNGTuber is in goodbye/return state');
+        } finally {
+            gbVm.cleanup();
+        }
+    }
+});

@@ -3371,6 +3371,11 @@
                 console.warn('[猫娘切换] 前滚提交头像范围失败:', avatarErr);
             }
             clearGoodbyeStateForCharacterSwitch();
+            // 切换入口 pauseAllAvatarRuntimesForSwitch 暂停了四类形象（含 PNGTuber _renderingPaused=true），
+            // 前滚路径必须恢复目标渲染器的渲染，防止 PNGTuber 后续 show() 后仍保持冻住。
+            if (localModelPage) {
+                resumePausedAvatarRuntimeOnRollback(getAvatarHost());
+            }
             restoreChatComposerUnlessModelManagerHidden();
             if (typeof window.resetAgentUiForCharacterSwitch === 'function') {
                 Promise.resolve(window.resetAgentUiForCharacterSwitch(newCatgirl))

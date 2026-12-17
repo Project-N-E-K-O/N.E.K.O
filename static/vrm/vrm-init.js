@@ -1144,9 +1144,17 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] 临时/教程形象覆盖进行中，跳过跨类型 VRM 兜底');
             return;
         }
-        // 目标 VRM 处于离开/返回态时，不得在无法展示目标 VRM 的前提下停用当前正在工作的旧形象。
-        if (isCrossTypeFallback && (window.vrmManager?._goodbyeClicked || window.vrmManager?._isInReturnState)) {
-            console.debug('[VRM Check] VRM 处于离开/返回状态，跳过跨类型 VRM 交接');
+        const hasOtherAvatarInGoodbyeOrReturn = () => ['live2d', 'mmd', 'pngtuber'].some((kind) => {
+            const mgr = hostForCheck?.getAdapter?.(kind)?.getManager?.() || window[`${kind}Manager`];
+            return Boolean(mgr && (mgr._goodbyeClicked || mgr._isInReturnState));
+        });
+        // 目标 VRM 或当前在屏其他形象处于离开/返回态时，不得静默执行跨类型 VRM 交接。
+        if (isCrossTypeFallback && (
+            window.vrmManager?._goodbyeClicked
+            || window.vrmManager?._isInReturnState
+            || hasOtherAvatarInGoodbyeOrReturn()
+        )) {
+            console.debug('[VRM Check] 目标 VRM 或当前形象处于离开/返回状态，跳过跨类型 VRM 交接');
             return;
         }
         const needsCrossTypeCleanup = isCrossTypeFallback || hasOtherMountedAdapter || hasOtherVisibleContainer;
@@ -1306,7 +1314,11 @@ window.checkAndLoadVRM = async function () {
         const isVrmInGoodbyeOrReturn = Boolean(
             checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
         );
-        if (isCrossTypeFallback && (isVrmInGoodbyeOrReturn || hasTemporaryRuntimeAvatarOverride())) {
+        if (isCrossTypeFallback && (
+            isVrmInGoodbyeOrReturn
+            || hasOtherAvatarInGoodbyeOrReturn()
+            || hasTemporaryRuntimeAvatarOverride()
+        )) {
             restoreFailedCrossTypeVrmContainer();
             return;
         }
