@@ -198,8 +198,8 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
 
 
 @pytest.mark.parametrize("material", ["image", "screen_text", "plain"])
-@pytest.mark.parametrize("switch", ["unchanged", "off", "off_on"])
-async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, material, switch):
+@pytest.mark.parametrize("switch", ["unchanged", "off", "off_on", "saved_off", "read_error", "takeover"])
+async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, tmp_path, material, switch):
     from types import SimpleNamespace
 
     from main_logic.proactive_chat import contracts
@@ -213,7 +213,40 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     host = get_runtime(manager)
     pool = resources.InferenceBudget(max_concurrent=1)
     monkeypatch.setattr(resources, "inference_budget", pool)
-    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    prepared = False
+    saved = []
+    read = preferences.aload_global_conversation_settings
+    if switch == "saved_off":
+        from utils.config_manager import ConfigManager
+
+        config = ConfigManager.__new__(ConfigManager)
+        config.docs_dir = tmp_path
+        config.app_docs_dir = config.anchor_root = config.committed_selected_root = tmp_path
+        config.config_dir = tmp_path / "config"
+        config.project_config_dir = tmp_path / "bundle"
+        config.config_dir.mkdir()
+        config._isolated_runtime = True
+        config._verbose = False
+        config._readable_docs_dir = None
+        config.recovery_committed_root_unavailable = False
+        monkeypatch.setattr(preferences, "_config_manager", config)
+        monkeypatch.setattr(preferences, "_preferences_write_generation", 0)
+        monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(config.config_dir / "user_preferences.json"))
+        monkeypatch.setattr("utils.module_warmup.request_config_rewarm", Mock())
+
+    async def current_settings(*, strict):
+        assert strict
+        if switch == "saved_off":
+            return await read(strict=True)
+        if prepared and switch == "read_error":
+            raise OSError("settings unavailable")
+        if prepared and switch == "takeover":
+            await asyncio.sleep(0)
+            manager.state.is_proactive_preempted = lambda _: True
+        return {}
+
+    settings = AsyncMock(side_effect=current_settings)
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", settings)
     monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: True)
     request = AsyncMock(return_value=MessengerTurnOutcome(True, text="local reply"))
     done = generation.Phase2Generation(result=contracts.ProactiveChatResult(body={"done": True}))
@@ -225,7 +258,12 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     monkeypatch.setattr(generation, "_release_proactive_turn", release)
 
     def switch_screen():
-        if switch != "unchanged":
+        nonlocal prepared
+        prepared = True
+        if switch == "saved_off":
+            # The store has committed but the manager has not seen a UI update yet.
+            saved.append(preferences.save_global_conversation_settings_versioned({"proactiveVisionEnabled": False}))
+        if switch in ("off", "off_on"):
             manager._proactive_vision_enabled = False
             manager._proactive_vision_revocation_epoch += 1
             if switch == "off_on":
@@ -261,13 +299,20 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             vision_consent_required=material == "screen_text", prompt_context=context, on_model_reply=reply,
         )
         stopped = switch != "unchanged" and material != "plain"
-        assert manager._proactive_vision_revocation_epoch == int(switch != "unchanged")
+        assert prepared
+        if switch == "saved_off":
+            assert saved[0].success and saved[0].snapshot.settings["proactiveVisionEnabled"] is False
+        if material == "plain":
+            settings.assert_awaited_once_with(strict=True)
+        assert manager._proactive_vision_revocation_epoch == int(switch in ("off", "off_on"))
         assert request.await_count == reply.call_count == int(not stopped)
         assert pool.snapshot()["proactive"]["attempts"] == int(not stopped)
         assert pool.diagnostics()["active"] == 0
         fallback.assert_not_awaited()
         assert not branches(host)
-        if stopped:
+        if stopped and switch == "takeover":
+            assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        elif stopped:
             release.assert_awaited_once_with(manager, "s")
             assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
     finally:
