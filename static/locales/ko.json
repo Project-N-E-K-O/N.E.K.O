@@ -2000,6 +2000,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "hopscotch": "Hopscotch",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -2091,6 +2092,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "hopscotch": "Hopscotch",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
