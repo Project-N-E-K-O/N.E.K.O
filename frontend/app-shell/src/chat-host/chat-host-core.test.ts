@@ -25,6 +25,7 @@ import {
   createChatShellStateMachine,
   createChatSurfaceProtocol,
   initBootstrapShellStateMachine,
+  initBootstrapStateAndGeometry,
   initBootstrapSurfaceProtocol,
   registerChatHostCoreDomain,
 } from './index';
@@ -170,8 +171,10 @@ function createEventTarget() {
 
 function createChatHostSandbox(options?: {
   bodyClasses?: string[];
+  bodyAttributes?: Record<string, string>;
   isElectronPet?: boolean;
   initialFontPreset?: string | null;
+  deferReactGlobal?: boolean;
 }) {
   const winTarget = createEventTarget();
   const docTarget = createEventTarget();
@@ -197,6 +200,11 @@ function createChatHostSandbox(options?: {
 
   const docElement = createMockElement();
   const body = createMockElement({ classList: createClassList(options?.bodyClasses ?? []) });
+  if (options?.bodyAttributes) {
+    for (const [key, value] of Object.entries(options.bodyAttributes)) {
+      body.setAttribute(key, value);
+    }
+  }
   const documentObj: Record<string, unknown> = Object.assign({}, docTarget, {
     readyState: 'loading',
     hidden: false,
@@ -230,6 +238,13 @@ function createChatHostSandbox(options?: {
     }
   }
 
+  const reactStub = {
+    mount(_root: unknown, nextProps: Record<string, unknown>) {
+      mountedProps = nextProps;
+    },
+    unmount() {},
+  };
+
   const winObj: Record<string, unknown> = Object.assign({}, winTarget, {
     document: documentObj,
     location: { pathname: '/chat', search: '', hash: '' },
@@ -248,12 +263,7 @@ function createChatHostSandbox(options?: {
     cancelAnimationFrame: () => {},
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
-    NekoChatWindow: {
-      mount(_root: unknown, nextProps: Record<string, unknown>) {
-        mountedProps = nextProps;
-      },
-      unmount() {},
-    },
+    ...(options?.deferReactGlobal ? {} : { NekoChatWindow: reactStub }),
     dispatchEvent(event: { type: string; detail?: unknown }) {
       dispatchedCustomEvents.push(event);
       return winTarget.dispatchEvent(event);
@@ -301,6 +311,9 @@ function createChatHostSandbox(options?: {
     storage,
     dispatchedCustomEvents,
     getMountedProps: () => mountedProps,
+    installReactStub: () => {
+      winObj.NekoChatWindow = reactStub;
+    },
     listenerCount: winTarget.listenerCount,
   };
 }
@@ -466,10 +479,15 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     expect(manifest.version).toBe(1);
     expect(manifest.parts).toHaveLength(12);
 
-    const env = createChatHostSandbox();
+    const env = createChatHostSandbox({ deferReactGlobal: true });
+    expect(env.win.NekoChatWindow).toBeUndefined();
     vm.runInContext(chatBundleCode, env.context, { filename: 'neko-chat-shell.iife.js' });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
     expect(registry.initDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
+    expect(env.win.NekoChatWindow).toBeUndefined();
+    // Match templates/chat.html and templates/index.html load order:
+    // React IIFE mounts NekoChatWindow only after chat-host-core domain init succeeds.
+    env.installReactStub();
 
     // Keep reference to the transition bridge before resize-drag-and-api.js deletes window.__appReactChatWindowParts.
     const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
@@ -785,5 +803,173 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     );
     expect(notifications).toBe(1);
     expect(first.getState().lastSnapshotSeq).toBe(5);
+  });
+
+  it('prevents a replaced protocol instance from re-attaching listeners via connect(), while still allowing standalone reconnect after destroy()', async () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    const first = initBootstrapSurfaceProtocol(env.win);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    // Standalone destroy -> reconnect without replacement still works.
+    first.destroy();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(0);
+    await first.connect();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    // Destroy A then init B replaces A; stale A.connect() must NOT re-attach a second listener.
+    first.destroy();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(0);
+    const second = initBootstrapSurfaceProtocol(env.win);
+    expect(second).not.toBe(first);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    await first.connect();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    // An independent standalone protocol created directly on the same window is NOT superseded.
+    const standalone = createChatSurfaceProtocol({ window: env.win, parts: {} });
+    await standalone.connect();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(2);
+    standalone.destroy();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    second.destroy();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(0);
+
+    const CustomEventCtor = env.win.CustomEvent as new (
+      type: string,
+      init?: { detail?: unknown },
+    ) => { type: string; detail?: unknown };
+    (env.win.dispatchEvent as (evt: { type: string; detail?: unknown }) => void)(
+      new CustomEventCtor(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT, {
+        detail: {
+          protocolVersion: 1,
+          seq: 101,
+          epoch: 1,
+          hostSession: 's-replaced',
+          visible: true,
+          renderActive: true,
+          surfaceMode: 'compact',
+          minimizedImplementation: 'same-window-page-ball',
+          hostKind: 'standalone',
+        },
+      }),
+    );
+    expect(first.getStatus().lastSeenSeq).toBe(-1);
+    expect(second.getStatus().lastSeenSeq).toBe(-1);
+  });
+
+  it('rebinds a reused protocol instance to the new parts bag so buffered snapshots flush into the new state machine on connect()', async () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    const first = initBootstrapSurfaceProtocol(env.win);
+    const buffered = first.ingestSnapshot({
+      protocolVersion: 1,
+      seq: 1,
+      epoch: 1,
+      hostSession: 's-rebind-proto',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'standalone',
+    });
+    expect(buffered.applied).toBe(true);
+    expect(first.getLatestSnapshot()?.seq).toBe(1);
+
+    // Replace transitional parts bag and re-init protocol, then install state machine on the new bag.
+    delete env.win.__appReactChatWindowParts;
+    const reused = initBootstrapSurfaceProtocol(env.win);
+    expect(reused).toBe(first);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    const machine = initBootstrapShellStateMachine(env.win);
+    // Simulate finalize deleting the global transitional bag before connect().
+    delete env.win.__appReactChatWindowParts;
+    await reused.connect();
+
+    expect(reused.getLatestSnapshot()?.seq).toBe(1);
+    expect(machine.getState().lastSnapshotSeq).toBe(1);
+    reused.destroy();
+  });
+
+  it('rebinds a reused state machine to the current host parts bag so compact Electron hosts still coerce full -> compact', () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      bodyAttributes: { 'data-chat-host-kind': 'compact' },
+      isElectronPet: false,
+    });
+    const first = initBootstrapShellStateMachine(env.win);
+    let notifications = 0;
+    first.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Replace transitional parts bag, re-init state machine, then initialize state & geometry on the new bag.
+    delete env.win.__appReactChatWindowParts;
+    const second = initBootstrapShellStateMachine(env.win);
+    expect(second).toBe(first);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const prevLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    try {
+      (globalThis as Record<string, unknown>).document = env.doc;
+      (globalThis as Record<string, unknown>).window = env.win;
+      (globalThis as Record<string, unknown>).localStorage = env.win.localStorage;
+      initBootstrapStateAndGeometry();
+
+      // Even after transitional global cleanup, requesting 'full' on a compact host must coerce to 'compact'.
+      delete env.win.__appReactChatWindowParts;
+      const result = second.requestSurfaceMode('full', { source: 'test-rebind-compact-host' });
+      expect(result.mode).toBe('compact');
+      expect(second.getSurfaceMode()).toBe('compact');
+      expect(second.getState().surfaceMode).toBe('compact');
+
+      // Re-init after state-and-geometry was already installed must still preserve coercion via fallback.
+      const third = initBootstrapShellStateMachine(env.win);
+      expect(third).toBe(first);
+      expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+      expect(third.requestSurfaceMode('full', { source: 'test-rebind-preserve-coerce' }).mode).toBe(
+        'compact',
+      );
+
+      // Existing subscriber registered on `first` must still fire exactly once per DOM snapshot.
+      const beforeNotifications = notifications;
+      const CustomEventCtor = env.win.CustomEvent as new (
+        type: string,
+        init?: { detail?: unknown },
+      ) => { type: string; detail?: unknown };
+      (env.win.dispatchEvent as (evt: { type: string; detail?: unknown }) => void)(
+        new CustomEventCtor(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT, {
+          detail: {
+            protocolVersion: 1,
+            seq: 12,
+            epoch: 1,
+            hostSession: 's-rebind-sm',
+            visible: true,
+            renderActive: true,
+            surfaceMode: 'compact',
+            minimizedImplementation: 'same-window-page-ball',
+            hostKind: 'compact',
+          },
+        }),
+      );
+      expect(notifications).toBe(beforeNotifications + 1);
+      expect(first.getState().lastSnapshotSeq).toBe(12);
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = prevDoc;
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWin;
+      if (prevLocalStorage === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+      else (globalThis as Record<string, unknown>).localStorage = prevLocalStorage;
+    }
   });
 });

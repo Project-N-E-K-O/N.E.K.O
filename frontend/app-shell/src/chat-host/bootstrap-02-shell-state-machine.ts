@@ -194,7 +194,8 @@ function deriveDesiredPresentationFromState(state: any): { ownerLease: any; desi
 export function createChatShellStateMachine(config?: ChatShellStateMachineConfig): any {
     const opts: ChatShellStateMachineConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let fallbackCoerceFn: ((mode: any) => any) | null = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
     const listeners: Array<(payload: any) => void> = [];
     const notifyQueue: any[] = [];
@@ -295,8 +296,17 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         if (typeof opts.coerceMode === 'function') {
             return normalizeSurfaceMode(opts.coerceMode(mode));
         }
-        if (typeof I.coerceChatSurfaceModeForHost === 'function') {
-            return normalizeSurfaceMode(I.coerceChatSurfaceModeForHost(mode));
+        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        const coerceFn =
+            (typeof I.coerceChatSurfaceModeForHost === 'function'
+                ? I.coerceChatSurfaceModeForHost
+                : null)
+            || (liveParts && typeof liveParts.coerceChatSurfaceModeForHost === 'function'
+                ? liveParts.coerceChatSurfaceModeForHost
+                : null)
+            || fallbackCoerceFn;
+        if (coerceFn) {
+            return normalizeSurfaceMode(coerceFn(mode));
         }
         return normalizeSurfaceMode(mode);
     }
@@ -1092,6 +1102,10 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
 
     function bindHostParts(targetI: Record<string, any>): boolean {
         if (!targetI || typeof targetI !== 'object') return false;
+        if (typeof I.coerceChatSurfaceModeForHost === 'function') {
+            fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
+        }
+        I = targetI;
         installMinimizedShim(targetI);
 
         const initialRestorable = targetI.lastRestorableChatSurfaceMode;
@@ -1180,7 +1194,7 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         return clonePlainObject(state.lastSnapshot);
     }
 
-    return {
+    const api = {
         LEASE_PRIORITIES,
         VALID_MINIMIZED_IMPLEMENTATIONS,
         HARD_VISIBILITY_SUPPRESSIONS,
@@ -1213,9 +1227,22 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
         bindHostParts,
         subscribe,
     };
+    stateMachinePartsRebinders.set(api, function rebindParts(nextParts: Record<string, any>) {
+        if (nextParts && typeof nextParts === 'object') {
+            if (typeof I.coerceChatSurfaceModeForHost === 'function') {
+                fallbackCoerceFn = I.coerceChatSurfaceModeForHost;
+            }
+            I = nextParts;
+        }
+    });
+    return api;
 }
 
 const installedStateMachines = new WeakMap<object, any>();
+const stateMachinePartsRebinders = new WeakMap<
+    object,
+    (nextParts: Record<string, any>) => void
+>();
 
 export function initBootstrapShellStateMachine(targetWindow?: any): any {
     const w = targetWindow || getDefaultWindow();
@@ -1239,6 +1266,10 @@ export function initBootstrapShellStateMachine(targetWindow?: any): any {
         || (w && typeof w === 'object' ? installedStateMachines.get(w) : null)
         || null;
     const machine = existing || boundCreate();
+    if (existing) {
+        const rebind = stateMachinePartsRebinders.get(existing);
+        if (rebind) rebind(I);
+    }
     if (w && typeof w === 'object') {
         installedStateMachines.set(w, machine);
     }

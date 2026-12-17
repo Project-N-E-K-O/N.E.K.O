@@ -92,6 +92,12 @@ export function normalizeRect(raw: any): ChatSurfaceBounds | null {
 }
 
 const destroyedProtocols = new WeakSet<object>();
+const activeProtocols = new WeakMap<object, ChatSurfaceProtocolApi>();
+const supersededProtocols = new WeakSet<object>();
+const protocolPartsRebinders = new WeakMap<
+    ChatSurfaceProtocolApi,
+    (nextParts: Record<string, any>) => void
+>();
 
 function cloneSnapshot(snapshot: any): any {
     if (!snapshot || typeof snapshot !== 'object') return null;
@@ -177,7 +183,8 @@ export function createChatSurfaceProtocol(
 ): ChatSurfaceProtocolApi {
     const opts: ChatSurfaceProtocolConfig = config && typeof config === 'object' ? config : {};
     const targetWindow: any = opts.window || getDefaultWindow();
-    const I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let I: Record<string, any> = getPartsBag(targetWindow, opts.parts);
+    let fallbackMachine: any = null;
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
 
     const listeners: Array<{ listener: (snapshot: ChatSurfaceSnapshot) => void; active: boolean }> = [];
@@ -213,7 +220,14 @@ export function createChatSurfaceProtocol(
     }
 
     function getMachine(): any {
-        return opts.shellStateMachine || I.shellStateMachine || null;
+        const liveParts = targetWindow && targetWindow.__appReactChatWindowParts;
+        return (
+            opts.shellStateMachine
+            || I.shellStateMachine
+            || (liveParts && liveParts.shellStateMachine)
+            || fallbackMachine
+            || null
+        );
     }
 
     function getDesktopChatSurface(): any {
@@ -707,6 +721,9 @@ export function createChatSurfaceProtocol(
     let apiRef: ChatSurfaceProtocolApi | null = null;
 
     function connect(): Promise<unknown[]> {
+        if (apiRef && supersededProtocols.has(apiRef)) {
+            return Promise.resolve([]);
+        }
         destroyed = false;
         if (apiRef) destroyedProtocols.delete(apiRef);
         const genAtEntry = connectionGeneration;
@@ -976,6 +993,14 @@ export function createChatSurfaceProtocol(
         },
     };
     apiRef = api;
+    protocolPartsRebinders.set(api, function rebindParts(nextParts: Record<string, any>) {
+        if (nextParts && typeof nextParts === 'object') {
+            if (I && I.shellStateMachine) {
+                fallbackMachine = I.shellStateMachine;
+            }
+            I = nextParts;
+        }
+    });
     return api;
 }
 
@@ -1005,16 +1030,30 @@ export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfacePro
     };
     I.isSameWindowHostKind = isSameWindowHostKind;
     I.createChatSurfaceProtocol = boundCreate;
+    const prevActive = w && typeof w === 'object' ? activeProtocols.get(w) || null : null;
     const candidate =
         (I.surfaceProtocol && typeof I.surfaceProtocol.destroy === 'function'
             ? I.surfaceProtocol
             : null)
         || (w.nekoChatSurfaceProtocol && typeof w.nekoChatSurfaceProtocol.destroy === 'function'
             ? w.nekoChatSurfaceProtocol
-            : null);
-    const protocol = candidate && !destroyedProtocols.has(candidate)
-        ? candidate
-        : boundCreate();
+            : null)
+        || prevActive;
+    const reused = !!(candidate && !destroyedProtocols.has(candidate));
+    const protocol = reused ? candidate : boundCreate();
+    if (reused) {
+        const rebind = protocolPartsRebinders.get(protocol);
+        if (rebind) rebind(I);
+    }
+    if (prevActive && prevActive !== protocol) {
+        supersededProtocols.add(prevActive);
+    }
+    if (candidate && candidate !== protocol) {
+        supersededProtocols.add(candidate);
+    }
+    if (w && typeof w === 'object') {
+        activeProtocols.set(w, protocol);
+    }
     I.surfaceProtocol = protocol;
     w.nekoChatSurfaceProtocol = protocol;
     return protocol;
