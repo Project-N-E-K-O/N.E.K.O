@@ -866,3 +866,57 @@ def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, mo
             assert (destination / "new-work").read_bytes() == b"new"
         else:
             assert not any(destination.iterdir())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("arrival", ["staged", "published", "none"])
+def test_older_reader_does_not_switch_roots_if_hobbies_arrive_during_migration(tmp_path, monkeypatch, arrival):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    config = Path("config/characters.json")
+    (source / config).parent.mkdir(parents=True, exist_ok=True)
+    (source / config).write_bytes(b'{"current":"A"}')
+    if arrival == "published":
+        (target / config).parent.mkdir(parents=True)
+        (target / config).write_bytes(b'{"current":"B"}')
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+    older = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
+    copy = migration._copy_and_verify_entry
+    publish = migration._publish_without_overwrite
+    work = None
+    published = False
+
+    def stage(entry, staged, **kwargs):
+        nonlocal work
+        result = copy(entry, staged, **kwargs)
+        if entry == source / "config" and arrival == "staged":
+            work = _original(source, "synced journal")
+        return result
+
+    def install(staged, destination, **kwargs):
+        nonlocal work, published
+        publish(staged, destination, **kwargs)
+        if destination == target / "config":
+            published = True
+            if arrival == "published":
+                work = _original(source, "synced journal")
+
+    monkeypatch.setattr(migration, "_copy_and_verify_entry", stage)
+    monkeypatch.setattr(migration, "_publish_without_overwrite", install)
+    _schedule(manager, source, target)
+    result = migration.run_pending_storage_migration(manager)
+    assert (source / config).read_bytes() == b'{"current":"A"}'
+    selected = Path(load_storage_policy(manager)["selected_root"])
+    if arrival == "none":
+        assert result["completed"] and selected == target and published
+        assert (target / config).is_file()
+        return
+    assert work is not None and (source / _BOOK).read_bytes() == work
+    assert not (target / _BOOK).exists()
+    assert selected == source and result["error_code"] == "migration_requires_newer_version"
+    if arrival == "staged":
+        assert not published and not (target / "config").exists()
+    else:
+        assert published and (target / config).read_bytes() == b'{"current":"B"}'
