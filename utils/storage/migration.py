@@ -1992,7 +1992,8 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
                 if not _rescue_from_trash(trashed, target_root / entry_name):
                     logger.warning("Kept a transaction holding user data: %s", trashed)
                     return
-        _remove_transaction(transaction_root)
+        if _may_discard_staged_work(transaction_root, payload.get("source_root")):
+            _remove_transaction(transaction_root)
     except Exception as exc:
         logger.warning("Failed to remove leftover storage migration transaction: %s", exc)
 
@@ -2013,16 +2014,49 @@ def _source_matches_checkpoint(
         expected = staged.get(name) if isinstance(staged, dict) else None
     if not isinstance(expected, dict):
         return not require_manifest  # Preserve legacy existence-only preflight.
+    return _matches_source_manifest(entry, expected, stable=require_manifest)
+
+
+def _matches_source_manifest(entry: Path, expected: dict, *, stable: bool) -> bool:
     try:
         # A sync can change an already hashed file while another is being
         # read. At disposal only, bind that one read to a stable inventory.
-        before = _metadata_fingerprint(entry) if require_manifest else None
+        before = _metadata_fingerprint(entry) if stable else None
         actual = _snapshot_path(entry)
         if before is not None and _metadata_fingerprint(entry) != before:
             return False
     except (StorageMigrationError, OSError):
         return False
     return actual == expected
+
+
+def _may_discard_staged_work(transaction_root: Path, source_root: Path | str | None) -> bool:
+    """A failed or unfinished copy can be the last original, even before its receipt lands."""
+    stage_root = transaction_root / "stage"
+    try:
+        _ensure_transaction_parent(transaction_root)
+        _require_recovery_directory(transaction_root)
+        _require_recovery_directory(stage_root)
+        for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+            _require_recovery_parents(name, stage_root)
+            staged = stage_root / name
+            if _path_is_absent(staged):
+                continue
+            _require_recovery_directory(staged)
+            if not any(staged.iterdir()):
+                continue
+            if not source_root or not Path(source_root).is_absolute():
+                return False
+            source = Path(source_root)
+            _require_recovery_parents(name, source)
+            before = _metadata_fingerprint(staged)
+            if not _matches_source_manifest(source / name, _snapshot_path(staged), stable=True):
+                return False
+            if _metadata_fingerprint(staged) != before:
+                return False
+    except (StorageMigrationError, OSError, ValueError, TypeError):
+        return False
+    return True
 
 
 def _transaction_entries_diverged_from_source(
@@ -2636,6 +2670,8 @@ def _remember_transaction_leftover(config_manager, *, anchor_root: Path | str | 
         return
     leftovers_path = _transaction_leftovers_path(config_manager, anchor_root=anchor_root)
     entry = {"status": status, "target_root": raw_target_root, "txid": txid}
+    if payload.get("source_root"):
+        entry["source_root"] = payload["source_root"]
     if isinstance(payload.get("backup_fingerprints"), dict) and payload["backup_fingerprints"]:
         entry["backup_fingerprints"] = dict(payload["backup_fingerprints"])
     try:
@@ -2788,6 +2824,22 @@ def _require_paired_model_workshop_entries(source: Path, target: Path, from_sour
         raise StorageMigrationError("model_workshop_root_conflict", "model_workshop_root_conflict")
 
 
+def _target_work_receipts(root: Path) -> dict[str, dict[str, Any]]:
+    """Bind target approval to the observed directory and its contents."""
+    receipts = {}
+    for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        path = root / name
+        if not _is_migrated_runtime_entry(name) or _has_linked_parent(root, name) or _path_is_absent(path):
+            continue
+        info = _hobby_directory_info(path)
+        identity = _hobby_identity(info)
+        proof = _target_entry_proof(path)
+        if not _same_hobby_directory(_hobby_directory_info(path), identity):
+            raise StorageMigrationError("target_confirmation_required", "目标作品目录已变更，请重新确认。")
+        receipts[name] = {"identity": identity, "proof": proof}
+    return receipts
+
+
 def create_pending_storage_migration(
     config_manager,
     *,
@@ -2813,6 +2865,8 @@ def create_pending_storage_migration(
             backup_root=backup_root,
             confirmed_existing_target_content=confirmed_existing_target_content,
         )
+        if confirmed_existing_target_content:
+            payload["confirmed_target_work"] = _target_work_receipts(Path(payload["target_root"]))
         return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
 
@@ -3123,11 +3177,9 @@ def catch_up_v1_migration(config_manager, *, anchor_root: Path | str) -> list[st
                 copied_source_fingerprints[entry_name] = fingerprint
                 copied_target_fingerprints[entry_name] = _metadata_fingerprint(target_entry, across_move=True)
         finally:
-            if keep_transaction:
-                # The id stays recorded: the finished-checkpoint leftover
-                # cleanup puts user data from the trash back before removing
-                # anything, so the next launch retries the rescue.
-                logger.warning("v1 catch-up kept user data in %s; nothing there is deleted", transaction_root / "trash")
+            if keep_transaction or not _may_discard_staged_work(transaction_root, source_root):
+                # The next launch retries recovery with the recorded transaction id.
+                logger.warning("v1 catch-up retained user data in %s", transaction_root)
             else:
                 try:
                     _remove_transaction(transaction_root)
@@ -3653,7 +3705,7 @@ def run_pending_storage_migration(
                     "Kept the migration transaction: its backup was written to after the move: %s",
                     ", ".join(written),
                 )
-            else:
+            elif _may_discard_staged_work(transaction_root, source_root):
                 try:
                     _remove_transaction(transaction_root)
                 except Exception as exc:
@@ -3670,7 +3722,9 @@ def run_pending_storage_migration(
 
     transaction_root: Path | None = None
 
-    def _cleanup_unpublished_transaction() -> None:
+    staged_source_records: dict[str, dict[str, int | str]] = {}
+
+    def _cleanup_unpublished_transaction() -> dict[str, Any] | None:
         if transaction_root is None:
             return
         status = str(payload.get("status") or "").strip().lower()
@@ -3679,6 +3733,15 @@ def run_pending_storage_migration(
             STORAGE_MIGRATION_STATUS_COPYING,
         }:
             return
+        if not _may_discard_staged_work(transaction_root, source_root):
+            # A failed checkpoint write must not lose a verified manifest
+            # otherwise the next launch may accept an empty source directory.
+            if staged_source_records:
+                payload["staged_source_manifests"] = dict(staged_source_records)
+            return _finish_retryable(
+                "migration_source_missing",
+                "原始作品已变动或暂时无法核对，迁移未完成，已保留暂存作品。请恢复原始作品后重试。",
+            )
         try:
             _remove_transaction(transaction_root)
         except Exception as cleanup_exc:
@@ -3878,28 +3941,26 @@ def run_pending_storage_migration(
         # A v1 partial copy never included work. Keep the original directory
         # identity and metadata so later arrivals cannot inherit this choice.
         confirmed = bool(payload.get("confirmed_existing_target_content"))
-        original_work = {}
-        if use_existing_target or confirmed:
-            for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
-                path = target_root / name
-                if (
-                    _is_migrated_runtime_entry(name)
-                    and not _has_linked_parent(target_root, name)
-                    and classify_entry_no_follow(path) == "dir"
-                ):
-                    original_work[name] = (_hobby_identity(path.lstat()), _metadata_fingerprint(path))
+        if confirmed:
+            # Older checkpoints may carry a broad confirmation but no work
+            # receipt. They cannot authorize replacing an unseen work.
+            original_work = payload.get("confirmed_target_work", {})
+            if not isinstance(original_work, dict) or original_work != _target_work_receipts(target_root):
+                raise StorageMigrationError("target_confirmation_required", "目标作品目录已变更，请重新确认。")
+        else:
+            original_work = _target_work_receipts(target_root) if use_existing_target else {}
 
         def _require_target_confirmation(verified: Collection[str] = ()) -> None:
             # Only entries verified against this transaction's publication
             # fingerprints can supersede the original target.
-            for name, (identity, fingerprint) in original_work.items():
+            for name, receipt in original_work.items():
                 if name in verified:
                     continue
                 path = target_root / name
                 if (
                     _has_linked_parent(target_root, name)
-                    or not _same_hobby_directory(_hobby_directory_info(path), identity)
-                    or _metadata_fingerprint(path) != fingerprint
+                    or not _same_hobby_directory(_hobby_directory_info(path), receipt["identity"])
+                    or _target_entry_proof(path) != receipt["proof"]
                 ):
                     raise StorageMigrationError(
                         "target_changed_during_migration",
@@ -4007,7 +4068,6 @@ def run_pending_storage_migration(
         backup_root.mkdir(parents=True)
         staged_manifests: dict[str, dict[str, int | str]] = {}
         widened_modes: dict[str, list[tuple[Path, int]]] = {}
-        staged_source_records: dict[str, dict[str, int | str]] = {}
         copied_entries: dict[str, dict[str, Any]] = {}
         entries_to_publish: list[str] = []
         original_target_entries: list[str] = []
@@ -4585,7 +4645,9 @@ def run_pending_storage_migration(
             "migration_stage_unreadable",
             "migration_hobby_keep_failed",
         }:
-            _cleanup_unpublished_transaction()
+            pending = _cleanup_unpublished_transaction()
+            if pending is not None:
+                return pending
         if exc.error_code in {
             "migration_rollback_required",
             "migration_commit_ambiguous",
@@ -4597,7 +4659,9 @@ def run_pending_storage_migration(
             return _finish_retryable(exc.error_code, exc.message)
         return _finish_failure(exc.error_code, exc.message)
     except Exception as exc:
-        _cleanup_unpublished_transaction()
+        pending = _cleanup_unpublished_transaction()
+        if pending is not None:
+            return pending
         logger.exception("Unexpected storage migration failure")
         wrapped_exc = StorageMigrationError("storage_migration_unexpected", f"执行存储迁移时发生未预期错误: {exc}")
         return _finish_failure(wrapped_exc.error_code, wrapped_exc.message)

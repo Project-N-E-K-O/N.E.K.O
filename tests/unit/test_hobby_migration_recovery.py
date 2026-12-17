@@ -920,3 +920,82 @@ def test_older_reader_does_not_switch_roots_if_hobbies_arrive_during_migration(t
         assert not published and not (target / "config").exists()
     else:
         assert published and (target / config).read_bytes() == b'{"current":"B"}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("change", ["unchanged", "edit", "replacement", "appeared"])
+def test_hobby_overwrite_requires_the_confirmed_original(tmp_path, change):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    a = _original(source, "A")
+    if change != "appeared":
+        b = _original(target, "B")
+    _schedule(manager, source, target)
+
+    if change == "replacement":
+        (target / _ENTRY).rename(tmp_path / "B")
+        (target / _ENTRY).mkdir()
+        (target / _BOOK).write_bytes(b)
+        expected = b  # Identical bytes in another directory are not the approved work.
+    elif change == "edit":
+        expected = _edit_journal(target / _BOOK)
+    elif change == "appeared":
+        expected = _original(target, "C")
+    else:
+        expected = a
+
+    result = migration.run_pending_storage_migration(manager)
+    assert (source / _BOOK).read_bytes() == a
+    assert (target / _BOOK).read_bytes() == expected
+    assert not migration.run_pending_storage_migration(manager)["attempted"]
+    if change == "unchanged":
+        assert result["completed"] and Path(load_storage_policy(manager)["selected_root"]) == target
+    else:
+        assert result["error_code"] == "target_confirmation_required"
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+        _schedule(manager, source, target)
+        assert migration.run_pending_storage_migration(manager)["completed"]
+        assert (target / _BOOK).read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("event", ["missing", "error", "intact"])
+def test_unpublished_work_survives_source_loss_until_recovery(tmp_path, monkeypatch, event):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    a = _original(source, "A")
+    b = _original(target, "B")
+    scheduled = _schedule(manager, source, target)
+    stage = Path(migration.migration_transaction_root(scheduled)) / "stage" / _BOOK
+    persist = migration._persist_migration_payload
+    moved = tmp_path / "offline.sqlite3"
+
+    def sync_after_staging(*args, **kwargs):
+        state = persist(*args, **kwargs)
+        if _ENTRY in kwargs.get("staged_source_manifests", {}):
+            assert stage.read_bytes() == a
+            if event != "intact":
+                (source / _BOOK).rename(moved)
+            if event != "missing":
+                raise OSError("stopped after the copy")
+        return state
+
+    with monkeypatch.context() as sync:
+        sync.setattr(migration, "_persist_migration_payload", sync_after_staging)
+        result = migration.run_pending_storage_migration(manager)
+    assert not result["completed"] and (target / _BOOK).read_bytes() == b
+    if event == "intact":
+        assert (source / _BOOK).read_bytes() == a and not stage.exists()
+        return
+    for _ in range(2):
+        assert stage.read_bytes() == a and result["error_code"] == "migration_source_missing"
+        assert migration.is_storage_migration_pending(result["payload"])
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+        result = migration.run_pending_storage_migration(manager)
+    moved.rename(source / _BOOK)
+    assert migration.run_pending_storage_migration(manager)["completed"]
+    assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a

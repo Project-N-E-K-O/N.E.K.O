@@ -1724,7 +1724,7 @@ def test_file_publish_without_hard_links_refuses_an_existing_target(tmp_path, mo
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("confirmation", [None, False, True], ids=["absent", "unconfirmed", "confirmed"])
+@pytest.mark.parametrize("confirmation", ["absent", "unconfirmed", "old-flag", "confirmed"])
 @pytest.mark.parametrize("mode", ["reader", "writer", "writer-same-role", "writer-retry"])
 def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypatch, confirmation, mode):
     """Only an explicit confirmation on this request covers the target's own work."""
@@ -1737,16 +1737,6 @@ def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypat
     source = manager.app_docs_dir
     same_role = mode in ("writer-same-role", "writer-retry")
     original = source / "companion/hobbies/book.sqlite3"
-    pending = load_storage_migration(manager)
-    pending.update(version=1, status="copying")
-    if mode == "writer-retry":
-        pending.update(version=2, resuming_v1_copy=True)
-    if confirmation is None:
-        pending.pop("confirmed_existing_target_content", None)
-    else:
-        pending["confirmed_existing_target_content"] = confirmation
-    save_storage_migration(manager, pending)
-
     # v1 left its own partial copy. The work arrived during downtime.
     book = target / "companion/hobbies/book.sqlite3"
     book.parent.mkdir(parents=True)
@@ -1756,12 +1746,29 @@ def test_interrupted_v1_copy_does_not_confirm_target_hobbies(tmp_path, monkeypat
         original.write_bytes(b"source work")
     (target / "memory").write_bytes(b"partial")
 
+    pending = load_storage_migration(manager)
+    if confirmation == "confirmed":
+        pending = create_pending_storage_migration(
+            manager, source_root=source, target_root=target, selection_source="custom",
+            confirmed_existing_target_content=True,
+        )
+    elif confirmation == "absent":
+        pending.pop("confirmed_existing_target_content", None)
+    else:
+        pending["confirmed_existing_target_content"] = confirmation == "old-flag"
+    pending.update(version=1, status="copying")
+    if mode == "writer-retry":
+        pending.update(version=2, resuming_v1_copy=True)
+    save_storage_migration(manager, pending)
+
     result = run_pending_storage_migration(manager)
     assert (source / "memory").read_bytes() == b"memory file"
     if same_role:
         assert original.read_bytes() == b"source work"
-    assert book.read_bytes() == (b"source work" if confirmation and same_role else b"target work")
-    if confirmation:
+    # Only the reader cannot replace any work, even with an older broad flag.
+    accepted = confirmation == "confirmed" or (confirmation == "old-flag" and mode == "reader")
+    assert book.read_bytes() == (b"source work" if accepted and same_role else b"target work")
+    if accepted:
         assert result["completed"]
         assert (target / "memory").read_bytes() == b"memory file"
     else:
