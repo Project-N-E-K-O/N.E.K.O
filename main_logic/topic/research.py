@@ -91,12 +91,17 @@ class TopicResearch:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
 
-    def owns_report(self, name: str, role_id: str | None) -> bool:
-        """A pending report may outlive the manager that prepared it."""
+    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced"]:
+        """Only a live binding can establish that a different role took over."""
         if role_id is None:  # Ordinary topics have no research binding.
-            return True
+            return "ready"
         binding = self._binding(name)
-        return bool(binding and binding.owner.kernel.role_id == role_id and binding.owner.current())
+        if binding is None or not binding.owner.current():
+            return "unavailable"
+        return "ready" if binding.owner.kernel.role_id == role_id else "replaced"
+
+    def owns_report(self, name: str, role_id: str | None) -> bool:
+        return self.report_state(name, role_id) == "ready"
 
     async def prepare(
         self, name: str, material: dict, lang: str, *,

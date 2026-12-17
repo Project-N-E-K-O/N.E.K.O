@@ -65,6 +65,39 @@ async def test_cached_conclusion_delivered_once_after_ack(delivery_case, applica
     enrich.assert_not_awaited()
 
 
+async def test_prepared_report_waits_for_same_role_reload(delivery_case, application):
+    pool, submitted = delivery_case
+    managers, _, query, enrich = application
+    manager = managers["A"]
+    pool.note_user_message("A", "Winter recording", lang="en")
+    candidate = pool._materials["A"][0]
+    candidate["_signal_cutoff_at"] = pool._signal_store.last_turn_at("A")
+    assert await pool._deepen_material("A", candidate, "en") == "cached"
+
+    manager._reload_pending = True
+    manager._reload_generation = 1
+    pool._trigger_retry_delay_seconds = 0
+    try:
+        async with asyncio.timeout(4):
+            await pool._run_trigger_when_available("A", candidate, "en")
+            assert candidate["status"] == "pending" and submitted.empty()
+            assert pool._signal_store.last_turn_at("A") == candidate["_signal_cutoff_at"]
+            assert not pool.get_ready_materials("A")
+            retry = pool._trigger_tasks["A"]
+            manager._reload_pending = False
+            callback = await submitted.get()
+            assert callback["detail"].count(REPORT.summary) == 1
+            assert callback["_topic_release_available"]()
+            callback[DELIVERY_ACK_FUTURE_KEY].set_result(True)
+            await retry
+    finally:
+        pool._cancel_trigger("A")
+    assert candidate["status"] == "used" and len(pool._used_topics["A"]) == 1
+    assert submitted.empty() and "A" not in pool._trigger_tasks
+    query.assert_not_awaited()
+    enrich.assert_not_awaited()
+
+
 async def test_report_is_not_released_to_a_replacement_role(delivery_case, application):
     pool, submitted = delivery_case
     managers, _, _, _ = application
@@ -73,6 +106,8 @@ async def test_report_is_not_released_to_a_replacement_role(delivery_case, appli
         group.create_task(pool._run_trigger_when_available("A", candidate, "en"))
         callback = await submitted.get()
         previous = managers["A"]
+        previous._reload_pending = True
+        assert not callback["_topic_release_available"]()
         await previous._role_runtime.aclose()
         managers["A"] = _role("A", "c")
         managers["A"].submit_proactive_callback = previous.submit_proactive_callback

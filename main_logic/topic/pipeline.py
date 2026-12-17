@@ -981,7 +981,11 @@ class TopicHookPool:
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
             report_owner = current_material.get("_research_role_id")
-            if not self._research.owns_report(name, report_owner):
+            report_state = self._research.report_state(name, report_owner)
+            if report_state == "unavailable":
+                self._reschedule_trigger_retry(name, current_material, lang)
+                return
+            if report_state == "replaced":
                 await self._skip_material_batch(name, current_material)
                 return
             delivery_material = deepcopy(current_material)
