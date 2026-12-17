@@ -42,6 +42,8 @@ Lock hierarchy (acquire strictly top-down; never nest across domains):
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import json
 import os
 import sys
@@ -301,20 +303,49 @@ async def run_async_mutation(
     if not shield_cancel:
         return await asyncio.to_thread(func, *args, **kwargs)
 
-    worker = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    func_call = functools.partial(ctx.run, func, *args, **kwargs)
+    completion: asyncio.Future[T] = loop.create_future()
+
+    def _finish_ok(value: T) -> None:
+        if not completion.done():
+            completion.set_result(value)
+
+    def _finish_err(exc: BaseException) -> None:
+        if not completion.done():
+            completion.set_exception(exc)
+
+    def _thread_entry() -> None:
+        try:
+            value = func_call()
+        except BaseException as exc:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_finish_err, exc)
+        else:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_finish_ok, value)
+
+    # Submit directly to the default executor so there is no wrapper asyncio.Task
+    # that a bulk cancellation of asyncio.all_tasks() can mark done before the
+    # worker thread actually returns.
+    executor_fut = loop.run_in_executor(None, _thread_entry)
     try:
-        return await asyncio.shield(worker)
+        return await asyncio.shield(completion)
     except asyncio.CancelledError:
-        while not worker.done():
+        while not completion.done():
             try:
-                await asyncio.wait({worker})
+                await asyncio.wait({completion})
             except asyncio.CancelledError:
                 continue
-        if not worker.cancelled():
+        if not completion.cancelled():
             # Retrieve any worker exception so the event loop does not emit an
             # unretrieved-exception warning after cancellation propagates.
-            worker.exception()
+            completion.exception()
         raise
+    finally:
+        if executor_fut.done() and not executor_fut.cancelled():
+            executor_fut.exception()
 
 
 def _file_signature(path: str | os.PathLike[str]) -> tuple[int, int]:

@@ -15,6 +15,8 @@ from utils.config_manager import (
     ConfigManager,
     ConfigMutationService,
     RetryMutationOutcome,
+    asave_json_config,
+    asave_workshop_config,
     get_mutation_service,
     imported_voices,
     json_update,
@@ -939,3 +941,87 @@ def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
         gc.collect()
 
     assert cyclic_id not in mutation_service._FALLBACK_SERVICES_WEAK
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_run_async_mutation_waits_for_worker_thread_under_bulk_task_cancel() -> None:
+    """Bulk-cancelling asyncio.all_tasks() must not release caller lock before worker thread finishes."""
+    import contextvars
+
+    ctx_tag: contextvars.ContextVar[str] = contextvars.ContextVar("ctx_tag", default="unset")
+    worker_started = threading.Event()
+    allow_worker_exit = threading.Event()
+    worker_finished = threading.Event()
+    observed_ctx: list[str] = []
+    lock_released_before_worker_done = False
+
+    def _blocking_write() -> str:
+        observed_ctx.append(ctx_tag.get())
+        worker_started.set()
+        allow_worker_exit.wait(timeout=5.0)
+        worker_finished.set()
+        return "written"
+
+    request_lock = asyncio.Lock()
+
+    async def _caller() -> None:
+        nonlocal lock_released_before_worker_done
+        ctx_tag.set("req-42")
+        async with request_lock:
+            try:
+                await mutation_service.run_async_mutation(_blocking_write, shield_cancel=True)
+            finally:
+                if not worker_finished.is_set():
+                    lock_released_before_worker_done = True
+
+    caller_task = asyncio.create_task(_caller())
+    await asyncio.to_thread(worker_started.wait, 5.0)
+    assert worker_started.is_set()
+
+    # Simulate shutdown sweeping all tasks other than the current test task.
+    me = asyncio.current_task()
+    for t in asyncio.all_tasks():
+        if t is not me:
+            t.cancel()
+
+    await asyncio.sleep(0.03)
+    assert not caller_task.done(), "caller must keep awaiting until worker thread completes"
+    assert request_lock.locked()
+
+    allow_worker_exit.set()
+    with pytest.raises(asyncio.CancelledError):
+        await caller_task
+
+    assert worker_finished.is_set()
+    assert lock_released_before_worker_done is False
+    assert observed_ctx == ["req-42"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_top_level_asave_helpers_offload_get_config_manager(monkeypatch) -> None:
+    """Top-level asave_json_config / asave_workshop_config must not call get_config_manager on loop thread."""
+    loop_thread_id = threading.get_ident()
+    observed_threads: list[int] = []
+    saved: list[tuple[str, object]] = []
+
+    class _StubMgr:
+        async def asave_json_config(self, filename, data):
+            saved.append(("json", (filename, data)))
+            return True
+
+        async def asave_workshop_config(self, config_data):
+            saved.append(("workshop", config_data))
+            return True
+
+    def _fake_get_cm():
+        observed_threads.append(threading.get_ident())
+        return _StubMgr()
+
+    monkeypatch.setattr("utils.config_manager.get_config_manager", _fake_get_cm)
+    assert await asave_json_config("demo.json", {"a": 1}) is True
+    assert await asave_workshop_config({"k": "v"}) is True
+    assert len(observed_threads) == 2
+    assert all(tid != loop_thread_id for tid in observed_threads)
+    assert saved == [("json", ("demo.json", {"a": 1})), ("workshop", {"k": "v"})]

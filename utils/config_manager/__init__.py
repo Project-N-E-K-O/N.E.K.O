@@ -527,7 +527,8 @@ def save_json_config(filename, data):
 
 async def asave_json_config(filename, data):
     """Save JSON config off the event loop (async dual of ``save_json_config``)."""
-    return await get_config_manager().asave_json_config(filename, data)
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.asave_json_config(filename, data)
 
 
 def update_json_config(filename, mutator):
@@ -537,7 +538,8 @@ def update_json_config(filename, mutator):
 
 async def aupdate_json_config(filename, mutator):
     """Locked read-modify-write of a JSON config (async paths; never blocks the loop)."""
-    return await get_config_manager().aupdate_json_config(filename, mutator)
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.aupdate_json_config(filename, mutator)
 
 # Workshop-configuration convenience functions
 def load_workshop_config():
@@ -551,7 +553,8 @@ def save_workshop_config(config_data):
 
 async def asave_workshop_config(config_data):
     """Save workshop config off the event loop (async dual of ``save_workshop_config``)."""
-    return await get_config_manager().asave_workshop_config(config_data)
+    manager = await asyncio.to_thread(get_config_manager)
+    return await manager.asave_workshop_config(config_data)
 
 def save_workshop_path(workshop_path):
     """Set the Steam Workshop root directory path (runtime)"""
