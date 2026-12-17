@@ -1094,21 +1094,34 @@ class TakeoverLeaseRegistry:
         ttl_seconds: float,
         *,
         rename_lineage: _TheaterClaimLineage | None = None,
+        released_active: bool = True,
     ) -> None:
         if not char_key or not claim_id:
             return
         pair = (char_key, claim_id)
-        self._tombstone_token_seq += 1
-        tombstone_token = self._tombstone_token_seq
+        existing_token = (
+            self._theater_released_char_claim_tokens.get(pair)
+            if pair in self._theater_released_char_claims
+            else None
+        )
+        should_rotate = (
+            existing_token is None or released_active or rename_lineage is not None
+        )
+        if should_rotate:
+            self._tombstone_token_seq += 1
+            tombstone_token = self._tombstone_token_seq
+            self._theater_released_char_claim_tokens[pair] = tombstone_token
+        else:
+            tombstone_token = existing_token
         self._theater_released_char_claims[pair] = current
-        self._theater_released_char_claim_tokens[pair] = tombstone_token
         new_expiry = current + ttl_seconds * 5
         prev_expiry = self._theater_released_char_claim_expiries.get(pair)
         self._theater_released_char_claim_expiries[pair] = (
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
         )
-        # Drop any expired-origin stubs anchored to a superseded tombstone on pair.
-        self._remove_claim_lineages_locked(pair, lambda entry: entry.origin_expired)
+        if should_rotate:
+            # Drop any expired-origin stubs anchored to a superseded tombstone on pair.
+            self._remove_claim_lineages_locked(pair, lambda entry: entry.origin_expired)
         if rename_lineage is not None:
             rename_lineage.tombstone_token = tombstone_token
             self._add_claim_lineage_locked(pair, rename_lineage)
@@ -3394,7 +3407,11 @@ class TakeoverLeaseRegistry:
                             released = True
                         self._theater_lease_sessions.pop((target_char, activity_claim_id), None)
                         self._record_released_char_claim_locked(
-                            target_char, activity_claim_id, current, claim_ttl
+                            target_char,
+                            activity_claim_id,
+                            current,
+                            claim_ttl,
+                            released_active=released,
                         )
                         self._evict_expired_theater_claim_locked(
                             activity_claim_id, current, ttl_seconds, hooks
@@ -3820,6 +3837,7 @@ class TakeoverLeaseRegistry:
                             current,
                             eff_ttl,
                             rename_lineage=live_lineage,
+                            released_active=bool(terminated or popped_claim),
                         )
                         self._sync_claim_session_locked(cid)
                         if terminated or popped_claim:
@@ -4104,20 +4122,28 @@ class TakeoverLeaseRegistry:
                     if lease_obj is not None and lease_obj.ttl_seconds is not None
                     else ttl_seconds
                 )
-                self._terminate_theater_claim_locked(
+                terminated_pair = self._terminate_theater_claim_locked(
                     cid,
                     LeasePhase.RELEASED,
                     hooks,
                     lanlan_name=char_key,
                     include_isolated=include_isolated,
                 )
+                popped_pair = False
                 claims = self._theater_activity_claims.get(char_key)
-                if claims is not None:
+                if claims is not None and cid in claims:
                     claims.pop(cid, None)
                     if not claims:
                         self._theater_activity_claims.pop(char_key, None)
+                    popped_pair = True
                 self._theater_lease_sessions.pop((char_key, cid), None)
-                self._record_released_char_claim_locked(char_key, cid, current, pair_ttl)
+                self._record_released_char_claim_locked(
+                    char_key,
+                    cid,
+                    current,
+                    pair_ttl,
+                    released_active=bool(terminated_pair or popped_pair),
+                )
 
             # 2. Also handle any claim in legacy _theater_claim_sessions without an active pair.
             for cid, owned in list(self._theater_claim_sessions.items()):
@@ -4158,7 +4184,11 @@ class TakeoverLeaseRegistry:
                         and (char_claims is None or activity_claim_id not in char_claims)
                     ):
                         self._record_released_char_claim_locked(
-                            name, activity_claim_id, current, ttl_seconds
+                            name,
+                            activity_claim_id,
+                            current,
+                            ttl_seconds,
+                            released_active=False,
                         )
 
             # 5. Terminate legacy unowned theater signals matching this session.

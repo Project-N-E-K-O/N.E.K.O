@@ -4761,6 +4761,50 @@ def test_theater_tombstone_token_prevents_expired_lineage_lifting_reused_peer_to
     assert isolated_registry.is_theater_active("P3", now=372.0) is True
 
 
+def test_theater_late_noop_char_release_preserves_tombstone_token_for_rename_back(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Late no-op char releases or session ends must not rotate an existing tombstone token or drop stubs."""
+    # 1. Exact cloud-pr-review R2 repro: late no-op release_theater_claim before and after sweep.
+    w1 = "win-noop-preserve-tok"
+    isolated_registry.acquire("A", TakeoverKind.THEATER, owner_id=w1, ttl_seconds=60.0, now=100.0)
+    isolated_registry.acquire("P", TakeoverKind.THEATER, owner_id=w1, ttl_seconds=1000.0, now=100.0)
+    assert isolated_registry.release_character_theater_leases("A", renamed_to="B", now=105.0) == 1
+    assert isolated_registry.release_theater_claim("A", activity_claim_id=w1, scope="character", now=110.0) is False
+    isolated_registry.sweep_expired(now=200.0)
+    assert isolated_registry.release_theater_claim("A", activity_claim_id=w1, scope="character", now=202.0) is False
+    isolated_registry.release_character_theater_leases("B", renamed_to="A", now=205.0)
+    isolated_registry.mark_theater_activity("A", activity_claim_id=w1, now=206.0)
+    assert isolated_registry.is_theater_active("A", now=206.0) is True
+
+    # 2. Late no-op end_theater_session (step 4) while peer keeps claim alive must also preserve token.
+    w2 = "win-noop-session-preserve"
+    isolated_registry.acquire("A2", TakeoverKind.THEATER, owner_id=w2, ttl_seconds=60.0, now=300.0)
+    isolated_registry.acquire("P2", TakeoverKind.THEATER, owner_id=w2, ttl_seconds=1000.0, now=300.0)
+    assert isolated_registry.release_character_theater_leases("A2", renamed_to="B2", now=305.0) == 1
+    isolated_registry.end_theater_session(
+        "s-noop", "sess-noop", 1, lanlan_name="A2", activity_claim_id=w2, now=310.0
+    )
+    isolated_registry.sweep_expired(now=400.0)
+    isolated_registry.release_character_theater_leases("B2", renamed_to="A2", now=405.0)
+    isolated_registry.mark_theater_activity("A2", activity_claim_id=w2, now=406.0)
+    assert isolated_registry.is_theater_active("A2", now=406.0) is True
+
+    # 3. Negative control: active release of a reused-name peer still rotates the token and blocks stale A3 -> B3.
+    w3 = "win-noop-reused-peer"
+    isolated_registry.acquire("A3", TakeoverKind.THEATER, owner_id=w3, ttl_seconds=60.0, now=500.0)
+    isolated_registry.acquire("M3", TakeoverKind.THEATER, owner_id=w3, ttl_seconds=300.0, now=500.0)
+    isolated_registry.acquire("P3", TakeoverKind.THEATER, owner_id=w3, ttl_seconds=1000.0, now=500.0)
+    assert isolated_registry.release_character_theater_leases("A3", renamed_to="B3", now=505.0) == 1
+    assert isolated_registry.release_character_theater_leases("M3", renamed_to="A3", now=510.0) == 1
+    assert isolated_registry.release_theater_claim("A3", activity_claim_id=w3, scope="character", now=515.0) is True
+    assert isolated_registry.release_theater_claim("A3", activity_claim_id=w3, scope="character", now=518.0) is False
+    isolated_registry.sweep_expired(now=600.0)
+    isolated_registry.release_character_theater_leases("B3", renamed_to="A3", now=605.0)
+    isolated_registry.mark_theater_activity("A3", activity_claim_id=w3, now=606.0)
+    assert isolated_registry.is_theater_active("A3", now=606.0) is False
+
+
 def test_theater_rename_longer_ttl_onto_compat_target_preserves_handle_ownership(
     isolated_registry: TakeoverLeaseRegistry,
 ):
