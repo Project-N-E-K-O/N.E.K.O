@@ -147,11 +147,35 @@ cloudsave_backups
 instance_access.key
 "
 
+# 预览和冷备都要重新核对作品目录。未开始创作时目录可缺失；
+# 路径不明确时中止，避免用一份缺少作品的备份轮换掉旧副本。
+backup_item_present() {
+    if [ "$1" != "companion/hobbies" ]; then
+        [ -e "$state/$1" ]
+        return
+    fi
+    _dir=$home_dir
+    for _part in .local share N.E.K.O companion hobbies; do
+        _dir=$_dir/$_part
+        if [ ! -L "$_dir" ] && [ ! -e "$_dir" ]; then
+            return 1
+        fi
+        if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -x "$_dir" ]; then
+            echo "backup: 无法确认 companion/hobbies 是本实例的普通目录，中止备份" >&2
+            exit 1
+        fi
+    done
+    if [ ! -r "$_dir" ]; then
+        echo "backup: companion/hobbies 不可读，中止备份" >&2
+        exit 1
+    fi
+}
+
 found=''
 missing=''
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    if [ -e "$state/$item" ]; then
+    if backup_item_present "$item"; then
         found="$found $item"
     else
         missing="$missing $item"
@@ -403,9 +427,15 @@ fi
 # 只带清单里的子树，不整包 home：/home/neko 是挂载点，用户完全可能往里再挂别的
 # 东西（备份不该把那部分一起打走，也不该因为读不到而整包失败）。
 set --
+include_hobbies=0
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
-    [ -e "$state/$item" ] && set -- "$@" ".local/share/N.E.K.O/$item"
+    backup_item_present "$item" || continue
+    if [ "$item" = "companion/hobbies" ]; then
+        include_hobbies=1
+    else
+        set -- "$@" ".local/share/N.E.K.O/$item"
+    fi
 done
 for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
     [ -e "$_scoped_state" ] || continue
@@ -414,7 +444,7 @@ done
 unset _scoped_state
 [ -e "$home_dir/ssl" ] && set -- "$@" "ssl"
 
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 0 ] && [ "$include_hobbies" = "0" ]; then
     echo "backup: ❌ 清单里一个数据项都不存在，没有任何可备份的内容" >&2
     echo "backup:    确认 --home 指向的是容器挂载的目录（默认 docker/neko-home）" >&2
     exit 1
@@ -431,8 +461,22 @@ echo "backup: 写入 $archive"
 #.tar 的非零退出码必须当失败处理：源文件读不到或打包中消失时，tar 仍可能留下
 # 一个"可解压、非空"的残缺归档，只靠后面的 tar -tzf 是发现不了的 ——
 # 那样脚本会报成功，还可能借着 --keep 把上一份完好备份删掉。
-# shellcheck disable=SC2086
-if ! tar -czf "$archive" $EXCLUDES -C "$home_dir" -- "$@"; then
+create_archive() (
+    if [ "$#" -gt 0 ]; then
+        set -- -C "$home_dir" -- "$@"
+    fi
+    if [ "$include_hobbies" = "1" ]; then
+        # 从核对过的工作目录打包，避免 tar 再次解析作品的父路径。
+        # 只还原 . 和 ./ 子项的归档名及硬链接，不改符号链接的内容。
+        cd -P -- "$state/companion/hobbies" || exit 1
+        [ "$(pwd -P)" = "$resolved_home/.local/share/N.E.K.O/companion/hobbies" ] || exit 1
+        set -- '--transform=flags=rh;s,^\.\(/\|$\),.local/share/N.E.K.O/companion/hobbies\1,' . "$@"
+    fi
+    set -f
+    # shellcheck disable=SC2086
+    tar -czf "$archive" $EXCLUDES "$@"
+)
+if ! create_archive "$@"; then
     echo "backup: ❌ tar 执行失败，本次备份作废（不保留残缺归档）" >&2
     rm -f "$archive" "$archive.manifest.txt"
     exit 1

@@ -167,6 +167,53 @@ def test_backup_inventory_covers_every_persistent_storage_root():
     )
 
 
+@pytest.mark.parametrize(
+    "layout", ["present", "absent", "parent_file", "leaf_file", "parent_link", "leaf_link"]
+)
+def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
+    """Dry-run a private copy so neither Docker nor an operator's home is touched."""
+    shell = shutil.which("sh")
+    if not shell or not shutil.which("stat") or subprocess.run(
+        ["stat", "-c", "%u", "."], cwd=tmp_path, capture_output=True
+    ).returncode:
+        pytest.skip("requires a POSIX shell and GNU stat")
+
+    script = shutil.copy(ROOT / "docker" / "backup.sh", tmp_path)
+    state = tmp_path / "neko-home" / ".local" / "share" / "N.E.K.O"
+    (state / "config").mkdir(parents=True)
+    parent = state / "companion"
+    hobbies = parent / "hobbies"
+    if layout == "present":
+        hobbies.mkdir(parents=True)
+        (hobbies / "drawing.txt").write_text("test", encoding="utf-8")
+    elif layout != "absent":
+        entry = parent if layout.startswith("parent") else hobbies
+        entry.parent.mkdir(exist_ok=True)
+        if layout.endswith("file"):
+            entry.touch()
+        else:
+            # Even an alias inside this synthetic home is not a direct child.
+            alias = state / "alias"
+            (alias / "hobbies").mkdir(parents=True)
+            try:
+                entry.symlink_to(alias, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("requires directory links")
+
+    result = subprocess.run(
+        [shell, script, "--dry-run"], cwd=tmp_path, capture_output=True, encoding="utf-8"
+    )
+    if layout in ("present", "absent"):
+        assert result.returncode == 0, result.stderr
+        inventory = next(line for line in result.stdout.splitlines() if "将打包:" in line)
+        assert ("companion/hobbies" in inventory.split()) == (layout == "present")
+    else:
+        assert result.returncode != 0
+        assert "companion/hobbies" in result.stderr
+        assert "将打包:" not in result.stdout
+    assert not (tmp_path / "backups").exists()
+
+
 def test_entrypoint_ssl_preserves_existing_certs_by_default():
     """Entrypoint must default AUTO_REGENERATE_CERT to 0 and never rm -f SSL files."""
     entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
