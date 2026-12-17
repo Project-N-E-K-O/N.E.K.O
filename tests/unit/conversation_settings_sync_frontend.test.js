@@ -3633,7 +3633,8 @@ test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional
     assert.equal(env.win.nekoSubtitleShared.getSettings().subtitleEnabled, false);
     assert.equal(env.win.appState.subtitleEnabled, false);
     const metaAfterLate = JSON.parse(env.storage.get('neko_subtitle_sync_meta_v1'));
-    assert.equal(metaAfterLate.keyWrites.subtitleEnabled.writeId, 101, 'neko_subtitle_sync_meta_v1 must NOT be poisoned with fake Date.now() token');
+    assert.equal(metaAfterLate.keyWrites.subtitleEnabled.writeId, 101, 'legacy neko_subtitle_sync_meta_v1 must remain untouched');
+    assert.equal(env.storage.has('neko_subtitle_sync_meta_v1:subtitleEnabled'), false, 'per-key meta must NOT be poisoned with fake Date.now() token');
 
     // Newer subtitle-settings Bus (t101, false) still accepted cleanly and final state stays false/false.
     env.deliverBus({
@@ -3671,9 +3672,10 @@ test('1B-B1c #731 #2a & #732 #1/#2: subtitle/settings dual-channel bidirectional
     });
     assert.equal(env.win.nekoSubtitleShared.getSettings().subtitleEnabled, true);
     assert.equal(env.win.nekoSubtitleShared.getSettings().userLanguage, 'ja');
-    const subMeta = JSON.parse(env.storage.get('neko_subtitle_sync_meta_v1'));
-    assert.deepEqual(subMeta.keyWrites.subtitleEnabled, { writeId: 1000, writerId: 'WIN-B' }, 'must persist exact incoming subtitleEnabled token, not Date.now()');
-    assert.deepEqual(subMeta.keyWrites.userLanguage, { writeId: 990, writerId: 'WIN-C' }, 'must persist distinct per-key userLanguage token');
+    const subEnabledMeta = JSON.parse(env.storage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+    const userLangMeta = JSON.parse(env.storage.get('neko_subtitle_sync_meta_v1:userLanguage'));
+    assert.deepEqual(subEnabledMeta.token, { writeId: 1000, writerId: 'WIN-B' }, 'must persist exact incoming subtitleEnabled token, not Date.now()');
+    assert.deepEqual(userLangMeta.token, { writeId: 990, writerId: 'WIN-C' }, 'must persist distinct per-key userLanguage token');
 
     // Now subtitle-settings(writeId=1005, subtitleEnabled=false) arrives and MUST win over 1000!
     env.deliverBus({
@@ -4014,8 +4016,8 @@ test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% 
       'reversing a remote subtitle-bus-sync toggle must mark subtitleEnabled in changedKeys'
     );
 
-    const petMeta = JSON.parse(cluster.pet.storage.get('neko_subtitle_sync_meta_v1'));
-    assert.equal(petMeta.keyWrites.subtitleEnabled.writeId, 1005);
+    const petMeta = JSON.parse(cluster.pet.storage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+    assert.equal(petMeta.token.writeId, 1005);
     assert.equal(cluster.pet.storage.get('subtitleEnabled'), 'false');
 
     assert.equal(cluster.chatFull.win.appState.subtitleEnabled, false);
@@ -4023,8 +4025,8 @@ test('1B-B1c Round 4 regression (#759 P1 #1): shared writeId floor prevents 50% 
     assert.equal(cluster.chatFull.win.nekoSubtitleShared.getSettings().subtitleEnabled, false);
     assert.equal(cluster.chatFull.storage.get('subtitleEnabled'), 'false');
     assert.equal(JSON.parse(cluster.chatFull.storage.get('project_neko_settings')).subtitleEnabled, false);
-    const chatMeta = JSON.parse(cluster.chatFull.storage.get('neko_subtitle_sync_meta_v1'));
-    assert.equal(chatMeta.keyWrites.subtitleEnabled.writeId, 1005);
+    const chatMeta = JSON.parse(cluster.chatFull.storage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+    assert.equal(chatMeta.token.writeId, 1005);
   }
 
   // (1C) Remote subtitle-settings(true, writeId=1004) followed by NekoSettingsStore.set('subtitleEnabled', false) at Date.now()=1000:
@@ -4655,12 +4657,12 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
       return Promise.resolve(makeJsonResponse(200, { success: true }));
     });
     // Disk meta must NOT have been forcibly written during loadSettings memory-only seed.
-    assert.equal(env.storage.has('neko_subtitle_sync_meta_v1'), false, 'loadSettings memory-only seed must NOT write disk meta');
+    assert.equal(env.storage.has('neko_subtitle_sync_meta_v1'), false, 'loadSettings memory-only seed must NOT write legacy disk meta');
+    assert.equal(env.storage.has('neko_subtitle_sync_meta_v1:userLanguage'), false, 'loadSettings memory-only seed must NOT write per-key disk meta');
     await env.flushMicrotasks();
     assert.equal(env.win.appState.userLanguage, 'ja');
     assert.equal(env.win.nekoSubtitleShared.getSettings().userLanguage, 'ja');
-    const bootDiskMeta = JSON.parse(env.storage.get('neko_subtitle_sync_meta_v1') || '{}');
-    assert.equal(bootDiskMeta.keyWrites && bootDiskMeta.keyWrites.userLanguage, undefined, 'boot GET with writtenAuthKeys leaves userLanguage disk meta absent so memory seed is exercised');
+    assert.equal(env.storage.get('neko_subtitle_sync_meta_v1:userLanguage'), undefined, 'boot GET with writtenAuthKeys leaves userLanguage disk meta absent so memory seed is exercised');
 
     const storeNotifs = [];
     env.win.NekoSettingsStore.subscribe((ev) => storeNotifs.push({ key: ev.key, value: ev.value, external: ev.external }));

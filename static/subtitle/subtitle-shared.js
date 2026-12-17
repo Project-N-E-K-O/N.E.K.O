@@ -10,10 +10,12 @@
     var SETTINGS_SYNC_BUS_TOPIC = 'settings-sync';
     var SUBTITLE_BUS_SYNC_KIND = 'subtitle-settings';
     var SUBTITLE_SYNC_META_KEY = 'neko_subtitle_sync_meta_v1';
+    var SUBTITLE_SYNC_META_KEY_PREFIX = 'neko_subtitle_sync_meta_v1:';
     var SUBTITLE_WRITER_ID = (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
     var SUBTITLE_META_RETRY_DELAYS_MS = [100, 500, 1500];
     var lastSubtitleWriteId = 0;
     var knownSubtitleKeyWrites = Object.create(null);
+    var persistedSubtitleKeyWrites = Object.create(null);
     var pendingSubtitleMetaRetries = Object.create(null);
     var subtitleMetaRetryTimer = null;
     var STORE_NOTIFIED_KEYS = [
@@ -1019,22 +1021,55 @@
             && (left.writerId || '') === (right.writerId || '');
     }
 
-    function readSubtitleSyncMetaFromStorage() {
+    function parseSubtitleSyncEntryKey(storageKey) {
+        if (typeof storageKey !== 'string' || storageKey.indexOf(SUBTITLE_SYNC_META_KEY_PREFIX) !== 0) {
+            return null;
+        }
+        var settingKey = storageKey.slice(SUBTITLE_SYNC_META_KEY_PREFIX.length);
+        return hasOwn(SETTINGS_KEYS, settingKey) ? settingKey : null;
+    }
+
+    function parseSubtitleSyncEntryRaw(key, raw) {
+        if (!raw || typeof raw !== 'string' || !hasOwn(SETTINGS_KEYS, key)) return null;
+        try {
+            var parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return null;
+            var token = normalizeSubtitleWriteToken(parsed.token);
+            if (!token) return null;
+            var entry = {
+                token: token,
+                hasValue: false,
+                value: null
+            };
+            if (hasOwn(parsed, 'value')) {
+                var rawVal = parsed.value;
+                if (typeof rawVal === 'string' || (rawVal === null && key === 'subtitlePanelPosition')) {
+                    entry.hasValue = true;
+                    entry.value = rawVal;
+                }
+            }
+            return entry;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function readLegacySubtitleSyncMetaMapFromStorage(storage) {
         var result = {
             keyWrites: Object.create(null),
             keyValues: Object.create(null)
         };
         try {
-            var storage = getLocalStorage();
-            if (!storage) {
+            var resolvedStorage = storage || getLocalStorage();
+            if (!resolvedStorage) {
                 return result;
             }
-            var raw = storage.getItem(SUBTITLE_SYNC_META_KEY);
+            var raw = resolvedStorage.getItem(SUBTITLE_SYNC_META_KEY);
             if (!raw) return result;
             var parsed = JSON.parse(raw);
             var keyWrites = parsed && parsed.keyWrites;
             if (!keyWrites || typeof keyWrites !== 'object') return result;
-            var keyValues = parsed && parsed.keyValues && typeof parsed.keyValues === 'object'
+            var keyValues = parsed.keyValues && typeof parsed.keyValues === 'object'
                 ? parsed.keyValues
                 : null;
             var keys = Object.keys(keyWrites);
@@ -1053,6 +1088,78 @@
                 }
             }
         } catch (_) {}
+        return result;
+    }
+
+    function resolveSubtitleSyncEntry(key, rawPerKey, legacyMeta) {
+        var perKeyEntry = parseSubtitleSyncEntryRaw(key, rawPerKey);
+        var legacyToken = legacyMeta && legacyMeta.keyWrites[key] ? legacyMeta.keyWrites[key] : null;
+        var legacyHasValue = !!(legacyToken && hasOwn(legacyMeta.keyValues, key));
+        var legacyValue = legacyHasValue ? legacyMeta.keyValues[key] : null;
+        if (perKeyEntry && legacyToken) {
+            if (subtitleTokenOutranks(legacyToken, perKeyEntry.token)) {
+                return {
+                    token: legacyToken,
+                    hasValue: legacyHasValue,
+                    value: legacyValue
+                };
+            }
+            if (!perKeyEntry.hasValue && legacyHasValue && subtitleTokensEqual(perKeyEntry.token, legacyToken)) {
+                return {
+                    token: perKeyEntry.token,
+                    hasValue: true,
+                    value: legacyValue
+                };
+            }
+            return perKeyEntry;
+        }
+        if (perKeyEntry) return perKeyEntry;
+        if (legacyToken) {
+            return {
+                token: legacyToken,
+                hasValue: legacyHasValue,
+                value: legacyValue
+            };
+        }
+        return null;
+    }
+
+    function readSubtitleSyncEntryFromStorage(key, storage, legacyMeta) {
+        if (!hasOwn(SETTINGS_KEYS, key)) return null;
+        var resolvedStorage = storage || getLocalStorage();
+        if (!resolvedStorage) return null;
+        var rawPerKey = null;
+        try {
+            rawPerKey = resolvedStorage.getItem(SUBTITLE_SYNC_META_KEY_PREFIX + key);
+        } catch (_) {
+            rawPerKey = null;
+        }
+        var legacy = legacyMeta !== undefined
+            ? legacyMeta
+            : readLegacySubtitleSyncMetaMapFromStorage(resolvedStorage);
+        return resolveSubtitleSyncEntry(key, rawPerKey, legacy);
+    }
+
+    function readSubtitleSyncMetaFromStorage(storage) {
+        var result = {
+            keyWrites: Object.create(null),
+            keyValues: Object.create(null)
+        };
+        var resolvedStorage = storage || getLocalStorage();
+        if (!resolvedStorage) {
+            return result;
+        }
+        var legacy = readLegacySubtitleSyncMetaMapFromStorage(resolvedStorage);
+        var keys = Object.keys(SETTINGS_KEYS);
+        for (var i = 0; i < keys.length; i += 1) {
+            var key = keys[i];
+            var entry = readSubtitleSyncEntryFromStorage(key, resolvedStorage, legacy);
+            if (!entry) continue;
+            result.keyWrites[key] = entry.token;
+            if (entry.hasValue) {
+                result.keyValues[key] = entry.value;
+            }
+        }
         return result;
     }
 
@@ -1075,7 +1182,8 @@
         if (!hasOwn(SETTINGS_KEYS, key)) return false;
         var normalized = normalizeSubtitleWriteToken(token);
         var memToken = knownSubtitleKeyWrites[key];
-        var diskToken = readSubtitleSyncMetaFromStorage().keyWrites[key];
+        var diskEntry = readSubtitleSyncEntryFromStorage(key);
+        var diskToken = diskEntry ? diskEntry.token : null;
         if (!normalized) {
             return !!(memToken || diskToken);
         }
@@ -1170,8 +1278,9 @@
             fromRetry: true
         });
         if (!res.ok) {
-            for (var j = 0; j < retryKeys.length; j += 1) {
-                var rKey = retryKeys[j];
+            var failedRetryKeys = res.failedKeys;
+            for (var j = 0; j < failedRetryKeys.length; j += 1) {
+                var rKey = failedRetryKeys[j];
                 var rEntry = pendingSubtitleMetaRetries[rKey];
                 if (!rEntry) continue;
                 rEntry.attempts += 1;
@@ -1213,94 +1322,112 @@
         if (!validKeys.length) {
             return { ok: true, failedKeys: [], persisted: false };
         }
-        var pendingKeys = [];
-        try {
-            var storage = getLocalStorage();
-            if (!storage) {
-                throw new Error('localStorage unavailable');
-            }
-            var currentMeta = readSubtitleSyncMetaFromStorage();
-            var nextKeyWrites = {};
-            var nextKeyValues = {};
-            var existingKeys = Object.keys(currentMeta.keyWrites);
-            for (var j = 0; j < existingKeys.length; j += 1) {
-                var existingKey = existingKeys[j];
-                nextKeyWrites[existingKey] = currentMeta.keyWrites[existingKey];
-                if (hasOwn(currentMeta.keyValues, existingKey)) {
-                    nextKeyValues[existingKey] = currentMeta.keyValues[existingKey];
-                }
-            }
-            var changed = false;
+        var storage = getLocalStorage();
+        var failedKeys = [];
+        var persisted = false;
+        var firstErr = null;
+        if (!storage) {
+            firstErr = new Error('localStorage unavailable');
+            failedKeys = validKeys.slice();
+        } else {
+            var legacyMeta = readLegacySubtitleSyncMetaMapFromStorage(storage);
             for (var k = 0; k < validKeys.length; k += 1) {
                 var kName = validKeys[k];
-                if (subtitleTokenOutranks(normalizedEntries[kName], nextKeyWrites[kName])) {
-                    nextKeyWrites[kName] = normalizedEntries[kName];
-                    if (expectedValues && hasOwn(expectedValues, kName)) {
-                        nextKeyValues[kName] = serializeSubtitleSettingForStorage(kName, expectedValues[kName]);
-                    } else if (settingsState && hasOwn(settingsState, kName)) {
-                        nextKeyValues[kName] = serializeSubtitleSettingForStorage(kName, settingsState[kName]);
-                    } else {
-                        delete nextKeyValues[kName];
-                    }
-                    pendingKeys.push(kName);
-                    changed = true;
-                } else if (
-                    pendingSubtitleMetaRetries[kName]
-                    && !subtitleTokenOutranks(pendingSubtitleMetaRetries[kName].token, nextKeyWrites[kName])
-                ) {
-                    delete pendingSubtitleMetaRetries[kName];
-                }
-            }
-            if (changed) {
-                storage.setItem(SUBTITLE_SYNC_META_KEY, JSON.stringify({
-                    keyWrites: nextKeyWrites,
-                    keyValues: nextKeyValues
-                }));
-                for (var s = 0; s < pendingKeys.length; s += 1) {
-                    var sKey = pendingKeys[s];
-                    if (
-                        pendingSubtitleMetaRetries[sKey]
-                        && !subtitleTokenOutranks(pendingSubtitleMetaRetries[sKey].token, normalizedEntries[sKey])
+                var incomingToken = normalizedEntries[kName];
+                var entryStorageKey = SUBTITLE_SYNC_META_KEY_PREFIX + kName;
+                try {
+                    var rawExisting = storage.getItem(entryStorageKey);
+                    var currentEntry = resolveSubtitleSyncEntry(kName, rawExisting, legacyMeta);
+                    var currentToken = currentEntry ? currentEntry.token : null;
+                    if (subtitleTokenOutranks(incomingToken, currentToken)) {
+                        var payload = {
+                            token: {
+                                writeId: incomingToken.writeId,
+                                writerId: incomingToken.writerId
+                            }
+                        };
+                        var hasResolvedVal = false;
+                        var resolvedVal = null;
+                        if (expectedValues && hasOwn(expectedValues, kName)) {
+                            hasResolvedVal = true;
+                            resolvedVal = expectedValues[kName];
+                        } else if (settingsState && hasOwn(settingsState, kName)) {
+                            hasResolvedVal = true;
+                            resolvedVal = settingsState[kName];
+                        }
+                        if (hasResolvedVal) {
+                            var serializedVal = serializeSubtitleSettingForStorage(kName, resolvedVal);
+                            if (typeof serializedVal === 'string' || (serializedVal === null && kName === 'subtitlePanelPosition')) {
+                                payload.value = serializedVal;
+                            } else {
+                                hasResolvedVal = false;
+                            }
+                        }
+                        // Each subtitle setting commits to its own atomic per-key record
+                        // (neko_subtitle_sync_meta_v1:<key>) so concurrent cross-window saves
+                        // to different settings never overwrite each other's saved values.
+                        storage.setItem(entryStorageKey, JSON.stringify(payload));
+                        persisted = true;
+                        var prevPersisted = persistedSubtitleKeyWrites[kName];
+                        if (!prevPersisted || subtitleTokenOutranks(incomingToken, prevPersisted.token)) {
+                            persistedSubtitleKeyWrites[kName] = {
+                                token: { writeId: incomingToken.writeId, writerId: incomingToken.writerId },
+                                hasValue: hasResolvedVal,
+                                expectedValue: hasResolvedVal ? cloneSubtitleSettingValue(kName, resolvedVal) : null
+                            };
+                        }
+                        if (
+                            pendingSubtitleMetaRetries[kName]
+                            && !subtitleTokenOutranks(pendingSubtitleMetaRetries[kName].token, incomingToken)
+                        ) {
+                            delete pendingSubtitleMetaRetries[kName];
+                        }
+                    } else if (
+                        pendingSubtitleMetaRetries[kName]
+                        && !subtitleTokenOutranks(pendingSubtitleMetaRetries[kName].token, currentToken)
                     ) {
-                        delete pendingSubtitleMetaRetries[sKey];
+                        delete pendingSubtitleMetaRetries[kName];
                     }
+                } catch (err) {
+                    if (!firstErr) firstErr = err;
+                    failedKeys.push(kName);
                 }
             }
-            clearSubtitleMetaRetryTimerIfEmpty();
-            return { ok: true, failedKeys: [], persisted: changed };
-        } catch (err) {
-            var failedKeys = pendingKeys.length > 0 ? pendingKeys.slice() : validKeys.slice();
-            var fromRetry = !!(options && options.fromRetry === true);
-            if (!fromRetry && typeof console !== 'undefined' && console && typeof console.warn === 'function') {
-                console.warn('[subtitle-shared] 字幕同步元数据落盘失败，已安排有界重试:', failedKeys, err);
-            }
-            if (!(options && options.scheduleRetry === false)) {
-                for (var f = 0; f < failedKeys.length; f += 1) {
-                    var fKey = failedKeys[f];
-                    var fToken = normalizedEntries[fKey];
-                    if (!fToken) continue;
-                    var existingRetry = pendingSubtitleMetaRetries[fKey];
-                    if (existingRetry && subtitleTokenOutranks(existingRetry.token, fToken)) {
-                        continue;
-                    }
-                    var expectedVal;
-                    if (expectedValues && hasOwn(expectedValues, fKey)) {
-                        expectedVal = cloneSubtitleSettingValue(fKey, expectedValues[fKey]);
-                    } else if (settingsState && hasOwn(settingsState, fKey)) {
-                        expectedVal = cloneSubtitleSettingValue(fKey, settingsState[fKey]);
-                    } else {
-                        continue;
-                    }
-                    pendingSubtitleMetaRetries[fKey] = {
-                        token: { writeId: fToken.writeId, writerId: fToken.writerId },
-                        expectedValue: expectedVal,
-                        attempts: 0
-                    };
-                }
-                scheduleSubtitleMetaRetry();
-            }
-            return { ok: false, failedKeys: failedKeys, persisted: false };
         }
+        if (!failedKeys.length) {
+            clearSubtitleMetaRetryTimerIfEmpty();
+            return { ok: true, failedKeys: [], persisted: persisted };
+        }
+        var fromRetry = !!(options && options.fromRetry === true);
+        if (!fromRetry && typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+            console.warn('[subtitle-shared] 字幕同步元数据落盘失败，已安排有界重试:', failedKeys, firstErr);
+        }
+        if (!(options && options.scheduleRetry === false)) {
+            for (var f = 0; f < failedKeys.length; f += 1) {
+                var fKey = failedKeys[f];
+                var fToken = normalizedEntries[fKey];
+                var existingRetry = pendingSubtitleMetaRetries[fKey];
+                if (existingRetry && subtitleTokenOutranks(existingRetry.token, fToken)) {
+                    continue;
+                }
+                var expectedVal;
+                if (expectedValues && hasOwn(expectedValues, fKey)) {
+                    expectedVal = cloneSubtitleSettingValue(fKey, expectedValues[fKey]);
+                } else if (settingsState && hasOwn(settingsState, fKey)) {
+                    expectedVal = cloneSubtitleSettingValue(fKey, settingsState[fKey]);
+                } else {
+                    continue;
+                }
+                pendingSubtitleMetaRetries[fKey] = {
+                    token: { writeId: fToken.writeId, writerId: fToken.writerId },
+                    expectedValue: expectedVal,
+                    attempts: 0
+                };
+            }
+            scheduleSubtitleMetaRetry();
+        }
+        clearSubtitleMetaRetryTimerIfEmpty();
+        return { ok: false, failedKeys: failedKeys, persisted: persisted };
     }
 
     function writeSubtitleSyncMetaToStorage(keys, token, expectedValues) {
@@ -1386,9 +1513,15 @@
         if (!hasOwn(SETTINGS_KEYS, key)) {
             return { ok: false, value: null, fromMeta: false };
         }
-        var meta = storageMeta || readSubtitleSyncMetaFromStorage();
-        if (meta && meta.keyWrites[key] && hasOwn(meta.keyValues, key)) {
-            return { ok: true, value: meta.keyValues[key], fromMeta: true };
+        if (storageMeta) {
+            if (storageMeta.keyWrites[key] && hasOwn(storageMeta.keyValues, key)) {
+                return { ok: true, value: storageMeta.keyValues[key], fromMeta: true };
+            }
+        } else {
+            var entry = readSubtitleSyncEntryFromStorage(key, storage);
+            if (entry && entry.hasValue) {
+                return { ok: true, value: entry.value, fromMeta: true };
+            }
         }
         try {
             var resolvedStorage = storage || getLocalStorage();
@@ -1505,12 +1638,12 @@
                 effectivePatch[key] = normalizedPatch[key];
                 effectiveKeys.push(key);
                 // 同分区共享 localStorage 已含相同 token（isSameDiskToken）时绝不补写磁盘：
-                // 1) 版本与值已在 neko_subtitle_sync_meta_v1 的 { keyWrites, keyValues } 原子成对落盘，
-                //    新窗冷启与 storage 事件均直接读取权威 keyValues，无需回写遗留键修复撕裂；
+                // 1) 每个设置键的版本与值已在独立原子键 neko_subtitle_sync_meta_v1:<key> 成对落盘，
+                //    新窗冷启与 storage 事件均直接读取权威值，无需回写遗留键修复撕裂；
                 // 2) 若无 Bus 窗口（如独立 /subtitle）正处于 Step-1 写遗留键与 Step-2 写元数据之间，
                 //    同 token 补写会把其未完成的更高版本新值倒滚覆盖。
                 // 仅在 incomingToken 严格领先 diskToken（或磁盘尚无元数据）时落盘；值与遗留键已相同时
-                // 仅单调提交原子元数据而不重复写遗留键。
+                // 仅单调提交该键的原子元数据而不重复写遗留键。
                 var isSameDiskToken = !!(diskToken && subtitleTokensEqual(diskToken, incomingToken));
                 if (!isSameDiskToken) {
                     if (!incomingSubtitleLegacyKeyMatchesStorage(key, normalizedPatch[key])) {
@@ -1671,8 +1804,71 @@
     function syncSettingsFromStorage(evt) {
         var storage = getLocalStorage();
         if (!evt || (evt.storageArea && evt.storageArea !== storage)) return;
+        var entryMetaKey = parseSubtitleSyncEntryKey(evt.key);
+        if (entryMetaKey) {
+            var entryDisk = readSubtitleSyncEntryFromStorage(entryMetaKey, storage);
+            if (!entryDisk) return;
+            var entryDiskToken = entryDisk.token;
+            if (entryDiskToken.writerId && entryDiskToken.writerId === SUBTITLE_WRITER_ID) {
+                return;
+            }
+            var entryMemToken = knownSubtitleKeyWrites[entryMetaKey];
+            if (entryMemToken) {
+                if (subtitleTokenOutranks(entryMemToken, entryDiskToken)) {
+                    var persistedRec = persistedSubtitleKeyWrites[entryMetaKey];
+                    if (
+                        persistedRec
+                        && persistedRec.hasValue
+                        && subtitleTokensEqual(persistedRec.token, entryMemToken)
+                    ) {
+                        var repairEntries = {};
+                        var repairValues = {};
+                        repairEntries[entryMetaKey] = entryMemToken;
+                        repairValues[entryMetaKey] = persistedRec.expectedValue;
+                        writeSubtitleSyncMetaEntriesToStorage(repairEntries, repairValues, {
+                            scheduleRetry: false
+                        });
+                    }
+                    return;
+                }
+                if (subtitleTokensEqual(entryMemToken, entryDiskToken)) {
+                    return;
+                }
+            }
+            var entryRawValue;
+            if (entryDisk.hasValue) {
+                entryRawValue = entryDisk.value;
+            } else {
+                var entryLive = readStorageValue(SETTINGS_KEYS[entryMetaKey]);
+                if (!entryLive.ok) return;
+                entryRawValue = entryLive.value;
+            }
+            if (entryRawValue === null && entryMetaKey !== 'subtitlePanelPosition') return;
+            var entryPatch = getStorageSyncPatch({ key: SETTINGS_KEYS[entryMetaKey], newValue: entryRawValue });
+            if (!hasOwn(entryPatch, entryMetaKey)) return;
+            knownSubtitleKeyWrites[entryMetaKey] = entryDiskToken;
+            if (entryDiskToken.writeId > lastSubtitleWriteId) {
+                lastSubtitleWriteId = entryDiskToken.writeId;
+            }
+            var entryTokenCopy = { writeId: entryDiskToken.writeId, writerId: entryDiskToken.writerId };
+            var entryStorageTokens = {};
+            entryStorageTokens[entryMetaKey] = entryTokenCopy;
+            var advancedEntrySharedTokens = null;
+            if (entryMetaKey === 'subtitleEnabled' || entryMetaKey === 'userLanguage') {
+                advancedEntrySharedTokens = {};
+                advancedEntrySharedTokens[entryMetaKey] = entryTokenCopy;
+            }
+            var appliedEntryPatch = {};
+            appliedEntryPatch[entryMetaKey] = entryPatch[entryMetaKey];
+            applyCrossWindowSubtitleSyncUpdate(appliedEntryPatch, {
+                persist: false,
+                source: 'subtitle-storage-sync',
+                syncWriteTokens: entryStorageTokens
+            }, advancedEntrySharedTokens);
+            return;
+        }
         if (evt.key === SUBTITLE_SYNC_META_KEY) {
-            var metaSnapshot = readSubtitleSyncMetaFromStorage();
+            var metaSnapshot = readSubtitleSyncMetaFromStorage(storage);
             var metaKeys = Object.keys(metaSnapshot.keyWrites);
             if (!metaKeys.length) return;
             var metaPatch = {};
@@ -1719,7 +1915,7 @@
         var rawPatch = getStorageSyncPatch(evt);
         var patchKeys = Object.keys(rawPatch);
         if (!patchKeys.length) return;
-        var storageMeta = readSubtitleSyncMetaFromStorage();
+        var storageMeta = readSubtitleSyncMetaFromStorage(storage);
         var effectivePatch = {};
         var effectiveKeys = [];
         var storageTokens = {};
@@ -1742,7 +1938,7 @@
                 // reject untokened value-key storage events so a Step-1 value write or
                 // stale unversioned writer cannot roll back a newer versioned write;
                 // normal pages always load subtitle-shared.js + app-settings-store.js and
-                // propagate versioned updates via Step-2 neko_subtitle_sync_meta_v1 / Bus.
+                // propagate versioned updates via Step-2 neko_subtitle_sync_meta_v1:<key> / Bus.
                 continue;
             }
 

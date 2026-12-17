@@ -2288,12 +2288,17 @@ test('1B-B1c #709 #1 & #706 #5b: subtitle-shared persist:false skips Bus broadca
             patch: { subtitleOpacity: 150, subtitleFontSize: '34' },
         }, { targetScope: 'others' });
         const normWrites = writtenKeys.slice(writesBeforeNorm);
-        const normValueWrites = normWrites.filter((k) => k !== 'neko_subtitle_sync_meta_v1');
+        const normValueWrites = normWrites.filter((k) => !k.startsWith('neko_subtitle_sync_meta_v1:'));
         assert.deepEqual(normValueWrites, [], 'unnormalized incoming patch equal to normalized storage must not rewrite value keys');
-        assert.deepEqual(normWrites, ['neko_subtitle_sync_meta_v1'], 'matching-value newer token must advance disk meta monotonically once');
-        const normMeta = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1') || '{}');
-        assert.deepEqual(normMeta.keyWrites.subtitleOpacity, { writeId: normWriteId, writerId: 'peer-norm' });
-        assert.deepEqual(normMeta.keyWrites.subtitleFontSize, { writeId: normWriteId, writerId: 'peer-norm' });
+        assert.deepEqual(
+            normWrites,
+            ['neko_subtitle_sync_meta_v1:subtitleOpacity', 'neko_subtitle_sync_meta_v1:subtitleFontSize'],
+            'matching-value newer token must advance each per-key disk meta monotonically once',
+        );
+        const normOpacityMeta = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:subtitleOpacity') || '{}');
+        const normFontMeta = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:subtitleFontSize') || '{}');
+        assert.deepEqual(normOpacityMeta.token, { writeId: normWriteId, writerId: 'peer-norm' });
+        assert.deepEqual(normFontMeta.token, { writeId: normWriteId, writerId: 'peer-norm' });
         assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 100);
         assert.equal(winB.win.nekoSubtitleShared.getSettings().subtitleFontSize, 34);
     }
@@ -2326,10 +2331,10 @@ test('1B-B1c #709 #1 & #706 #5b: subtitle-shared persist:false skips Bus broadca
             'true',
             'incoming persistent subtitle-bus-sync matching memory value must still write localStorage when disk differs',
         );
-        const chatMeta = JSON.parse(chat.win.localStorage.getItem('neko_subtitle_sync_meta_v1') || '{}');
+        const chatMeta = JSON.parse(chat.win.localStorage.getItem('neko_subtitle_sync_meta_v1:subtitleDanmakuMode') || '{}');
         assert.ok(
-            chatMeta.keyWrites && chatMeta.keyWrites.subtitleDanmakuMode && typeof chatMeta.keyWrites.subtitleDanmakuMode.writeId === 'number',
-            'persisted same-value subtitle-bus-sync must also write neko_subtitle_sync_meta_v1',
+            chatMeta.token && typeof chatMeta.token.writeId === 'number',
+            'persisted same-value subtitle-bus-sync must also write per-key neko_subtitle_sync_meta_v1:subtitleDanmakuMode',
         );
     }
 });
@@ -2594,8 +2599,8 @@ test('1B-B1c pc=4952635882, pc=4952635861 & CR Architecture #1: matching-value m
         }, { targetScope: 'others' });
         assert.deepEqual(
             writtenKeys.slice(writesBefore),
-            ['neko_subtitle_sync_meta_v1'],
-            '50/v3 matching disk 50/v1 must write ONLY meta key, zero value-key writes',
+            ['neko_subtitle_sync_meta_v1:subtitleOpacity'],
+            '50/v3 matching disk 50/v1 must write ONLY per-key meta key, zero value-key writes',
         );
 
         // Simulate reload of recv window on the same localStorage partition -> delayed 60/v2 must be rejected!
@@ -2684,15 +2689,15 @@ test('1B-B1c pc=4952635882, pc=4952635861 & CR Architecture #1: matching-value m
 
         assert.equal(storage.get('subtitleOpacity'), '25', `${mode}: failed subtitleOpacity write must leave old disk value`);
         assert.equal(storage.get('subtitleFontSize'), '34', `${mode}: sibling subtitleFontSize write must still succeed`);
-        const metaAfter = JSON.parse(storage.get('neko_subtitle_sync_meta_v1') || '{}');
         assert.equal(
-            metaAfter.keyWrites.subtitleOpacity.writeId,
-            100,
-            `${mode}: failed subtitleOpacity write must NOT advance disk meta past 100`,
+            storage.has('neko_subtitle_sync_meta_v1:subtitleOpacity'),
+            false,
+            `${mode}: failed subtitleOpacity write must NOT commit per-key disk meta past legacy 100`,
         );
+        const fontMetaAfter = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleFontSize') || '{}');
         assert.ok(
-            metaAfter.keyWrites.subtitleFontSize.writeId > 100,
-            `${mode}: succeeded subtitleFontSize write must advance disk meta`,
+            fontMetaAfter.token && fontMetaAfter.token.writeId > 100,
+            `${mode}: succeeded subtitleFontSize write must advance per-key disk meta`,
         );
     }
 
@@ -2909,11 +2914,12 @@ test('1B-B1c Round 7 regressions (#828 P1-1 & #829 P1-3/P1-4): subtitle two-step
 
         // Normal async order (meta already committed before value-key event, followed by meta event): 0 duplicate events!
         subtitleWin.events.length = 0;
-        const metaNow = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1'));
-        const nextWriteId = metaNow.keyWrites.subtitleOpacity.writeId + 50;
+        const metaNow = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:subtitleOpacity'));
+        const nextWriteId = metaNow.token.writeId + 50;
         sharedStorage.set('subtitleOpacity', '65');
-        sharedStorage.set('neko_subtitle_sync_meta_v1', JSON.stringify({
-            keyWrites: { subtitleOpacity: { writeId: nextWriteId, writerId: 'async-peer' } },
+        sharedStorage.set('neko_subtitle_sync_meta_v1:subtitleOpacity', JSON.stringify({
+            token: { writeId: nextWriteId, writerId: 'async-peer' },
+            value: '65',
         }));
         subtitleWin.win.dispatchEvent({
             type: 'storage',
@@ -2923,8 +2929,8 @@ test('1B-B1c Round 7 regressions (#828 P1-1 & #829 P1-3/P1-4): subtitle two-step
         });
         subtitleWin.win.dispatchEvent({
             type: 'storage',
-            key: 'neko_subtitle_sync_meta_v1',
-            newValue: sharedStorage.get('neko_subtitle_sync_meta_v1'),
+            key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+            newValue: sharedStorage.get('neko_subtitle_sync_meta_v1:subtitleOpacity'),
             storageArea: subtitleWin.win.localStorage,
         });
         assert.equal(subtitleWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 65);
@@ -3000,9 +3006,10 @@ test('1B-B1c Round 7 regressions (#828 P1-1 & #829 P1-3/P1-4): subtitle two-step
                 },
             },
         );
-        const metaAfterMixed = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
-        assert.equal(metaAfterMixed.keyWrites.userLanguage.writeId, 300);
-        assert.equal(metaAfterMixed.keyWrites.subtitleEnabled.writeId, 300, 'mixed app-settings-save must also advance disk meta for unchanged matching key subtitleEnabled');
+        const userLangMetaAfterMixed = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:userLanguage'));
+        const subEnabledMetaAfterMixed = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+        assert.equal(userLangMetaAfterMixed.token.writeId, 300);
+        assert.equal(subEnabledMetaAfterMixed.token.writeId, 300, 'mixed app-settings-save must also advance per-key disk meta for unchanged matching key subtitleEnabled');
 
         // Reloaded window must reject delayed intermediate subtitleEnabled=false @ writeId 200.
         // Include unversioned subtitleOpacity=77 as positive control proving handleCrossWindowSubtitleSync actually ran!
@@ -3033,9 +3040,10 @@ test('1B-B1c Round 7 regressions (#828 P1-1 & #829 P1-3/P1-4): subtitle two-step
             },
         );
         failKey = null;
-        const metaAfterQuota = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
-        assert.equal(metaAfterQuota.keyWrites.userLanguage.writeId, 300, 'quota-failed changed key must NOT advance disk meta past 300');
-        assert.equal(metaAfterQuota.keyWrites.subtitleEnabled.writeId, 400, 'unchanged matching sibling must still advance disk meta to 400');
+        const userLangMetaAfterQuota = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:userLanguage'));
+        const subEnabledMetaAfterQuota = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+        assert.equal(userLangMetaAfterQuota.token.writeId, 300, 'quota-failed changed key must NOT advance per-key disk meta past 300');
+        assert.equal(subEnabledMetaAfterQuota.token.writeId, 400, 'unchanged matching sibling must still advance per-key disk meta to 400');
     }
 
     // (3) #829 P1-4 (subtitle-shared side): tokenless subtitle-bus-sync must be rejected once memToken or diskToken exists,
@@ -3160,7 +3168,7 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         const flakyStorage = {
             getItem: (k) => (storage.has(k) ? storage.get(k) : null),
             setItem: (k, v) => {
-                if (failMeta && k === 'neko_subtitle_sync_meta_v1') {
+                if (failMeta && k.startsWith('neko_subtitle_sync_meta_v1:')) {
                     throw new Error('QuotaExceededError');
                 }
                 storage.set(String(k), String(v));
@@ -3184,7 +3192,8 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         box.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 70, subtitleFontSize: 34 });
         assert.equal(storage.get('subtitleOpacity'), '70');
         assert.equal(storage.get('subtitleFontSize'), '34');
-        assert.equal(JSON.parse(storage.get('neko_subtitle_sync_meta_v1')).keyWrites.subtitleOpacity.writeId, 100, 'initial meta write failed');
+        assert.equal(storage.has('neko_subtitle_sync_meta_v1:subtitleOpacity'), false, 'initial per-key meta write failed');
+        assert.equal(storage.has('neko_subtitle_sync_meta_v1:subtitleFontSize'), false, 'initial per-key meta write failed');
         assert.ok(warns.length >= 1, 'meta write failure must log warning');
         assert.equal(timers.size, 1, 'meta write failure must arm bounded retry timer');
         assert.equal(Array.from(timers.values())[0].ms, 100);
@@ -3197,9 +3206,10 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         timers.delete(tId);
         tObj.fn();
 
-        const recoveredMeta = JSON.parse(storage.get('neko_subtitle_sync_meta_v1'));
-        assert.ok(recoveredMeta.keyWrites.subtitleOpacity.writeId > 100, 'retry must commit meta for unchanged value subtitleOpacity=70');
-        assert.equal(recoveredMeta.keyWrites.subtitleFontSize.writeId, 100, 'retry must SKIP committing stale meta when runtime value changed to 44');
+        const recoveredOpacityMeta = JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleOpacity') || '{}');
+        assert.ok(recoveredOpacityMeta.token && recoveredOpacityMeta.token.writeId > 100, 'retry must commit per-key meta for unchanged value subtitleOpacity=70');
+        assert.equal(recoveredOpacityMeta.value, '70', 'retry must atomically commit canonical value 70');
+        assert.equal(storage.has('neko_subtitle_sync_meta_v1:subtitleFontSize'), false, 'retry must SKIP committing stale meta when runtime value changed to 44');
         assert.equal(timers.size, 0, 'all retries resolved cleanly with 0 remaining timers');
 
         // (2c) Exhaustion: persistent meta failure exhausts 3 bounded retry slots [100, 500, 1500], warns, and stops!
@@ -3216,6 +3226,49 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         assert.deepEqual(observedDelays, [100, 500, 1500], 'meta retry must follow bounded backoff [100, 500, 1500]');
         assert.equal(timers.size, 0, 'retry loop must terminate cleanly after exhaustion');
         assert.ok(warns.length >= 2, 'must warn on initial failure AND on retry exhaustion');
+
+        // (2d) Partial per-key meta quota failure: failing ONLY subtitleOpacity meta still commits sibling subtitleFontSize immediately,
+        // and retries ONLY subtitleOpacity cleanly!
+        let failOnlyOpacityMeta = true;
+        const partialStorage = new Map([
+            ['subtitleOpacity', '25'],
+            ['subtitleFontSize', '26'],
+        ]);
+        const partialLocalStorage = {
+            getItem: (k) => (partialStorage.has(k) ? partialStorage.get(k) : null),
+            setItem: (k, v) => {
+                if (failOnlyOpacityMeta && k === 'neko_subtitle_sync_meta_v1:subtitleOpacity') {
+                    throw new Error('QuotaExceededError');
+                }
+                partialStorage.set(String(k), String(v));
+            },
+            removeItem: (k) => { partialStorage.delete(String(k)); },
+        };
+        const partialTimers = new Map();
+        let nextPartialTimer = 1;
+        const pBox = createWindowSandbox({ pathname: '/chat_full' });
+        pBox.win.navigator = { language: 'zh-CN' };
+        pBox.sandbox.navigator = pBox.win.navigator;
+        pBox.win.localStorage = partialLocalStorage;
+        pBox.sandbox.localStorage = partialLocalStorage;
+        pBox.sandbox.console = { log() {}, warn() {}, error() {} };
+        pBox.sandbox.setTimeout = (fn, ms) => { const id = nextPartialTimer++; partialTimers.set(id, { fn, ms }); return id; };
+        pBox.sandbox.clearTimeout = (id) => { partialTimers.delete(id); };
+        pBox.run(subtitleSrc, 'subtitle-shared.js');
+
+        pBox.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 60, subtitleFontSize: 34 });
+        assert.equal(partialStorage.has('neko_subtitle_sync_meta_v1:subtitleOpacity'), false, 'failed opacity meta must stay uncommitted until retry');
+        const immediateFontEntry = JSON.parse(partialStorage.get('neko_subtitle_sync_meta_v1:subtitleFontSize') || '{}');
+        assert.equal(immediateFontEntry.value, '34', 'sibling fontSize meta must commit immediately despite opacity meta failure');
+        assert.equal(partialTimers.size, 1, 'only failed opacity meta arms retry timer');
+
+        failOnlyOpacityMeta = false;
+        const [[ptId, ptEntry]] = Array.from(partialTimers.entries());
+        partialTimers.delete(ptId);
+        ptEntry.fn();
+        const retriedOpacityEntry = JSON.parse(partialStorage.get('neko_subtitle_sync_meta_v1:subtitleOpacity') || '{}');
+        assert.equal(retriedOpacityEntry.value, '60', 'opacity meta commits cleanly on retry');
+        assert.equal(partialTimers.size, 0);
     }
 
     // (3) Greptile P1 (pc=4954700983) + CR R2 Arch #2: atomic { keyWrites, keyValues } in
@@ -3289,15 +3342,15 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         assert.equal(sharedDisk.get('subtitleOpacity'), '90', 'Greptile P1 Case A: equal-token Bus must NOT clobber standalone /subtitle Step-1 value 90');
         assert.equal(diskWrites.length, 0, 'equal-token Bus must perform 0 localStorage writes');
 
-        // Standalone /subtitle completes Step-2 committing atomic (2001, '90') -> storage event converges winA to 90!
+        // Standalone /subtitle completes Step-2 committing atomic per-key entry (2001, '90') -> storage event converges winA to 90!
         const meta2001 = JSON.stringify({
-            keyWrites: { subtitleOpacity: { writeId: 2001, writerId: 'STANDALONE-SUB' } },
-            keyValues: { subtitleOpacity: '90' },
+            token: { writeId: 2001, writerId: 'STANDALONE-SUB' },
+            value: '90',
         });
-        sharedDisk.set('neko_subtitle_sync_meta_v1', meta2001);
+        sharedDisk.set('neko_subtitle_sync_meta_v1:subtitleOpacity', meta2001);
         winA.win.dispatchEvent({
             type: 'storage',
-            key: 'neko_subtitle_sync_meta_v1',
+            key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
             newValue: meta2001,
             storageArea: winA.win.localStorage,
         });
@@ -3307,14 +3360,14 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         // --- Case B (Greptile P1 strictly-newer Bus race mid-write) + CR R2 Arch #2 (torn legacy disk cold start): ---
         // Simulate standalone /subtitle (no Bus) interleaved with a strictly-newer Bus (writeId=2500 > 2001) that
         // overwrote legacy subtitleOpacity='70' while /subtitle was between Step-1 ('95') and Step-2 (writeId=3000, '95').
-        // When /subtitle's Step-2 commits atomic { keyWrites: 3000, keyValues: '95' }, legacy key remains torn at '70'.
+        // When /subtitle's Step-2 commits atomic per-key { token: 3000, value: '95' }, legacy key remains torn at '70'.
         const subOnly = makeSharedWin('/subtitle', null);
-        // Pause subOnly between Step-1 and Step-2 by intercepting the meta setItem once and injecting Bus 70 @ 2500!
+        // Pause subOnly between Step-1 and Step-2 by intercepting the per-key meta setItem once and injecting Bus 70 @ 2500!
         let injectedMidWrite = false;
         const interleaveStorage = {
             getItem: (k) => sharedStorage.getItem(k),
             setItem: (k, v) => {
-                if (!injectedMidWrite && k === 'neko_subtitle_sync_meta_v1') {
+                if (!injectedMidWrite && k === 'neko_subtitle_sync_meta_v1:subtitleOpacity') {
                     injectedMidWrite = true;
                     // Strictly-newer Bus (writeId=2500 > 2001) arrives while /subtitle is between Step-1 and Step-2!
                     peerB.hostBus.publish('settings-sync', {
@@ -3338,21 +3391,21 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         subOnly.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 95 });
         subOnly.sandbox.Date.now = origNow;
 
-        const tornMeta = JSON.parse(sharedDisk.get('neko_subtitle_sync_meta_v1'));
+        const tornEntry = JSON.parse(sharedDisk.get('neko_subtitle_sync_meta_v1:subtitleOpacity'));
         assert.equal(sharedDisk.get('subtitleOpacity'), '70', 'legacy key is torn at 70');
-        assert.equal(tornMeta.keyWrites.subtitleOpacity.writeId, 3000, 'Step-2 won token ordering (3000 > 2500)');
-        assert.equal(tornMeta.keyValues.subtitleOpacity, '95', 'Step-2 atomically paired keyValues=95 with writeId=3000');
+        assert.equal(tornEntry.token.writeId, 3000, 'Step-2 won token ordering (3000 > 2500)');
+        assert.equal(tornEntry.value, '95', 'Step-2 atomically paired per-key value=95 with writeId=3000');
 
-        // Deliver the Step-2 meta storage event to winA -> winA MUST read atomic keyValues='95' (NOT torn legacy '70')!
+        // Deliver the Step-2 per-key meta storage event to winA -> winA MUST read atomic value='95' (NOT torn legacy '70')!
         winA.win.dispatchEvent({
             type: 'storage',
-            key: 'neko_subtitle_sync_meta_v1',
-            newValue: sharedDisk.get('neko_subtitle_sync_meta_v1'),
+            key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+            newValue: sharedDisk.get('neko_subtitle_sync_meta_v1:subtitleOpacity'),
             storageArea: winA.win.localStorage,
         });
-        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'Case B: meta storage event delivers atomic keyValues=95 despite torn legacy 70');
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'Case B: per-key meta storage event delivers atomic value=95 despite torn legacy 70');
 
-        // Value-key storage event arriving on a peer (memToken=1000) while atomic meta holds (3000, '95') and legacy is torn '70'
+        // Value-key storage event arriving on a peer (memToken=1000) while atomic per-key meta holds (3000, '95') and legacy is torn '70'
         // must ALSO adopt canonical 95 (not torn evt.newValue='70')!
         let winValEvtSwitched = false;
         const winValEvtStorage = {
@@ -3369,11 +3422,11 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
             newValue: '70',
             storageArea: winValEvt.win.localStorage,
         });
-        assert.equal(winValEvt.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'value-key storage event must read canonical atomic keyValues=95 instead of torn legacy 70');
-        // Brand-new cold-start window booting from torn disk (legacy='70', meta=(3000, '95')) with ZERO Bus messages
+        assert.equal(winValEvt.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'value-key storage event must read canonical atomic value=95 instead of torn legacy 70');
+        // Brand-new cold-start window booting from torn disk (legacy='70', per-key meta=(3000, '95')) with ZERO Bus messages
         // MUST boot directly to 95!
         const coldBootWin = makeSharedWin('/subtitle', null);
-        assert.equal(coldBootWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'CR R2 Arch #2: cold-start window boots canonical 95 from atomic keyValues despite torn legacy 70');
+        assert.equal(coldBootWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'CR R2 Arch #2: cold-start window boots canonical 95 from atomic per-key entry despite torn legacy 70');
 
         // Normal non-torn case: fresh winC receiving Bus 95 @ 3000 while disk already has meta 3000 -> 0 writes!
         sharedDisk.set('subtitleOpacity', '95');
@@ -3384,9 +3437,96 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
             kind: 'subtitle-settings',
             persist: true,
             patch: { subtitleOpacity: 95 },
-            meta: { writeId: 3000, writerId: tornMeta.keyWrites.subtitleOpacity.writerId },
+            meta: { writeId: 3000, writerId: tornEntry.token.writerId },
         }, { targetScope: 'others' });
+        assert.equal(winC.win.nekoSubtitleShared.getSettings().subtitleOpacity, 95, 'winC stays synced at 95 on equal-token Bus');
         assert.equal(diskWrites.length, 0, 'normal non-torn disk matching Bus 95 @ 3000 must trigger 0 setItem writes');
+
+        // --- Case C (Greptile P1 pc=4955067598): Concurrent cross-window saves to DIFFERENT settings ---
+        // Window 1 saves subtitleOpacity=80 while Window 2 concurrently saves subtitleFontSize=34 (interleaved
+        // after Window 2 already started its save). Per-key atomic entries ensure NEITHER clobbers the other,
+        // legacy shared neko_subtitle_sync_meta_v1 is never rewritten, and cold-start Window 3 loads BOTH 80 & 34!
+        {
+            const concDisk = new Map([
+                ['subtitleOpacity', '25'],
+                ['subtitleFontSize', '26'],
+                ['neko_subtitle_sync_meta_v1:subtitleOpacity', JSON.stringify({
+                    token: { writeId: 100, writerId: 'INIT' },
+                    value: '25',
+                })],
+                ['neko_subtitle_sync_meta_v1:subtitleFontSize', JSON.stringify({
+                    token: { writeId: 100, writerId: 'INIT' },
+                    value: '26',
+                })],
+            ]);
+            const concWriteLog = [];
+            const concStorage = {
+                getItem: (k) => (concDisk.has(k) ? concDisk.get(k) : null),
+                setItem: (k, v) => { concWriteLog.push(String(k)); concDisk.set(String(k), String(v)); },
+                removeItem: (k) => { concDisk.delete(String(k)); },
+            };
+            const winOp = makeSharedWin('/subtitle', null, concStorage);
+            // Interleave winOp saving opacity=80 right after winFont reads storage and writes legacy subtitleFontSize='34'!
+            let interleavedOpSave = false;
+            const fontStorage = {
+                getItem: (k) => concStorage.getItem(k),
+                setItem: (k, v) => {
+                    if (!interleavedOpSave && k === 'neko_subtitle_sync_meta_v1:subtitleFontSize') {
+                        interleavedOpSave = true;
+                        winOp.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80 });
+                    }
+                    concStorage.setItem(k, v);
+                },
+                removeItem: (k) => concStorage.removeItem(k),
+            };
+            const winFont = makeSharedWin('/chat', null, fontStorage);
+            assert.equal(winOp.win.nekoSubtitleShared.getSettings().subtitleOpacity, 25);
+            assert.equal(winFont.win.nekoSubtitleShared.getSettings().subtitleFontSize, 26);
+
+            winFont.win.nekoSubtitleShared.updateSettings({ subtitleFontSize: 34 });
+            assert.equal(interleavedOpSave, true, 'interleaved concurrent opacity save must have executed mid-fontSize save');
+            assert.equal(concWriteLog.includes('neko_subtitle_sync_meta_v1'), false, 'per-key storage must NEVER rewrite legacy shared neko_subtitle_sync_meta_v1 map');
+
+            const opEntry = JSON.parse(concDisk.get('neko_subtitle_sync_meta_v1:subtitleOpacity'));
+            const fontEntry = JSON.parse(concDisk.get('neko_subtitle_sync_meta_v1:subtitleFontSize'));
+            assert.equal(opEntry.value, '80', 'concurrent fontSize save must NOT restore opacity back to 25');
+            assert.equal(fontEntry.value, '34', 'fontSize per-key entry must hold 34');
+            assert.ok(opEntry.token.writeId > 100 && fontEntry.token.writeId > 100);
+
+            const freshWin = makeSharedWin('/subtitle', null, concStorage);
+            assert.equal(freshWin.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'new window must load saved opacity 80');
+            assert.equal(freshWin.win.nekoSubtitleShared.getSettings().subtitleFontSize, 34, 'new window must load saved fontSize 34');
+
+            // --- Case D: Same-key concurrent RMW overwrite self-heals via storage event without leaking persist:false preview ---
+            // Suppose winOp also holds a memory-only persist:false preview (opacity=55) after persisting 80,
+            // and a stale window overwrites neko_subtitle_sync_meta_v1:subtitleOpacity with an older token (101, '20').
+            // Delivering that storage event to winOp MUST restore persisted (opEntry.token, '80') — NOT preview '55' —
+            // and MUST NOT rewrite legacy subtitleOpacity key!
+            winOp.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 55 }, { persist: false });
+            assert.equal(winOp.win.nekoSubtitleShared.getSettings().subtitleOpacity, 55);
+            concDisk.set('subtitleOpacity', '99'); // Simulate concurrent Step-1 on legacy key
+            const stalePayload = JSON.stringify({
+                token: { writeId: opEntry.token.writeId - 1, writerId: 'STALE-WIN' },
+                value: '20',
+            });
+            concDisk.set('neko_subtitle_sync_meta_v1:subtitleOpacity', stalePayload);
+            concWriteLog.length = 0;
+            winOp.win.dispatchEvent({
+                type: 'storage',
+                key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                newValue: stalePayload,
+                storageArea: winOp.win.localStorage,
+            });
+            assert.deepEqual(
+                concWriteLog,
+                ['neko_subtitle_sync_meta_v1:subtitleOpacity'],
+                'same-key stale overwrite must self-heal ONLY per-key atomic entry (never touching legacy key)',
+            );
+            const healedEntry = JSON.parse(concDisk.get('neko_subtitle_sync_meta_v1:subtitleOpacity'));
+            assert.deepEqual(healedEntry.token, opEntry.token, 'healed entry restores higher persisted token');
+            assert.equal(healedEntry.value, '80', 'healed entry restores persisted 80 and never leaks persist:false preview 55');
+            assert.equal(concDisk.get('subtitleOpacity'), '99', 'self-heal must NOT overwrite legacy value key');
+        }
     }
 
     // (4) CR R2 Arch #3: accepted first frame + transiently rejected final update still updates Pet's replay entry
