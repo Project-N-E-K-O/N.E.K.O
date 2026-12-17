@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection
 
-from utils.file_utils import atomic_write_json, read_json
+from utils.file_utils import _fsync_directory, atomic_write_json, read_json
 from utils.logger_config import get_module_logger
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
@@ -1410,11 +1410,11 @@ def _same_hobby_directory(info: os.stat_result, receipt: Any) -> bool:
 def _hobby_file_witness(directory: Path) -> dict[str, Any] | None:
     """An optional second identity for a live rename on volumes that renumber directories."""
     with suppress(OSError), os.scandir(directory) as entries:
-        item = next(entries, None)
-        if item is not None:
-            info = (directory / item.name).lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_ino and info.st_nlink == 1:
-                return {"name": item.name, **_hobby_identity(info)}
+        for item in entries:
+            with suppress(OSError):
+                info = (directory / item.name).lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_ino and info.st_nlink == 1:
+                    return {"name": item.name, **_hobby_identity(info)}
     return None
 
 
@@ -1542,7 +1542,9 @@ def _keep_hobby_copy(
             retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])),
             retained_hobby_receipts=receipts,
         )
-        with suppress(FileNotFoundError):
+        # A busy marker after the checkpoint write is a cleanup concern.
+        # Transaction cleanup will retry it. Never report a second failed move.
+        with suppress(OSError):
             barrier.rmdir()
 
     try:
@@ -1606,6 +1608,7 @@ def _keep_hobby_copy(
             try:
                 _require_recovery_directory(barrier)
                 barrier.mkdir(exist_ok=True)
+                _fsync_directory(transaction_root)
                 receipt = _move_hobby_directory(
                     original, destination, checkpoint=checkpoint, slot=slot, token=token, **updates,
                 )
@@ -4636,9 +4639,21 @@ def delete_storage_migration(
     *,
     anchor_root: Path | str | None = None,
 ) -> None:
-    _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
-    migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
-    try:
-        os.unlink(migration_path)
-    except FileNotFoundError:
-        return
+    from utils.root_state_lock import root_state_transaction
+
+    # Recovery and rebind both discard this checkpoint. Carry its most recent
+    # confirmed handoff across the deletion even when the target is offline.
+    with root_state_transaction():
+        payload = load_storage_migration(config_manager, anchor_root=anchor_root)
+        if payload and payload.get("retained_hobby_paths"):
+            state = config_manager.load_raw_root_state()
+            state["last_hobby_handoff"] = {
+                key: payload[key]
+                for key in ("target_root", "retained_hobby_paths", "retained_hobby_receipts")
+                if key in payload
+            }
+            config_manager.save_root_state(state)
+        _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
+        migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
+        with suppress(FileNotFoundError):
+            os.unlink(migration_path)

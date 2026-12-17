@@ -436,6 +436,46 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
 
 
 @pytest.mark.unit
+def test_hobby_handoff_syncs_before_rename_and_retries_busy_marker(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    marker = transaction / "hobby-handoff.pending"
+    withdrawn = transaction / "trash" / _BOOK
+    events = []
+
+    def fail_sync(path):
+        assert path == transaction and marker.is_dir()
+        assert withdrawn.read_bytes() == a
+        events.append("sync")
+        raise OSError("directory sync failed")
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", fail_sync)
+        result = migration.run_pending_storage_migration(manager)
+    assert result["error_code"] == "migration_hobby_keep_failed"
+    assert events == ["sync"] and marker.is_dir() and withdrawn.read_bytes() == a
+    remove = Path.rmdir
+
+    def busy_marker(path):
+        if path == marker and "confirmed" not in events:
+            assert _kept_book(manager, target).read_bytes() == a
+            events.append("confirmed")
+            raise OSError("marker still busy")
+        return remove(path)
+
+    monkeypatch.setattr(Path, "rmdir", busy_marker)
+    retry = migration.run_pending_storage_migration(manager)
+    assert events == ["sync", "confirmed"] and not transaction.exists()
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+    assert _kept_book(manager, target).read_bytes() == a
+
+
+@pytest.mark.unit
 def test_hobby_handoff_does_not_confirm_a_replacement(tmp_path, monkeypatch):
     manager = _make_config_manager(tmp_path)
     source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"

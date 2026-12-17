@@ -910,6 +910,19 @@ def test_unavailable_retained_hobby_notice_does_not_block_original_root(
             response = api.get(f"/api/storage/location/{endpoint}").json()
             assert not response["blocking_reason"]
             assert saved in response["migration"]["retained_hobby_paths"]
+        lstat = Path.lstat
+
+        def remounted(path):
+            info = lstat(path)
+            if path == kept:
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev + 1, *info[3:]))
+            return info
+
+        with monkeypatch.context() as volume:
+            volume.setattr(Path, "lstat", remounted)
+            detail = api.get("/api/storage/location/status").json()["migration"]
+            assert saved not in detail["retained_hobby_paths"]
+            assert detail["unverified_hobby_paths"] == [saved]
         parked = kept.with_name("archived")
         kept.rename(parked)
         kept.mkdir()
@@ -3652,7 +3665,10 @@ def test_storage_location_select_rolls_back_when_cancelled_after_writes_landed(t
 
 
 @pytest.mark.unit
-def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_handoff", [False, True])
+def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(
+    tmp_path, monkeypatch, with_handoff,
+):
     config_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root = tmp_path / "offline-selected" / "N.E.K.O"
     from utils.storage_policy import save_storage_policy
@@ -3664,6 +3680,14 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     )
     reloaded_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root.mkdir(parents=True, exist_ok=True)
+    if with_handoff:
+        target = tmp_path / "other" / "N.E.K.O"
+        kept = target / "companion" / "hobbies.neko-kept-123456789abc"
+        kept.mkdir(parents=True)
+        save_storage_migration(reloaded_manager, {
+            "status": "failed", "source_root": str(unavailable_selected_root),
+            "target_root": str(target), "retained_hobby_paths": [str(kept)],
+        })
     shutdown_calls = {"count": 0}
     monkeypatch.setattr(
         storage_location_bootstrap_module,
@@ -3703,6 +3727,8 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     assert shutdown_calls["count"] == 1
     assert not get_storage_migration_path(reloaded_manager).exists()
     assert reloaded_manager.load_root_state()["last_migration_result"].startswith("restart_rebind:")
+    if with_handoff:
+        assert reloaded_manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
 
 
 @pytest.mark.unit

@@ -3779,6 +3779,7 @@
         "restartPreviewReminder": "更改存储位置后会重启，旧数据默认保留。",
         "restartScheduleFailed": "受控重启安排失败，请稍后重试。",
         "restartUnavailable": "当前应用暂时无法执行受控重启，请稍后重试。",
+        "unverifiedHobbyPaths": "以下是上次记录的位置，无法确认当前目录是否仍是原副本。请先核对内容，再单独备份。",
         "retainedHobbyTitle": "另存的作品副本",
         "retainedHobbyPaths": "请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。",
         "retainedRoot": "旧数据目录",

@@ -3779,6 +3779,7 @@
         "restartPreviewReminder": "Changing the storage location will restart the app; old data is kept by default.",
         "restartScheduleFailed": "Failed to schedule the controlled restart. Please try again later.",
         "restartUnavailable": "The app cannot perform a controlled restart right now. Please try again later.",
+        "unverifiedHobbyPaths": "These are the last known locations. The folders may have changed. Check the contents before backing them up separately.",
         "retainedHobbyTitle": "Saved work copies",
         "retainedHobbyPaths": "Note these locations, check your work and back it up separately. These copies are never migrated, backed up or deleted automatically.",
         "retainedRoot": "Old data directory",

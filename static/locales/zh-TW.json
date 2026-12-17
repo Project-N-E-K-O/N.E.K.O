@@ -3779,6 +3779,7 @@
         "restartPreviewReminder": "更改儲存位置後會重新啟動，舊資料預設保留。",
         "restartScheduleFailed": "受控重新啟動安排失敗，請稍後重試。",
         "restartUnavailable": "目前應用程式暫時無法執行受控重新啟動，請稍後重試。",
+        "unverifiedHobbyPaths": "以下是上次記錄的位置，無法確認目前目錄是否仍為原副本。請先核對內容，再另外備份。",
         "retainedHobbyTitle": "另存的作品副本",
         "retainedHobbyPaths": "請記下這些位置，確認作品並另外備份。副本不會隨資料移轉，也不會自動備份或刪除。",
         "retainedRoot": "舊資料目錄",

@@ -3779,6 +3779,7 @@
         "restartPreviewReminder": "저장 위치를 변경하면 앱이 다시 시작되며, 이전 데이터는 기본적으로 보관됩니다.",
         "restartScheduleFailed": "제어된 재시작을 예약하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         "restartUnavailable": "앱은 지금 제어된 재시작을 수행할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        "unverifiedHobbyPaths": "마지막으로 기록한 위치입니다. 현재 폴더가 원래 사본인지 확인할 수 없습니다. 내용을 확인한 다음 별도로 백업하세요.",
         "retainedHobbyTitle": "따로 저장한 작품 사본",
         "retainedHobbyPaths": "이 위치를 기록하고 작품을 확인한 뒤 별도로 백업하세요. 사본은 자동으로 이전, 백업 또는 삭제되지 않습니다.",
         "retainedRoot": "이전 데이터 디렉터리",

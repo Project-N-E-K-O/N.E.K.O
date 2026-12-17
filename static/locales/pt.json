@@ -3779,6 +3779,7 @@
         "restartPreviewReminder": "Ao alterar o local de armazenamento, o app será reiniciado; os dados antigos são mantidos por padrão.",
         "restartScheduleFailed": "Não foi possível agendar o reinício controlado. Tente novamente mais tarde.",
         "restartUnavailable": "O app não pode realizar um reinício controlado neste momento. Tente novamente mais tarde.",
+        "unverifiedHobbyPaths": "Estes são os últimos locais registrados. As pastas podem ter mudado. Verifique o conteúdo antes de fazer um backup separado.",
         "retainedHobbyTitle": "Cópias das obras salvas à parte",
         "retainedHobbyPaths": "Anote os locais, confira as obras e faça um backup separado. Essas cópias não são migradas, incluídas no backup nem excluídas automaticamente.",
         "retainedRoot": "Diretório de dados antigo",

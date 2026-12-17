@@ -154,8 +154,8 @@
         } catch (_) {}
     }
 
-    function retainedHobbyPaths(migration) {
-        var paths = migration && migration.retained_hobby_paths;
+    function retainedHobbyPaths(migration, key) {
+        var paths = migration && migration[key || 'retained_hobby_paths'];
         if (!Array.isArray(paths)) return [];
         return Array.from(new Set(paths.filter(function (path) {
             return typeof path === 'string' && path.trim();
@@ -164,9 +164,13 @@
 
     function withRetainedHobbyPaths(message, migration) {
         var paths = retainedHobbyPaths(migration);
-        if (!paths.length) return message;
-        return [message, translate('storage.retainedHobbyPaths',
-            '请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。'), ...paths].filter(Boolean).join('\n');
+        var locations = retainedHobbyPaths(migration, 'unverified_hobby_paths');
+        var lines = [message];
+        if (paths.length) lines.push(translate('storage.retainedHobbyPaths',
+            '请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。'), ...paths);
+        if (locations.length) lines.push(translate('storage.unverifiedHobbyPaths',
+            '以下是上次记录的位置，无法确认当前目录是否仍是原副本。请先核对内容，再单独备份。'), ...locations);
+        return lines.filter(Boolean).join('\n');
     }
 
     function buildCompletionNoticeDismissKey(notice) {
@@ -193,6 +197,8 @@
         }
         var copies = retainedHobbyPaths(notice);
         if (copies.length) parts.push(copies);
+        var locations = retainedHobbyPaths(notice, 'unverified_hobby_paths');
+        if (locations.length) parts.push({ unverified: locations });
         return JSON.stringify(parts);
     }
 
@@ -1564,16 +1570,17 @@
             if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
                 var notice = statusPayload.completion_notice;
-                if (notice && statusPayload.migration && statusPayload.migration.status === 'completed') {
-                    notice = Object.assign({}, notice, {
-                        retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
-                    });
+                var migration = statusPayload.migration || {};
+                var copies = {
+                    retained_hobby_paths: retainedHobbyPaths(migration),
+                    unverified_hobby_paths: retainedHobbyPaths(migration, 'unverified_hobby_paths')
+                };
+                if (notice && migration.status === 'completed') {
+                    notice = Object.assign({}, notice, copies);
                 }
-                // The user returned to the original root after a failed migration.
-                // Report the retained work without offering to clean either root.
-                var copies = retainedHobbyPaths(statusPayload.migration);
-                if (copies.length && !statusPayload.migration.status) {
-                    applyCompletionNotice({ copiesOnly: true, retained_hobby_paths: copies });
+                // Returning to the source is not a completed migration. No cleanup action.
+                if (!migration.status && (copies.retained_hobby_paths.length || copies.unverified_hobby_paths.length)) {
+                    applyCompletionNotice(Object.assign({ copiesOnly: true }, copies));
                     return true;
                 }
                 applyCompletionNotice(notice);
@@ -1777,6 +1784,7 @@
                     canContinue: true,
                     reason: 'continue_current_session',
                 });
+                scheduleCompletionNoticePolling();
                 return;
             }
 
