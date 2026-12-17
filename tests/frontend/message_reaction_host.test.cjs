@@ -634,7 +634,16 @@ function finalizeFixture(analysis) {
  const websocket=fs.readFileSync(path.join(__dirname,'../../static/app/app-websocket.js'),'utf8');
  const source=websocket.slice(websocket.indexOf('    function finalizeAssistantTurn('),websocket.indexOf('    function ensureAssistantTurnStarted('));
  const timers=[];const applied=[];const S={messageReactionTarget:{id:'original'}};
- const window={_geminiTurnFullText:'reply',analyzeEmotion:analysis,applyMessageReactionFromEmotion:(...args)=>applied.push(args),t:x=>x};
+ const window={
+  _geminiTurnFullText:'reply',
+  AssistantTurnPipeline:{
+   getSnapshot:()=>({fullText:'reply',spokenText:'',spokenSplit:false}),
+   getActiveBubble:()=>null,
+  },
+  analyzeEmotion:analysis,
+  applyMessageReactionFromEmotion:(...args)=>applied.push(args),
+  t:x=>x,
+ };
  const context=vm.createContext({window,S,console,Node:{ELEMENT_NODE:1},Promise,setTimeout(fn,delay){timers.push({fn,delay});},emitAssistantLifecycleEvent(){}});
  vm.runInContext(source+';this.finalize=finalizeAssistantTurn;',context);
  return {context,timers,applied,S,window};

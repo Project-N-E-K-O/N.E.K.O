@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createChatStore } from './chat-store';
 import FullChatSurface, { type FullChatSurfaceProps } from './FullChatSurface';
@@ -293,6 +293,68 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     await advanceCaptionReveal(15, 150);
     expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').not.toContain('GameLineTwo');
     store.dispose();
+  });
+
+  it('keeps turn-2 caption and streaming bubbles hidden when screen is cleared after turn-start before first caption arrives', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+    try {
+      const container = createContainer();
+      const store = createChatStore();
+      store.patchSurface({ chatSurfaceMode: 'compact' });
+      store.replaceMessages([
+        {
+          id: 'msg-turn-1',
+          role: 'assistant',
+          author: 'Neko',
+          time: '12:00',
+          turnId: 'turn-1',
+          status: 'sent',
+          blocks: [{ type: 'text', text: 'FirstTurnHistory' }],
+        },
+      ]);
+      store.setCaption({ turnId: 'turn-1', segmentId: 'seg-1', text: 'FirstTurnCaption', isEnded: true, isTurnEnded: true });
+
+      act(() => {
+        mountWithStore(container, store);
+      });
+
+      // Step 2 & 3 from cloud-pr-review: neko-assistant-turn-start(turn-2) fires; host clears store caption to null
+      // while ChatScreenVisibilityProvider records turn-2 in captionTurnRef.
+      act(() => {
+        store.setCaption(null);
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
+          detail: { turnId: 'turn-2' },
+        }));
+      });
+
+      // Step 5: User clicks Clear screen BEFORE turn-2's first caption or bubble arrives
+      const clearBtn = within(container).getByRole('button', { name: 'Clear screen' });
+      act(() => {
+        fireEvent.click(clearBtn);
+      });
+
+      // Turn-2 caption and streaming bubble arrive later -> both MUST remain hidden!
+      act(() => {
+        store.setCaption({ turnId: 'turn-2', segmentId: 'seg-2a', text: 'HiddenTurnTwoCaption', isEnded: false });
+        store.appendMessage({
+          id: 'msg-turn-2',
+          role: 'assistant',
+          author: 'Neko',
+          time: '12:01',
+          turnId: 'turn-2',
+          status: 'streaming',
+          blocks: [{ type: 'text', text: 'HiddenTurnTwoBubble' }],
+        });
+      });
+      await advanceCaptionReveal(25, 150);
+
+      expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').not.toContain('HiddenTurnTwoCaption');
+      expect(container.querySelector('.compact-export-history-scroll')?.textContent ?? '').not.toContain('HiddenTurnTwoBubble');
+      store.dispose();
+    } finally {
+      localStorage.removeItem('neko.reactChatWindow.compactExportHistoryOpen');
+    }
   });
 });
 

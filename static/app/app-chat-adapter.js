@@ -1166,12 +1166,17 @@
     }
 
     function _recordCaptionSegment(turnId, segmentId, cleanText) {
-        if (!turnId || !cleanText) return;
         if (_state.captionSegmentsTurnId !== turnId) {
             _state.captionSegmentsTurnId = turnId;
             _state.captionSegments = [];
         }
-        var resolvedSegId = segmentId || ('legacy-segment-' + _state.captionSegments.length);
+        var resolvedSegId = segmentId;
+        if (!resolvedSegId) {
+            var lastSeg = _state.captionSegments.length > 0
+                ? _state.captionSegments[_state.captionSegments.length - 1]
+                : null;
+            resolvedSegId = lastSeg ? lastSeg.segmentId : 'legacy-segment-0';
+        }
         for (var i = 0; i < _state.captionSegments.length; i += 1) {
             if (_state.captionSegments[i].segmentId === resolvedSegId) {
                 _state.captionSegments[i] = { segmentId: resolvedSegId, text: cleanText };
@@ -1200,13 +1205,17 @@
             isEnded: isEnded,
             isTurnEnded: isTurnEnded
         });
+        var detail = {
+            turnId: turnId,
+            segmentId: segmentId,
+            text: cleanText,
+            __syncedToStore: syncedToStore
+        };
+        if (opts.replay === true) {
+            detail.__replay = true;
+        }
         window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
-            detail: {
-                turnId: turnId,
-                segmentId: segmentId,
-                text: cleanText,
-                __syncedToStore: syncedToStore
-            }
+            detail: detail
         }));
     }
 
@@ -2607,7 +2616,9 @@
             bubblesToFinalize.push(_state.activeBubble);
         }
         for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
-            setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+            try {
+                setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+            } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
         _state.endSealed = true;
         _state.turnVersionFresh = false;
@@ -2730,7 +2741,9 @@
             bubblesToFinalize.push(_state.activeBubble);
         }
         for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
-            setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+            try {
+                setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
+            } catch (_) { /* keep turn-end sealing & cleanup resilient */ }
         }
         _state.endSealed = true;
         _state.turnVersionFresh = false;
@@ -2784,7 +2797,9 @@
         var currentBubbleIds = [];
         currentBubbles.forEach(function (bubble) {
             if (!bubble) return;
-            setReactMessageStatus(bubble, 'assistant', 'sent');
+            try {
+                setReactMessageStatus(bubble, 'assistant', 'sent');
+            } catch (_) { /* keep session-end cleanup resilient */ }
             var id = bubble.dataset && bubble.dataset.reactChatMessageId;
             if (id) currentBubbleIds.push(id);
         });
@@ -2992,7 +3007,8 @@
                         turnId: restoredSlice.turnId,
                         segmentId: replaySegments[segIdx].segmentId || '',
                         text: replaySegments[segIdx].text,
-                        __syncedToStore: syncedToStore
+                        __syncedToStore: syncedToStore,
+                        __replay: true
                     }
                 }));
             }
@@ -3001,7 +3017,8 @@
             if (_state.turnId && restoredCaptionText) {
                 emitCompactCaptionUpdate(restoredCaptionText, {
                     isEnded: _state.endSealed,
-                    isTurnEnded: _state.endSealed
+                    isTurnEnded: _state.endSealed,
+                    replay: true
                 });
             }
         }

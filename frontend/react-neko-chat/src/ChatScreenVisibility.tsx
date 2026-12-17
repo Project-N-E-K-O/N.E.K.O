@@ -57,7 +57,9 @@ export function ChatScreenVisibilityProvider({
   const [hiddenTurnIds, setHiddenTurnIds] = useState<ReadonlySet<string>>(EMPTY_HIDDEN_IDS);
   useEffect(() => {
     if (!captionManagedByStore) return;
-    captionTurnRef.current = storeCaption?.turnId ? String(storeCaption.turnId) : '';
+    if (storeCaption?.turnId) {
+      captionTurnRef.current = String(storeCaption.turnId);
+    }
   }, [captionManagedByStore, storeCaption]);
   useEffect(() => {
     // A real host reset starts a new conversation; a visual clear never emits it.

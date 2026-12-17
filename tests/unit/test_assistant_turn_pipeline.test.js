@@ -1843,13 +1843,59 @@ test('Greptile P2 #1: switch rollback restores multi-segment captions (A + B) an
         { segmentId: segBId, text: '第二段接着说。' },
     ]);
 
-    // Legacy window fallback also receives both segments in order
+    // Legacy window fallback also receives both segments in order (marked as __replay)
     const replayedEvents = h.captionEvents.slice(eventsBeforeSwitch);
     assert.equal(replayedEvents.length, 2);
     assert.equal(replayedEvents[0].segmentId, segAId);
     assert.equal(replayedEvents[0].text, '第一段纯口播。');
+    assert.equal(replayedEvents[0].__replay, true);
     assert.equal(replayedEvents[1].segmentId, segBId);
     assert.equal(replayedEvents[1].text, '第二段接着说。');
+    assert.equal(replayedEvents[1].__replay, true);
+});
+
+test('cloud-pr-review: flushAndSealTurnEnd and stopOutputOnSessionEnd stay resilient when host.updateMessage throws', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-throw-seal' });
+    h.window.appendMessage('气泡一', 'gemini', true, { turn_id: 'turn-throw-seal' });
+    h.host.updateMessage = () => {
+        throw new Error('simulated host failure');
+    };
+    assert.doesNotThrow(() => pipeline.flushAndSealTurnEnd('turn-throw-seal'));
+    assert.equal(pipeline.getSnapshot().endSealed, true);
+
+    pipeline.beginTurn({ turnId: 'turn-throw-end' });
+    h.host.updateMessage = () => {};
+    h.window.appendMessage('气泡二', 'gemini', true, { turn_id: 'turn-throw-end' });
+    h.window._realisticGeminiQueue.push({ text: '仍在队列中。', turnId: 'turn-throw-end' });
+    const drainPromise = pipeline.whenDrained('turn-throw-end');
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    h.host.updateMessage = () => {
+        throw new Error('simulated host failure on session end');
+    };
+    assert.doesNotThrow(() => pipeline.stopOutputOnSessionEnd('test'));
+    assert.equal(pipeline.getActiveBubble(), null);
+    assert.equal(pipeline.getTurnBubbles().length, 0);
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    const drainRes = await drainPromise;
+    assert.equal(drainRes.cancelled, true);
+});
+
+test('cloud-pr-review: fallback caption segment recording updates in-place when segmentId is empty', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    // Remove host.getCompactCaption so captureSwitchSnapshot uses internal _state.captionSegments fallback
+    delete h.host.getCompactCaption;
+    pipeline.beginTurn({ turnId: 'turn-empty-seg' });
+    h.window._nekoCompactCaptionSegmentId = '';
+    h.window.appendMessage('你好', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('呀', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('，今天', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    const snap = pipeline.captureSwitchSnapshot();
+    assert.ok(snap.compactCaption, 'fallback compactCaption should be captured');
+    assert.equal(snap.compactCaption.segments.length, 1);
+    assert.equal(snap.compactCaption.text, '你好呀，今天');
 });
 
 test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without setInterval and honors will_retry', async () => {
