@@ -21,6 +21,7 @@ from . import expression, install_work
 
 _log = logging.getLogger(__name__)
 _HEARTBEAT = 90.0
+_BUSY_RETRIES = (1.0, 4.0, 15.0)
 _BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
@@ -93,7 +94,7 @@ class Studio:
         self._config_manager = getattr(owner.manager, "_config_manager", None)
         self.today = today
         self._queue = deque()
-        self._worker = self._timer = None
+        self._worker = self._timer = self._retry = None
         self._working = False
         self._since = self._deadline = None
         self._pending = 0.0
@@ -128,8 +129,22 @@ class Studio:
         self._pending += change.seconds
         self._start_writer()
 
-    def _start_writer(self):
+    def _retry_writer(self, attempt: int):
+        # Unlike a work heartbeat, this never captures time or resumes work.
+        if not self._closed and attempt < len(_BUSY_RETRIES):
+            self._retry = asyncio.get_running_loop().call_later(
+                _BUSY_RETRIES[attempt], self._start_writer, attempt + 1,
+            )
+
+    def _start_writer(self, attempt: int = 0):
+        if self._retry is not None:
+            self._retry.cancel()
+            self._retry = None
         if self._worker is not None or not self._queue:
+            return
+        if attempt and not self.owner.current():
+            if self.owner._attached():
+                self._retry_writer(attempt)
             return
         try:
             loop = asyncio.get_running_loop()
@@ -137,7 +152,7 @@ class Studio:
             # An owner can be retired synchronously before aclose drains it.
             return
         writer = _WRITERS.setdefault(self.identity, _Writer())
-        self._worker = writer.tail = loop.create_task(self._run(writer, writer.tail), name="role-artwork")
+        self._worker = writer.tail = loop.create_task(self._run(writer, writer.tail, attempt), name="role-artwork")
 
     def _accrue(self, until: float):
         seconds = round(self._elapsed(until), 6)
@@ -233,6 +248,10 @@ class Studio:
                 status = "pending" if self.writing else "unavailable"
                 facts = {"completed_works": self._recent or {"status": status}}
                 return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+            if self._queue and self._worker is None and self._retry is None:
+                # Retry budget exhausted. Do not present an old choice or palette
+                # as the result of a pending request. A new command can wake it.
+                return '{"studio":"unavailable"}'
             facts = {"studio": self._outcome if not self.writing else "pending"}
             if self.work and known_title(self.work.kind, self.work.title):
                 facts.update(kind=self.work.kind, title=self.work.title,
@@ -440,7 +459,7 @@ class Studio:
         self._queue.clear()
         self._pending = 0.0
 
-    async def _run(self, writer, prior):
+    async def _run(self, writer, prior, attempt):
         refresh = False
         try:
             if prior is not None:
@@ -460,9 +479,10 @@ class Studio:
                         await self._perform(change)
                         refresh |= change.recent is None
                 except _CreditBusy:
-                    # Keep the original snapshot, receipt ID and pending seconds
-                    # together at the head until the next command or heartbeat.
+                    # The same head keeps its snapshot, event ID and pending
+                    # seconds. New input or retirement preempts the backoff.
                     self._defer_credit(writer)
+                    self._retry_writer(attempt)
                     break
                 except (OSError, sqlite3.Error, ValueError):
                     self._clear("unavailable")
@@ -470,6 +490,7 @@ class Studio:
                     self._clear("unavailable")
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
+                attempt = 0
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
                     change.receipt.set_result(change.edit is not None and change.edit.committed)

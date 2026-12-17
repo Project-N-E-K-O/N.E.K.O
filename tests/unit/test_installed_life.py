@@ -506,8 +506,11 @@ async def test_credit_survives_a_busy_ledger_once_on_the_original_draft(desk, mo
             await asyncio.wait_for(life.settle(), 2)
             assert attempts and ledger.read(original.id).seconds == 0
             assert life.pending_seconds() == 90
+            assert life._retry is not None
             if next_step in ("closed", "reselected"):
+                delayed = life._retry
                 await asyncio.wait_for(owner.aclose(), 2)
+                assert delayed.cancelled() and life._retry is None
             if next_step == "card":
                 await asyncio.wait_for(_show(owner, "/neko show"), 2)
                 owner.manager.send_status.assert_awaited_once()
@@ -546,6 +549,84 @@ async def test_credit_survives_a_busy_ledger_once_on_the_original_draft(desk, mo
             await replacement.aclose()
         await owner.aclose()
 
+
+
+@pytest.mark.asyncio
+async def test_unlock_after_leaving_work_drains_commands_without_another_input(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    connect = sqlite3.connect
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.02, 0.04))
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await life.settle()
+        ledger = HobbyLedger(*life.identity, create=False)
+        original = life.work
+
+        def impatient(*args, **kwargs):
+            return connect(*args, **{**kwargs, "timeout": 0.01})
+
+        monkeypatch.setattr(sqlite3, "connect", impatient)
+        with closing(connect(ledger.path)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            now[0] += 90
+            _say(owner, "/neko leisure")
+            _say(owner, "/neko journal")
+            _say(owner, "/neko prefer palette mint")
+            await asyncio.wait_for(asyncio.shield(life._worker), 2)
+            assert life.pending_seconds() == 90 and life._timer is None
+            assert ledger.read(original.id).seconds == 0
+        # No settle(), new input, or work heartbeat to restart the queue.
+        now[0] += 300
+        async with asyncio.timeout(2):
+            while life.writing:
+                await asyncio.sleep(0.01)
+        assert ledger.read(original.id).seconds == 90
+        assert life.work.kind == "journal" and life.work.seconds == 0
+        assert ledger.preferences()["palette"] == "mint"
+        assert life.pending_seconds() == 0 and life._since is life._timer is life._retry is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stalled_credit_stops_retrying_and_user_input_can_resume_it(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    advance = HobbyLedger.advance_interval
+    attempts = []
+    stalled = True
+
+    def blocked(self, work_id, **kwargs):
+        attempts.append(kwargs["event_id"])
+        if stalled:
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
+        return advance(self, work_id, **kwargs)
+
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", (0.01, 0.02))
+    monkeypatch.setattr(HobbyLedger, "advance_interval", blocked)
+    try:
+        _say(owner, "/neko work")
+        await life.settle()
+        now[0] += 90
+        _say(owner, "/neko leisure")
+        read = _say(owner, "/neko prefer palette mint")
+        async with asyncio.timeout(2):
+            while life._worker is not None or life._retry is not None:
+                await asyncio.sleep(0.01)
+        assert len(attempts) == 3 and len(set(attempts)) == 1
+        assert json.loads(read()) == {"studio": "unavailable"}
+        assert life.pending_seconds() == 90
+        stalled = False
+        _say(owner, "/neko desk")
+        await life.settle()
+        assert life.work.seconds == 90 and life._prefs["palette"] == "mint"
+        assert len(attempts) == 4 and len(set(attempts)) == 1
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.asyncio
