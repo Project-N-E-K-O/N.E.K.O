@@ -3870,16 +3870,20 @@ def run_pending_storage_migration(
             and target_has_reusable_content
             and selection_source in {"legacy", POLICY_SELECTION_SOURCE_RECOVERED}
         )
-        # A v1 partial copy can account for ordinary target data only.
-        # Works were not copied by v1 and need the user's actual confirmation.
-        if not payload.get("confirmed_existing_target_content") and (
-            (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
-            or _has_recovery_only_content(target_root)
-        ):
-            raise StorageMigrationError(
-                "target_confirmation_required",
-                "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
-            )
+
+        def _require_target_confirmation() -> None:
+            # A v1 partial copy can account for ordinary target data only.
+            # Works can arrive during staging and require explicit confirmation.
+            if not payload.get("confirmed_existing_target_content") and (
+                (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
+                or _has_recovery_only_content(target_root)
+            ):
+                raise StorageMigrationError(
+                    "target_confirmation_required",
+                    "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
+                )
+
+        _require_target_confirmation()
 
         # Scheduling and copying are separate processes. Check ownership and
         # unfinished transactions again after shutdown, just before any copy.
@@ -4284,6 +4288,7 @@ def run_pending_storage_migration(
             # The caller rolls back any entries already published.
             if _has_recovery_only_content(source_root):
                 raise StorageMigrationError(*work_upgrade_required)
+            _require_target_confirmation()
 
         _require_sources_unchanged()
 
