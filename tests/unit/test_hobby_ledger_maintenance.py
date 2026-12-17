@@ -1,8 +1,9 @@
 """An installed studio observes the same writable root as the storage router."""
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -97,6 +98,38 @@ async def test_open_retry_rechecks_storage_mode_before_creating_a_draft(storage,
             assert not book.path.exists() and studio._timer is None
         else:
             assert studio.work == book.read() and studio._timer is not None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_persistent_root_lock_failure_stops_retrying_without_claiming_progress(storage, monkeypatch):
+    from utils.cloudsave_runtime import fence
+
+    owner = _role()
+    owner.manager._config_manager = storage
+    desk = owner.component("work")
+    desk.clock = lambda: 100.0
+    install_life.install(owner)
+    studio = owner.component("life")
+    book = HobbyLedger(*studio.identity, create=False)
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        desk.clock = lambda: 190.0
+        with monkeypatch.context() as denied:
+            # The shared transaction exposes only False, even for lock-file I/O errors.
+            acquire = Mock(return_value=False)
+            denied.setattr(fence, "acquire_cloud_apply_lock", acquire)
+            _say(owner, "/neko leisure")
+            read = _say(owner, "/neko desk")
+            await asyncio.shield(studio._worker)
+            for _ in install_life._BUSY_RETRIES:
+                studio._retry._run()
+                await asyncio.shield(studio._worker)
+            assert acquire.call_count == 4 and studio._retry is None
+            assert json.loads(read()) == {"studio": "unavailable"}
+            assert studio.pending_seconds() == 90 and book.read().seconds == 0
     finally:
         await owner.aclose()
 

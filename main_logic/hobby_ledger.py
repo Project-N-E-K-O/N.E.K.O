@@ -676,7 +676,7 @@ _stage_lock = Lock()
 
 
 class LedgerBusy(RuntimeError):
-    """The storage root is writable but this transaction has not started."""
+    """A normal root did not grant the write. The transaction has not started."""
 
 
 class HobbyLedger:
@@ -717,8 +717,9 @@ class HobbyLedger:
                         self._config_manager, operation="save", target="companion/hobbies",
                     ))
                 except MaintenanceModeError as exc:
-                    # The shared fence also reports a failed nonblocking lock
-                    # acquisition. Only that case on a normal root can retry.
+                    # The fence reports both contention and lock-file I/O failure
+                    # as a denied acquisition. Normal mode only permits a bounded
+                    # retry; it does not prove that the cause is transient.
                     if exc.mode == ROOT_MODE_NORMAL:
                         raise LedgerBusy from exc
                     raise
@@ -1100,6 +1101,7 @@ class HobbyLedger:
         music: str | None = None,
         seat: object | None = None,
         shown: tuple[str, str] | None = None,
+        authorized: Callable[[], bool] | None = None,
     ) -> Work:
         """Resume the requested draft or follow the character's own interests."""
         if type(day) is not date or (choice is not None and choice not in _KINDS):
@@ -1111,6 +1113,9 @@ class HobbyLedger:
         if music is not None and (type(music) is not str or music not in _MOTIFS):
             raise ValueError("invalid music category")
         with self._db(write=True) as db:
+            # A queued work request may expire while waiting for the writer.
+            if authorized is not None and authorized() is not True:
+                raise ValueError("inactive visit")
             active = _active(db)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
