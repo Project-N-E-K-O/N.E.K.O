@@ -1,37 +1,35 @@
 /**
- * app-ui/return-window-drag.js
- * UI display helpers extracted from app.js.
+ * frontend/app-shell/src/ui/return-window-drag.ts
+ * UI display helpers migrated from static/app/app-ui/.
  *
- * Exposed as window.appUi.
- * Dependencies:
- * - window.appState (S) - shared mutable state
- * - window.appConst (C) - frozen constants
- * - window.appUtils - utility helpers
- * - window.t / window.safeT - i18n
- * - window.lanlan_config - character config
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects.
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import type { UiRuntime } from './bootstrap-goodbye-and-toasts';
+
+export function initReturnWindowDrag(rt: UiRuntime): void {
     window.appUi = window.appUi || {};
-    const I = window.__appUiParts || (window.__appUiParts = {});
-    I.ensureMultiWindowReturnBallDrag = function ensureMultiWindowReturnBallDrag(container) {
-        if (!window.__NEKO_MULTI_WINDOW__ || I.isNativeReturnBallDragDisabled() || !window.nekoPetDrag || !container) {
-            I.cleanupMultiWindowReturnBallDrag();
+    if (!rt.mod) {
+        rt.mod = window.appUi;
+    }
+    rt.ensureMultiWindowReturnBallDrag = function ensureMultiWindowReturnBallDrag(container) {
+        if (!window.__NEKO_MULTI_WINDOW__ || rt.isNativeReturnBallDragDisabled() || !window.nekoPetDrag || !container) {
+            rt.cleanupMultiWindowReturnBallDrag();
             return;
         }
 
-        if (I.multiWindowReturnBallDragState &&
-            I.multiWindowReturnBallDragState.container === container &&
+        if (rt.multiWindowReturnBallDragState &&
+            rt.multiWindowReturnBallDragState.container === container &&
             container.isConnected) {
             return;
         }
 
-        I.cleanupMultiWindowReturnBallDrag();
+        rt.cleanupMultiWindowReturnBallDrag();
 
         const CLICK_THRESHOLD = 5;
-        const state = {
+        const state: Record<string, any> = {
             container,
             isDragging: false,
             hasMoved: false,
@@ -68,7 +66,7 @@
             handleVisibilityChange: null,
         };
 
-        function getTouchScreenPoint(touch) {
+        function getTouchScreenPoint(touch: any) {
             if (!touch) return null;
             return {
                 x: typeof touch.screenX === 'number' ? touch.screenX : window.screenX + touch.clientX,
@@ -77,10 +75,10 @@
         }
 
         function restoreSavedBallStyle() {
-            I.restoreSavedReturnBallStyle(container, state);
+            rt.restoreSavedReturnBallStyle(container, state);
         }
 
-        function startReturnBallDragActivity(dragToken, screenX, screenY) {
+        function startReturnBallDragActivity(dragToken: any, screenX: any, screenY: any) {
             const startedAt = Date.now();
             state.dragActivity = {
                 activityId: `return-cat-drag-native:${startedAt}:${dragToken}`,
@@ -95,7 +93,7 @@
             };
         }
 
-        function recordReturnBallDragActivityPoint(dragToken, screenX, screenY) {
+        function recordReturnBallDragActivityPoint(dragToken: any, screenX: any, screenY: any) {
             const activity = state.dragActivity;
             if (!activity || activity.dragToken !== dragToken || activity.terminalReported ||
                 !Number.isFinite(screenX) || !Number.isFinite(screenY)) {
@@ -108,7 +106,7 @@
             activity.lastY = screenY;
         }
 
-        function finishReturnBallDragActivity(dragToken, screenX, screenY) {
+        function finishReturnBallDragActivity(dragToken: any, screenX: any, screenY: any): Record<string, any> | null {
             recordReturnBallDragActivityPoint(dragToken, screenX, screenY);
             const activity = state.dragActivity;
             if (!activity || activity.dragToken !== dragToken || activity.terminalReported) return null;
@@ -125,8 +123,8 @@
             };
         }
 
-        function dispatchReturnBallRevealFailed(reason, error) {
-            I.scheduleIdleReturnBallDesktopBridge('return-ball-reveal-failed', container);
+        function dispatchReturnBallRevealFailed(reason?: any, error?: any) {
+            rt.scheduleIdleReturnBallDesktopBridge('return-ball-reveal-failed', container);
             window.dispatchEvent(new CustomEvent('neko:return-ball-reveal-failed', {
                 detail: {
                     reason: reason || 'unknown',
@@ -145,7 +143,7 @@
             const fallbackTimer = setTimeout(() => {
                 if (settled) return;
                 dispatchReturnBallRevealFailed('reveal-timeout');
-            }, I.MULTI_WINDOW_RETURN_BALL_REVEAL_FALLBACK_MS);
+            }, rt.MULTI_WINDOW_RETURN_BALL_REVEAL_FALLBACK_MS);
             try {
                 const revealResult = window.nekoPetDrag.reveal();
                 Promise.resolve(revealResult).then((ok) => {
@@ -170,11 +168,11 @@
             }
         }
 
-        function getSavedBallStyleValue(key) {
+        function getSavedBallStyleValue(key: string) {
             return state.savedBallStyle ? state.savedBallStyle[key] : '';
         }
 
-        function normalizeWindowBounds(bounds) {
+        function normalizeWindowBounds(bounds: any) {
             if (!bounds) return null;
             const source = bounds.requestedBounds || (
                 bounds.bounds && !Number.isFinite(Number(bounds.x))
@@ -192,7 +190,7 @@
             if (width <= 0 || height <= 0) {
                 return null;
             }
-            const normalized = { x, y, width, height };
+            const normalized: Record<string, any> = { x, y, width, height };
             const offset = bounds.actualBoundsOffset || source.actualBoundsOffset;
             const offsetX = Number(offset && offset.x);
             const offsetY = Number(offset && offset.y);
@@ -205,14 +203,14 @@
             return normalized;
         }
 
-        function isActiveDragToken(token) {
-            return I.multiWindowReturnBallDragState === state && state.dragSessionToken === token;
+        function isActiveDragToken(token: any) {
+            return rt.multiWindowReturnBallDragState === state && state.dragSessionToken === token;
         }
 
         function dispatchReturnBallClick() {
             if (
                 container.getAttribute('data-neko-model-cat-transitioning') === 'cat-to-model' ||
-                I.isNekoModelCatTransitionActive()
+                rt.isNekoModelCatTransitionActive()
             ) {
                 return;
             }
@@ -226,7 +224,7 @@
             // The return container lives in the virtual body. Under Niri
             // physical crop its DOMRect is crop-local, while the saved model
             // anchor and model movement deltas are virtual viewport values.
-            const rect = I.toNekoVirtualTransitionRect(container.getBoundingClientRect())
+            const rect = rt.toNekoVirtualTransitionRect(container.getBoundingClientRect())
                 || container.getBoundingClientRect();
             const dispatchClickEvent = () => {
                 window.dispatchEvent(new CustomEvent(`${match[1]}-return-click`, {
@@ -240,20 +238,20 @@
                     }
                 }));
             };
-            if (I.getReturnButtonAppearance(container) === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
+            if (rt.getReturnButtonAppearance(container) === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
                 dispatchClickEvent();
                 return;
             }
-            I.playNekoModelCatTransition({
+            rt.playNekoModelCatTransition({
                 direction: 'cat-to-model',
                 anchorRect: rect,
-                coverRect: window._savedGoodbyeRect || I.getActiveModelTransitionRect(),
+                coverRect: window._savedGoodbyeRect || rt.getActiveModelTransitionRect(),
                 container: container
             }).catch(() => {});
             dispatchClickEvent();
         }
 
-        function setReturnBallDomClickSuppressed(suppressed, ttlMs) {
+        function setReturnBallDomClickSuppressed(suppressed: boolean, ttlMs?: any) {
             if (state.suppressDomClickTimer) {
                 clearTimeout(state.suppressDomClickTimer);
                 state.suppressDomClickTimer = null;
@@ -273,10 +271,10 @@
             state.lastPointerEventAt = Date.now();
         }
 
-        function cancelActiveDrag(reason) {
+        function cancelActiveDrag(reason?: any) {
             if (!state.isDragging) return;
-            const screenX = I.getReturnBallDragScreenCoordinate(state.releaseScreenX, state.startScreenX);
-            const screenY = I.getReturnBallDragScreenCoordinate(state.releaseScreenY, state.startScreenY);
+            const screenX = rt.getReturnBallDragScreenCoordinate(state.releaseScreenX, state.startScreenX);
+            const screenY = rt.getReturnBallDragScreenCoordinate(state.releaseScreenY, state.startScreenY);
             void finishDrag(screenX, screenY, {
                 reason: reason || 'return-ball-drag-cancel',
                 suppressClick: true
@@ -284,7 +282,7 @@
         }
 
         function scheduleReturnBallDragRecoveryCheck() {
-            I.clearReturnBallDragRecoveryTimer(state);
+            rt.clearReturnBallDragRecoveryTimer(state);
             if (!state.isDragging) return;
             state.dragRecoveryTimer = setTimeout(() => {
                 state.dragRecoveryTimer = null;
@@ -293,15 +291,15 @@
                     cancelActiveDrag('document-hidden');
                     return;
                 }
-                if (Date.now() - state.lastPointerEventAt > I.RETURN_BALL_DRAG_STALE_RECOVERY_MS) {
+                if (Date.now() - state.lastPointerEventAt > rt.RETURN_BALL_DRAG_STALE_RECOVERY_MS) {
                     cancelActiveDrag('stale-pointer-timeout');
                     return;
                 }
                 scheduleReturnBallDragRecoveryCheck();
-            }, I.RETURN_BALL_DRAG_RECOVERY_POLL_MS);
+            }, rt.RETURN_BALL_DRAG_RECOVERY_POLL_MS);
         }
 
-        function finishDragIfMouseButtonReleased(event, reason) {
+        function finishDragIfMouseButtonReleased(event: any, reason?: any) {
             if (!state.isDragging || !event || (event.pointerType && event.pointerType !== 'mouse')) {
                 return false;
             }
@@ -314,7 +312,7 @@
             return true;
         }
 
-        function isViewportRestored(expectedWidth, expectedHeight) {
+        function isViewportRestored(expectedWidth: any, expectedHeight: any) {
             if (!Number.isFinite(expectedWidth) || !Number.isFinite(expectedHeight)) {
                 return true;
             }
@@ -323,9 +321,9 @@
                 Math.abs(window.innerHeight - expectedHeight) <= tolerance;
         }
 
-        function waitForViewportSize(dragToken, expectedWidth, expectedHeight, onReady, options) {
+        function waitForViewportSize(dragToken: any, expectedWidth: any, expectedHeight: any, onReady: any, options?: any) {
             if (!isActiveDragToken(dragToken)) return;
-            I.clearMultiWindowReturnBallDeferredWork(state);
+            rt.clearMultiWindowReturnBallDeferredWork(state);
             const fallbackMs = options && Number.isFinite(options.fallbackMs)
                 ? options.fallbackMs
                 : 600;
@@ -333,7 +331,7 @@
             const hardFallbackDeadline = fallbackDeadline + Math.max(1000, Math.max(0, fallbackMs) * 2);
             const continueOnFallback = !!(options && options.continueOnFallback);
 
-            const runWhenStable = (meta) => {
+            const runWhenStable = (meta?: any) => {
                 requestAnimationFrame(() => {
                     requestAnimationFrame(() => {
                         if (!isActiveDragToken(dragToken)) return;
@@ -345,7 +343,7 @@
             const tryFinish = () => {
                 if (!isActiveDragToken(dragToken)) return false;
                 if (!isViewportRestored(expectedWidth, expectedHeight)) return false;
-                I.clearMultiWindowReturnBallDeferredWork(state);
+                rt.clearMultiWindowReturnBallDeferredWork(state);
                 runWhenStable();
                 return true;
             };
@@ -372,7 +370,7 @@
                             'fallbackMs:', fallbackMs,
                             'fallbackDeadline:', fallbackDeadline
                         );
-                        I.clearMultiWindowReturnBallDeferredWork(state);
+                        rt.clearMultiWindowReturnBallDeferredWork(state);
                         runWhenStable({ timedOut: true });
                         return;
                     }
@@ -383,7 +381,7 @@
                             'fallbackMs:', fallbackMs,
                             'fallbackDeadline:', fallbackDeadline
                         );
-                        I.clearMultiWindowReturnBallDeferredWork(state);
+                        rt.clearMultiWindowReturnBallDeferredWork(state);
                         runWhenStable();
                         return;
                     }
@@ -411,7 +409,7 @@
             );
         }
 
-        async function resolveFinalWindowBounds(screenX, screenY, dragToken) {
+        async function resolveFinalWindowBounds(screenX: any, screenY: any, dragToken: any) {
             let bounds = null;
             try {
                 bounds = normalizeWindowBounds(await window.nekoPetDrag.stop(screenX, screenY));
@@ -448,17 +446,17 @@
                 document.body.classList.contains('neko-visit-cat-scene-active'));
         }
 
-        function beginDrag(screenX, screenY, event) {
+        function beginDrag(screenX: any, screenY: any, event?: any) {
             // 猫形态串门中的两只猫共用同一个 Pet 页面。原生返回猫拖拽会把
             // BrowserWindow 缩成单猫大小并隐藏其余 body 子节点，因此此时必须
             // 让已有 DOM 拖拽只移动本方猫；退出串门后自动恢复原生跨屏拖拽。
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
-            if (I.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;
+            if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
                 ? container : (container.querySelector && container.querySelector('.neko-idle-return-btn'));
             if (window.NekoEdgePeekController && window.NekoEdgePeekController.shouldBlockReturnBallDrag(edgeButton, container)) return;
             if (window.NekoDesktopWindowGravity?.usesContinuousDrag?.(container)) return;
-            I.clearMultiWindowReturnBallDeferredWork(state);
+            rt.clearMultiWindowReturnBallDeferredWork(state);
             state.dragSessionToken += 1;
             const dragToken = state.dragSessionToken;
 
@@ -471,7 +469,7 @@
 
             startReturnBallDragActivity(dragToken, screenX, screenY);
 
-            I.restoreNekoIdleCat1EdgePeekBeforeDrag(container);
+            rt.restoreNekoIdleCat1EdgePeekBeforeDrag(container);
             window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
                 detail: {
                     reason: 'return-ball-drag-start',
@@ -492,7 +490,7 @@
             state.releaseScreenY = screenY;
             state.savedWindowW = window.innerWidth;
             state.savedWindowH = window.innerHeight;
-            state.niriPhysicalCropDrag = I.isNiriPhysicalCropReturnBallDragActive();
+            state.niriPhysicalCropDrag = rt.isNiriPhysicalCropReturnBallDragActive();
             markDragPointerActivity();
 
             const rect = container.getBoundingClientRect();
@@ -510,8 +508,8 @@
                 willChange: container.style.willChange,
             };
 
-            const centeredLeft = Math.max(0, Math.round((I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE - state.savedBallWidth) / 2));
-            const centeredTop = Math.max(0, Math.round((I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE - state.savedBallHeight) / 2));
+            const centeredLeft = Math.max(0, Math.round((rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE - state.savedBallWidth) / 2));
+            const centeredTop = Math.max(0, Math.round((rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE - state.savedBallHeight) / 2));
 
             container.style.transition = 'none';
             container.style.setProperty('--neko-ball-drag-size', `${state.savedBallWidth}px`);
@@ -550,8 +548,8 @@
                 // 拖拽视口已经生效；否则返回球会按临时 left/top 在原窗口左侧闪一帧。
                 waitForViewportSize(
                     dragToken,
-                    I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE,
-                    I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE,
+                    rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE,
+                    rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE,
                     () => {
                         if (!state.isDragging || !isActiveDragToken(dragToken)) return;
                         container.style.opacity = getSavedBallStyleValue('opacity');
@@ -559,7 +557,7 @@
                         container.style.willChange = 'opacity';
                     },
                     {
-                        fallbackMs: I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_FALLBACK_MS,
+                        fallbackMs: rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_FALLBACK_MS,
                         continueOnFallback: true
                     }
                 );
@@ -572,7 +570,7 @@
             }
         }
 
-        function sendReturnBallNativeDragMove(screenX, screenY) {
+        function sendReturnBallNativeDragMove(screenX: any, screenY: any) {
             if (!state.niriPhysicalCropDrag ||
                 !window.nekoPetDrag ||
                 typeof window.nekoPetDrag.move !== 'function') {
@@ -584,7 +582,7 @@
             } catch (_) {}
         }
 
-        function updateDrag(screenX, screenY, sourcePoint = null) {
+        function updateDrag(screenX: any, screenY: any, sourcePoint: any = null) {
             if (!state.isDragging) return;
             markDragPointerActivity();
             state.releaseScreenX = screenX;
@@ -623,9 +621,9 @@
                         timestamp: Date.now()
                     }
                 }));
-                I.scheduleIdleReturnBallDesktopDragState(
+                rt.scheduleIdleReturnBallDesktopDragState(
                     container,
-                    I.getReturnBallDragScreenRect(
+                    rt.getReturnBallDragScreenRect(
                         screenX,
                         screenY,
                         state.savedBallWidth,
@@ -635,17 +633,17 @@
             }
         }
 
-        async function finishDrag(screenX, screenY) {
+        async function finishDrag(screenX: any, screenY: any, finishOptions?: any) {
             if (!state.isDragging) return;
 
-            const options = arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
+            const options = finishOptions && typeof finishOptions === 'object' ? finishOptions : {};
             const suppressClick = options.suppressClick === true;
             const suppressNoMoveClick = suppressClick;
             state.isDragging = false;
             state.releaseScreenX = screenX;
             state.releaseScreenY = screenY;
             const dragToken = state.dragSessionToken;
-            const dragActivityFacts = finishReturnBallDragActivity(dragToken, screenX, screenY) || {
+            const dragActivityFacts: Record<string, any> = finishReturnBallDragActivity(dragToken, screenX, screenY) || {
                 activityId: `return-cat-drag-native:${Date.now()}:${dragToken}`,
                 pathDistancePx: 0,
                 displacementPx: 0,
@@ -653,8 +651,8 @@
             };
             dragActivityFacts.dragSessionId = dragToken;
             dragActivityFacts.releasedAt = Date.now();
-            I.clearReturnBallDragRecoveryTimer(state);
-            I.clearMultiWindowReturnBallDeferredWork(state);
+            rt.clearReturnBallDragRecoveryTimer(state);
+            rt.clearMultiWindowReturnBallDeferredWork(state);
 
             container.style.transition = 'none';
             if (!state.niriPhysicalCropDrag) {
@@ -677,14 +675,14 @@
                     height: state.savedWindowH
                 };
                 if (!isActiveDragToken(dragToken)) return;
-                I.setPendingNativeModelViewportRestoreBounds(pendingRestoreBounds);
+                rt.setPendingNativeModelViewportRestoreBounds(pendingRestoreBounds);
                 const expectedWidth = restoreBounds ? restoreBounds.width : state.savedWindowW;
                 const expectedHeight = restoreBounds ? restoreBounds.height : state.savedWindowH;
                 const completeNoMoveDrag = () => {
                     restoreSavedBallStyle();
                     delete document.body.dataset.nekoBallDrag;
                     container.setAttribute('data-dragging', 'false');
-                    I.scheduleIdleReturnBallDesktopBridge(
+                    rt.scheduleIdleReturnBallDesktopBridge(
                         suppressNoMoveClick ? 'return-ball-drag-cancel' : 'return-ball-drag-click',
                         container
                     );
@@ -709,14 +707,14 @@
                     return;
                 }
                 waitForViewportSize(dragToken, expectedWidth, expectedHeight, completeNoMoveDrag, {
-                    fallbackMs: I.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS,
+                    fallbackMs: rt.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS,
                     continueOnFallback: true
                 });
                 return;
             }
             const finalBounds = await resolveFinalWindowBounds(screenX, screenY, dragToken);
             if (!isActiveDragToken(dragToken)) return;
-            I.setPendingNativeModelViewportRestoreBounds(finalBounds || {
+            rt.setPendingNativeModelViewportRestoreBounds(finalBounds || {
                 width: state.savedWindowW,
                 height: state.savedWindowH
             });
@@ -735,8 +733,8 @@
                 const maxTop = Math.max(0, finalBounds.height - height);
                 const newLeft = Math.max(0, Math.min(Math.round(rawLeft), maxLeft));
                 const newTop = Math.max(0, Math.min(Math.round(rawTop), maxTop));
-                const placement = I.isNekoIdleCat1EdgePeekEligible(container)
-                    ? I.getNekoIdleCat1EdgePeekPlacement(
+                const placement = rt.isNekoIdleCat1EdgePeekEligible(container)
+                    ? rt.getNekoIdleCat1EdgePeekPlacement(
                         newLeft,
                         newTop,
                         width,
@@ -746,11 +744,11 @@
                     )
                     : null;
                 if (placement && placement.edge && placement.edge.includes('bottom')) {
-                    placement.visualShiftY = I._getNekoIdleCat1EdgePeekVisualShiftY(finalBounds, height);
+                    placement.visualShiftY = rt._getNekoIdleCat1EdgePeekVisualShiftY(finalBounds, height);
                 }
 
-                if (!I.applyNekoIdleCat1EdgePeek(container, placement)) {
-                    I.clearNekoIdleCat1EdgePeek(container);
+                if (!rt.applyNekoIdleCat1EdgePeek(container, placement)) {
+                    rt.clearNekoIdleCat1EdgePeek(container);
                     container.style.left = `${newLeft}px`;
                     container.style.top = `${newTop}px`;
                     container.style.right = '';
@@ -768,7 +766,7 @@
                     restoreSavedBallStyle();
                     container.setAttribute('data-dragging', 'false');
                     delete document.body.dataset.nekoBallDrag;
-                    I.scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);
+                    rt.scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);
                     window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
                         detail: {
                             reason: 'return-ball-drag-end',
@@ -788,7 +786,7 @@
                 container.style.willChange = getSavedBallStyleValue('willChange');
                 container.setAttribute('data-dragging', 'false');
                 delete document.body.dataset.nekoBallDrag;
-                I.scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);
+                rt.scheduleIdleReturnBallDesktopBridge('return-ball-drag-end', container);
                 window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
                     detail: {
                         reason: 'return-ball-drag-end',
@@ -812,19 +810,19 @@
                 return;
             }
             waitForViewportSize(dragToken, expectedWidth, expectedHeight, completeMovedDrag, {
-                fallbackMs: I.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS,
+                fallbackMs: rt.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS,
                 continueOnFallback: true
             });
         }
 
-        function isThoughtBubbleEventTarget(event) {
+        function isThoughtBubbleEventTarget(event: any) {
             const target = event && event.target;
             if (!target || typeof target.closest !== 'function') return false;
             const bubble = target.closest('.neko-idle-thought-bubble');
             return !!(bubble && bubble.closest('.neko-idle-return-btn.is-thought-bubble-active'));
         }
 
-        state.handleMouseDown = (event) => {
+        state.handleMouseDown = (event: any) => {
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (event.button !== 0) {
                 event.preventDefault();
@@ -834,7 +832,7 @@
             if (isThoughtBubbleEventTarget(event)) return;
             beginDrag(event.screenX, event.screenY, event);
         };
-        state.handlePointerDown = (event) => {
+        state.handlePointerDown = (event: any) => {
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
                 ? container : (container.querySelector && container.querySelector('.neko-idle-return-btn'));
@@ -843,26 +841,26 @@
                 event.stopImmediatePropagation();
             }
         };
-        state.handleMouseMove = (event) => {
+        state.handleMouseMove = (event: any) => {
             if (finishDragIfMouseButtonReleased(event, 'mousemove-buttons-released')) return;
             updateDrag(event.screenX, event.screenY, event);
         };
-        state.handleMouseUp = (event) => {
+        state.handleMouseUp = (event: any) => {
             void finishDrag(event.screenX, event.screenY);
         };
-        state.handlePointerMove = (event) => {
+        state.handlePointerMove = (event: any) => {
             if (finishDragIfMouseButtonReleased(event, 'pointermove-buttons-released')) return;
             if (event && event.pointerType === 'mouse') {
                 updateDrag(event.screenX, event.screenY, event);
             }
         };
-        state.handlePointerUp = (event) => {
+        state.handlePointerUp = (event: any) => {
             void finishDrag(event.screenX, event.screenY);
         };
         state.handlePointerCancel = () => {
             cancelActiveDrag('pointercancel');
         };
-        state.handleTouchStart = (event) => {
+        state.handleTouchStart = (event: any) => {
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (isThoughtBubbleEventTarget(event)) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
@@ -878,14 +876,14 @@
             event.stopImmediatePropagation();
             beginDrag(point.x, point.y, event);
         };
-        state.handleTouchMove = (event) => {
+        state.handleTouchMove = (event: any) => {
             if (!state.isDragging) return;
             const point = getTouchScreenPoint(event.touches[0]);
             if (!point) return;
             event.preventDefault();
             updateDrag(point.x, point.y, event.touches[0]);
         };
-        state.handleTouchEnd = (event) => {
+        state.handleTouchEnd = (event: any) => {
             if (event && event.type === 'touchcancel') {
                 cancelActiveDrag('touchcancel');
                 return;
@@ -910,7 +908,7 @@
                 cancelActiveDrag('visibility-hidden');
             }
         };
-        state.handleClick = (event) => {
+        state.handleClick = (event: any) => {
             const isSuppressed = container.getAttribute('data-neko-return-click-suppressed') === 'true';
             const isNativeDragActive = container.getAttribute('data-dragging') === 'true' ||
                 container.getAttribute('data-dragging') === 'pending';
@@ -938,14 +936,14 @@
         window.addEventListener('pagehide', state.handlePageHide);
         document.addEventListener('visibilitychange', state.handleVisibilityChange);
 
-        I.multiWindowReturnBallDragState = state;
+        rt.multiWindowReturnBallDragState = state;
     }
 
     window.hideAllNekoReturnBallContainers = function(reason = 'return-ball-hide') {
-        I.hideReturnBallContainer(document.getElementById('live2d-return-button-container'), reason);
-        I.hideReturnBallContainer(document.getElementById('vrm-return-button-container'), reason);
-        I.hideReturnBallContainer(document.getElementById('mmd-return-button-container'), reason);
-        I.ensureMultiWindowReturnBallDrag(null);
+        rt.hideReturnBallContainer(document.getElementById('live2d-return-button-container'), reason);
+        rt.hideReturnBallContainer(document.getElementById('vrm-return-button-container'), reason);
+        rt.hideReturnBallContainer(document.getElementById('mmd-return-button-container'), reason);
+        rt.ensureMultiWindowReturnBallDrag(null);
     };
 
     /**
@@ -954,5 +952,5 @@
      * Receives refs to DOM buttons that still live in app.js's init_app scope.
      */
 
-    Object.assign(window.appUi, I.mod || {});
-})();
+    Object.assign(window.appUi, rt.mod || {});
+}

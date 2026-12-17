@@ -261,6 +261,14 @@ def _bootstrap_page(
             )
             add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-interpage")
             continue
+        if script_name == "app/app-ui":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || { dom: {} };
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-ui")
+            continue
         mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
     if init_js:
         mock_page.evaluate(init_js)

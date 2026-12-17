@@ -175,12 +175,42 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
     if node_executable is None:
         pytest.skip("node not found")
 
-    listeners = _js_function_block(_read(APP_UI_PATH), "initFloatingButtonListeners")
+    app_part_utils_js = json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))
+    repo_root_js = json.dumps(str(PROJECT_ROOT))
     store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
+const {{ readMigratedPartSource }} = require({app_part_utils_js});
 const {{ createSessionControlStore }} = require({store_path_js});
+const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {{
+  repoRoot: {repo_root_js},
+  transpile: true,
+}});
+function extractJsFunctionBlock(source, name) {{
+  const marker = 'function ' + name + '(';
+  const start = source.indexOf(marker);
+  if (start < 0) throw new Error('missing function ' + name);
+  const openBrace = source.indexOf('{{', start);
+  let depth = 0, quote = null, escaped = false;
+  for (let i = openBrace; i < source.length; i += 1) {{
+    const ch = source[i];
+    if (quote) {{
+      if (escaped) {{ escaped = false; continue; }}
+      if (ch === '\\\\') {{ escaped = true; continue; }}
+      if (ch === quote) quote = null;
+      continue;
+    }}
+    if (ch === "'" || ch === '"' || ch === '`') {{ quote = ch; continue; }}
+    if (ch === '{{') depth += 1;
+    else if (ch === '}}') {{
+      depth -= 1;
+      if (depth === 0) return source.slice(start, i + 1);
+    }}
+  }}
+  throw new Error('unterminated function ' + name);
+}}
+const listenersSource = extractJsFunctionBlock(surfaceSource, 'initFloatingButtonListeners');
 
 class FakeClassList {{
   constructor() {{
@@ -302,7 +332,9 @@ global.window = {{
 }};
 
 const S = window.appState;
-vm.runInThisContext({json.dumps(listeners)}, {{ filename: 'initFloatingButtonListeners.js' }});
+const rt = {{ S }};
+global.rt = rt;
+vm.runInThisContext(listenersSource, {{ filename: 'initFloatingButtonListeners.js' }});
 initFloatingButtonListeners();
 
 async function runScenario() {{
@@ -940,7 +972,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
 
     assert "sessionControl.startVoice(" in mic_toggle
     assert "micButton.click()" not in mic_toggle
-    pending_guard = "if (S.voiceStartPending || window.isMicStarting) {"
+    pending_guard = "if (rt.S.voiceStartPending || window.isMicStarting) {"
     stale_cleanup = "prePatch: { mic: { active: false, recording: false, disabled: false } }"
     assert pending_guard in mic_toggle
     assert mic_toggle.index(pending_guard) < mic_toggle.index(stale_cleanup)
@@ -1080,7 +1112,7 @@ def test_floating_mic_click_during_aborted_cat_return_is_released_immediately():
 
 def test_cat_return_commit_always_publishes_complete_or_abort_terminal_event():
     source = _read(APP_UI_PATH)
-    marker = "const handleReturnClick = async (event) => {"
+    marker = "const handleReturnClick = async (event: any) => {"
     start = source.index(marker)
     brace = source.index("{", start)
     handler = source[start : _balanced_js_block_end(source, brace) + 1]

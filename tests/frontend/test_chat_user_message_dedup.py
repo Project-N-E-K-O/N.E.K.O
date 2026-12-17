@@ -80,7 +80,8 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
         };
     }""", {'failure': failure, 'restoration': restoration})
     mock_page.add_script_tag(path=str(root / 'static/live2d/live2d-model.js'))
-    mock_page.add_script_tag(path=str(root / 'static/app/app-ui/bootstrap-goodbye-and-toasts.js'))
+    mock_page.evaluate("() => { window.appState = window.appState || { dom: {} }; }")
+    add_js_parts(mock_page, root / 'static/app/app-ui')
     add_js_parts(mock_page, root / 'static/app/app-interpage')
     mock_page.evaluate("""() => {
         const realHandleModelReload=window.handleModelReload;

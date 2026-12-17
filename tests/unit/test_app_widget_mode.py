@@ -688,11 +688,13 @@ def test_toast_window_posts_a_receipt_for_each_shown_status_notice() -> None:
 
 
 def test_page_status_toast_is_marked_as_the_dom_implementation() -> None:
-    source = (
+    from tests.static_app_parts import read_path_or_parts
+
+    source = read_path_or_parts(
         PROJECT_ROOT / "static" / "app" / "app-ui" / "bootstrap-goodbye-and-toasts.js"
-    ).read_text(encoding="utf-8")
-    marker = "Object.defineProperty(I.showStatusToast, '__nekoDomStatusToast'"
+    )
+    marker = "Object.defineProperty(rt.showStatusToast, '__nekoDomStatusToast'"
     assert marker in source
     assert source.index(marker) < source.index(
-        "window.showStatusToast = I.showStatusToast;"
+        "window.showStatusToast = rt.showStatusToast;"
     )

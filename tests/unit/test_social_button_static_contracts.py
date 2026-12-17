@@ -1,3 +1,5 @@
+import functools
+import json
 import re
 import shutil
 import struct
@@ -10,6 +12,32 @@ from tests.static_app_parts import read_js_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
+APP_PART_TEST_UTILS_PATH = PROJECT_ROOT / "static" / "app-part-test-utils.cjs"
+
+
+@functools.lru_cache(maxsize=1)
+def _read_transpiled_surface_controls() -> str:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = (
+        f"const u = require({json.dumps(str(APP_PART_TEST_UTILS_PATH))});\n"
+        f"process.stdout.write(u.readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', "
+        f"{{ repoRoot: {json.dumps(str(PROJECT_ROOT))}, transpile: true }}));\n"
+    )
+    result = run_node_stdin(node, script, capture_output=True, cwd=PROJECT_ROOT, timeout=15, check=False)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _extract_social_listener(transpiled_source: str) -> str:
+    return (
+        _extract_js_function(
+            transpiled_source,
+            re.compile(r"""window\.addEventListener\(\s*['"]live2d-social-click['"]\s*,\s*async\s*\(\)\s*=>\s*\{"""),
+        )
+        + ");"
+    )
 APP_SETTINGS_PATH = PROJECT_ROOT / "static" / "app" / "app-settings.js"
 AVATAR_UI_POPUP_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 FORGE_DROP_OVERLAY_PATH = PROJECT_ROOT / "static" / "forge-drop-overlay.js"
@@ -19,8 +47,14 @@ FORGE_DROP_TOKENS_PATH = PROJECT_ROOT / "static" / "forge-drop-tokens.js"
 FORGE_SOUND_DIR = PROJECT_ROOT / "static" / "sounds" / "forge"
 
 
-def _extract_js_function(source: str, signature: str) -> str:
-    start = source.index(signature)
+def _extract_js_function(source: str, signature: str | re.Pattern[str]) -> str:
+    if isinstance(signature, re.Pattern):
+        match = signature.search(source)
+        if match is None:
+            raise ValueError(f"pattern not found: {signature.pattern}")
+        start = match.start()
+    else:
+        start = source.index(signature)
     brace = source.index("{", start)
     depth = 0
     quote = None
@@ -53,7 +87,7 @@ def test_social_open_request_is_deduped_before_fetching_config():
     assert "const SOCIAL_OPEN_DEDUPE_MS = 1200;" in source
     assert "window.__nekoSocialOpenState" in source
     assert "function shouldIgnoreSocialOpenRequest()" in source
-    assert "function releaseSocialOpenRequest(generation = null)" in source
+    assert "function releaseSocialOpenRequest(generation: any = null)" in source
 
     listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
     listener_end = source.index("// 睡觉按钮（请她离开）", listener_start)
@@ -66,7 +100,7 @@ def test_social_open_request_is_deduped_before_fetching_config():
     assert listener.count("releaseSocialOpenRequestForFlow();") == 2
     assert "if (!socialOpenRequestReleased)" in listener
     # Community opens in-app (Electron framed child / browser tab).
-    helper_start = listener.index("const openElectronSocialWindow = (targetUrl) => {")
+    helper_start = listener.index("const openElectronSocialWindow = (targetUrl: any) => {")
     helper_end = listener.index("const fetchNativeSyncTicket = async () => {", helper_start)
     electron_helper = listener[helper_start:helper_end]
     assert re.search(
@@ -93,26 +127,26 @@ def test_social_open_request_is_deduped_before_fetching_config():
     assert "native session sync ticket fetch failed: HTTP" in listener
     assert "native delegate fetch failed (non-fatal):" in listener
     assert "targetUrl.searchParams.set('cid', clientId)" in listener
-    assert "const attachResolvedTheme = (targetUrl) => {" in listener
+    assert "const attachResolvedTheme = (targetUrl: URL) => {" in listener
     assert "function isResolvedDarkTheme()" in source
     assert "window.nekoTheme.isDark()" in source
     assert "targetUrl.searchParams.set('neko_theme', isResolvedDarkTheme() ? 'dark' : 'light')" in listener
     assert "targetUrl.searchParams.set('neko_source_origin', window.location.origin)" in listener
     assert "popupRoot.style.colorScheme = popupDark ? 'dark' : 'light'" in listener
     assert "popupRoot.style.backgroundColor = popupDark ? '#070c13' : '#edf8ff'" in listener
-    assert "function registerSocialThemeTarget(targetWindow, targetUrl)" in source
-    assert "window.addEventListener('neko-theme-changed', (event) => {" in source
+    assert "function registerSocialThemeTarget(targetWindow: any, targetUrl: any)" in source
+    assert "window.addEventListener('neko-theme-changed', (event: any) => {" in source
     assert "typeof requestedTheme === 'boolean' ? requestedTheme : isResolvedDarkTheme()" in source
     assert "target.targetWindow.postMessage({" in source
     assert "source: 'neko-desktop'" in source
     assert "type: 'theme-change'" in source
-    assert "state.targets.find((candidate)" in source
+    assert "state.targets.find((candidate: any)" in source
     assert "event.source === candidate.targetWindow && event.origin === candidate.targetOrigin" in source
     assert "data.source !== 'neko-community' || data.type !== 'theme-ready'" in source
     assert "postSocialTheme(target, isResolvedDarkTheme())" in source
     assert "state.targets = [target]" in source
     assert "state.targets = state.targets.filter" in source
-    assert "function queueSocialThemeSync(target)" in source
+    assert "function queueSocialThemeSync(target: any)" in source
     assert "[0, 100, 300, 1000].forEach" in source
     assert "attachResolvedTheme(parsedTarget)" in listener
     assert "currentPopup.location.replace(navigationTarget)" in listener
@@ -159,7 +193,7 @@ def test_social_open_request_is_deduped_before_fetching_config():
         "const initialNativeHandoff = await initialNativeHandoffReadiness;"
     )
     helper_start = listener.index(
-        "const completeInitialCommunityHandoff = async (targetUrl, initialNativeDelegate = '', pendingProofs = {}) => {"
+        "const completeInitialCommunityHandoff = async (targetUrl: any, initialNativeDelegate = '', pendingProofs: Record<string, any> = {}) => {"
     )
     helper_end = listener.index("\n            try {", helper_start)
     helper = listener[helper_start:helper_end]
@@ -172,7 +206,7 @@ def test_social_open_request_is_deduped_before_fetching_config():
     assert "applyNativeSyncTicket(new URL(targetUrl, window.location.href), unusedTicket)" in helper
     assert "await attachNativeSyncTicket(new URL(targetUrl, window.location.href))" in helper
     assert "attachNativeDelegate(delegateTargetUrl, nativeDelegate);" in listener
-    assert "const completeInitialCommunityHandoff = async (targetUrl, initialNativeDelegate = '', pendingProofs = {}) => {" in listener
+    assert "const completeInitialCommunityHandoff = async (targetUrl: any, initialNativeDelegate = '', pendingProofs: Record<string, any> = {}) => {" in listener
     assert listener.count(
         "await completeInitialCommunityHandoff("
     ) == 2
@@ -203,9 +237,14 @@ def test_social_theme_bridge_reaches_only_held_windows_and_leaves_reload_gap_to_
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
+    source = _read_transpiled_surface_controls()
     bridge_start = source.index("function isResolvedDarkTheme()")
-    bridge = source[bridge_start:source.index("// 喵宇宙（社交平台）按钮", bridge_start)]
+    bridge_end_match = re.search(
+        r"""window\.addEventListener\(\s*['"]live2d-social-click['"]""",
+        source[bridge_start:],
+    )
+    assert bridge_end_match is not None, "social click listener boundary not found"
+    bridge = source[bridge_start:bridge_start + bridge_end_match.start()]
     script = r"""
 const assert = require('node:assert/strict');
 const makeCommunityWindow = () => ({ messages: [], postMessage(data, origin) { this.messages.push({ data, origin }); } });
@@ -275,9 +314,8 @@ def test_social_existing_window_is_reused_and_closed_window_reopens():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[listener_start:source.index("// 睡觉按钮（请她离开）", listener_start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     helpers = "\n".join(
         _extract_js_function(source, signature)
         for signature in (
@@ -380,9 +418,8 @@ def test_electron_social_click_hands_delegate_to_open_community_window():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[listener_start:source.index("// 睡觉按钮（请她离开）", listener_start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     helpers = "\n".join(
         _extract_js_function(source, signature)
         for signature in (
@@ -488,10 +525,9 @@ def test_recovered_social_window_is_re_registered_for_theme_updates():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[listener_start:source.index("// 睡觉按钮（请她离开）", listener_start)]
-    origin_key = re.search(r"const SOCIAL_COMMUNITY_ORIGIN_KEY = '[^']+';", source).group(0)
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
+    origin_key = re.search(r'const SOCIAL_COMMUNITY_ORIGIN_KEY = ["\'][^"\']+["\'];', source).group(0)
     helpers = "\n".join(
         _extract_js_function(source, signature)
         for signature in (
@@ -619,9 +655,8 @@ def test_electron_first_open_still_delivers_a_late_sync_ticket():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[listener_start:source.index("// 睡觉按钮（请她离开）", listener_start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     helpers = "\n".join(
         _extract_js_function(source, signature)
         for signature in (
@@ -816,9 +851,8 @@ def test_social_oauth_callback_window_is_reused_for_community_navigation():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    listener_start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[listener_start:source.index("// 睡觉按钮（请她离开）", listener_start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     helpers = "\n".join(
         _extract_js_function(source, signature)
         for signature in (
@@ -914,10 +948,12 @@ def test_slow_social_proof_survives_the_initial_window_navigation_budget():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
+    source = _read_transpiled_surface_controls()
     helpers = "\n".join(_extract_js_function(source, signature) + ";" for signature in (
         "const fetchNativeSyncTicket = async () =>",
-        "const waitForInitialNativeProof = async (proofPromise, fallback = '') =>",
+        re.compile(
+            r"""const\s+waitForInitialNativeProof\s*=\s*async\s*\(\s*proofPromise\s*,\s*fallback\s*=\s*['"]['"]\s*\)\s*=>"""
+        ),
     ))
     script = r"""
 const assert = require('node:assert/strict');
@@ -974,9 +1010,8 @@ def test_social_handoff_reuses_only_unsent_tickets_and_starts_fallback_early(
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[start:source.index("// 睡觉按钮（请她离开）", start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     script = (
         "const ticketDelay = " + str(ticket_delay_ms) + ";\n"
         + "const authStatusLoggedOut = " + str(auth_status_logged_out).lower() + ";\n"
@@ -1096,9 +1131,8 @@ def test_social_settings_login_prompt_only_for_explicit_logout(
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    source = read_js_parts(APP_UI_PATH)
-    start = source.index("window.addEventListener('live2d-social-click', async () => {")
-    listener = source[start:source.index("// 睡觉按钮（请她离开）", start)]
+    source = _read_transpiled_surface_controls()
+    listener = _extract_social_listener(source)
     script = (
         "const scenario = " + repr(scenario) + ";\n"
         + "const expectedToasts = " + str(expected_toasts) + ";\n"
@@ -1231,12 +1265,12 @@ def test_social_browser_fallback_preopens_popup_before_async_fetches():
         "const cfgRes = await fetch('/api/system/social/config');"
     )
     assert "oauthPopupRef" not in listener
-    assert "const navigateBrowserPopup = (targetUrl, options = {}) => {" in listener
+    assert "const navigateBrowserPopup = (targetUrl: any, options: Record<string, any> = {}) => {" in listener
     assert listener.count("window.open('about:blank', '_blank')") == 1
     assert "currentPopup.opener = null;" in listener
     assert "currentPopup.location.replace(navigationTarget);" in listener
     assert "if (navigated && !options.keepReference)" in listener
-    assert "const waitForOAuthCompletion = async (timeoutMs, state) => {" in listener
+    assert "const waitForOAuthCompletion = async (timeoutMs: number, state: string) => {" in listener
     assert "requirePopup" not in listener
     assert "let pollDelayMs = 1000;" in listener
     assert "Math.min(Math.ceil(pollDelayMs * 1.5), 5000)" in listener

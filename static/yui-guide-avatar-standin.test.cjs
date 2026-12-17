@@ -4,7 +4,7 @@ const path = require('node:path');
 const { readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
-const { readJsParts } = require('./app-part-test-utils.cjs');
+const { readJsParts, readMigratedPartSource } = require('./app-part-test-utils.cjs');
 
 const standIn = require('./tutorial/avatar/yui-standin.js');
 const standInController = require('./tutorial/avatar/standin-controller.js');
@@ -15,7 +15,9 @@ const overlaySource = fs.readFileSync(path.join(__dirname, 'tutorial/yui-guide/o
 const live2dInteractionSource = fs.readFileSync(path.join(__dirname, 'live2d', 'live2d-interaction.js'), 'utf8');
 const live2dInitSource = fs.readFileSync(path.join(__dirname, 'live2d', 'live2d-init.js'), 'utf8');
 const live2dButtonsSource = fs.readFileSync(path.join(__dirname, 'live2d', 'live2d-ui-buttons.js'), 'utf8');
-const modelDisplaySource = fs.readFileSync(path.join(__dirname, 'app/app-ui/model-display.js'), 'utf8');
+const modelDisplaySource = readMigratedPartSource('static/app/app-ui/model-display.js', {
+    repoRoot: path.resolve(__dirname, '..'),
+});
 const appUiSource = readJsParts(path.join(__dirname, 'app/app-ui'));
 const appInterpageSource = readJsParts(path.join(__dirname, 'app/app-interpage'));
 const universalManagerSource = fs.readFileSync(path.join(__dirname, 'tutorial/core/universal-manager.js'), 'utf8');
@@ -1043,14 +1045,14 @@ test('Live2D corner peek does not self-cancel its return fade after stand-in tok
 
 test('Live2D visibility recovery preserves opacity while avatar corner peek is active', () => {
     const showLive2dSource = modelDisplaySource
-        .split('I.showLive2d = function showLive2d(')[1]
-        .split('I.mod.showLive2d = I.showLive2d;')[0];
+        .split('rt.showLive2d = function showLive2d(')[1]
+        .split('rt.mod.showLive2d = rt.showLive2d;')[0];
     const wakeupRevealSource = wakeupSource
         .split('function revealPreparedTutorialLive2D(reason) {')[1]
         .split('function normalizeDuration(value, fallback) {')[0];
     const restoreDisplaySurfaceSource = modelDisplaySource
-        .split('function restoreLive2DDisplaySurface(reason) {')[1]
-        .split('function activateLive2DRenderForDisplay(reason) {')[0];
+        .split('function restoreLive2DDisplaySurface(')[1]
+        .split('function activateLive2DRenderForDisplay(')[0];
     const preparingCommentIndex = showLive2dSource.indexOf('// 教程准备/探身演出期间');
     const preparingFastPathIndex = showLive2dSource.lastIndexOf(
         'if (preserveYuiGuidePreparing || preserveYuiGuideAvatarMotion)',

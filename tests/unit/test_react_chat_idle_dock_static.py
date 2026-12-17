@@ -174,7 +174,7 @@ def test_app_ui_broadcasts_return_ball_screen_rect_for_desktop_idle_dock():
     assert "action: 'idle_return_ball_state'" in source
     assert "function canPostIdleReturnBallDesktopState()" in source
     assert "electron-chat-window" in source
-    assert "function getIdleReturnBallScreenRect(container)" in source
+    assert "function getIdleReturnBallScreenRect(container" in source
     assert "window.screenX" in source
     assert "window.appInterpage && window.appInterpage.nekoBroadcastChannel" in source
     # Drag demotion and the cat waking up on her own are forwarded by name so the

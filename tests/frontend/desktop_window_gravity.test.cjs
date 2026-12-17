@@ -2776,7 +2776,9 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
     });
     r.context.document.documentElement.style = style();
     r.window.__NEKO_MULTI_WINDOW__ = true;
-    r.window.__appUiParts = {
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const rt = {
+      mod: {}, S: {},
       MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE: 136,
       cleanupMultiWindowReturnBallDrag: noop, clearMultiWindowReturnBallDeferredWork: noop,
       clearReturnBallDragRecoveryTimer: noop, isNativeReturnBallDragDisabled: () => false,
@@ -2792,8 +2794,8 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
       start: () => true, reveal: () => true,
       stop: () => new Promise(resolve => { r.restoreNativeViewport = () => resolve({ x: 0, y: 0, width: 1200, height: 900 }); }),
     };
-    vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-ui/return-window-drag.js'), 'utf8'), r.context);
-    r.window.__appUiParts.ensureMultiWindowReturnBallDrag(r.container);
+    runMigratedPartInContext('static/app/app-ui/return-window-drag.js', r.context, { repoRoot: root }).initReturnWindowDrag(rt);
+    rt.ensureMultiWindowReturnBallDrag(r.container);
   } else {
     vm.runInContext(fs.readFileSync(path.join(avatar, 'methods-return.js'), 'utf8'), r.context);
     if (model === 'vrm') {

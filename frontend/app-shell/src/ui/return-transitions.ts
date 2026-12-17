@@ -1,37 +1,35 @@
 /**
- * app-ui/return-transitions.js
- * UI display helpers extracted from app.js.
+ * frontend/app-shell/src/ui/return-transitions.ts
+ * UI display helpers migrated from static/app/app-ui/.
  *
- * Exposed as window.appUi.
- * Dependencies:
- * - window.appState (S) - shared mutable state
- * - window.appConst (C) - frozen constants
- * - window.appUtils - utility helpers
- * - window.t / window.safeT - i18n
- * - window.lanlan_config - character config
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects.
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import type { UiRuntime } from './bootstrap-goodbye-and-toasts';
+
+export function initReturnTransitions(rt: UiRuntime): void {
     window.appUi = window.appUi || {};
-    const I = window.__appUiParts || (window.__appUiParts = {});
-    I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE = 160;
-    I.RETURN_BALL_DRAG_RECOVERY_POLL_MS = 250;
-    I.RETURN_BALL_DRAG_STALE_RECOVERY_MS = 12000;
-    I.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_FALLBACK_MS = 220;
-    I.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS = 600;
-    I.MULTI_WINDOW_RETURN_BALL_REVEAL_FALLBACK_MS = 600;
-    I.multiWindowReturnBallDragState = null;
+    if (!rt.mod) {
+        rt.mod = window.appUi;
+    }
+    rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE = 160;
+    rt.RETURN_BALL_DRAG_RECOVERY_POLL_MS = 250;
+    rt.RETURN_BALL_DRAG_STALE_RECOVERY_MS = 12000;
+    rt.MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_FALLBACK_MS = 220;
+    rt.MULTI_WINDOW_RETURN_BALL_DRAG_RESTORE_FALLBACK_MS = 600;
+    rt.MULTI_WINDOW_RETURN_BALL_REVEAL_FALLBACK_MS = 600;
+    rt.multiWindowReturnBallDragState = null;
     let idleReturnBallDesktopDragStateFrame = 0;
-    let idleReturnBallDesktopDragStatePending = null;
-    I.pendingPngtuberReturnConfig = null;
-    I.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS = 3000;
-    I.modelReturnEnterSequence = 0;
+    let idleReturnBallDesktopDragStatePending: any = null;
+    rt.pendingPngtuberReturnConfig = null;
+    rt.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS = 3000;
+    rt.modelReturnEnterSequence = 0;
 
     // [ARCHIVED / ALPHA] 完整「节能模式」形态切换兼容钩子：完整节能模式因新版本 UI 大变动已归档并移除入口，
     // 桌面端默认关闭（仅在 alpha flag 启用时开启；「节能探身」不跳过转场动画）；此处兼容代码暂保留不清理。
-    I.shouldAnimateModelCatTransition = function shouldAnimateModelCatTransition() {
+    rt.shouldAnimateModelCatTransition = function shouldAnimateModelCatTransition() {
         const bridge = window.nekoPetPowerSave;
         try {
             return !(bridge && typeof bridge.isEnabled === 'function' && bridge.isEnabled()
@@ -41,8 +39,8 @@
         }
     };
 
-    I.prepareModelCatForm = async function prepareModelCatForm(target) {
-        if (I.shouldAnimateModelCatTransition()) return;
+    rt.prepareModelCatForm = async function prepareModelCatForm(target) {
+        if (rt.shouldAnimateModelCatTransition()) return;
         let timeoutId = null;
         try {
             await Promise.race([
@@ -51,7 +49,7 @@
                     timeoutId = setTimeout(() => {
                         console.warn('[App] prepare model/cat window timed out:', target);
                         resolve(false);
-                    }, I.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS);
+                    }, rt.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS);
                 })
             ]);
         } catch (error) {
@@ -61,28 +59,28 @@
         }
     };
 
-    I.ensureModelReturnFormReady = async function ensureModelReturnFormReady(sequence) {
-        if (I.shouldAnimateModelCatTransition()) return;
+    rt.ensureModelReturnFormReady = async function ensureModelReturnFormReady(sequence) {
+        if (rt.shouldAnimateModelCatTransition()) return;
         // 显示入口可能提前返回；已经完成的准备不能因为 promise 已清理而重发。
-        if (!window._nekoModelReturnEnterPromise && I.modelReturnEnterSequence === sequence) {
+        if (!window._nekoModelReturnEnterPromise && rt.modelReturnEnterSequence === sequence) {
             const containerId = ['pngtuber-container', 'mmd-container', 'vrm-container', 'live2d-container']
                 .find(id => {
                     const container = document.getElementById(id);
-                    if (!isModelContainerActive(id) || container.classList.contains('minimized')
+                    if (!container || !isModelContainerActive(id) || container.classList.contains('minimized')
                         || container.style.visibility === 'hidden') return false;
                     const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(container) : null;
                     return !style || (style.display !== 'none' && style.visibility !== 'hidden');
                 });
             if (containerId) {
-                I.playModelReturnEnter(document.getElementById(containerId), null);
+                rt.playModelReturnEnter(document.getElementById(containerId), null);
             } else {
-                await I.prepareModelCatForm('model');
+                await rt.prepareModelCatForm('model');
             }
         }
         if (window._nekoModelReturnEnterPromise) await window._nekoModelReturnEnterPromise;
     };
 
-    function resolveModelReturnEnter(reason) {
+    function resolveModelReturnEnter(reason: any) {
         const container = window._nekoModelReturnEnterContainer;
         if (container && typeof container.removeAttribute === 'function') container.removeAttribute('data-neko-model-form-pending');
         const resolve = window._nekoModelReturnEnterResolve;
@@ -97,7 +95,7 @@
         }
     }
 
-    I.cancelModelReturnEnter = function cancelModelReturnEnter(reason = 'cancelled') {
+    rt.cancelModelReturnEnter = function cancelModelReturnEnter(reason = 'cancelled') {
         if (window._nekoModelReturnEnterTimer) {
             clearTimeout(window._nekoModelReturnEnterTimer);
             window._nekoModelReturnEnterTimer = null;
@@ -112,10 +110,10 @@
         resolveModelReturnEnter(reason);
     };
 
-    function startModelReturnEnterWait(container) {
+    function startModelReturnEnterWait(container: any) {
         resolveModelReturnEnter('replaced');
-        I.modelReturnEnterSequence += 1;
-        let resolveWait = null;
+        rt.modelReturnEnterSequence += 1;
+        let resolveWait: ((value?: any) => void) | null = null;
         const promise = new Promise(resolve => {
             resolveWait = resolve;
         });
@@ -128,24 +126,24 @@
     async function waitForModelReturnEnterToSettle() {
         const promise = window._nekoModelReturnEnterPromise;
         if (promise && typeof promise.then === 'function') {
-            let timeoutId = null;
+            let timeoutId: any = null;
             await Promise.race([
                 promise,
                 new Promise(resolve => {
-                    timeoutId = setTimeout(resolve, I.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS + I.NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS);
+                    timeoutId = setTimeout(resolve, rt.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS + rt.NEKO_MODEL_RETURN_ENTER_SETTLE_BUFFER_MS);
                 })
             ]);
             if (timeoutId) {
                 clearTimeout(timeoutId);
             }
         }
-        await I.waitForAnimationFrames(2);
+        await rt.waitForAnimationFrames(2);
     }
 
-    I.waitForAnimationFrames = function waitForAnimationFrames(count) {
+    rt.waitForAnimationFrames = function waitForAnimationFrames(count) {
         const remaining = Math.max(1, Number(count) || 1);
         return new Promise(resolve => {
-            const step = (left) => {
+            const step = (left: number) => {
                 if (left <= 0) {
                     resolve();
                     return;
@@ -156,14 +154,14 @@
         });
     }
 
-    function isModelContainerVisible(containerId) {
+    function isModelContainerVisible(containerId: string) {
         const el = document.getElementById(containerId);
         if (!el || el.classList.contains('hidden')) return false;
-        const style = window.getComputedStyle ? getComputedStyle(el) : el.style;
+        const style = typeof window.getComputedStyle === 'function' ? getComputedStyle(el) : el.style;
         return style.display !== 'none' && style.visibility !== 'hidden';
     }
 
-    function clampPngtuberOffset(value) {
+    function clampPngtuberOffset(value: any) {
         return Math.max(-5000, Math.min(5000, Number(value) || 0));
     }
 
@@ -171,7 +169,7 @@
         return window.pngtuberManager || null;
     }
 
-    function syncPngtuberReturnConfig(config) {
+    function syncPngtuberReturnConfig(config: any) {
         if (!config) return null;
         const manager = getPngtuberManager();
         if (manager && manager.config) {
@@ -199,7 +197,7 @@
         return Object.assign({}, config);
     }
 
-    I.applyPngtuberScreenDelta = function applyPngtuberScreenDelta(screenDx, screenDy) {
+    rt.applyPngtuberScreenDelta = function applyPngtuberScreenDelta(screenDx, screenDy) {
         const manager = getPngtuberManager();
         const baseConfig = Object.assign(
             {},
@@ -230,7 +228,7 @@
         return null;
     }
 
-    function getPngtuberSnapDelta(rect) {
+    function getPngtuberSnapDelta(rect: any) {
         const normalized = normalizeNekoScreenRect(rect);
         if (!normalized) return null;
         const viewportWidth = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
@@ -257,7 +255,7 @@
         return { dx, dy };
     }
 
-    async function snapPngtuberIntoScreen(isCurrentSettlement) {
+    async function snapPngtuberIntoScreen(isCurrentSettlement: () => boolean) {
         if (!isCurrentSettlement()) return false;
         const manager = getPngtuberManager();
         if (!manager || !manager.config || !isModelContainerVisible('pngtuber-container')) {
@@ -265,12 +263,12 @@
         }
         const delta = getPngtuberSnapDelta(getPngtuberScreenRect());
         if (!delta || (!delta.dx && !delta.dy)) return false;
-        I.applyPngtuberScreenDelta(delta.dx, delta.dy);
-        await I.waitForAnimationFrames(1);
+        rt.applyPngtuberScreenDelta(delta.dx, delta.dy);
+        await rt.waitForAnimationFrames(1);
         return isCurrentSettlement();
     }
 
-    async function saveReturnModelPosition(modelType, isCurrentSettlement) {
+    async function saveReturnModelPosition(modelType: string, isCurrentSettlement: () => boolean) {
         if (!isCurrentSettlement()) return;
         try {
             if (modelType === 'mmd') {
@@ -302,20 +300,20 @@
         }
     }
 
-    I.settleReturnedModelBounds = async function settleReturnedModelBounds(shouldSaveWhenUnchanged, options = {}) {
+    rt.settleReturnedModelBounds = async function settleReturnedModelBounds(shouldSaveWhenUnchanged, options = {}) {
         const isCurrentSettlement = () => {
             if (typeof options.isCurrentSettlement === 'function' && !options.isCurrentSettlement()) return false;
-            if (['live2d', 'vrm', 'mmd', 'pngtuber'].some(type => window[`${type}Manager`]?._goodbyeClicked)) return false;
-            if (I.multiWindowReturnBallDragState?.isDragging) return false;
-            if (I.isNativeReturnBallViewportSize?.(window.innerWidth, window.innerHeight)) return false;
-            const restoreBounds = I.getPendingModelViewportRestoreBounds?.();
-            return !restoreBounds || I.isModelViewportRestored(restoreBounds);
+            if (['live2d', 'vrm', 'mmd', 'pngtuber'].some(type => (window as Record<string, any>)[`${type}Manager`]?._goodbyeClicked)) return false;
+            if (rt.multiWindowReturnBallDragState?.isDragging) return false;
+            if (rt.isNativeReturnBallViewportSize?.(window.innerWidth, window.innerHeight)) return false;
+            const restoreBounds = rt.getPendingModelViewportRestoreBounds?.();
+            return !restoreBounds || rt.isModelViewportRestored(restoreBounds);
         };
         if (!isCurrentSettlement()) return;
         // showCurrentModel 会恢复容器和 canvas；等布局提交后再读边界，避免拿到隐藏态尺寸。
         await waitForModelReturnEnterToSettle();
         if (!isCurrentSettlement()) return;
-        await I.waitForAnimationFrames(2);
+        await rt.waitForAnimationFrames(2);
         if (!isCurrentSettlement()) return;
 
         let activeModelType = null;
@@ -383,7 +381,7 @@
         }
     }
 
-    function cancelReturnBallReveal(container) {
+    function cancelReturnBallReveal(container: any) {
         if (!container) return;
         const revealFrameId = container.__nekoReturnBallRevealFrame;
         if (typeof revealFrameId === 'number') {
@@ -392,11 +390,11 @@
         container.__nekoReturnBallRevealFrame = null;
     }
 
-    I.restoreSavedReturnBallStyle = function restoreSavedReturnBallStyle(container, state) {
+    rt.restoreSavedReturnBallStyle = function restoreSavedReturnBallStyle(container, state) {
         if (!container) return false;
         const dragState = state ||
-            (I.multiWindowReturnBallDragState && I.multiWindowReturnBallDragState.container === container
-                ? I.multiWindowReturnBallDragState
+            (rt.multiWindowReturnBallDragState && rt.multiWindowReturnBallDragState.container === container
+                ? rt.multiWindowReturnBallDragState
                 : null);
         const savedStyle = dragState && dragState.savedBallStyle;
         if (!savedStyle) return false;
@@ -417,20 +415,20 @@
 
     function buildNekoModelCatTransitionAssetUrl(playbackToken = '') {
         const params = [];
-        if (I.NEKO_MODEL_CAT_TRANSITION_VERSION) {
-            params.push(`v=${encodeURIComponent(I.NEKO_MODEL_CAT_TRANSITION_VERSION)}`);
+        if (rt.NEKO_MODEL_CAT_TRANSITION_VERSION) {
+            params.push(`v=${encodeURIComponent(rt.NEKO_MODEL_CAT_TRANSITION_VERSION)}`);
         }
         if (playbackToken) {
             params.push(`play=${encodeURIComponent(String(playbackToken))}`);
         }
         if (!params.length) {
-            return I.NEKO_MODEL_CAT_TRANSITION_ASSET;
+            return rt.NEKO_MODEL_CAT_TRANSITION_ASSET;
         }
-        const separator = I.NEKO_MODEL_CAT_TRANSITION_ASSET.includes('?') ? '&' : '?';
-        return `${I.NEKO_MODEL_CAT_TRANSITION_ASSET}${separator}${params.join('&')}`;
+        const separator = rt.NEKO_MODEL_CAT_TRANSITION_ASSET.includes('?') ? '&' : '?';
+        return `${rt.NEKO_MODEL_CAT_TRANSITION_ASSET}${separator}${params.join('&')}`;
     }
 
-    function buildNekoModelCatRevealPlaybackUrl(src, playbackToken) {
+    function buildNekoModelCatRevealPlaybackUrl(src: any, playbackToken: any) {
         if (!src) return '';
         try {
             const url = new URL(src, window.location.href);
@@ -451,8 +449,8 @@
     // misses the immutable HTTP cache (re-downloading a multi-MB cat animation
     // on every reveal) and leaves one more decoded image in the memory cache
     // each time. With one button this alternates between reveal=1 and reveal=2.
-    function nextNekoModelCatRevealPlaybackUrl(src) {
-        const resolve = (value) => {
+    function nextNekoModelCatRevealPlaybackUrl(src: any) {
+        const resolve = (value: any) => {
             try {
                 return new URL(value, window.location.href).href;
             } catch (_) {
@@ -474,7 +472,7 @@
         return src;
     }
 
-    I.restartNekoModelCatRevealArt = function restartNekoModelCatRevealArt(container) {
+    rt.restartNekoModelCatRevealArt = function restartNekoModelCatRevealArt(container) {
         const art = container && typeof container.querySelector === 'function'
             ? container.querySelector('.neko-idle-return-art:not(.neko-idle-return-art-next)')
             : null;
@@ -490,9 +488,9 @@
         return true;
     }
 
-    function normalizeNekoScreenRect(rect) {
+    function normalizeNekoScreenRect(rect: any) {
         if (!rect) return null;
-        const readFinite = (value) => (
+        const readFinite = (value: any) => (
             value !== null && value !== undefined && Number.isFinite(Number(value))
                 ? Number(value)
                 : NaN
@@ -521,7 +519,7 @@
         };
     }
 
-    I.toNekoVirtualTransitionRect = function toNekoVirtualTransitionRect(rect) {
+    rt.toNekoVirtualTransitionRect = function toNekoVirtualTransitionRect(rect) {
         const normalizedRect = normalizeNekoScreenRect(rect);
         if (!normalizedRect) return null;
         try {
@@ -543,10 +541,10 @@
 
     // `coordinateSpace` describes the source space of `rect`: virtual input is
     // already aligned, while client input must be projected into virtual space.
-    function getNekoTransitionRect(rect, coordinateSpace = 'client') {
+    function getNekoTransitionRect(rect: any, coordinateSpace = 'client') {
         return coordinateSpace === 'virtual'
             ? normalizeNekoScreenRect(rect)
-            : I.toNekoVirtualTransitionRect(rect);
+            : rt.toNekoVirtualTransitionRect(rect);
     }
 
     function getNekoTransitionVirtualViewportSize() {
@@ -570,7 +568,7 @@
         };
     }
 
-    function getModelRectFromManager(manager, options = {}) {
+    function getModelRectFromManager(manager: any, options: Record<string, any> = {}) {
         if (!manager) return null;
         const screenBoundsSpace = options.screenBoundsSpace || 'client';
         const modelBoundsSpace = options.modelBoundsSpace || screenBoundsSpace;
@@ -588,7 +586,7 @@
             try {
                 // DOMRect is always relative to the physically cropped renderer
                 // viewport, regardless of the manager's own coordinate contract.
-                const rect = I.toNekoVirtualTransitionRect(manager.image.getBoundingClientRect());
+                const rect = rt.toNekoVirtualTransitionRect(manager.image.getBoundingClientRect());
                 if (rect) return rect;
             } catch (_) {}
         }
@@ -605,13 +603,13 @@
         return null;
     }
 
-    function isModelContainerActive(containerId) {
+    function isModelContainerActive(containerId: string) {
         const container = document.getElementById(containerId);
         if (!container) return false;
         return container.style.display !== 'none' && !container.classList.contains('hidden');
     }
 
-    I.getActiveModelTransitionRect = function getActiveModelTransitionRect() {
+    rt.getActiveModelTransitionRect = function getActiveModelTransitionRect() {
         const isPngtuberModelActive = (window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber'
             && isModelContainerActive('pngtuber-container');
         const candidates = [
@@ -652,7 +650,7 @@
         return null;
     }
 
-    function setModelExitTransformOrigin(container, rect) {
+    function setModelExitTransformOrigin(container: any, rect: any) {
         if (!container || !rect) return;
         const normalizedRect = normalizeNekoScreenRect(rect);
         if (!normalizedRect) return;
@@ -673,28 +671,28 @@
     }
 
     function getModelCatTransitionScaleTransform() {
-        return `scale(${I.NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE}) translateZ(0)`;
+        return `scale(${rt.NEKO_MODEL_CAT_TRANSITION_MODEL_SCALE}) translateZ(0)`;
     }
 
-    function applyNekoTransitionMask(element) {
+    function applyNekoTransitionMask(element: any) {
         if (!element || !element.style) return;
         Object.assign(element.style, {
-            maskImage: I.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK,
+            maskImage: rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK,
             maskRepeat: 'no-repeat',
             maskPosition: 'center',
             maskSize: '100% 100%',
         });
-        element.style.webkitMaskImage = I.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK;
+        element.style.webkitMaskImage = rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK;
         element.style.webkitMaskRepeat = 'no-repeat';
         element.style.webkitMaskPosition = 'center';
         element.style.webkitMaskSize = '100% 100%';
-        element.style.setProperty('-webkit-mask-image', I.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK);
+        element.style.setProperty('-webkit-mask-image', rt.NEKO_MODEL_CAT_TRANSITION_EDGE_MASK);
         element.style.setProperty('-webkit-mask-repeat', 'no-repeat');
         element.style.setProperty('-webkit-mask-position', 'center');
         element.style.setProperty('-webkit-mask-size', '100% 100%');
     }
 
-    I.prepareModelReturnContainer = function prepareModelReturnContainer(container, rect, options = {}) {
+    rt.prepareModelReturnContainer = function prepareModelReturnContainer(container, rect, options = {}) {
         if (!container) return false;
         const hasReturnRect = !!rect;
         container.style.transition = 'none';
@@ -708,25 +706,25 @@
         container.style.opacity = hasReturnRect ? '0' : '1';
         container.style.transform = hasReturnRect ? getModelCatTransitionScaleTransform() : 'none';
         if (options.clearPointerEvents) {
-            if (!I.keepAvatarRootContainerPassthrough(container)) {
-                if (typeof I.setGoodbyePointerBlocked === 'function') {
-                    I.setGoodbyePointerBlocked(container, false, { clearLegacyInlineNone: true });
+            if (!rt.keepAvatarRootContainerPassthrough(container)) {
+                if (typeof rt.setGoodbyePointerBlocked === 'function') {
+                    rt.setGoodbyePointerBlocked(container, false, { clearLegacyInlineNone: true });
                 } else {
                     container.style.removeProperty('pointer-events');
                 }
-            } else if (typeof I.setGoodbyePointerBlocked === 'function') {
-                I.setGoodbyePointerBlocked(container, false);
+            } else if (typeof rt.setGoodbyePointerBlocked === 'function') {
+                rt.setGoodbyePointerBlocked(container, false);
             }
         }
         return true;
     }
 
-    function applyModelGoodbyeVisualFade(container, options = {}) {
+    function applyModelGoodbyeVisualFade(container: any, options: Record<string, any> = {}) {
         const visualLayer = container && typeof container.querySelector === 'function'
             ? container.querySelector('canvas')
             : null;
         if (!visualLayer) return false;
-        visualLayer.style.transition = I.NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION;
+        visualLayer.style.transition = rt.NEKO_MODEL_GOODBYE_VISUAL_FADE_TRANSITION;
         if (options.restart !== false) {
             visualLayer.style.opacity = '1';
             void visualLayer.offsetWidth;
@@ -735,9 +733,9 @@
         return true;
     }
 
-    I.playModelGoodbyeExit = function playModelGoodbyeExit(container, rect) {
+    rt.playModelGoodbyeExit = function playModelGoodbyeExit(container, rect) {
         if (!container) return;
-        if (!I.shouldAnimateModelCatTransition()) {
+        if (!rt.shouldAnimateModelCatTransition()) {
             container.style.transition = 'none';
             container.style.opacity = '0';
             container.style.visibility = 'hidden';
@@ -762,22 +760,22 @@
         applyModelGoodbyeVisualFade(container, { restart: true });
     }
 
-    I.consumeModelReturnEnterRect = function consumeModelReturnEnterRect() {
+    rt.consumeModelReturnEnterRect = function consumeModelReturnEnterRect() {
         const rect = normalizeNekoScreenRect(window._nekoModelReturnEnterRect);
         window._nekoModelReturnEnterRect = null;
         return rect;
     }
 
-    I.playModelReturnEnter = function playModelReturnEnter(container, rect) {
+    rt.playModelReturnEnter = function playModelReturnEnter(container, rect) {
         if (!container) return false;
-        if (!I.shouldAnimateModelCatTransition()) {
-            I.cancelModelReturnEnter('replaced');
+        if (!rt.shouldAnimateModelCatTransition()) {
+            rt.cancelModelReturnEnter('replaced');
             const enterPromise = startModelReturnEnterWait(container);
             container.style.transition = 'none';
             container.style.opacity = '0';
             container.style.transform = 'none';
             container.setAttribute('data-neko-model-form-pending', 'true');
-            I.prepareModelCatForm('model').then(() => {
+            rt.prepareModelCatForm('model').then(() => {
                 if (window._nekoModelReturnEnterPromise !== enterPromise) return;
                 if (container.isConnected) {
                     // 教程保活等清理可能移除内联 transition；揭示前重新禁止淡入。
@@ -796,7 +794,7 @@
         }
         if (!rect) return false;
         setModelExitTransformOrigin(container, rect);
-        I.cancelModelReturnEnter('replaced');
+        rt.cancelModelReturnEnter('replaced');
         const enterPromise = startModelReturnEnterWait(container);
 
         container.style.transition = 'none';
@@ -810,7 +808,7 @@
                 resolveModelReturnEnter('disconnected-before-raf');
                 return;
             }
-            container.style.transition = I.NEKO_MODEL_RETURN_ENTER_TRANSITION;
+            container.style.transition = rt.NEKO_MODEL_RETURN_ENTER_TRANSITION;
             container.style.opacity = '1';
             container.style.transform = 'scale(1) translateZ(0)';
             window._nekoModelReturnEnterTimer = setTimeout(() => {
@@ -822,12 +820,12 @@
                 }
                 window._nekoModelReturnEnterTimer = null;
                 resolveModelReturnEnter('cleanup');
-            }, I.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS);
+            }, rt.NEKO_MODEL_RETURN_ENTER_CLEANUP_MS);
         });
         return true;
     }
 
-    function mergeNekoTransitionAnchorRect(anchorRect, coverRect) {
+    function mergeNekoTransitionAnchorRect(anchorRect: any, coverRect: any) {
         const anchor = normalizeNekoScreenRect(anchorRect);
         const cover = normalizeNekoScreenRect(coverRect);
         if (!anchor || !cover) return anchor || cover || null;
@@ -841,7 +839,7 @@
         };
     }
 
-    function normalizeNekoTransitionRect(anchorRect, container, coverRect) {
+    function normalizeNekoTransitionRect(anchorRect: any, container: any, coverRect: any) {
         let rect = anchorRect || null;
         if (!rect && container && typeof container.getBoundingClientRect === 'function') {
             try {
@@ -860,10 +858,10 @@
         const centerY = Number.isFinite(Number(rect && rect.top))
             ? Number(rect.top) + height / 2
             : window.innerHeight - 160;
-        const basis = Math.max(width, height, I.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE);
+        const basis = Math.max(width, height, rt.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE);
         const size = Math.max(
-            I.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE,
-            Math.min(I.NEKO_MODEL_CAT_TRANSITION_MAX_SIZE, Math.round(basis * I.NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR))
+            rt.NEKO_MODEL_CAT_TRANSITION_MIN_SIZE,
+            Math.min(rt.NEKO_MODEL_CAT_TRANSITION_MAX_SIZE, Math.round(basis * rt.NEKO_MODEL_CAT_TRANSITION_SIZE_FACTOR))
         );
 
         return {
@@ -886,16 +884,16 @@
     }
 
     function getNekoModelCatOverlayVisibleMs() {
-        return Math.max(0, I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS - I.NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS);
+        return Math.max(0, rt.NEKO_MODEL_CAT_TRANSITION_DURATION_MS - rt.NEKO_MODEL_CAT_TRANSITION_LOOP_GUARD_MS);
     }
 
-    function getNekoModelCatSettleMs(direction) {
+    function getNekoModelCatSettleMs(direction: any) {
         return direction === 'cat-to-model'
-            ? Math.max(I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS, I.NEKO_MODEL_CAT_TO_MODEL_LOCK_MS)
-            : I.NEKO_MODEL_CAT_TRANSITION_DURATION_MS;
+            ? Math.max(rt.NEKO_MODEL_CAT_TRANSITION_DURATION_MS, rt.NEKO_MODEL_CAT_TO_MODEL_LOCK_MS)
+            : rt.NEKO_MODEL_CAT_TRANSITION_DURATION_MS;
     }
 
-    function createNekoModelCatTransitionOverlay(rect, direction, token) {
+    function createNekoModelCatTransitionOverlay(rect: any, direction: any, token: any) {
         const overlay = document.createElement('div');
         overlay.id = 'neko-model-cat-transition';
         overlay.setAttribute('data-neko-model-cat-transition-direction', direction);
@@ -933,16 +931,16 @@
         return { overlay, image };
     }
 
-    I.isNekoModelCatTransitionActive = function isNekoModelCatTransitionActive(direction = '') {
-        if (!I.nekoModelCatTransitionActive) return false;
+    rt.isNekoModelCatTransitionActive = function isNekoModelCatTransitionActive(direction = '') {
+        if (!rt.nekoModelCatTransitionActive) return false;
         if (!direction) return true;
-        return I.nekoModelCatTransitionActive.direction === direction;
+        return rt.nekoModelCatTransitionActive.direction === direction;
     }
 
-    I.reserveNekoModelCatTransition = function reserveNekoModelCatTransition(direction) {
-        if (I.nekoModelCatTransitionActive) return null;
-        const token = ++I.nekoModelCatTransitionToken;
-        I.nekoModelCatTransitionActive = {
+    rt.reserveNekoModelCatTransition = function reserveNekoModelCatTransition(direction) {
+        if (rt.nekoModelCatTransitionActive) return null;
+        const token = ++rt.nekoModelCatTransitionToken;
+        rt.nekoModelCatTransitionActive = {
             token,
             direction: direction || 'model-to-cat',
             reserved: true,
@@ -951,31 +949,31 @@
         return token;
     }
 
-    I.releaseNekoModelCatTransition = function releaseNekoModelCatTransition(token) {
-        if (I.nekoModelCatTransitionActive && I.nekoModelCatTransitionActive.token === token) {
-            I.nekoModelCatTransitionActive = null;
+    rt.releaseNekoModelCatTransition = function releaseNekoModelCatTransition(token) {
+        if (rt.nekoModelCatTransitionActive && rt.nekoModelCatTransitionActive.token === token) {
+            rt.nekoModelCatTransitionActive = null;
             window.dispatchEvent(new CustomEvent('neko:model-transition-end'));
         }
     }
 
-    function isNekoModelCatTransitionTokenCurrent(token) {
+    function isNekoModelCatTransitionTokenCurrent(token: any) {
         return !!(
-            I.nekoModelCatTransitionActive &&
-            I.nekoModelCatTransitionActive.token === token
+            rt.nekoModelCatTransitionActive &&
+            rt.nekoModelCatTransitionActive.token === token
         );
     }
 
-    function shouldBlockCatToModelTransitionForModelViewport(direction) {
+    function shouldBlockCatToModelTransitionForModelViewport(direction: any) {
         if (direction !== 'cat-to-model') return false;
-        const restoreBounds = I.getPendingModelViewportRestoreBounds();
-        if (restoreBounds && !I.isModelViewportRestored(restoreBounds)) {
+        const restoreBounds = rt.getPendingModelViewportRestoreBounds();
+        if (restoreBounds && !rt.isModelViewportRestored(restoreBounds)) {
             return true;
         }
-        const blockRawShrink = I.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight);
+        const blockRawShrink = rt.isNativeReturnBallViewportSize(window.innerWidth, window.innerHeight);
         return blockRawShrink;
     }
 
-    I.playNekoModelCatTransition = function playNekoModelCatTransition(options = {}) {
+    rt.playNekoModelCatTransition = function playNekoModelCatTransition(options = {}) {
         const container = options.container || null;
         const anchorRect = options.anchorRect || null;
         const coverRect = options.coverRect || null;
@@ -986,7 +984,7 @@
             : null;
         const beforeOverlayCleanupMs = Number.isFinite(Number(options.beforeOverlayCleanupMs))
             ? Math.max(0, Number(options.beforeOverlayCleanupMs))
-            : I.NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS;
+            : rt.NEKO_MODEL_CAT_REVEAL_BEFORE_SMOKE_HIDE_MS;
         let token = transitionToken;
         if (shouldBlockCatToModelTransitionForModelViewport(direction)) {
             return Promise.resolve({
@@ -995,33 +993,33 @@
                 reason: 'model-viewport-not-restored'
             });
         }
-        if (I.nekoModelCatTransitionActive) {
+        if (rt.nekoModelCatTransitionActive) {
             const ownsActiveTransition = transitionToken &&
-                I.nekoModelCatTransitionActive.token === transitionToken &&
-                I.nekoModelCatTransitionActive.direction === direction;
+                rt.nekoModelCatTransitionActive.token === transitionToken &&
+                rt.nekoModelCatTransitionActive.direction === direction;
             if (!ownsActiveTransition) {
                 return Promise.resolve({
                     blocked: true,
-                    direction: I.nekoModelCatTransitionActive.direction
+                    direction: rt.nekoModelCatTransitionActive.direction
                 });
             }
         } else {
-            token = I.reserveNekoModelCatTransition(direction);
+            token = rt.reserveNekoModelCatTransition(direction);
         }
         if (!token) {
             return Promise.resolve({
                 blocked: true,
-                direction: I.nekoModelCatTransitionActive ? I.nekoModelCatTransitionActive.direction : direction
+                direction: rt.nekoModelCatTransitionActive ? rt.nekoModelCatTransitionActive.direction : direction
             });
         }
-        if (!I.shouldAnimateModelCatTransition()) {
+        if (!rt.shouldAnimateModelCatTransition()) {
             if (container && direction === 'cat-to-model') {
                 container.style.transition = 'none';
                 container.style.opacity = '0';
                 container.style.visibility = 'hidden';
                 container.style.pointerEvents = 'none';
             }
-            const ready = direction === 'model-to-cat' ? I.prepareModelCatForm('cat') : Promise.resolve();
+            const ready = direction === 'model-to-cat' ? rt.prepareModelCatForm('cat') : Promise.resolve();
             return ready.then(() => {
                 if (isNekoModelCatTransitionTokenCurrent(token) && onBeforeOverlayCleanup) {
                     try { onBeforeOverlayCleanup(); } catch (error) {
@@ -1035,7 +1033,7 @@
                     container.style.removeProperty('opacity');
                     container.style.removeProperty('transition');
                 }
-                I.releaseNekoModelCatTransition(token);
+                rt.releaseNekoModelCatTransition(token);
             });
         }
         const rect = normalizeNekoTransitionRect(anchorRect, container, coverRect);
@@ -1053,10 +1051,10 @@
         clearNekoModelCatTransitionOverlay(token);
         const { overlay, image } = createNekoModelCatTransitionOverlay(rect, direction, token);
         let playbackStartedAt = getNekoTransitionNowMs();
-        let overlayCleanupTimer = null;
-        let beforeOverlayCleanupTimer = null;
-        let finishTimer = null;
-        let imageLoadFallbackTimer = null;
+        let overlayCleanupTimer: any = null;
+        let beforeOverlayCleanupTimer: any = null;
+        let finishTimer: any = null;
+        let imageLoadFallbackTimer: any = null;
         let didImageLoad = false;
         let didStartPlayback = false;
         let didSchedulePlayback = false;
@@ -1082,7 +1080,7 @@
                 overlay.parentNode.removeChild(overlay);
             }
         };
-        const finishTransition = (resolve) => {
+        const finishTransition = (resolve: (value: any) => void) => {
             if (didFinish) return;
             didFinish = true;
             if (imageLoadFallbackTimer) {
@@ -1097,11 +1095,11 @@
                         container.style.removeProperty('visibility');
                     }
                 }
-                I.releaseNekoModelCatTransition(token);
+                rt.releaseNekoModelCatTransition(token);
             }
             resolve({ completed: true, direction });
         };
-        const scheduleTransitionTimers = (resolve) => {
+        const scheduleTransitionTimers = (resolve: (value: any) => void) => {
             if (didFinish) return;
             if (didSchedulePlayback) return;
             didSchedulePlayback = true;
@@ -1167,42 +1165,42 @@
             imageLoadFallbackTimer = setTimeout(() => {
                 didImageLoad = true;
                 startTransitionPlayback();
-            }, I.NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS);
+            }, rt.NEKO_MODEL_CAT_TRANSITION_LOAD_FALLBACK_MS);
         });
-        if (I.nekoModelCatTransitionActive && I.nekoModelCatTransitionActive.token === token) {
-            I.nekoModelCatTransitionActive.promise = transitionPromise;
-            I.nekoModelCatTransitionActive.reserved = false;
+        if (rt.nekoModelCatTransitionActive && rt.nekoModelCatTransitionActive.token === token) {
+            rt.nekoModelCatTransitionActive.promise = transitionPromise;
+            rt.nekoModelCatTransitionActive.reserved = false;
         }
         return transitionPromise;
     }
 
-    window.isNekoModelCatTransitionActive = I.isNekoModelCatTransitionActive;
-    window.playNekoModelCatTransition = I.playNekoModelCatTransition;
+    window.isNekoModelCatTransitionActive = rt.isNekoModelCatTransitionActive;
+    window.playNekoModelCatTransition = rt.playNekoModelCatTransition;
 
     function getNekoGoodbyeIdleAppearance() {
-        return I.normalizeNekoGoodbyeIdleAppearance(window.__nekoGoodbyeIdleAppearance || I.nekoGoodbyeIdleAppearance);
+        return rt.normalizeNekoGoodbyeIdleAppearance(window.__nekoGoodbyeIdleAppearance || rt.nekoGoodbyeIdleAppearance);
     }
 
     window.getNekoGoodbyeIdleAppearance = getNekoGoodbyeIdleAppearance;
 
-    function getReturnButtonElement(container) {
+    function getReturnButtonElement(container: any) {
         return container && typeof container.querySelector === 'function'
             ? container.querySelector('.neko-idle-return-btn')
             : null;
     }
 
-    function getReturnButtonArtElement(container) {
+    function getReturnButtonArtElement(container: any) {
         return container && typeof container.querySelector === 'function'
             ? container.querySelector('.neko-idle-return-art:not(.neko-idle-return-art-next)')
             : null;
     }
 
-    I.getReturnButtonAppearance = function getReturnButtonAppearance(container) {
+    rt.getReturnButtonAppearance = function getReturnButtonAppearance(container) {
         const button = getReturnButtonElement(container);
-        const raw = (container && container.getAttribute(I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR)) ||
-            (button && button.getAttribute(I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR)) ||
+        const raw = (container && container.getAttribute(rt.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR)) ||
+            (button && button.getAttribute(rt.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR)) ||
             getNekoGoodbyeIdleAppearance();
-        return I.normalizeNekoGoodbyeIdleAppearance(raw);
+        return rt.normalizeNekoGoodbyeIdleAppearance(raw);
     }
 
     function getCurrentNekoIdleReturnTier() {
@@ -1216,7 +1214,7 @@
         return 'cat1';
     }
 
-    function normalizeRestorableNekoIdleReturnTier(tier) {
+    function normalizeRestorableNekoIdleReturnTier(tier: any) {
         return (tier === 'cat1' || tier === 'cat2' || tier === 'cat3') ? tier : '';
     }
 
@@ -1225,7 +1223,7 @@
         return currentTier || normalizeRestorableNekoIdleReturnTier(fallbackTier) || 'cat1';
     }
 
-    function clearReturnButtonBallOnlyVisualState(container) {
+    function clearReturnButtonBallOnlyVisualState(container: any) {
         const button = getReturnButtonElement(container);
         if (!button || !button.classList) return;
         const visualActionClassNames = [
@@ -1254,30 +1252,30 @@
         }
         button.removeAttribute('data-neko-cat1-visual-action');
         button.removeAttribute('data-neko-cat1-visual-layout');
-        if (typeof I.clearNekoIdleCat1EdgePeek === 'function') {
-            I.clearNekoIdleCat1EdgePeek(container);
+        if (typeof rt.clearNekoIdleCat1EdgePeek === 'function') {
+            rt.clearNekoIdleCat1EdgePeek(container);
         }
     }
 
-    function setGoodbyeIdleAppearanceAttributes(container, appearance) {
+    function setGoodbyeIdleAppearanceAttributes(container: any, appearance: any) {
         const button = getReturnButtonElement(container);
-        const nextAppearance = I.normalizeNekoGoodbyeIdleAppearance(appearance);
+        const nextAppearance = rt.normalizeNekoGoodbyeIdleAppearance(appearance);
         if (container) {
-            container.setAttribute(I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, nextAppearance);
+            container.setAttribute(rt.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, nextAppearance);
         }
         if (button) {
-            button.setAttribute(I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, nextAppearance);
+            button.setAttribute(rt.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, nextAppearance);
         }
     }
 
-    I.applyGoodbyeIdleAppearanceToReturnButton = function applyGoodbyeIdleAppearanceToReturnButton(container, appearance = getNekoGoodbyeIdleAppearance()) {
+    rt.applyGoodbyeIdleAppearanceToReturnButton = function applyGoodbyeIdleAppearanceToReturnButton(container, appearance = getNekoGoodbyeIdleAppearance()) {
         if (!container) return;
-        const nextAppearance = I.normalizeNekoGoodbyeIdleAppearance(appearance);
+        const nextAppearance = rt.normalizeNekoGoodbyeIdleAppearance(appearance);
         const button = getReturnButtonElement(container);
         const art = getReturnButtonArtElement(container);
         setGoodbyeIdleAppearanceAttributes(container, nextAppearance);
 
-        if (nextAppearance === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
+        if (nextAppearance === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
             clearReturnButtonBallOnlyVisualState(container);
             const previousTier = button
                 ? normalizeRestorableNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier'))
@@ -1295,12 +1293,12 @@
                 // 未预存时兜底快照当前 src。tier 标签用按钮当时的真实 tier：
                 // 标签为空（tier none）的快照在恢复时不回写
                 const currentSrc = art.getAttribute('src') || art.currentSrc || '';
-                if (currentSrc && currentSrc.indexOf(I.NEKO_GOODBYE_IDLE_BALL_ASSET) === -1 && !art.dataset.nekoGoodbyeIdleCatSrc) {
+                if (currentSrc && currentSrc.indexOf(rt.NEKO_GOODBYE_IDLE_BALL_ASSET) === -1 && !art.dataset.nekoGoodbyeIdleCatSrc) {
                     art.dataset.nekoGoodbyeIdleCatSrc = currentSrc;
                     art.dataset.nekoGoodbyeIdleCatSrcTier = previousTier;
                 }
-                if ((art.getAttribute('src') || '') !== I.NEKO_GOODBYE_IDLE_BALL_ASSET) {
-                    art.src = I.NEKO_GOODBYE_IDLE_BALL_ASSET;
+                if ((art.getAttribute('src') || '') !== rt.NEKO_GOODBYE_IDLE_BALL_ASSET) {
+                    art.src = rt.NEKO_GOODBYE_IDLE_BALL_ASSET;
                 }
                 art.setAttribute('data-neko-idle-tier', 'none');
                 art.setAttribute('aria-hidden', 'true');
@@ -1321,7 +1319,7 @@
                 delete art.__nekoIdleTransitionTo;
             }
             if (button && typeof button.querySelectorAll === 'function') {
-                button.querySelectorAll('.neko-idle-return-art-next').forEach((nextArt) => nextArt.remove());
+                button.querySelectorAll('.neko-idle-return-art-next').forEach((nextArt: Element) => nextArt.remove());
             }
             return;
         }
@@ -1351,12 +1349,12 @@
     function syncGoodbyeIdleAppearanceForReturnButtons(reason = 'goodbye-idle-appearance') {
         const appearance = getNekoGoodbyeIdleAppearance();
         document.querySelectorAll('[id$="-return-button-container"]').forEach((container) => {
-            I.applyGoodbyeIdleAppearanceToReturnButton(container, appearance);
+            rt.applyGoodbyeIdleAppearanceToReturnButton(container, appearance);
         });
-        I.scheduleIdleReturnBallDesktopBridge(reason);
+        rt.scheduleIdleReturnBallDesktopBridge(reason);
     }
 
-    function resetReturnBallTemporaryStyle(container) {
+    function resetReturnBallTemporaryStyle(container: any) {
         if (!container) return;
         container.style.removeProperty('opacity');
         container.style.removeProperty('visibility');
@@ -1366,24 +1364,24 @@
         container.setAttribute('data-dragging', 'false');
     }
 
-    I.hideReturnBallContainer = function hideReturnBallContainer(container, reason = 'return-ball-hide') {
+    rt.hideReturnBallContainer = function hideReturnBallContainer(container, reason = 'return-ball-hide') {
         if (!container) return;
         const button = container.querySelector && container.querySelector('.neko-idle-return-btn');
         [window.NekoDesktopWindowEdgePeek, window.NekoDesktopWindowTopEdgePerch].forEach((runner) => {
             if (runner && typeof runner.cancel === 'function') runner.cancel(button, { reason: reason || 'return-ball-hide' });
         });
-        I.clearNekoIdleCat1EdgePeek(container);
+        rt.clearNekoIdleCat1EdgePeek(container);
         cancelReturnBallReveal(container);
-        I.restoreSavedReturnBallStyle(container);
+        rt.restoreSavedReturnBallStyle(container);
         resetReturnBallTemporaryStyle(container);
         container.removeAttribute('data-neko-return-visible');
         container.style.display = 'none';
         container.style.pointerEvents = 'none';
         container.style.removeProperty('visibility');
-        I.scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container);
+        rt.scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container);
     }
 
-    window.hideNekoReturnBallContainer = I.hideReturnBallContainer;
+    window.hideNekoReturnBallContainer = rt.hideReturnBallContainer;
 
     const NEKO_LIVE2D_PEEK_RETURN_EDGE_ANCHORS = [
         'left',
@@ -1394,7 +1392,7 @@
         'bottom-right'
     ];
 
-    function clearLive2DPeekReturnBallEdgeAnchor(container) {
+    function clearLive2DPeekReturnBallEdgeAnchor(container: any) {
         if (!container) return;
         const button = getNekoIdleCat1EdgePeekButton(container);
         if (button && window.NekoEdgePeekController) window.NekoEdgePeekController.clear(button);
@@ -1402,7 +1400,7 @@
         container.__nekoLive2DPeekEdgeAnchor = null;
     }
 
-    function positionLive2DPeekReturnBallAtEdge(container, edgeAnchor) {
+    function positionLive2DPeekReturnBallAtEdge(container: any, edgeAnchor: any) {
         if (!container || !edgeAnchor || edgeAnchor.kind !== 'live2d-edge-peek') return false;
         const edge = String(edgeAnchor.edge || edgeAnchor.side || '');
         if (!NEKO_LIVE2D_PEEK_RETURN_EDGE_ANCHORS.includes(edge)) return false;
@@ -1440,7 +1438,7 @@
         return true;
     }
 
-    function positionReturnBallContainer(container, anchorRect, edgeAnchor = null) {
+    function positionReturnBallContainer(container: any, anchorRect: any, edgeAnchor: any = null) {
         if (!container) return;
 
         container.style.left = '';
@@ -1469,7 +1467,7 @@
         container.style.bottom = '116px';
     }
 
-    I.revealReturnBallContainer = function revealReturnBallContainer(container, reason = 'return-ball-revealed') {
+    rt.revealReturnBallContainer = function revealReturnBallContainer(container, reason = 'return-ball-revealed') {
         if (!container || container.style.display === 'none') return;
         container.__nekoReturnBallRevealFrame = null;
         container.removeAttribute('data-neko-model-cat-transitioning');
@@ -1477,30 +1475,30 @@
         container.style.pointerEvents = 'auto';
         container.style.opacity = '1';
         container.style.transform = 'none';
-        I.scheduleIdleReturnBallDesktopBridge(reason, container);
+        rt.scheduleIdleReturnBallDesktopBridge(reason, container);
     }
 
-    I.showReturnBallContainer = function showReturnBallContainer(container, anchorRect, options = {}) {
+    rt.showReturnBallContainer = function showReturnBallContainer(container, anchorRect, options = {}) {
         if (!container) return null;
 
         cancelReturnBallReveal(container);
-        I.restoreSavedReturnBallStyle(container);
+        rt.restoreSavedReturnBallStyle(container);
         resetReturnBallTemporaryStyle(container);
         container.setAttribute('data-neko-return-visible', 'true');
         container.style.display = 'flex';
         container.style.visibility = 'hidden';
         container.style.pointerEvents = 'none';
-        I.applyGoodbyeIdleAppearanceToReturnButton(container);
+        rt.applyGoodbyeIdleAppearanceToReturnButton(container);
         positionReturnBallContainer(container, anchorRect, options.edgeAnchor);
         if (options.captureReturnOrigin) {
             // 记录限位后的虚拟坐标，且必须早于下面的入场 transform。
             // 模型放大后中心可能在屏幕外，不能把返回球自动限位当成拖拽。
-            I.savedGoodbyeReturnBallRect = I.toNekoVirtualTransitionRect(container.getBoundingClientRect());
+            rt.savedGoodbyeReturnBallRect = rt.toNekoVirtualTransitionRect(container.getBoundingClientRect());
         }
         container.style.opacity = '0';
         container.style.transform = 'translate3d(0, 8px, 0) scale(0.94)';
         container.style.transition = 'opacity 325ms cubic-bezier(0.22, 1, 0.36, 1), transform 400ms cubic-bezier(0.22, 1, 0.36, 1)';
-        if (!I.shouldAnimateModelCatTransition()) {
+        if (!rt.shouldAnimateModelCatTransition()) {
             container.style.transition = 'none';
             container.style.transform = 'none';
         }
@@ -1511,19 +1509,19 @@
         if (!options.deferReveal) {
             const revealFrameId = requestAnimationFrame(() => {
                 if (container.__nekoReturnBallRevealFrame !== revealFrameId) return;
-                I.revealReturnBallContainer(container, 'return-ball-revealed');
+                rt.revealReturnBallContainer(container, 'return-ball-revealed');
             });
             container.__nekoReturnBallRevealFrame = revealFrameId;
-            I.scheduleIdleReturnBallDesktopBridge('return-ball-show', container);
+            rt.scheduleIdleReturnBallDesktopBridge('return-ball-show', container);
         }
         return container;
     }
 
-    I.getVisibleIdleReturnBallContainer = function getVisibleIdleReturnBallContainer() {
+    rt.getVisibleIdleReturnBallContainer = function getVisibleIdleReturnBallContainer() {
         return document.querySelector('[id$="-return-button-container"][data-neko-return-visible="true"]');
     }
 
-    function getIdleReturnBallScreenRect(container) {
+    function getIdleReturnBallScreenRect(container: any) {
         if (!container || typeof container.getBoundingClientRect !== 'function') return null;
         const rect = container.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return null;
@@ -1539,12 +1537,13 @@
         };
     }
 
-    I.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge = function isIdleCat1PlaygroundActiveForReturnBallDesktopBridge() {
+    rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge = function isIdleCat1PlaygroundActiveForReturnBallDesktopBridge() {
         const buttons = document.querySelectorAll('.neko-idle-return-btn');
         for (let i = 0; i < buttons.length; i += 1) {
-            const state = buttons[i].__nekoIdleCat1PlaygroundDropState;
+            const btn: any = buttons[i];
+            const state = btn.__nekoIdleCat1PlaygroundDropState;
             if (state && state.active && !state.released) return true;
-            if (buttons[i].__nekoIdleCat1PlaygroundPendingEntry) return true;
+            if (btn.__nekoIdleCat1PlaygroundPendingEntry) return true;
         }
         return false;
     }
@@ -1552,12 +1551,12 @@
     function canPostIdleReturnBallDesktopState() {
         const body = document.body;
         return !(body && body.classList && body.classList.contains('electron-chat-window')) &&
-            !I.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge();
+            !rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge();
     }
 
-    function postIdleReturnBallDesktopState(reason, container, overrideScreenRect) {
+    function postIdleReturnBallDesktopState(reason: any, container?: any, overrideScreenRect?: any) {
         if (!canPostIdleReturnBallDesktopState()) return;
-        const target = container || I.getVisibleIdleReturnBallContainer();
+        const target = container || rt.getVisibleIdleReturnBallContainer();
         const visible = !!(target &&
             target.getAttribute('data-neko-return-visible') === 'true' &&
             target.style.display !== 'none' &&
@@ -1567,7 +1566,7 @@
             ? (target.getAttribute('data-neko-idle-tier') || 'none')
             : 'none';
         const appearance = visible
-            ? I.getReturnButtonAppearance(target)
+            ? rt.getReturnButtonAppearance(target)
             : getNekoGoodbyeIdleAppearance();
         const screenRect = overrideScreenRect || (visible ? getIdleReturnBallScreenRect(target) : null);
         const payload = {
@@ -1592,7 +1591,7 @@
         }
     }
 
-    I.scheduleIdleReturnBallDesktopBridge = function scheduleIdleReturnBallDesktopBridge(reason, container, overrideScreenRect) {
+    rt.scheduleIdleReturnBallDesktopBridge = function scheduleIdleReturnBallDesktopBridge(reason, container, overrideScreenRect) {
         if (!canPostIdleReturnBallDesktopState()) return;
         requestAnimationFrame(() => {
             requestAnimationFrame(() => {
@@ -1609,7 +1608,7 @@
         idleReturnBallDesktopDragStatePending = null;
     }
 
-    I.scheduleIdleReturnBallDesktopDragState = function scheduleIdleReturnBallDesktopDragState(container, overrideScreenRect) {
+    rt.scheduleIdleReturnBallDesktopDragState = function scheduleIdleReturnBallDesktopDragState(container, overrideScreenRect) {
         if (!canPostIdleReturnBallDesktopState()) return;
         idleReturnBallDesktopDragStatePending = {
             container: container,
@@ -1629,7 +1628,7 @@
         });
     }
 
-    I.getReturnBallDragScreenRect = function getReturnBallDragScreenRect(screenX, screenY, width, height) {
+    rt.getReturnBallDragScreenRect = function getReturnBallDragScreenRect(screenX, screenY, width, height) {
         const w = Math.max(1, Math.round(width || 64));
         const h = Math.max(1, Math.round(height || 64));
         const left = Math.round(screenX - w / 2);
@@ -1644,11 +1643,11 @@
         };
     }
 
-    function syncIdleReturnBallDesktopStateFromManualMove(detail) {
+    function syncIdleReturnBallDesktopStateFromManualMove(detail: any) {
         if (!detail || typeof detail !== 'object') return;
         const reason = typeof detail.reason === 'string' ? detail.reason : '';
         if (!reason.startsWith('return-ball-drag-') && reason !== 'return-ball-edge-pull') return;
-        const container = detail.container || I.getVisibleIdleReturnBallContainer();
+        const container = detail.container || rt.getVisibleIdleReturnBallContainer();
         if (!container) return;
         if (reason === 'return-ball-drag-motion') {
             const sx = Number(detail.screenX);
@@ -1656,17 +1655,17 @@
             const width = container.offsetWidth || Number(detail.width) || 64;
             const height = container.offsetHeight || Number(detail.height) || 64;
             const screenRect = Number.isFinite(sx) && Number.isFinite(sy)
-                ? I.getReturnBallDragScreenRect(sx, sy, width, height)
+                ? rt.getReturnBallDragScreenRect(sx, sy, width, height)
                 : null;
-            I.scheduleIdleReturnBallDesktopDragState(container, screenRect);
-            I.scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);
+            rt.scheduleIdleReturnBallDesktopDragState(container, screenRect);
+            rt.scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);
             return;
         }
-        I.scheduleIdleReturnBallDesktopBridge(reason, container);
+        rt.scheduleIdleReturnBallDesktopBridge(reason, container);
     }
 
     window.addEventListener('neko:return-ball-manual-move', (event) => {
-        const detail = event && event.detail;
+        const detail = (event as CustomEvent)?.detail;
         if (detail && detail.source === 'cat1-playground') return;
         // 只有真正发生位移（超过点击阈值）才清除贴边探身锚点：无移动的普通点击
         // 也会先经过 mousedown 的 drag-start，若在这里清掉，return 时锚点已为空，
@@ -1675,14 +1674,15 @@
         if (detail && detail.reason === 'return-ball-drag-active' && detail.container) {
             clearLive2DPeekReturnBallEdgeAnchor(detail.container);
         }
-        syncIdleReturnBallDesktopStateFromManualMove(event && event.detail);
+        syncIdleReturnBallDesktopStateFromManualMove(detail);
     });
 
     window.addEventListener('neko:auto-goodbye:state-change', (event) => {
-        const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const rawDetail = (event as CustomEvent)?.detail;
+        const detail = rawDetail && typeof rawDetail === 'object' ? rawDetail : null;
         if (!detail || detail.type !== 'visual-tier') return;
-        const container = I.getVisibleIdleReturnBallContainer();
-        if (getNekoGoodbyeIdleAppearance() === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
+        const container = rt.getVisibleIdleReturnBallContainer();
+        if (getNekoGoodbyeIdleAppearance() === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
             syncGoodbyeIdleAppearanceForReturnButtons('goodbye-idle-appearance-visual-tier');
             if (container && container.__nekoLive2DPeekEdgeAnchor) {
                 requestAnimationFrame(() => {
@@ -1696,33 +1696,34 @@
                 positionLive2DPeekReturnBallAtEdge(container, container.__nekoLive2DPeekEdgeAnchor);
             });
         }
-        I.scheduleIdleReturnBallDesktopBridge(
+        rt.scheduleIdleReturnBallDesktopBridge(
             detail.source === 'return-ball-drag-demotion' || detail.source === 'cat-sleep-wake-demotion'
                 ? detail.source
                 : 'visual-tier'
         );
     });
     window.addEventListener('neko:goodbye-idle-appearance', (event) => {
-        const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const rawDetail = (event as CustomEvent)?.detail;
+        const detail = rawDetail && typeof rawDetail === 'object' ? rawDetail : null;
         const mode = detail && typeof detail.mode === 'string' ? detail.mode : '';
-        I.nekoGoodbyeIdleAppearance = I.normalizeNekoGoodbyeIdleAppearance(mode);
-        window.__nekoGoodbyeIdleAppearance = I.nekoGoodbyeIdleAppearance;
+        rt.nekoGoodbyeIdleAppearance = rt.normalizeNekoGoodbyeIdleAppearance(mode);
+        window.__nekoGoodbyeIdleAppearance = rt.nekoGoodbyeIdleAppearance;
         syncGoodbyeIdleAppearanceForReturnButtons(
             detail && detail.reason ? `goodbye-idle-appearance-${detail.reason}` : 'goodbye-idle-appearance'
         );
-        if (I.nekoGoodbyeIdleAppearance === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
-            I.publishCatLocalActive(false, {
+        if (rt.nekoGoodbyeIdleAppearance === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL) {
+            rt.publishCatLocalActive(false, {
                 source: 'goodbye-idle-appearance',
                 reason: detail && detail.reason ? detail.reason : 'appearance-change',
-                appearance: I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL,
+                appearance: rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL,
                 mode: mode,
                 timestamp: detail && detail.timestamp
             });
             return;
         }
-        const visibleContainer = I.getVisibleIdleReturnBallContainer();
+        const visibleContainer = rt.getVisibleIdleReturnBallContainer();
         if (visibleContainer) {
-            const actualAppearance = I.getReturnButtonAppearance(visibleContainer);
+            const actualAppearance = rt.getReturnButtonAppearance(visibleContainer);
             let autoGoodbye = false;
             let visualTier = '';
             try {
@@ -1734,8 +1735,8 @@
                     ? autoGoodbyeState.visualTier
                     : '';
             } catch (_) {}
-            I.publishCatLocalActive(
-                actualAppearance === I.NEKO_GOODBYE_IDLE_APPEARANCE_CAT,
+            rt.publishCatLocalActive(
+                actualAppearance === rt.NEKO_GOODBYE_IDLE_APPEARANCE_CAT,
                 {
                     source: 'goodbye-idle-appearance',
                     reason: detail && detail.reason ? detail.reason : 'appearance-change',
@@ -1749,14 +1750,14 @@
         }
     });
     window.addEventListener('resize', () => {
-        const container = I.getVisibleIdleReturnBallContainer();
+        const container = rt.getVisibleIdleReturnBallContainer();
         if (container && container.__nekoLive2DPeekEdgeAnchor) {
             positionLive2DPeekReturnBallAtEdge(container, container.__nekoLive2DPeekEdgeAnchor);
         }
-        I.scheduleIdleReturnBallDesktopBridge('viewport-resize');
+        rt.scheduleIdleReturnBallDesktopBridge('viewport-resize');
     });
 
-    I.clearMultiWindowReturnBallDeferredWork = function clearMultiWindowReturnBallDeferredWork(state) {
+    rt.clearMultiWindowReturnBallDeferredWork = function clearMultiWindowReturnBallDeferredWork(state) {
         clearIdleReturnBallDesktopDragStateFrame();
         if (!state) return;
         if (state.viewportWaitFallbackTimer) {
@@ -1773,13 +1774,13 @@
         }
     }
 
-    I.clearReturnBallDragRecoveryTimer = function clearReturnBallDragRecoveryTimer(state) {
+    rt.clearReturnBallDragRecoveryTimer = function clearReturnBallDragRecoveryTimer(state) {
         if (!state || !state.dragRecoveryTimer) return;
         clearTimeout(state.dragRecoveryTimer);
         state.dragRecoveryTimer = null;
     }
 
-    I.getReturnBallDragScreenCoordinate = function getReturnBallDragScreenCoordinate(value, fallback) {
+    rt.getReturnBallDragScreenCoordinate = function getReturnBallDragScreenCoordinate(value, fallback) {
         return Number.isFinite(value) ? value : fallback;
     }
 
@@ -1796,7 +1797,7 @@
         'is-cat1-edge-peek-bottom-right'
     ];
 
-    function clampNekoIdleCat1EdgePeekCoordinate(value, minValue, maxValue) {
+    function clampNekoIdleCat1EdgePeekCoordinate(value: any, minValue: any, maxValue: any) {
         const normalized = Number(value);
         const min = Number(minValue);
         const max = Number(maxValue);
@@ -1805,13 +1806,13 @@
         return Math.max(min, Math.min(normalized, max));
     }
 
-    function getNekoIdleCat1EdgePeekButton(container) {
+    function getNekoIdleCat1EdgePeekButton(container: any) {
         return container && typeof container.querySelector === 'function'
             ? container.querySelector('.neko-idle-return-btn')
             : null;
     }
 
-    I.clearNekoIdleCat1EdgePeek = function clearNekoIdleCat1EdgePeek(container, options = {}) {
+    rt.clearNekoIdleCat1EdgePeek = function clearNekoIdleCat1EdgePeek(container, options = {}) {
         const button = getNekoIdleCat1EdgePeekButton(container);
         if (!button) return;
         if (!options.preserveController && window.NekoEdgePeekController) window.NekoEdgePeekController.clear(button);
@@ -1824,12 +1825,12 @@
         }
     }
 
-    I.isNekoIdleCat1EdgePeekEligible = function isNekoIdleCat1EdgePeekEligible(container) {
+    rt.isNekoIdleCat1EdgePeekEligible = function isNekoIdleCat1EdgePeekEligible(container) {
         const button = getNekoIdleCat1EdgePeekButton(container);
         return (button && button.getAttribute('data-neko-idle-tier')) === 'cat1';
     }
 
-    I.getNekoIdleCat1EdgePeekPlacement = function getNekoIdleCat1EdgePeekPlacement(left, top, width, height, viewportWidth, viewportHeight) {
+    rt.getNekoIdleCat1EdgePeekPlacement = function getNekoIdleCat1EdgePeekPlacement(left, top, width, height, viewportWidth, viewportHeight) {
         const w = Math.max(1, Number(width) || 0);
         const h = Math.max(1, Number(height) || 0);
         const viewportW = Math.max(w, Number(viewportWidth) || 0);
@@ -1880,10 +1881,10 @@
         };
     }
 
-    I.applyNekoIdleCat1EdgePeek = function applyNekoIdleCat1EdgePeek(container, placement) {
+    rt.applyNekoIdleCat1EdgePeek = function applyNekoIdleCat1EdgePeek(container, placement) {
         const button = getNekoIdleCat1EdgePeekButton(container);
         if (!container || !button || !placement || !placement.edge) return false;
-        I.clearNekoIdleCat1EdgePeek(container);
+        rt.clearNekoIdleCat1EdgePeek(container);
         button.classList.add(`is-cat1-edge-peek-${placement.edge}`);
         const visualShiftY = Number(placement.visualShiftY);
         if (Number.isFinite(visualShiftY) && visualShiftY !== 0) {
@@ -1903,21 +1904,21 @@
         return true;
     }
 
-    I._getNekoIdleCat1EdgePeekVisualShiftY = function _getNekoIdleCat1EdgePeekVisualShiftY(bounds, height) {
+    rt._getNekoIdleCat1EdgePeekVisualShiftY = function _getNekoIdleCat1EdgePeekVisualShiftY(bounds, height) {
         const offsetY = Number(bounds && bounds.actualBoundsOffset && bounds.actualBoundsOffset.y);
         if (!Number.isFinite(offsetY) || offsetY <= 0) return 0;
         const maxShift = Math.max(0, Math.round(Number(height) || 0));
         return -Math.min(Math.round(offsetY), maxShift || Math.round(offsetY));
     }
 
-    I.restoreNekoIdleCat1EdgePeekBeforeDrag = function restoreNekoIdleCat1EdgePeekBeforeDrag(container) {
+    rt.restoreNekoIdleCat1EdgePeekBeforeDrag = function restoreNekoIdleCat1EdgePeekBeforeDrag(container) {
         if (!container) return;
-        I.clearNekoIdleCat1EdgePeek(container);
-        if (!I.isNekoIdleCat1EdgePeekEligible(container)) return;
+        rt.clearNekoIdleCat1EdgePeek(container);
+        if (!rt.isNekoIdleCat1EdgePeekEligible(container)) return;
         const w = container.offsetWidth || 64;
         const h = container.offsetHeight || 64;
         const rect = container.getBoundingClientRect && container.getBoundingClientRect();
-        const virtualRect = rect ? I.toNekoVirtualTransitionRect(rect) : null;
+        const virtualRect = rect ? rt.toNekoVirtualTransitionRect(rect) : null;
         const rawLeft = parseFloat(container.style.left);
         const rawTop = parseFloat(container.style.top);
         const currentLeft = Number.isFinite(rawLeft)
@@ -1936,15 +1937,15 @@
         container.style.transform = 'none';
     }
 
-    I.isNativeReturnBallDragDisabled = function isNativeReturnBallDragDisabled() {
-        const runtime = window.__NEKO_DESKTOP_RUNTIME__ || {};
+    rt.isNativeReturnBallDragDisabled = function isNativeReturnBallDragDisabled() {
+        const runtime: any = window.__NEKO_DESKTOP_RUNTIME__ || {};
         return !!(
             window.__NEKO_DISABLE_NATIVE_RETURN_BALL_DRAG__ ||
             runtime.disableNativeReturnBallDrag
         );
     }
 
-    I.isNiriPhysicalCropReturnBallDragActive = function isNiriPhysicalCropReturnBallDragActive() {
+    rt.isNiriPhysicalCropReturnBallDragActive = function isNiriPhysicalCropReturnBallDragActive() {
         const cropApi = window.__nekoNiriPetPhysicalCrop;
         if (!cropApi) return false;
         try {
@@ -1963,18 +1964,18 @@
         return false;
     }
 
-    I.cleanupMultiWindowReturnBallDrag = function cleanupMultiWindowReturnBallDrag() {
-        const state = I.multiWindowReturnBallDragState;
+    rt.cleanupMultiWindowReturnBallDrag = function cleanupMultiWindowReturnBallDrag() {
+        const state = rt.multiWindowReturnBallDragState;
         if (!state) return;
 
         const shouldStopNativeDrag = state.isDragging;
-        const stopScreenX = I.getReturnBallDragScreenCoordinate(state.releaseScreenX, state.startScreenX);
-        const stopScreenY = I.getReturnBallDragScreenCoordinate(state.releaseScreenY, state.startScreenY);
+        const stopScreenX = rt.getReturnBallDragScreenCoordinate(state.releaseScreenX, state.startScreenX);
+        const stopScreenY = rt.getReturnBallDragScreenCoordinate(state.releaseScreenY, state.startScreenY);
 
         state.dragSessionToken += 1;
         state.isDragging = false;
-        I.clearReturnBallDragRecoveryTimer(state);
-        I.clearMultiWindowReturnBallDeferredWork(state);
+        rt.clearReturnBallDragRecoveryTimer(state);
+        rt.clearMultiWindowReturnBallDeferredWork(state);
         if (state.container) {
             if (state.handlePointerDown) state.container.removeEventListener('pointerdown', state.handlePointerDown, true);
             state.container.removeEventListener('mousedown', state.handleMouseDown, true);
@@ -2002,17 +2003,17 @@
             const edgeMode = window.NekoEdgePeekController && window.NekoEdgePeekController.getActiveMode(edgeButton);
             // A desktop presentation may have taken over the same button.
             if (!edgeMode || edgeMode === 'drag-edge') {
-                I.clearNekoIdleCat1EdgePeek(state.container);
+                rt.clearNekoIdleCat1EdgePeek(state.container);
             } else {
-                I.clearNekoIdleCat1EdgePeek(state.container, { preserveController: true });
+                rt.clearNekoIdleCat1EdgePeek(state.container, { preserveController: true });
             }
-            I.restoreSavedReturnBallStyle(state.container, state);
+            rt.restoreSavedReturnBallStyle(state.container, state);
             resetReturnBallTemporaryStyle(state.container);
             state.container.setAttribute('data-dragging', 'false');
             state.container.removeAttribute('data-neko-return-click-suppressed');
         }
         delete document.body.dataset.nekoBallDrag;
-        I.multiWindowReturnBallDragState = null;
+        rt.multiWindowReturnBallDragState = null;
 
         if (shouldStopNativeDrag && window.nekoPetDrag && typeof window.nekoPetDrag.stop === 'function') {
             Promise.resolve()
@@ -2027,5 +2028,5 @@
         }
     }
 
-    Object.assign(window.appUi, I.mod || {});
-})();
+    Object.assign(window.appUi, rt.mod || {});
+}

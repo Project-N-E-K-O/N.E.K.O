@@ -252,7 +252,9 @@ def test_toast_template_resolves_prominent_notice_code_via_i18n():
 
 def test_main_window_prominent_notice_uses_single_fallback():
     """Main window _renderProminentNotice must use a single fallback instead of bilingual branching."""
-    source = (ROOT / "static" / "app" / "app-ui" / "bootstrap-goodbye-and-toasts.js").read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    source = read_path_or_parts(ROOT / "static" / "app" / "app-ui" / "bootstrap-goodbye-and-toasts.js")
     render_section = source.split("function _renderProminentNotice(", 1)[1].split("const isChangelogNotice =", 1)[0]
     assert "_isUserRegionChina" not in render_section
     assert "_isChinese" not in render_section

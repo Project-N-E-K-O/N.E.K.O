@@ -5,9 +5,10 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const repoRoot = path.resolve(__dirname, '..');
-const browserNoticeSource = fs.readFileSync(
-    path.join(repoRoot, 'static', 'app', 'app-ui', 'bootstrap-goodbye-and-toasts.js'),
-    'utf8',
+const { readMigratedPartSource } = require(path.join(repoRoot, 'static', 'app-part-test-utils.cjs'));
+const browserNoticeSource = readMigratedPartSource(
+    'static/app/app-ui/bootstrap-goodbye-and-toasts.js',
+    { repoRoot, transpile: true },
 );
 const desktopToastSource = fs.readFileSync(
     path.join(repoRoot, 'templates', 'toast.html'),
@@ -31,7 +32,7 @@ function buildNoticeHarness({ source, stateStart, renderName, showName }) {
     const showFunction = sourceBetween(
         source,
         `function ${showName}(`,
-        source === desktopToastSource ? '// ===== IPC' : 'I.mod.showProminentNotice',
+        source === desktopToastSource ? '// ===== IPC' : 'rt.mod.showProminentNotice',
     );
     const rendered = [];
     let dismissActive = null;

@@ -1,4 +1,5 @@
 from pathlib import Path
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -9,14 +10,14 @@ def test_social_hub_assets_are_loaded_before_primary_click_handler():
     assert "/static/css/social-hub.css" in template
     assert "/static/social-hub.js" in template
     assert template.index("/static/social-hub.js") < template.index(
-        "/static/app/app-ui/surface-floating-controls.js"
+        'data-init-domain="ui"'
     )
 
 
 def test_community_button_prefers_hub_and_keeps_full_community_bypass():
-    source = (
+    source = read_path_or_parts(
         ROOT / "static" / "app" / "app-ui" / "surface-floating-controls.js"
-    ).read_text(encoding="utf-8")
+    )
     assert "window.nekoSocialHub.handlePrimaryClick" in source
     assert "window.electronShell.openSocialHub" in source
     assert source.index("window.nekoSocialHub.handlePrimaryClick") < source.index(

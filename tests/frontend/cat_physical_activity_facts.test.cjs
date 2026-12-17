@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
+const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
 const nativeDragPath = path.join(projectRoot, 'static/app/app-ui/return-window-drag.js');
 const manualDragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/methods-return.js');
 const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
@@ -12,7 +13,9 @@ const vrmDragPath = path.join(projectRoot, 'static/vrm/vrm-ui-buttons.js');
 const playgroundPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-playground.js');
 
 function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+  const source = filePath === nativeDragPath
+    ? readMigratedPartSource('static/app/app-ui/return-window-drag.js', { repoRoot: projectRoot, transpile: true })
+    : fs.readFileSync(filePath, 'utf8');
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);

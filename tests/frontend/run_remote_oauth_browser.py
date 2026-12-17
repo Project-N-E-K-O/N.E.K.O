@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import socket
 import subprocess
@@ -33,6 +34,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tests.node_harness import run_node_stdin
 
 
 def free_port():
@@ -129,7 +131,22 @@ def run(args):
         backend = FastAPI()
         for router in (C.router, O.router, O.callback_router):
             backend.include_router(router)
-        source = (ROOT / "static/app/app-ui/surface-floating-controls.js").read_text(encoding="utf-8")
+        node_exe = shutil.which("node") or "node"
+        utils_js = json.dumps(str(ROOT / "static/app-part-test-utils.cjs"))
+        root_js = json.dumps(str(ROOT))
+        transpiled = run_node_stdin(
+            node_exe,
+            (
+                f"const u = require({utils_js});\n"
+                f"process.stdout.write(u.readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', "
+                f"{{ repoRoot: {root_js}, transpile: true }}));\n"
+            ),
+            capture_output=True,
+            cwd=ROOT,
+            timeout=15,
+            check=True,
+        )
+        source = transpiled.stdout
         start = source.index("if (oauthJson.relay_origin) {")
         end = source.index("if (!navigateBrowserPopup", start)
         production_listener = source[start:end]
