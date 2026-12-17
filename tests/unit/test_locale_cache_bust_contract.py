@@ -900,6 +900,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-17-hobby-migration-recovery",
         "2026-12-17-hobby-stage-review",
         "2026-12-17-retained-hobby-paths",
+        "2026-12-17-note-hobby-paths-before-confirm",
     }
 )
 
@@ -912,7 +913,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "7f362bfdd46deed68eebbbdee398258238c3a422833995c2561fe1d2211760d1"
+LOCALE_KEY_SIGNATURE = "cf65241959dc42122066e6226fa94f39dc4c866fc3fea81a4a12effee17310a0"
 
 
 _BUMP_INSTRUCTIONS = (
