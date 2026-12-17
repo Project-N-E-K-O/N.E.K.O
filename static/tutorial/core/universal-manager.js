@@ -1345,7 +1345,7 @@ class UniversalTutorialManager {
                     typeof localHost.getChatSurfaceMode === 'function'
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
-                localHost.openWindow();
+                localHost.openWindow({ source: 'tutorial' });
                 finish(true, {
                     wasCollapsed: wasCollapsed,
                     localHostPrepared: true,
@@ -1375,7 +1375,7 @@ class UniversalTutorialManager {
                     && localHost.getChatSurfaceMode() === 'minimized'
                 );
                 if (localHost && typeof localHost.openWindow === 'function') {
-                    localHost.openWindow();
+                    localHost.openWindow({ source: 'tutorial' });
                 }
                 finish(true, { wasCollapsed: wasCollapsed });
             }

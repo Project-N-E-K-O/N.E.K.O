@@ -44,7 +44,7 @@
         return waitForChatHost(30000).then(function (host) {
             if (!host) return false;
             if (typeof host.openWindow === 'function') {
-                host.openWindow();
+                host.openWindow({ source: 'tutorial' });
             }
             return waitForMounted(host).then(function () {
                 if (getActiveSession() !== session) return false;

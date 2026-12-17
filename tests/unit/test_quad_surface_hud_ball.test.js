@@ -415,7 +415,7 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     const { ask, win, fetchCalls } = loadAskModule({
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoPet: { focusChatWindow(opts) { focusedCalls.push(opts); } },
-        reactChatWindowHost: { openWindow() { webOpened.push('open'); } },
+        reactChatWindowHost: { openWindow(opts) { webOpened.push(opts); } },
     });
 
     // Tier 1: light confirmation -> zero input, yes/no buttons submit directly
@@ -466,7 +466,7 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     // Fallback to Web reactChatWindowHost.openWindow when nekoPet.focusChatWindow is absent
     delete win.nekoPet;
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
-    assert.deepEqual(webOpened, ['open']);
+    assert.deepEqual(JSON.parse(JSON.stringify(webOpened)), [{ source: 'user' }]);
 
     // Heavy permission includes optional [Deny], protected by settle()
     const heavyPermBox = ask.render({

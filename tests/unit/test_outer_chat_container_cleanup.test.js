@@ -866,7 +866,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
   const queriedIds = [];
   const overlayEl = { id: 'react-chat-window-overlay', hidden: true };
   let ensureBundleCalls = 0;
-  let openWindowCalls = 0;
+  const openWindowCalls = [];
 
   const ns = {
     extendDirector(obj) { Object.assign(perfMethods, obj); },
@@ -883,7 +883,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
       __YuiGuideDirector: ns,
       reactChatWindowHost: {
         ensureBundleLoaded: async () => { ensureBundleCalls += 1; },
-        openWindow: () => { openWindowCalls += 1; },
+        openWindow: (opts) => { openWindowCalls.push(opts); },
       },
     },
     document: {
@@ -918,7 +918,7 @@ test('runtime: yui-guide director ensureChatVisible and target resolvers use Rea
   const visibleTarget = await perfMethods.ensureChatVisible.call(fakeDirector);
   assert.equal(visibleTarget, fakeReactInput);
   assert.equal(ensureBundleCalls, 1);
-  assert.equal(openWindowCalls, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(openWindowCalls)), [{ source: 'tutorial' }]);
   assert.equal(overlayEl.hidden, false);
   assert.deepEqual(
     queriedIds,

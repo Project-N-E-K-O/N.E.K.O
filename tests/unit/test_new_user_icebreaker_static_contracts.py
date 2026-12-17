@@ -708,7 +708,7 @@ def test_icebreaker_assistant_lines_show_fake_thinking_dots_before_text():
     assert "detail: { active: active === true, source: String(source || '') }" in loading_runtime
     assert "function waitMs(ms)" in loading_runtime
     assert "waitMs(durationMs)" in loading_runtime
-    assert "host.openWindow();" in loading_runtime
+    assert "host.openWindow({ source: 'tutorial' });" in loading_runtime
     assert "return waitForMounted(host).then(function () {" in loading_runtime
     assert "dispatchThinking(true, source);" in loading_runtime
     assert "dispatchThinking(false, source);" in loading_runtime
