@@ -584,3 +584,15 @@ def test_build_genai_client_proxy_placeholder_and_error_wrapping(monkeypatch) ->
     monkeypatch.setattr(_llm_genai, "_genai", SimpleNamespace(Client=_boom))
     with pytest.raises(_llm_genai._GenaiToolsUnsupported, match="genai.Client init failed"):
         _llm_genai._build_genai_client(api_key="k", base_url=None)
+
+
+@pytest.mark.unit
+def test_offline_genai_support_dunder_all_matches_live_attributes() -> None:
+    """Every name listed in ``_genai_support.__all__`` must resolve on the module."""
+    assert "_install_genai_state_proxy" not in _ofc_genai.__all__
+    assert not hasattr(_ofc_genai, "_install_genai_state_proxy")
+    missing = [name for name in _ofc_genai.__all__ if not hasattr(_ofc_genai, name)]
+    assert missing == [], f"__all__ references deleted/missing attributes: {missing}"
+    wildcard_ns: dict[str, object] = {}
+    exec("from main_logic.omni_offline_client._genai_support import *", {}, wildcard_ns)
+    assert set(_ofc_genai.__all__).issubset(wildcard_ns.keys())

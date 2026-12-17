@@ -45,12 +45,12 @@ from utils.llm_client.genai_support import (
     _genai_parts_from_content as _genai_parts_from_content,
     _genai_reason_str as _genai_reason_str,
     _genai_types as _genai_types,
-    _install_genai_state_proxy as _install_genai_state_proxy,
     _record_genai_usage as _record_genai_usage,
     _resolve_genai_extra_body as _resolve_genai_extra_body,
     _should_use_genai_sdk as _should_use_genai_sdk,
     _thought_signature_from_extra_content as _thought_signature_from_extra_content,
 )
+from utils.llm_client.genai_support import _install_genai_state_proxy
 
 __all__ = [
     "_EXTRA_CONTENT_VENDOR_KEY",
@@ -74,7 +74,6 @@ __all__ = [
     "_genai_parts_from_content",
     "_genai_reason_str",
     "_genai_types",
-    "_install_genai_state_proxy",
     "_record_genai_usage",
     "_resolve_genai_extra_body",
     "_should_use_genai_sdk",
