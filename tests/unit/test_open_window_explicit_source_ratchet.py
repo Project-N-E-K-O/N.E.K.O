@@ -36,7 +36,7 @@ PASSTHROUGH_EXEMPTION = (
     "I.launchCoordinator.openWindow(options)",
 )
 EXPECTED_C4_FILE_SOURCES = {
-    "static/app/app-nekopower-ask.js": ["nekopower-ask"],
+    "static/app/app-nekopower-ask.js": ["user"],
     "static/theater/curtain/mirror.js": ["theater"],
     "static/tutorial/click-guide/home-steps.js": ["tutorial"],
     "static/tutorial/core/universal-manager.js": ["tutorial", "tutorial"],

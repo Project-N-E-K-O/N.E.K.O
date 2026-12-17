@@ -40,7 +40,7 @@ function extractClassMethod(source, methodName) {
   throw new Error(`Unclosed method ${methodName}`);
 }
 
-test('C4 runtime: app-nekopower-ask.js focusChatForApproval calls openWindow({ source: "nekopower-ask" })', () => {
+test('C4 runtime: app-nekopower-ask.js focusChatForApproval calls openWindow({ source: "user" })', () => {
   const openCalls = [];
   const win = {
     location: { pathname: '/' },
@@ -74,7 +74,7 @@ test('C4 runtime: app-nekopower-ask.js focusChatForApproval calls openWindow({ s
 
   const focused = win.NekoPowerAsk.focusChatForApproval({ taskId: 'task-42' }, { id: 'q-1' });
   assert.equal(focused, true);
-  assert.deepEqual(plain(openCalls), [{ source: 'nekopower-ask' }]);
+  assert.deepEqual(plain(openCalls), [{ source: 'user' }]);
 });
 
 test('C4 runtime: theater/curtain/mirror.js show() calls openWindow({ source: "theater" })', () => {
