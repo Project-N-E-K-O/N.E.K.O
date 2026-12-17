@@ -986,6 +986,119 @@ test('Playground physics restores air and idle art across an external support lo
   assert.deepEqual(effects.ambientSync, ['cat1']);
 });
 
+function pinnedPlatformRuntime(top = 204) {
+  const r = runtime();
+  const { registry, effects } = installSharedCatPresentation(r);
+  installSharedPlaygroundPhysics(r);
+  const panel = { ...sceneWindow(1, { x: 100, y: top, width: 900, height: 300 }, 'app'), collisionOnly: true };
+  const idle = registry.getAppearance('idle.cat1').url;
+  const hull = registry.getAppearanceVisibleInsets(idle);
+  r.art.src = idle;
+  const body = attachPlaygroundBody(r, { width: 122, height: 122, x: 300, vx: 228,
+    y: panel.rect.y - 122 * (1 - hull.bottom), grounded: true, presentationGrounded: true,
+    visibleInsetRatios: hull });
+  const state = r.button.__nekoIdleCat1PlaygroundDropState;
+  Object.assign(state, { token: 1, phase: 'settled', gravityPxPerSecond2: 2600, maxDeltaMs: 50 });
+  r.rawSample(panel.rect, { windows: [panel] });
+  return { r, body, panel, state, effects, registry };
+}
+
+test('a desktop cat slides on a pinned top without bouncing back into its airborne hull', () => {
+  const { r, body, panel, state, effects } = pinnedPlatformRuntime();
+  const impacts = [];
+  r.window.nekoCatMind = { recordCatImpact: value => impacts.push(value) };
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  state.lastTickAt = r.context.performance.now();
+  // A 19.1 ms frame adds 49.66 px/s, enough to falsely bounce a resting cat.
+  for (const ms of [19.1, 19.4, 16.7, 33.3, 50]) {
+    r.frame(ms);
+    r.rawSample(panel.rect, { windows: [panel] });
+    assert.equal(body.grounded, true);
+    assert.equal(body.vy, 0);
+    assert.equal(body.y + body.height * (1 - body.visibleInsetRatios.bottom), panel.rect.y);
+  }
+  assert.ok(body.x > 300 && body.vx > 0 && body.vx < 228);
+  r.settle();
+  assert.equal(body.vx, 0);
+  assert.equal(state.frame, 0);
+  assert.deepEqual(impacts, []);
+  assert.deepEqual(effects.writes, [], 'the cat must retain its resting art while sliding');
+  r.rawSample(undefined, { status: 'unavailable', reason: 'no-window' });
+  assert.equal(body.grounded, false);
+  assert.ok(state.frame);
+});
+
+for (const direction of [-1, 1]) {
+  test(`sliding off the ${direction < 0 ? 'left' : 'right'} end of a pinned window resumes the fall without a launch`, () => {
+    for (const facingRight of [false, true]) {
+      const { r, body, panel, registry } = pinnedPlatformRuntime();
+      r.button.classList.toggle('is-cat1-facing-right', facingRight);
+      const hull = body.visibleInsetRatios = registry.getAppearanceVisibleInsets(r.art.src, { facingRight });
+      body.vx = direction * 120;
+      body.x = direction < 0
+        ? panel.rect.x - body.width * (1 - hull.right) + 1
+        : panel.rect.x + panel.rect.width - body.width * hull.left - 1;
+      r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+      r.frame(0);
+      r.frame(19);
+      assert.equal(body.grounded, false);
+      r.rawSample(panel.rect, { windows: [panel] });
+      r.frame(19);
+      assert.ok(body.vy > 0 && body.vy < 100);
+      assert.ok(body.vx * direction > 0 && body.vx * direction < 120);
+    }
+  });
+}
+
+test('a yarn collision reversing the cat on the exit frame keeps the airborne hull clear of the corner', () => {
+  const { r, body, panel, registry, state } = pinnedPlatformRuntime();
+  Object.assign(r.context, {
+    _normalizeNekoIdleCat1PlaygroundBodyMass: () => 1,
+    _setNekoIdleCat1PairMoveChatPosition() {},
+    _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: 220,
+    _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION: 0.48,
+  });
+  for (const name of ['_getNekoIdleCat1PlaygroundBodyCollisionRect', '_clampNekoIdleCat1PlaygroundBodyToBounds',
+    '_resolveNekoIdleCat1PlaygroundBodyCollisionPair', '_resolveNekoIdleCat1PlaygroundBodyCollisions']) {
+    loadAvatarFunction(r, 'idle-playground.js', name);
+  }
+  r.button.classList.toggle('is-cat1-facing-right', true);
+  const hull = body.visibleInsetRatios = registry.getAppearanceVisibleInsets(r.art.src, { facingRight: true });
+  const edge = panel.rect.x + panel.rect.width;
+  body.x = edge - body.width * hull.left - 1;
+  body.vx = 120;
+  // In 19 ms the two bodies close the 5 px gap just as the cat clears the right edge.
+  state.bodies.set('yarn', { id: 'yarn', element: { style: style() }, width: 50, height: 50,
+    x: body.x + body.width * (1 - hull.right) + 5, y: body.y + 40, vx: -200, vy: 0, grounded: false });
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  r.frame(0);
+  r.frame(19);
+  assert.equal(body.grounded, false);
+  assert.ok(body.vx < 0, 'the yarn reverses the slide before the pose changes');
+  assert.ok(body.x + body.width * body.visibleInsetRatios.left >= edge);
+  const rebound = body.vx;
+  r.rawSample(panel.rect, { windows: [panel] });
+  assert.equal(body.vx, rebound);
+  assert.equal(body.vy, 0);
+});
+
+test('a falling desktop cat can bounce and settle on a pinned top at 30 fps', () => {
+  const { r, body, panel, state, registry } = pinnedPlatformRuntime(550);
+  r.art.src = registry.getAppearance('playground.cat1.air').url;
+  Object.assign(body, { y: 200, vx: 0, vy: 0, grounded: false, presentationGrounded: false,
+    visibleInsetRatios: registry.getAppearanceVisibleInsets(r.art.src) });
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  let bounced = false;
+  for (let i = 0; i < 90; i++) {
+    r.frame(1000 / 30);
+    if (body.vy < -100) bounced = true;
+  }
+  assert.ok(bounced);
+  assert.equal(body.grounded, true);
+  assert.equal(body.y + body.height * (1 - body.visibleInsetRatios.bottom), panel.rect.y);
+  assert.equal(state.frame, 0);
+});
+
 test('a landing hull that loses a narrow window platform keeps the real Playground loop alive', () => {
   const r = runtime({ reduceMotion: true });
   const { registry, effects } = installSharedCatPresentation(r);
@@ -1572,6 +1685,20 @@ test('a window raised during a stationary press becomes the owner on release', (
   r.drag('return-ball-drag-end');
   assert.equal(r.state().windowKey, covered.key, 'release adopts the window raised during the press');
   contained(r.state());
+});
+
+test('a solid pinned window still catches a falling cat when the scene lists its container first', () => {
+  const r = runtime();
+  const outer = sceneWindow(1, { x: 0, y: 0, width: 1200, height: 900 });
+  const panel = { ...sceneWindow(2, { x: 100, y: 450, width: 522, height: 120 }, 'app'), collisionOnly: true };
+  // Align the centers so an ejection would repeat vertically without drifting off the side.
+  const body = attachPlaygroundBody(r, { width: 122, height: 122,
+    visibleInsetRatios: { left: 0, top: 0, right: 0, bottom: 0 } });
+  r.sample(outer.rect, { windows: [outer, panel] });
+  r.settle();
+  assert.equal(r.state().windowKey, outer.key);
+  assert.equal(r.state().phase, 'resting');
+  assert.equal(r.state().y + body.height, panel.rect.y);
 });
 
 test('visible foreground borders act as platforms, while occluded borders cannot catch a cat', () => {
@@ -2544,6 +2671,29 @@ test('release carries both throw axes into gravity, then falls and rebounds insi
   r.settle(); contained(r.state()); assert.equal(r.state().phase, 'resting');
 });
 
+test('only an actual window impact reports the cat velocity change, even with reduced motion', () => {
+  for (const reduceMotion of [false, true]) {
+    const r = runtime({reduceMotion});
+    const changes = [];
+    r.window.nekoCatMind = {recordCatImpact: value => changes.push(value)};
+    r.sample();
+    prepareThrow(r, 0, 100);
+    releaseThrow(r);
+    assert.equal(r.state().vy, 1800);
+    assert.deepEqual(changes, [], 'press, drag and release are not contacts');
+    for (let i = 0; i < 60 && !changes.length; i++) r.frame();
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0], 1800 - r.state().vy);
+    if (reduceMotion) assert.equal(changes[0], 1800);
+    else assert.ok(changes[0] > 1800);
+    r.settle();
+    // A full bounce clears the window floor and strikes it again. Reduced
+    // motion settles on the first contact. Repeated resting frames add none.
+    assert.equal(changes.filter(value => value > 1200).length, reduceMotion ? 1 : 2);
+    assert.ok(changes.every((value, i) => i === 0 || value < changes[i - 1]));
+  }
+});
+
 test('a drag can start outside gravity and finish inside, with capped downward throw speed', () => {
   const r = runtime({ x: 20 }); r.sample(); assert.equal(r.state().phase, 'idle');
   prepareThrow(r, -2000, 2000); releaseThrow(r);
@@ -2996,6 +3146,10 @@ test('continuous drag is limited to Windows Playground cats, including entry fro
 test('real native drag completion preserves the pointer-release time across IPC and viewport waits', async () => {
   for (const cancelled of [false, true]) {
     const r = runtime(); r.sample(); const pointer = installDragProducer(r, 'native');
+    const facts = [];
+    r.window.addEventListener('neko:return-ball-manual-move', ({ detail }) => {
+      if (detail.reason.startsWith('return-ball-drag-')) facts.push(detail);
+    });
     pointer.down(360, 260);
     r.advance(20); pointer.move(380, 240);
     r.advance(20); pointer.move(400, 220);
@@ -3003,6 +3157,9 @@ test('real native drag completion preserves the pointer-release time across IPC 
     r.advance(600); r.restoreNativeViewport();
     await new Promise(resolve => setImmediate(resolve));
     r.frame(100); r.frame(100);
+    assert.equal(facts[0].reason, 'return-ball-drag-start');
+    assert.equal(facts.at(-1).reason, 'return-ball-drag-end');
+    assert.ok(facts[0].activityId && facts.every(fact => fact.activityId === facts[0].activityId));
     assert.equal(r.container.getAttribute('data-dragging'), 'false');
     if (cancelled) {
       assert.equal(r.state().phase, 'idle');
@@ -4006,4 +4163,28 @@ test('unload releases observers, frames and subscriptions; Web creates no gravit
   const web = runtime({ web: true });
   assert.equal(web.window.NekoDesktopWindowGravity, undefined);
   assert.deepEqual(web.resources(), { frames: 0, observers: 0, subscribers: 0 });
+});
+
+test('owned play action transition falls back to default play asset before assetUrl is written', () => {
+  const r = runtime({ web: true });
+  const { actions } = installSharedCatPresentation(r);
+  attachPlaygroundBody(r, { width: 122, height: 122, grounded: true });
+  actions.play = true;
+  r.button.__nekoIdleCat1PlayActionState = { active: true };
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play.gif', 1);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
+
+  r.button.__nekoIdleCat1PlayActionState.assetUrl = 'play_sad.gif';
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    false
+  );
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play_sad.gif', 2);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
 });

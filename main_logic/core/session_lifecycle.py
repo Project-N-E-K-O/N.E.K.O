@@ -12,6 +12,15 @@ import inspect
 import json
 from functools import wraps
 
+from main_logic.session_state import (
+    SessionStateMachine,
+    _GenerationSignal,
+    begin_manager_session_start,
+    bump_manager_user_session_abandon_epoch,
+    end_manager_session_start,
+    set_manager_session_active,
+    set_manager_session_ready,
+)
 from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
 from .session_records import (
     MAX_LIVE_LLM_CONNECTIONS, ConnectionRecord, Retirement, StartOperation, _start_context,
@@ -19,8 +28,229 @@ from .session_records import (
 
 
 class SessionOwnershipMixin:
+    def _ensure_stage2_state(self) -> SessionStateMachine:
+        state = self.__dict__.get("_state")
+        if isinstance(state, SessionStateMachine):
+            return state
+        fallback = self.__dict__.get("_fallback_stage2_sm")
+        if fallback is None:
+            lanlan_name = self.__dict__.get("lanlan_name") or ""
+            fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+            self.__dict__["_fallback_stage2_sm"] = fallback
+        return fallback
+
+    def _record_pre_state_write(self, field_name: str) -> None:
+        if (
+            not self.__dict__.get("_stage2_state_bound", False)
+            and self.__dict__.get("_state") is None
+        ):
+            written = self.__dict__.get("_pre_state_written_fields")
+            if written is None:
+                written = set()
+                self.__dict__["_pre_state_written_fields"] = written
+            written.add(field_name)
+
+    def _migrate_stage2_fields(
+        self,
+        source: SessionStateMachine,
+        target: SessionStateMachine,
+        written: set[str],
+    ) -> None:
+        if "current_speech_id" in written:
+            target.turn.current_speech_id = source.turn.current_speech_id
+            if source.turn.speech_generation > target.turn.speech_generation:
+                target.turn.speech_generation = source.turn.speech_generation
+        if "_assistant_turn_speech_id" in written:
+            target.turn.assistant_turn_speech_id = source.turn.assistant_turn_speech_id
+        if "_tts_done_queued_for_turn" in written:
+            target.turn.tts_done_queued_for_turn = source.turn.tts_done_queued_for_turn
+        if "_tts_done_pending_until_ready" in written:
+            target.turn.tts_done_pending_until_ready = source.turn.tts_done_pending_until_ready
+        if "_voice_turn_wrap_up_hold" in written:
+            target.turn.voice_turn_wrap_up_hold = source.turn.voice_turn_wrap_up_hold
+        if "is_active" in written:
+            target.lifecycle.set_active(source.lifecycle.is_active)
+        if "session_ready" in written:
+            target.lifecycle.set_session_ready(source.lifecycle.session_ready)
+        if "is_hot_swap_imminent" in written:
+            target.lifecycle.set_hot_swap_imminent(source.lifecycle.is_hot_swap_imminent)
+        if "_starting_session_count" in written:
+            target.lifecycle.set_starting_session_count(source.lifecycle.starting_session_count)
+        if "_starting_input_mode" in written:
+            target.lifecycle.set_starting_input_mode(source.lifecycle.starting_input_mode)
+        if "_user_session_abandon_epoch" in written:
+            target.lifecycle.set_user_session_abandon_epoch(source.lifecycle.user_session_abandon_epoch)
+
+    def _copy_stage2_state(
+        self,
+        source: SessionStateMachine,
+        target: SessionStateMachine,
+    ) -> None:
+        target.turn.current_speech_id = source.turn.current_speech_id
+        target.turn.assistant_turn_speech_id = source.turn.assistant_turn_speech_id
+        target.turn.tts_done_queued_for_turn = source.turn.tts_done_queued_for_turn
+        target.turn.tts_done_pending_until_ready = source.turn.tts_done_pending_until_ready
+        target.turn.voice_turn_wrap_up_hold = source.turn.voice_turn_wrap_up_hold
+        target.turn.speech_generation = source.turn.speech_generation
+        target.lifecycle.set_active(source.lifecycle.is_active)
+        target.lifecycle.set_session_ready(source.lifecycle.session_ready)
+        target.lifecycle.set_hot_swap_imminent(source.lifecycle.is_hot_swap_imminent)
+        target.lifecycle.set_starting_session_count(source.lifecycle.starting_session_count)
+        target.lifecycle.set_starting_input_mode(source.lifecycle.starting_input_mode)
+        target.lifecycle.set_user_session_abandon_epoch(source.lifecycle.user_session_abandon_epoch)
+
+    @property
+    def state(self):
+        if "_state" not in self.__dict__:
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute 'state'"
+            )
+        return self.__dict__["_state"]
+
+    @state.setter
+    def state(self, value) -> None:
+        prev_state = self.__dict__.get("_state")
+        was_bound = self.__dict__.get("_stage2_state_bound", False)
+        self.__dict__["_state"] = value
+        if isinstance(value, SessionStateMachine):
+            written = self.__dict__.get("_pre_state_written_fields")
+            fallback = self.__dict__.get("_fallback_stage2_sm")
+            if not was_bound and prev_state is None and written and fallback is not None:
+                self._migrate_stage2_fields(fallback, value, written)
+            self.__dict__["_stage2_state_bound"] = True
+            if written is not None:
+                written.clear()
+            self.__dict__.pop("_pre_state_written_fields", None)
+            self.__dict__.pop("_fallback_stage2_sm", None)
+        else:
+            # Replacing a real SM with a Stage-1-only test double (MagicMock,
+            # SimpleNamespace, _ReleaseState) or clearing to None preserves live
+            # Stage-2 values in _fallback_stage2_sm without ever re-opening
+            # pre-state migration onto a future SessionStateMachine.
+            if isinstance(prev_state, SessionStateMachine):
+                lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
+                fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+                self._copy_stage2_state(prev_state, fallback)
+                self.__dict__["_fallback_stage2_sm"] = fallback
+            if value is not None or was_bound:
+                self.__dict__["_stage2_state_bound"] = True
+                written = self.__dict__.get("_pre_state_written_fields")
+                if written is not None:
+                    written.clear()
+                self.__dict__.pop("_pre_state_written_fields", None)
+
+    @state.deleter
+    def state(self) -> None:
+        prev_state = self.__dict__.pop("_state", None)
+        if isinstance(prev_state, SessionStateMachine):
+            lanlan_name = self.__dict__.get("lanlan_name") or prev_state.lanlan_name
+            fallback = SessionStateMachine(lanlan_name=str(lanlan_name))
+            self._copy_stage2_state(prev_state, fallback)
+            self.__dict__["_fallback_stage2_sm"] = fallback
+
+    @property
+    def current_speech_id(self):
+        return self._ensure_stage2_state().turn.current_speech_id
+
+    @current_speech_id.setter
+    def current_speech_id(self, value) -> None:
+        self._ensure_stage2_state().turn.current_speech_id = value
+        self._record_pre_state_write("current_speech_id")
+
+    @property
+    def _assistant_turn_speech_id(self):
+        return self._ensure_stage2_state().turn.assistant_turn_speech_id
+
+    @_assistant_turn_speech_id.setter
+    def _assistant_turn_speech_id(self, value) -> None:
+        self._ensure_stage2_state().turn.assistant_turn_speech_id = value
+        self._record_pre_state_write("_assistant_turn_speech_id")
+
+    @property
+    def _tts_done_queued_for_turn(self) -> bool:
+        return self._ensure_stage2_state().turn.tts_done_queued_for_turn
+
+    @_tts_done_queued_for_turn.setter
+    def _tts_done_queued_for_turn(self, value: bool) -> None:
+        self._ensure_stage2_state().turn.tts_done_queued_for_turn = bool(value)
+        self._record_pre_state_write("_tts_done_queued_for_turn")
+
+    @property
+    def _tts_done_pending_until_ready(self) -> bool:
+        return self._ensure_stage2_state().turn.tts_done_pending_until_ready
+
+    @_tts_done_pending_until_ready.setter
+    def _tts_done_pending_until_ready(self, value: bool) -> None:
+        self._ensure_stage2_state().turn.tts_done_pending_until_ready = bool(value)
+        self._record_pre_state_write("_tts_done_pending_until_ready")
+
+    @property
+    def _voice_turn_wrap_up_hold(self):
+        return self._ensure_stage2_state().turn.voice_turn_wrap_up_hold
+
+    @_voice_turn_wrap_up_hold.setter
+    def _voice_turn_wrap_up_hold(self, value) -> None:
+        self._ensure_stage2_state().turn.set_voice_turn_wrap_up_hold(value)
+        self._record_pre_state_write("_voice_turn_wrap_up_hold")
+
+    @property
+    def is_active(self) -> bool:
+        return self._ensure_stage2_state().lifecycle.is_active
+
+    @is_active.setter
+    def is_active(self, value: bool) -> None:
+        self._ensure_stage2_state().lifecycle.set_active(bool(value))
+        self._record_pre_state_write("is_active")
+
+    @property
+    def session_ready(self) -> bool:
+        return self._ensure_stage2_state().lifecycle.session_ready
+
+    @session_ready.setter
+    def session_ready(self, value: bool) -> None:
+        self._ensure_stage2_state().lifecycle.set_session_ready(bool(value))
+        self._record_pre_state_write("session_ready")
+
+    @property
+    def is_hot_swap_imminent(self) -> bool:
+        return self._ensure_stage2_state().lifecycle.is_hot_swap_imminent
+
+    @is_hot_swap_imminent.setter
+    def is_hot_swap_imminent(self, value: bool) -> None:
+        self._ensure_stage2_state().lifecycle.set_hot_swap_imminent(bool(value))
+        self._record_pre_state_write("is_hot_swap_imminent")
+
+    @property
+    def _starting_session_count(self) -> int:
+        return self._ensure_stage2_state().lifecycle.starting_session_count
+
+    @_starting_session_count.setter
+    def _starting_session_count(self, value: int) -> None:
+        self._ensure_stage2_state().lifecycle.set_starting_session_count(int(value))
+        self._record_pre_state_write("_starting_session_count")
+
+    @property
+    def _starting_input_mode(self):
+        return self._ensure_stage2_state().lifecycle.starting_input_mode
+
+    @_starting_input_mode.setter
+    def _starting_input_mode(self, value) -> None:
+        self._ensure_stage2_state().lifecycle.set_starting_input_mode(value)
+        self._record_pre_state_write("_starting_input_mode")
+
+    @property
+    def _user_session_abandon_epoch(self) -> int:
+        return self._ensure_stage2_state().lifecycle.user_session_abandon_epoch
+
+    @_user_session_abandon_epoch.setter
+    def _user_session_abandon_epoch(self, value: int) -> None:
+        self._ensure_stage2_state().lifecycle.set_user_session_abandon_epoch(int(value))
+        self._record_pre_state_write("_user_session_abandon_epoch")
+
     def _init_session_lifecycle_state(self):
         if "_session_retirements" in self.__dict__:
+            if "_connection_slot_signal" not in self.__dict__:
+                self._connection_slot_signal = _GenerationSignal()
             return
         self._session_generation = 0
         self._start_operation = None
@@ -28,6 +258,25 @@ class SessionOwnershipMixin:
         self._connection_records = []
         self._session_cleanup_tasks = set()
         self._idle_memory_barriers = set()
+        self._connection_slot_signal = _GenerationSignal()
+
+    def _get_connection_slot_signal(self) -> _GenerationSignal:
+        signal = self.__dict__.get("_connection_slot_signal")
+        if signal is None:
+            signal = _GenerationSignal()
+            self.__dict__["_connection_slot_signal"] = signal
+        return signal
+
+    def _notify_connection_slot_changed(self) -> None:
+        signal = self.__dict__.get("_connection_slot_signal")
+        if signal is not None:
+            signal.notify()
+
+    def _notify_lifecycle_changed(self) -> None:
+        self._ensure_stage2_state().lifecycle.lifecycle_changed.notify()
+
+    def _notify_turn_idle(self) -> None:
+        self._ensure_stage2_state().notify_turn_idle_sync()
 
     def _current_start_request(self):
         operation = _start_context.get()
@@ -150,8 +399,15 @@ class SessionOwnershipMixin:
         )
         self._start_operation = operation
         operation.pending_inputs = tuple(self.pending_input_data)
-        self._starting_session_count = 1
-        self._starting_input_mode = input_mode
+        begin_manager_session_start(self, input_mode, count=1)
+        self._notify_lifecycle_changed()
+        self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         return operation, _start_context.set(operation)
 
     async def _discard_start_reservation_inputs(self, operation):
@@ -174,8 +430,15 @@ class SessionOwnershipMixin:
         operation.finished.set()
         operation.previous_session = None
         if self._start_operation is operation:
-            self._starting_session_count = 0
-            self._starting_input_mode = None
+            end_manager_session_start(self, reset_count=True)
+        self._notify_lifecycle_changed()
+        self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         _start_context.reset(token)
 
     def _own_cleanup_task(self, coro):
@@ -314,6 +577,7 @@ class SessionOwnershipMixin:
                     # keep this record occupying its slot rather than claiming
                     # a safe handoff we cannot prove.
                     record.closed = close_error is None
+                    self._notify_connection_slot_changed()
                 if close_error is not None:
                     raise close_error
             record.close_task = self._own_cleanup_task(close())
@@ -333,8 +597,10 @@ class SessionOwnershipMixin:
             existing_record = self._connection_record(session)
             if existing_record is not None and existing_record.retired:
                 raise RuntimeError('Cannot reconnect a manager-retired session')
+            slot_signal = self._get_connection_slot_signal()
             retried = set()
             while True:
+                slot_gen = slot_signal.generation
                 live = [record for record in self._connection_records
                         if not record.closed and record is not existing_record]
                 for stale in live:
@@ -351,7 +617,7 @@ class SessionOwnershipMixin:
                 if len(live) < (1 if serial else MAX_LIVE_LLM_CONNECTIONS):
                     break
                 self._check_start_operation()
-                await asyncio.sleep(0.02)
+                await slot_signal.wait_change(slot_gen)
             self._check_start_operation()
             record = self._register_connection(session)
             record.connect_task = asyncio.create_task(session.connect(*args, **kwargs))
@@ -385,11 +651,14 @@ class SessionOwnershipMixin:
             callback = getattr(session, name, None)
             if not callable(callback) or getattr(callback, "_session_owner", None) is session:
                 continue
+            notify_idle = name in (
+                "on_audio_done", "on_response_done", "on_response_discarded", "on_proactive_done"
+            )
             @wraps(callback)
-            async def guarded(*args, _callback=callback, **kwargs):
+            async def guarded(*args, _callback=callback, _notify_idle=notify_idle, **kwargs):
                 record = self._connection_record(session)
                 if session is not self.session or (record is not None and record.retired):
-                    return
+                    return None
                 task = asyncio.current_task()
                 registered_here = record is not None and task not in record.callbacks
                 if registered_here:
@@ -404,6 +673,8 @@ class SessionOwnershipMixin:
                     _start_context.reset(token)
                     if registered_here:
                         record.callbacks.discard(task)
+                    if _notify_idle:
+                        self._notify_turn_idle()
             guarded._session_owner = session
             setattr(session, name, guarded)
         # Sync callbacks keep a sync guard and their return value:
@@ -417,12 +688,17 @@ class SessionOwnershipMixin:
             callback = getattr(session, name, None)
             if not callable(callback) or getattr(callback, '_session_owner', None) is session:
                 continue
+            notify_idle = name == "on_idle"
             @wraps(callback)
-            def guarded_sync(*args, _callback=callback, **kwargs):
+            def guarded_sync(*args, _callback=callback, _notify_idle=notify_idle, **kwargs):
                 record = self._connection_record(session)
                 if session is not self.session or (record is not None and record.retired):
                     return None
-                return _callback(*args, **kwargs)
+                try:
+                    return _callback(*args, **kwargs)
+                finally:
+                    if _notify_idle:
+                        self._notify_turn_idle()
             guarded_sync._session_owner = session
             setattr(session, name, guarded_sync)
 
@@ -472,7 +748,7 @@ class SessionOwnershipMixin:
             if callable(clear_stickers):
                 clear_stickers()
         if not by_server and reset_starting_count:
-            self._user_session_abandon_epoch = getattr(self, "_user_session_abandon_epoch", 0) + 1
+            bump_manager_user_session_abandon_epoch(self)
         tts = self._snapshot_tts_runtime()
         for previous in reversed(self._session_retirements):
             if previous.generation == self._session_generation and (
@@ -492,6 +768,14 @@ class SessionOwnershipMixin:
             not by_server or session is not None or operation.task is caller
         ):
             operation.valid = False
+            self._notify_lifecycle_changed()
+            self._notify_connection_slot_changed()
+            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+            if callable(notify_tts_cap):
+                notify_tts_cap()
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
         retired_operation = (
             operation if reset_starting_count and operation is not None and not operation.valid else None
         )
@@ -583,9 +867,15 @@ class SessionOwnershipMixin:
             if owns_state:
                 self.session = None
                 record.state_detached = True
-                self.is_active = False
+                set_manager_session_active(self, False)
+                self._notify_lifecycle_changed()
+                self._notify_turn_idle()
                 if self.message_handler_task is record.listener:
                     self.message_handler_task = None
+        if record.session is not None:
+            from main_logic.role_runtime.runtime import session_ended
+
+            session_ended(self, record.session)
         if connection is not None:
             close_tasks.append(self._close_connection_record(
                 connection, initiating_task=record.initiating_task,
@@ -635,7 +925,7 @@ class SessionOwnershipMixin:
             async with self.input_cache_lock:
                 if self._session_generation == record.generation and self.session is None:
                     if reset_starting_count or record.was_active:
-                        self.session_ready = False
+                        set_manager_session_ready(self, False)
                         if not preserve_pending_input:
                             # Inputs queued for a waiting successor arrived
                             # after this end was accepted and belong to it.
@@ -647,8 +937,7 @@ class SessionOwnershipMixin:
                         self._clear_pending_context_appends()
             async with self.lock:
                 if reset_starting_count and self._start_operation is operation:
-                    self._starting_session_count = 0
-                    self._starting_input_mode = None
+                    end_manager_session_start(self, reset_count=True)
             self._reset_tts_retry_state()
             self.last_time = None
             record.stream_state_cleared = True

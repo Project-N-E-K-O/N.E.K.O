@@ -3,8 +3,8 @@
  *
  * Mini-games may request the existing N.E.K.O microphone session to start or
  * stop, but they never own microphone capture themselves. The host page keeps
- * ownership of MicLease, provider routing, teardown, and the actual micButton
- * flow; this module only carries bounded same-origin control messages.
+ * ownership of MicLease, provider routing, teardown, and the SessionControlStore
+ * voice start flow; this module only carries bounded same-origin control messages.
  */
 (function () {
     'use strict';
@@ -45,7 +45,12 @@
 
     function currentVoiceState(extra, routeOverride) {
         var route = routeOverride || currentRoute();
-        var micButton = document.getElementById('micButton');
+        var sessionControl = window.nekoSessionControl;
+        var hasVoiceStartControl = !!(
+            sessionControl
+            && typeof sessionControl.hasAction === 'function'
+            && sessionControl.hasAction('startVoice')
+        );
         var active = S.isRecording === true;
         var starting = !active && (S.voiceStartPending === true || window.isMicStarting === true);
         var transcriptionMode = String(S.gameVoiceTranscriptionMode || 'unavailable');
@@ -68,7 +73,7 @@
             type: 'game_voice_control_state',
             sender_id: senderId,
             timestamp: Date.now(),
-            available: route.active && !!micButton && typeof window.stopMicCapture === 'function',
+            available: route.active && hasVoiceStartControl && typeof window.stopMicCapture === 'function',
             route_active: route.active,
             game_type: route.gameType,
             session_id: route.sessionId,
@@ -194,10 +199,16 @@
     }
 
     function voiceStartSettled() {
+        var sessionControl = window.nekoSessionControl;
+        var micActive = !!(
+            sessionControl
+            && typeof sessionControl.isMicActive === 'function'
+            && sessionControl.isMicActive()
+        );
         return S.isRecording === true || (
             S.voiceStartPending !== true
             && window.isMicStarting !== true
-            && !document.getElementById('micButton')?.classList.contains('active')
+            && !micActive
         );
     }
 
@@ -304,18 +315,26 @@
         // A start was needed from here on; if none gets accepted the outcome
         // is 'not_started', not 'not_applicable'.
         attempt.issued = true;
-        var micButton = document.getElementById('micButton');
-        if (!micButton || micButton.disabled) return false;
+        var sessionControl = window.nekoSessionControl;
+        if (!sessionControl
+                || typeof sessionControl.startVoice !== 'function'
+                || (typeof sessionControl.canStartVoice === 'function' && !sessionControl.canStartVoice())) {
+            return false;
+        }
         var receipt = createStartReceipt();
         var canAttribute = typeof window.offerVoiceStartReceipt === 'function';
         if (canAttribute) window.offerVoiceStartReceipt(receipt);
+        var startResult;
         try {
-            micButton.click();
+            startResult = sessionControl.startVoice({ reason: 'game_voice_control' });
         } finally {
-            // click() dispatches synchronously and the handler takes the
+            // startVoice() dispatches synchronously and the handler takes the
             // receipt before its first await; clear an untaken one so it can
             // never attach to a later, unrelated press.
             if (canAttribute) window.offerVoiceStartReceipt(null);
+        }
+        if (startResult === false) {
+            return false;
         }
         if (!canAttribute) {
             attempt.attribution = 'command';

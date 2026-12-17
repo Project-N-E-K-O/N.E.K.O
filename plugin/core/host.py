@@ -293,6 +293,42 @@ _PLUGIN_HOSTS: weakref.WeakSet[PluginHost] = _ThreadSafeWeakSet(_PLUGIN_HOSTS_LO
 _FORKING_HOST = threading.local()
 
 
+def _track_host_weakref(host: Any) -> None:
+    """Add ``host`` to the fork credential-scrub WeakSet (ignoring non-weakrefable sentinels)."""
+    with _PLUGIN_HOSTS_LOCK:
+        try:
+            _PLUGIN_HOSTS.add(host)
+        except TypeError:
+            # Non-weakrefable test sentinels cannot be tracked in WeakSet.
+            pass
+
+
+def _untrack_host_weakref(host: Any) -> None:
+    """Remove ``host`` from the fork credential-scrub WeakSet."""
+    with _PLUGIN_HOSTS_LOCK:
+        try:
+            _PLUGIN_HOSTS.discard(host)
+        except TypeError:
+            # Non-weakrefable test sentinels cannot reside in WeakSet.
+            pass
+
+
+def _track_host_via_registry(host: Any) -> None:
+    reg = getattr(state, "runtime_registry", None)
+    if reg is not None:
+        reg.track_host_instance(host)
+    else:
+        _track_host_weakref(host)
+
+
+def _untrack_host_via_registry(host: Any) -> None:
+    reg = getattr(state, "runtime_registry", None)
+    if reg is not None:
+        reg.untrack_host_instance(host)
+    else:
+        _untrack_host_weakref(host)
+
+
 def _scrub_inherited_host_credentials() -> None:
     global _PLUGIN_HOSTS_LOCK
     # Reinitialize the lock in the fork child without acquiring a potentially held parent lock.
@@ -312,6 +348,14 @@ def _scrub_inherited_host_credentials() -> None:
         state.clear_inherited_plugin_references()
     except Exception:
         # Best-effort reference scrub; never raise from an after_in_child fork hook.
+        pass
+    try:
+        reg = getattr(state, "runtime_registry", None)
+        clear_records = getattr(reg, "clear_inherited_host_references", None)
+        if callable(clear_records):
+            clear_records()
+    except Exception:
+        # Best-effort registry record scrub & lock reset; never raise from an after_in_child fork hook.
         pass
 
 
@@ -1178,8 +1222,7 @@ class PluginHost(PluginHostBase):
     """
 
     def __init__(self, plugin_id: str, entry_point: str, config_path: Path, *, source_only: bool = False):
-        with _PLUGIN_HOSTS_LOCK:
-            _PLUGIN_HOSTS.add(self)
+        _track_host_via_registry(self)
         self._init_common_host_state(
             plugin_id,
             entry_point,
@@ -1247,6 +1290,25 @@ class PluginHost(PluginHostBase):
     def _on_process_exit(self) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
+        reg = getattr(state, "runtime_registry", None)
+        mark_exited = getattr(reg, "mark_host_exited", None) if reg is not None else None
+        if callable(mark_exited):
+            try:
+                proc = getattr(self, "process", None)
+                raw_exitcode = getattr(proc, "exitcode", None) if proc is not None else None
+                exitcode = (
+                    raw_exitcode
+                    if isinstance(raw_exitcode, int) and not isinstance(raw_exitcode, bool)
+                    else None
+                )
+                mark_exited(
+                    self.plugin_id,
+                    expected_host=self,
+                    exitcode=exitcode,
+                )
+            except Exception:
+                # Best-effort exit state notification; never disrupt process exit cleanup.
+                pass
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial effective config under the per-plugin lock before spawn."""
@@ -1529,6 +1591,7 @@ class PluginHost(PluginHostBase):
             self.transport.close()
         except Exception:
             pass
+        _untrack_host_via_registry(self)
     
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         """
@@ -1561,6 +1624,7 @@ class PluginHost(PluginHostBase):
             finally:
                 state.remove_downlink_sender(self.plugin_id)
                 self.transport.close()
+                _untrack_host_via_registry(self)
         
         if success:
             self.logger.info(f"Plugin {self.plugin_id} shutdown successfully")
@@ -1592,6 +1656,7 @@ class PluginHost(PluginHostBase):
 
         state.remove_downlink_sender(self.plugin_id)
         self.transport.close()
+        _untrack_host_via_registry(self)
 
         self._shutdown_process(timeout=timeout)
     
@@ -1683,6 +1748,7 @@ class PluginHost(PluginHostBase):
             await self.comm_manager.shutdown(timeout=timeout)
             state.remove_downlink_sender(self.plugin_id)
             self.transport.close()
+            _untrack_host_via_registry(self)
             self.logger.info(f"[PluginHost] Plugin {self.plugin_id} frozen successfully")
         else:
             self.logger.error(f"[PluginHost] Plugin {self.plugin_id} freeze failed: {result.get('error')}")

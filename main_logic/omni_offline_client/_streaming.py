@@ -25,7 +25,7 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
-from ._turn_context import _mark as _mark_turn_context
+from ._turn_context import TurnContext, _mark as _mark_turn_context
 from ._shared import (
     _cancelled_turn_end,
     _chat_route_config,
@@ -1605,6 +1605,14 @@ class _StreamingMixin:
             if _ephemeral_context is not None:
                 # Internal marker (not sent to provider): request views must not treat this as the user's turn.
                 _mark_turn_context(_ephemeral_context, "ephemeral")
+            proposal = turn_context.proposal if isinstance(turn_context, TurnContext) else None
+            if proposal is not None and (
+                not proposal.claim() or has_images or not _user_text or history_replacement_text
+            ):
+                turn_context = replace(turn_context, proposal=None)
+                proposal = None
+            if isinstance(turn_context, TurnContext) and turn_context.read_advice is not None:
+                _ephemeral_context = turn_context
         except BaseException:
             _active_user_message_refs.pop(id(user_message_ref), None)
             if _in_flight_user_messages_owner is not None:
@@ -1962,6 +1970,8 @@ class _StreamingMixin:
                             _withhold_revoked_proactive_image()
                             _attempt_sent_message = user_message_ref[0]
 
+                        if proposal is not None and (attempt or guard_attempt or _turn_tool_rounds):
+                            proposal.invalidate()
                         _prepare_attempt_request()
                         async for chunk in self._astream_visible_with_tools(
                             self._conversation_history,
@@ -2686,7 +2696,7 @@ class _StreamingMixin:
                     # Whole-turn decision: any generated text (including pre-tool) completes
                     # the retry loop successfully. final-segment would incorrectly retry turns where
                     # max_tool_iterations exhausted after persisting pre-tool text without a final reply.
-                    if assistant_message_total:
+                    if assistant_message_total or (proposal is not None and proposal.redacted):
                         break
                     if _is_safety_violation_signal(
                         getattr(self, "_last_finish_reason", None),
@@ -3117,3 +3127,6 @@ class _StreamingMixin:
             done_callback = response_done_callback or self.on_response_done
             if not completion_taken_over and done_callback:
                 await done_callback()
+        if (proposal is not None and observation_reason == "completed" and not completion_taken_over
+                and not _turn_tool_rounds and assistant_message_total.strip()):
+            proposal.confirm(assistant_message_total)

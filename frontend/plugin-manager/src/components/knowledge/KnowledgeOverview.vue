@@ -34,10 +34,10 @@
           <StateDot :kind="serviceKind" :text="serviceText" />
           <span v-if="serviceWhy" class="knowledge-foot__part">{{ serviceWhy }}</span>
           <template v-if="status.state === 'ready'">
-            <span class="knowledge-foot__part" :title="t('knowledge.vectorHint')" data-testid="knowledge-index">
+            <span class="knowledge-foot__part" :title="t(embedding.hint)" data-testid="knowledge-index">
               {{ indexText }}<template v-if="(status.chunks_failed ?? 0) > 0"> · <span class="knowledge-foot__warn">{{ t('knowledge.chunksFailed', { count: status.chunks_failed }) }}</span></template>
             </span>
-            <span class="knowledge-foot__part">{{ embeddingStateLabel }}<code v-if="status.embedding?.model_id" class="knowledge-foot__mono">{{ status.embedding.model_id }}</code></span>
+            <span class="knowledge-foot__part" :title="t(embedding.hint)">{{ t(embedding.label) }}<code v-if="status.embedding?.model_id" class="knowledge-foot__mono">{{ status.embedding.model_id }}</code></span>
           </template>
         </p>
       </section>
@@ -70,7 +70,7 @@ import { useI18n } from 'vue-i18n'
 import type { KnowledgePack, KnowledgeStatus } from '@/api/knowledge'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
-import { vectorProgressPercent } from '@/utils/knowledgeDisplay'
+import { embeddingIssues, vectorProgressPercent } from '@/utils/knowledgeDisplay'
 import KnowledgeImportButton from './KnowledgeImportButton.vue'
 import KnowledgePackRows from './KnowledgePackRows.vue'
 import KnowledgeRow from './KnowledgeRow.vue'
@@ -157,12 +157,11 @@ const indexText = computed(() => {
   })
 })
 
-const embeddingStateLabel = computed(() => {
+const embedding = computed(() => {
   const state = props.status?.embedding?.state
-  if (state === 'ready') return t('knowledge.embeddingReady')
-  if (state === 'loading') return t('knowledge.embeddingLoading')
-  if (state === 'disabled') return t('knowledge.embeddingDisabled')
-  return t('knowledge.embeddingUnavailable')
+  if (state === 'ready') return { label: 'knowledge.embeddingReady', hint: 'knowledge.vectorHint' }
+  if (state === 'loading') return { label: 'knowledge.embeddingLoading', hint: 'knowledge.vectorHint' }
+  return embeddingIssues[state ?? 'unavailable'] ?? embeddingIssues.unavailable
 })
 </script>
 

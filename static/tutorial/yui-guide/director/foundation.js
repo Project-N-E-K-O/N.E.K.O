@@ -35,15 +35,16 @@
                 if (!message || typeof message !== 'object' || !message.action) {
                     return false;
                 }
-                enqueueYuiGuideChatBridgeMessage(message);
                 let posted = false;
                 const channel = options && typeof options.channelProvider === 'function'
                     ? options.channelProvider()
                     : null;
                 if (channel && typeof channel.postMessage === 'function') {
                     try {
-                        channel.postMessage(message);
-                        posted = true;
+                        const publishResult = channel.postMessage(message);
+                        if (isBridgeTransportPublishAccepted(publishResult)) {
+                            posted = true;
+                        }
                     } catch (error) {
                         console.warn('[YuiGuide] BroadcastChannel 转发独立聊天窗消息失败:', error);
                     }
@@ -53,8 +54,10 @@
                     : null;
                 if (nativeRelay && typeof nativeRelay.relayToChat === 'function') {
                     try {
-                        nativeRelay.relayToChat(message);
-                        posted = true;
+                        const relayResult = nativeRelay.relayToChat(message);
+                        if (isBridgeTransportPublishAccepted(relayResult)) {
+                            posted = true;
+                        }
                     } catch (error) {
                         console.warn('[YuiGuide] PC 原生转发独立聊天窗消息失败:', error);
                     }
@@ -161,40 +164,33 @@
         };
     }
 
-    function readYuiGuideChatBridgeQueue() {
-        try {
-            const raw = window.localStorage && window.localStorage.getItem(YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            const parsed = raw ? JSON.parse(raw) : [];
-            return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-        } catch (_) {
-            return [];
-        }
+    function isBridgeTransportPublishAccepted(result) {
+        return result !== false && !(result && typeof result === 'object' && result.ok === false);
     }
 
-    function enqueueYuiGuideChatBridgeMessage(message) {
-        if (!message || typeof message !== 'object' || !message.action) {
-            return;
-        }
-        try {
-            const queue = readYuiGuideChatBridgeQueue();
-            queue.push(message);
-            const trimmed = queue.slice(-YUI_GUIDE_CHAT_BRIDGE_QUEUE_LIMIT);
-            window.localStorage.setItem(YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY, JSON.stringify(trimmed));
-        } catch (error) {
-            console.warn('[YuiGuide] 缓存教程聊天消息失败:', error);
-        }
+    function readYuiGuideChatBridgeQueue() {
+        // 跨窗教程桥接已迁至 CrossWindowBus（WEB-PR-6），不再读取已废弃的 localStorage 队列。
+        return [];
+    }
+
+    function enqueueYuiGuideChatBridgeMessage() {
+        // 读端已在 app-interpage 中移除，禁止继续向 localStorage 写入死队列。
     }
 
     function postYuiGuideChatBridgeMessage(channel, message) {
         if (!message || typeof message !== 'object' || !message.action) {
             return false;
         }
-        enqueueYuiGuideChatBridgeMessage(message);
         if (!channel || typeof channel.postMessage !== 'function') {
             return false;
         }
-        channel.postMessage(message);
-        return true;
+        try {
+            const publishResult = channel.postMessage(message);
+            return isBridgeTransportPublishAccepted(publishResult);
+        } catch (error) {
+            console.warn('[YuiGuide] BroadcastChannel 转发独立聊天窗消息失败:', error);
+            return false;
+        }
     }
 
     function translateGuideText(textKey, fallbackText, interpolation) {
@@ -528,6 +524,42 @@
         window.addEventListener('live2d-screen-toggle', function () {
             markAvatarFloatingGuideUsage('screenShareButtonUsed');
         }, true);
+        const sessionControl = window.nekoSessionControl;
+        if (sessionControl) {
+            const isVoiceRecordingSnapshot = function (state) {
+                return Boolean(state && (state.voiceRecording || (state.mic && state.mic.recording)));
+            };
+            const markVoiceUsedFromSessionControl = function () {
+                // Preserve an already-qualified Day 1 -> Day 3 voice-usage record so a
+                // later automatic reconnect (e.g. memory-edited-reconnect after Day 3
+                // starts) cannot overwrite voiceUsedAt past day3StartedAt.
+                if (hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3)) {
+                    return;
+                }
+                markAvatarFloatingGuideUsage('voiceUsed');
+            };
+            let lastKnownVoiceRecording = false;
+            if (typeof sessionControl.isMicRecording === 'function') {
+                lastKnownVoiceRecording = Boolean(sessionControl.isMicRecording());
+            } else if (typeof sessionControl.getState === 'function') {
+                lastKnownVoiceRecording = isVoiceRecordingSnapshot(sessionControl.getState());
+            }
+            if (lastKnownVoiceRecording) {
+                markVoiceUsedFromSessionControl();
+            }
+            if (typeof sessionControl.subscribe === 'function') {
+                sessionControl.subscribe(function (nextState, prevState) {
+                    const nextVoiceRecording = isVoiceRecordingSnapshot(nextState);
+                    const prevVoiceRecording = prevState && typeof prevState === 'object'
+                        ? isVoiceRecordingSnapshot(prevState)
+                        : lastKnownVoiceRecording;
+                    lastKnownVoiceRecording = nextVoiceRecording;
+                    if (nextVoiceRecording && !prevVoiceRecording) {
+                        markVoiceUsedFromSessionControl();
+                    }
+                });
+            }
+        }
         window.addEventListener('click', function (event) {
             const target = event && event.target && typeof event.target.closest === 'function'
                 ? event.target
@@ -543,9 +575,6 @@
             }
             if (target.closest('[id$="-toggle-proactive-chat"]')) {
                 markAvatarFloatingGuideUsage('proactiveChatOpened');
-            }
-            if (target.closest('#micButton')) {
-                markAvatarFloatingGuideUsage('voiceUsed');
             }
         }, true);
     }

@@ -320,6 +320,10 @@ class VRMCore {
                 buttonsContainer.style.display = locked ? 'none' : 'flex';
             }
         }
+        if (this.manager && this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('state');
+        }
     }
 
     /**
@@ -533,7 +537,7 @@ class VRMCore {
             this.manager.container.style.position = 'fixed';
             this.manager.container.style.top = '0';
             this.manager.container.style.left = '0';
-            this.manager.container.style.setProperty('pointer-events', 'auto', 'important');
+            this.manager.container.style.setProperty('pointer-events', 'auto');
         }
 
         this.manager.clock = new THREE.Clock();
@@ -613,7 +617,7 @@ class VRMCore {
         this.manager.renderer.toneMappingExposure = _initExposure;
 
         const canvas = this.manager.renderer.domElement;
-        canvas.style.setProperty('pointer-events', 'auto', 'important');
+        canvas.style.setProperty('pointer-events', 'auto');
         canvas.style.setProperty('touch-action', 'none', 'important');
         canvas.style.setProperty('user-select', 'none', 'important');
         canvas.style.cursor = 'default';

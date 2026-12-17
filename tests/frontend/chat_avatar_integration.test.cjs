@@ -4,6 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const UID_A = 'a'.repeat(32);
 const UID_B = 'b'.repeat(32);
 
@@ -479,8 +480,14 @@ test('latest intent matching a successful in-flight target cancels an older pend
 });
 
 function loadSwitchRelay(h) {
-    h.load('static/app/app-interpage/bootstrap-resources-and-model-reload.js');
-    Object.assign(h.window.__appInterpageParts, {
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        h.context,
+        { repoRoot: root }
+    );
+    const rt = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(rt);
+    Object.assign(rt, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isYuiGuideLifecycleStartAction: () => false,
@@ -496,9 +503,14 @@ function loadSwitchRelay(h) {
         postMessage() {}
         close() {}
     };
-    h.load('static/app/app-interpage/guide-message-relay.js');
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        h.context,
+        { repoRoot: root }
+    );
+    relayMod.initGuideMessageRelay(rt);
 
-    return h.window.__appInterpageParts.handleNekoBroadcastMessage;
+    return rt.handleNekoBroadcastMessage;
 }
 
 test('BroadcastChannel forwards distinct commits even when they share a timestamp', async () => {
@@ -550,7 +562,7 @@ test('page bootstrap retains the authoritative positive switch revision from pag
 test('BroadcastChannel catgirl_switched forwards same-name targets to the central switch handler', async () => {
     const h = harness(); const forwarded = [];
     h.window.handleCatgirlSwitch = (next, previous, options) => forwarded.push([next, previous, options?.switchRevision || 0]);
-    h.window.__appInterpageParts = {
+    const parts = {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -567,9 +579,13 @@ test('BroadcastChannel catgirl_switched forwards same-name targets to the centra
         postMessage() {}
         close() {}
     };
-    h.load('static/app/app-interpage/guide-message-relay.js');
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        h.context,
+        { repoRoot: root }
+    );
+    relayMod.initGuideMessageRelay(parts);
 
-    const parts = h.window.__appInterpageParts;
     await parts.handleNekoBroadcastMessage({ data: {
         action: 'catgirl_switched',
         new_catgirl: 'A',

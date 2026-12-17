@@ -21,6 +21,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from utils.language_utils import is_supported_language_code, language_context
 from utils.llm_client import convert_to_messages
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 from . import routes as _routes
@@ -40,6 +41,7 @@ from .scoped_trust_helpers import (
 )
 
 @app.post("/internal/memory/{lanlan_name}/scoped_facts")
+@character_write_policy(CharacterWriteMode.PATH)
 async def append_scoped_facts(lanlan_name: str, req: ScopedFactsWriteRequest):
     """Append already-extracted facts to one explicit group/member subject.
 
@@ -114,6 +116,7 @@ async def append_scoped_facts(lanlan_name: str, req: ScopedFactsWriteRequest):
 
 
 @app.post("/internal/memory/{lanlan_name}/scoped_history")
+@character_write_policy(CharacterWriteMode.PATH)
 async def process_scoped_history(lanlan_name: str, req: ScopedHistoryRequest):
     """Extract scoped facts from a bounded group-chat digest/history batch."""
     with language_context(_routes._activate_request_language(req.language)):
@@ -934,6 +937,10 @@ class MemoryTurnContextRequest(BaseModel):
 
 
 @app.post("/internal/memory/{lanlan_name}/turn_context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only passive turn context recall; no character-file writes",
+)
 async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
     """Memories a text turn brings in unasked (passive turn context).
 
@@ -978,6 +985,10 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
 
 
 @app.post("/internal/memory/{lanlan_name}/scoped_context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only scoped memory context render guarded by optional_character_write",
+)
 async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
     from memory.render_writes import guard_render_writes
 
@@ -1113,6 +1124,7 @@ async def _get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
 
 
 @app.post("/internal/memory/{lanlan_name}/scoped_mentions")
+@character_write_policy(CharacterWriteMode.PATH)
 async def record_scoped_mentions(lanlan_name: str, req: ScopedMentionsRequest):
     """Bump mention counters for scoped persona/reflection entries.
 

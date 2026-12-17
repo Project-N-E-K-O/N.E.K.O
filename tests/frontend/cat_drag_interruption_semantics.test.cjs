@@ -233,6 +233,7 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     Date: { now: () => 1000 },
     _NEKO_IDLE_TIER_CAT1: 'cat1',
     _NEKO_IDLE_CAT1_STRETCH_FINAL_HOLD_MS: 700,
+    _NEKO_CAT_MIND_ACTION_RESULTS: { DONE: 'done' },
     _NEKO_IDLE_CAT1_CHAT_HISS_SOUND_VOLUME: 0.12,
     _getNekoCatVoiceUrl: () => 'hiss.mp3',
     _getNekoCatAppearanceUrl: () => 'stretch.gif',
@@ -291,6 +292,11 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     clearTimeout: () => {},
   };
   vm.createContext(context);
+  vm.runInContext(sourceBetween(
+    actionsPath,
+    'function _getNekoIdleVisualActionInteraction',
+    'function _getNekoIdleVisualActionTier'
+  ), context);
   vm.runInContext(sourceBetween(
     actionsPath,
     'function _getNekoIdleCat1StretchActionState',

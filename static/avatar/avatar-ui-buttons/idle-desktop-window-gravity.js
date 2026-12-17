@@ -28,6 +28,23 @@
     const insets = Object.freeze({ left: 89 / 512, top: 49 / 512, right: 118 / 512, bottom: 19 / 512 });
     let current = null;
     let latest = null;
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
     let lastFreeDesktopSceneAt = 0;
     // Only an explicit pointer release may hand the cat to a window.
     // A held drag is free, while a throw and a fresh native scene must never
@@ -302,6 +319,9 @@
                 // Only painted foreground rectangles obscure a border. App
                 // carriers are absent, so transparent gaps remain traversable.
                 for (const foreground of windows.slice(0, index)) {
+                    // Pinned surfaces stay solid in pinnedWindowExit regardless
+                    // of native order. Keep their outer edges solid as well.
+                    if (item.collisionOnly && !foreground.collisionOnly) continue;
                     const f = foreground.rect;
                     const min = axis === 'x' ? f.x : f.y;
                     const max = min + (axis === 'x' ? f.width : f.height);
@@ -372,10 +392,17 @@
             const impactDirection = edge.axis === 'y'
                 ? (direction > 0 ? 'down' : 'up')
                 : (direction > 0 ? 'right' : 'left');
-            impact(state, Math.abs(state[velocity] - beforeVelocity), impactDirection);
-            if (edge.axis === 'y' && direction > 0 && speed < REST_SPEED && Math.abs(wallSpeed) < REST_SPEED) {
-                state.vy = 0;
-                state.grounded = true;
+            impact(state, Math.abs(state[velocity] - beforeVelocity), impactDirection,
+                edge.key, edge.axis, edge.line - offset, dt > 0 && (beforeVelocity - wallSpeed) * direction > 0);
+            if (edge.axis === 'y' && direction > 0 && Math.abs(wallSpeed) < REST_SPEED) {
+                // Match the Playground floor: at low frame rates even a tiny
+                // rebound can land again next frame above the rest threshold.
+                const gravity = state.impactBody && !moving
+                    ? state.button?.__nekoIdleCat1PlaygroundDropState?.gravityPxPerSecond2 : 0;
+                if (speed < REST_SPEED || (gravity > 0 && state.vy + 0.5 * gravity * dt >= 0)) {
+                    state.vy = 0;
+                    state.grounded = true;
+                }
             }
         }
         // If moving windows squeeze away all clearance, the containing window
@@ -422,6 +449,7 @@
     }
 
     function render(state, options = {}) {
+        settleWindowImpacts(state);
         refreshReducedMotion(state);
         // Identical writes still notify MutationObservers in Chromium. Avoid
         // feeding an endless layout/journey loop after the cat has settled.
@@ -484,7 +512,33 @@
             _getNekoIdleReturnContainerFromButton(button) === container && isCat(button, container));
     }
 
-    function impact(state, impactVelocityChange, direction) {
+    // Only committed physical owners report impacts. Position probes used by
+    // providers and walks never own a contact. Keep substeps in one result.
+    function settleWindowImpacts(state) {
+        const owner = state.impactBody || state;
+        const contacts = owner.catWindowContacts;
+        if (!contacts) return;
+        for (const [key, contact] of contacts) {
+            if (contact.pending > 0) {
+                window.nekoCatMind?.recordCatImpact?.(contact.pending);
+                contact.pending = 0;
+            }
+            if (Math.abs(state[contact.axis] - contact.position) > CONTACT_EPSILON) contacts.delete(key);
+        }
+    }
+
+    function impact(state, impactVelocityChange, direction, windowKey, axis, position, realImpact = true) {
+        const playground = state.button?.__nekoIdleCat1PlaygroundDropState;
+        if (realImpact && (state === current || state.impactBody) && !playground?.entryFall &&
+            !state.pointerHeld && impactVelocityChange > 0) {
+            const owner = state.impactBody || state;
+            const contacts = owner.catWindowContacts || (owner.catWindowContacts = new Map());
+            const key = `${windowKey}:${direction}`;
+            const previous = contacts.get(key);
+            if (!previous || previous.pending > 0) {
+                contacts.set(key, { axis, position, pending: Math.max(previous?.pending || 0, impactVelocityChange) });
+            } else previous.position = position;
+        }
         refreshReducedMotion(state);
         if (impactVelocityChange < REST_SPEED || state.reduceMotion) return;
         state.deformationActive = window.NekoCollisionDeformation?.beginCollisionDeformation(state.button, {
@@ -516,7 +570,8 @@
                     const beforeVelocity = state[velocity];
                     state[velocity] = clampSpeed(wallSpeed - restitution * (state[velocity] - wallSpeed));
                     impact(state, Math.abs(state[velocity] - beforeVelocity),
-                        side === 'top' ? 'up' : side === 'bottom' ? 'down' : side);
+                        side === 'top' ? 'up' : side === 'bottom' ? 'down' : side,
+                        state.windowKey, position, b[side]);
                     if (side === 'bottom' && -relative < REST_SPEED && Math.abs(wallSpeed) < REST_SPEED) {
                         state.vy = 0;
                     }
@@ -560,7 +615,7 @@
             }
             return;
         }
-        state.frame = window.requestAnimationFrame((timestamp) => tick(state, timestamp));
+        state.frame = schedulePacedFrame((timestamp) => tick(state, timestamp));
     }
 
     function advancePhysics(state, timestamp) {
@@ -612,7 +667,7 @@
         const state = current;
         if (!state || (button && state.button !== button)) return false;
         current = null;
-        if (state.frame) window.cancelAnimationFrame(state.frame);
+        if (state.frame) cancelPacedFrame(state.frame);
         if (removalObserver) removalObserver.disconnect();
         removalObserver = null;
         state.button.classList.remove(ACTIVE_CLASS);
@@ -1105,7 +1160,13 @@
         if (!state || container !== state.container) return;
         if (reason === 'return-ball-drag-start') {
             state.pointerHeld = true;
-            if (state.frame) window.cancelAnimationFrame(state.frame);
+            if (state.frame) {
+                if (typeof state.frame === 'function') {
+                    try { state.frame(); } catch (_) {}
+                } else {
+                    window.cancelAnimationFrame(state.frame);
+                }
+            }
             state.frame = 0;
             publishMovementState(state);
         } else if (reason === 'return-ball-drag-active') {
@@ -1353,6 +1414,7 @@
             vx: Number(body.vx) || 0,
             vy: Number(body.vy) || 0,
             size: { width, height },
+            impactBody: body,
             hull: body.visibleInsetRatios || insets,
             borders: buildBorders(scene, null),
             bounds: { left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity },
@@ -1363,6 +1425,7 @@
         };
         const elapsed = Number.isFinite(Number(dt)) && Number(dt) > 0 ? Number(dt) : 1 / 60;
         collideBorders(probe, before, elapsed, previousScene, !!previousScene);
+        settleWindowImpacts(probe);
         const ejected = ejectFromPinnedWindow(probe, scene);
         const hit = ejected || probe.x !== body.x || probe.y !== body.y || probe.vx !== body.vx || probe.vy !== body.vy;
         if (!hit) return false;

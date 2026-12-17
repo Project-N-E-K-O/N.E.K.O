@@ -401,13 +401,18 @@ def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
 
 
 def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
-    # While a handover is pending, goodbye mode's side "come back" button is
-    # blocked with a hint (its session start would be dropped). On a
-    # read-only page the survey lets only its skip button through. A renamed
-    # button would fall out of these selectors without any error.
+    # While a handover is pending, goodbye return-session starts are blocked
+    # programmatically via SessionControlStore (`canExecuteSessionAction`),
+    # because the legacy hidden #sidebar / #returnSessionButton DOM has been
+    # removed. On a read-only page the survey lets only its skip button
+    # through. A renamed button would fall out of these selectors without any
+    # error.
     control = _read("static/app/app-terminal-control.js")
-    assert "RETURN_SELECTOR = '#returnSessionButton'" in control
-    assert 'id="returnSessionButton"' in _read("templates/index.html")
+    assert "returnSessionButton" not in control
+    assert "#micButton" not in control
+    assert "actionName === 'returnSession'" in control
+    assert 'id="returnSessionButton"' not in _read("templates/index.html")
+    assert 'id="returnSessionButton"' not in _read("templates/chat.html")
     assert '#survey-modal-overlay button[type="button"]' in _read("static/app/app-readonly-lock.js")
     survey = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
     assert "skipBtn.type = 'button';" in survey

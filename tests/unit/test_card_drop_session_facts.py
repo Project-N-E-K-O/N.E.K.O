@@ -2853,6 +2853,7 @@ def test_legacy_web_sync_persists_v2_identity_metadata(client, tmp_path, monkeyp
     assert response.status_code == 200
     social_data = json.loads(social.read_text(encoding="utf-8"))
     auth_data = json.loads(auth.read_text(encoding="utf-8"))
+    assert social_data.get("login_epoch")
     assert social_data == {
         "schema_version": 2,
         "baseUrl": "https://community.example",
@@ -2861,7 +2862,9 @@ def test_legacy_web_sync_persists_v2_identity_metadata(client, tmp_path, monkeyp
         "local_user_id": USER_A_ID,
         "auth_source": "legacy",
         "refresh_token": "legacy-refresh",
+        "login_epoch": social_data["login_epoch"],
     }
+    assert auth_data["login_epoch"] == social_data["login_epoch"]
     assert auth_data["schema_version"] == 2
     assert auth_data["local_user_id"] == USER_A_ID
     assert auth_data["auth_source"] == "legacy"
@@ -3999,3 +4002,433 @@ async def test_native_session_snapshot_accepts_concurrent_identity_backfill(
     snapshot, failure = await C._native_delegate_session_snapshot()
     assert snapshot == _delegate_session()
     assert failure == ""
+
+
+def test_native_delegate_survives_same_account_access_token_refresh(
+    client,
+    monkeypatch,
+):
+    """Rotating access_token within the same login_epoch keeps active delegates valid."""
+    current = {
+        "snapshot": {
+            **_delegate_session(access_token="access-before-refresh"),
+            "login_epoch": "epoch-1",
+        }
+    }
+    monkeypatch.setattr(C, "_desktop_session_snapshot", lambda: current["snapshot"])
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": current["snapshot"], "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    body = issued.json()
+    assert body["expires_in"] == 4 * 60 * 60
+    token = body["native_delegate"]
+
+    # Simulate same-account OAuth token rotation (access_token + refresh_token changed, same login_epoch).
+    current["snapshot"] = {
+        **_delegate_session(access_token="access-after-refresh"),
+        "refresh_token": "rotated-refresh-token",
+        "login_epoch": "epoch-1",
+    }
+    facts = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert facts.status_code == 200
+    assert facts.json()["character"] == "Lanlan"
+
+    # Switching community origin or logging out still invalidates immediately.
+    current["snapshot"] = {
+        **_delegate_session(access_token="access-other-origin"),
+        "base_url": "https://other-community.example",
+        "login_epoch": "epoch-1",
+    }
+    wrong_origin = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert wrong_origin.status_code == 401
+    assert C._native_delegate_entry(token) is None
+
+
+def test_native_delegate_cleared_on_same_user_relogin(client, monkeypatch, tmp_path):
+    """A fresh login (even for the same user) clears previously issued delegates."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    snapshot = _delegate_session(access_token="first-login-token")
+    token = _issue_delegate_from_local_ui(client, monkeypatch, snapshot)
+    assert C._native_delegate_entry(token) is not None
+
+    assert C._persist_session_credentials(
+        {
+            "schema_version": 2,
+            "access_token": "second-login-token",
+            "refresh_token": "refresh-2",
+            "local_user_id": USER_A_ID,
+            "auth_source": "oauth",
+        },
+        {"bound": True, "error": None},
+        "https://community.example",
+        "second-login-token",
+        "refresh-2",
+        local_user_id=USER_A_ID,
+        auth_source="oauth",
+    )
+    assert C._native_delegate_entry(token) is None
+
+
+def test_native_delegate_invalidated_on_external_relogin_and_a_b_a_switch(
+    client,
+    monkeypatch,
+):
+    """External logout/re-login or A->B->A switch rotates login_epoch and rejects old delegates."""
+    current = {
+        "snapshot": {
+            **_delegate_session(access_token="user-a-login-1"),
+            "login_epoch": "epoch-a-1",
+        }
+    }
+    monkeypatch.setattr(C, "_desktop_session_snapshot", lambda: current["snapshot"])
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": current["snapshot"], "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    # Same-login token refresh keeps login_epoch -> delegate stays valid.
+    current["snapshot"] = {
+        **_delegate_session(access_token="user-a-refreshed"),
+        "login_epoch": "epoch-a-1",
+    }
+    refreshed = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert refreshed.status_code == 200
+
+    # Simulate external A -> B -> A login without clearing in-memory _native_delegates:
+    # the fresh login carries a new login_epoch, so the old delegate is rejected.
+    current["snapshot"] = {
+        **_delegate_session(local_user_id=USER_B_ID, access_token="user-b-login"),
+        "login_epoch": "epoch-b-1",
+    }
+    current["snapshot"] = {
+        **_delegate_session(local_user_id=USER_A_ID, access_token="user-a-login-2"),
+        "login_epoch": "epoch-a-2",
+    }
+    relogged = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert relogged.status_code == 401
+    assert C._native_delegate_entry(token) is None
+
+
+def test_native_delegate_epochless_session_retains_token_binding(
+    client,
+    monkeypatch,
+):
+    """Epochless (legacy/external) snapshots emit no account_fingerprint and fall back to exact token binding."""
+    current = {
+        "snapshot": {
+            **_delegate_session(access_token="epochless-login-1"),
+            "login_epoch": "",
+        }
+    }
+    assert C._delegate_account_fingerprint(current["snapshot"]) == ""
+    monkeypatch.setattr(C, "_desktop_session_snapshot", lambda: current["snapshot"])
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": current["snapshot"], "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+    entry = C._native_delegate_entry(token)
+    assert entry is not None and entry["account_fingerprint"] == ""
+
+    # External same-account epochless re-login (different access_token) must return 401.
+    current["snapshot"] = {
+        **_delegate_session(access_token="epochless-login-2"),
+        "login_epoch": "",
+    }
+    relogged = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert relogged.status_code == 401
+    assert C._native_delegate_entry(token) is None
+
+
+def test_persist_session_identity_metadata_preserves_login_epoch_on_social_backfill(
+    tmp_path,
+    monkeypatch,
+):
+    """Recreating a missing social_session.json from community_auth.json preserves login_epoch."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "auth-only-token",
+                "refresh_token": "auth-only-refresh",
+                "login_epoch": "epoch-from-auth",
+                "user": {"display_name": "Alice"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    snapshot = C._desktop_session_snapshot()
+    assert snapshot is not None
+    assert snapshot["login_epoch"] == "epoch-from-auth"
+
+    assert C._persist_session_identity_metadata(snapshot, USER_A_ID, "oauth") is True
+    saved_social = json.loads(social.read_text(encoding="utf-8"))
+    assert saved_social["login_epoch"] == "epoch-from-auth"
+    assert C._desktop_session_snapshot()["login_epoch"] == "epoch-from-auth"
+
+
+def test_native_delegate_cap_retains_more_than_8_active_windows():
+    """With 4h TTL, _NATIVE_DELEGATE_MAX_ACTIVE allows multiple concurrent community tabs without early eviction."""
+    assert C._NATIVE_DELEGATE_MAX_ACTIVE == 32
+    tokens = [
+        C._issue_native_delegate(
+            local_user_id=USER_A_ID,
+            audience="https://community.example",
+            session_fingerprint=f"sess-{idx}",
+            account_fingerprint="acct-epoch-1",
+        )
+        for idx in range(12)
+    ]
+    assert all(C._native_delegate_entry(tok) is not None for tok in tokens)
+
+
+@pytest.mark.parametrize("login_epoch", ["epoch-live-1", ""])
+def test_native_delegate_rejected_when_primary_social_marked_invalidated_by_electron(
+    client,
+    tmp_path,
+    monkeypatch,
+    login_epoch,
+):
+    """When NEKO-PC stamps session_invalidated=True on social_session.json, old delegates fail 401 even if auth mirror remains."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    social_record = {
+        "schema_version": 2,
+        "baseUrl": "https://community.example",
+        "token": "live-access-token",
+        "access_token": "live-access-token",
+        "refresh_token": "live-refresh-token",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+    }
+    auth_record = {
+        "access_token": "live-access-token",
+        "refresh_token": "live-refresh-token",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+    }
+    if login_epoch:
+        social_record["login_epoch"] = login_epoch
+        auth_record["login_epoch"] = login_epoch
+    social.write_text(json.dumps(social_record), encoding="utf-8")
+    auth.write_text(json.dumps(auth_record), encoding="utf-8")
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": C._desktop_session_snapshot(), "auth": auth_record}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    before = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert before.status_code == 200
+
+    # Simulate NEKO-PC clearInvalidSession(): only social_session.json is stamped invalidated;
+    # community_auth.json and Python's in-memory _native_delegates are untouched.
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "",
+                "access_token": "",
+                "refresh_token": "",
+                "local_user_id": "",
+                "auth_source": "oauth",
+                "session_invalidated": True,
+                "session_generation": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    after = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert after.status_code == 401
+    assert C._native_delegate_entry(token) is None
+
+
+def test_desktop_session_snapshot_preserves_primary_source_across_concurrent_rotation(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    """Rotating primary social_session.json concurrently after _load_social_session must never misclassify source as legacy_social."""
+    social = tmp_path / "social_session.json"
+    legacy = tmp_path / "legacy_social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: legacy)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    initial_record = {
+        "schema_version": 2,
+        "baseUrl": "https://community.example",
+        "token": "access-1",
+        "access_token": "access-1",
+        "refresh_token": "refresh-1",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+        "login_epoch": "epoch-1",
+    }
+    social.write_text(json.dumps(initial_record), encoding="utf-8")
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": C._desktop_session_snapshot(), "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    # Simulate Electron rotating social_session.json right after _read_json_dict reads it.
+    real_read = C._read_json_dict
+    read_calls = 0
+
+    def rotating_read(path):
+        nonlocal read_calls
+        data = real_read(path)
+        if path == social:
+            read_calls += 1
+            if read_calls == 1:
+                social.write_text(
+                    json.dumps({**initial_record, "token": "access-2", "access_token": "access-2"}),
+                    encoding="utf-8",
+                )
+        return data
+
+    monkeypatch.setattr(C, "_read_json_dict", rotating_read)
+
+    snapshot = C._desktop_session_snapshot()
+    assert snapshot is not None
+    assert snapshot["access_token"] == "access-1"
+    assert snapshot["session_record_source"] == "primary_social"
+    assert read_calls == 1
+
+    # Delegate stays valid even when primary rotated mid-read.
+    read_calls = 0
+    facts = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert facts.status_code == 200
+    assert C._native_delegate_entry(token) is not None
+
+    # Legacy fallback still reports legacy_social when primary is absent.
+    monkeypatch.setattr(C, "_read_json_dict", real_read)
+    social.unlink()
+    legacy.write_text(json.dumps(initial_record), encoding="utf-8")
+    legacy_snapshot = C._desktop_session_snapshot()
+    assert legacy_snapshot is not None
+    assert legacy_snapshot["session_record_source"] == "legacy_social"

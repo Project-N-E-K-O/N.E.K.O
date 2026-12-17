@@ -11,7 +11,7 @@ YUI_GUIDE_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css/yui-g
 YUI_GUIDE_STEPS_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/yui-guide/steps.js"
 YUI_GUIDE_DAY1_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/yui-guide/days/day1-home-guide.js"
 SCENE_ORCHESTRATOR_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/core/scene-orchestrator.js"
-NEW_USER_ICEBREAKER_PATH = Path(__file__).resolve().parents[2] / "static" / "icebreaker/new-user-icebreaker.js"
+NEW_USER_ICEBREAKER_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/icebreaker/new-user-icebreaker.js"
 APP_INTERPAGE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 PLUGIN_YUI_GUIDE_RUNTIME_PATH = Path(__file__).resolve().parents[2] / "frontend" / "plugin-manager/src/yui-guide-runtime.ts"
 YUI_GUIDE_COMMON_PATH = Path(__file__).resolve().parents[2] / "static" / "tutorial/yui-guide/common.js"
@@ -512,7 +512,7 @@ def test_externalized_chat_clear_preserves_pc_cursor_without_stale_cache():
         1,
     )[0]
     cursor_clear_block = app_interpage_source.split(
-        "function applyYuiGuideChatCursor(kind, options) {",
+        "function applyYuiGuideChatCursor(",
         1,
     )[1].split(
         "        if (isYuiGuidePcCursorOnlyMode()) {",
@@ -527,7 +527,7 @@ def test_externalized_chat_clear_preserves_pc_cursor_without_stale_cache():
     )
     assert "preservePcOverlayCursor: shouldPreservePcOverlayCursor" in clear_target_block
     assert "else if (isYuiGuidePcCursorOnlyMode()) {" in cursor_clear_block
-    assert "yuiGuidePcOverlayCursor = null;" in cursor_clear_block
+    assert "rt.yuiGuidePcOverlayCursor = null;" in cursor_clear_block
 
 
 def test_day1_intro_activation_copy_matches_auto_advance_behavior():
@@ -599,12 +599,17 @@ def test_timeline_voice_key_resolution_uses_director_before_normalized_audio():
 
 def test_icebreaker_does_not_restart_completed_current_day():
     source = NEW_USER_ICEBREAKER_PATH.read_text(encoding="utf-8")
-    start_block = source.split("async function start(reason)", 1)[1].split(
-        "activeSession = {",
+    end_state_block = source.split("function canStartFromEndState(endState, scripts)", 1)[1].split(
+        "function readPersistedAvatarGuideState()",
+        1,
+    )[0]
+    start_block = source.split("function startForDay(day, options)", 1)[1].split(
+        "var nextSession = {",
         1,
     )[0]
 
-    assert "activeSession || isDayCompleted(DAY) || hasCompletedFinalDay()" in start_block
+    assert "if (isDayCompleted(day)) return false;" in end_state_block
+    assert "if (!force && isDayCompleted(dayKey)) return false;" in start_block
 
 
 def test_externalized_tutorial_chat_spotlight_targets_compact_input_not_window_shell():
@@ -634,7 +639,7 @@ def test_return_control_scene_highlights_compact_input_while_final_line_plays():
 
 def test_standalone_chat_spotlight_input_prefers_compact_capsule():
     source = _read_interpage()
-    target_block = source.split("function getYuiGuideChatSpotlightTarget(kind)", 1)[1].split(
+    target_block = source.split("function getYuiGuideChatSpotlightTarget(", 1)[1].split(
         "function clearYuiGuideChatSpotlightTracking",
         1,
     )[0]

@@ -353,6 +353,7 @@ def test_pipeline_hands_a_callable_stop_hook_to_the_wait_loop(tmp_path: Path, mo
         assert should_stop() is False
         return backend_mod.ReadyResult(ready=True, instance_id="inst-x", ports={"MAIN_SERVER_PORT": 1})
 
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
     monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
     monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
     monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait)
@@ -377,6 +378,7 @@ def test_pipeline_reuses_the_attach_snapshot(tmp_path: Path, monkeypatch, offici
         calls.append("healthy")
         return backend_mod.HealthSnapshot(False, "", {}, backend_mod.SERVICE_PORTS)
 
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
     monkeypatch.setattr(backend_mod.Backend, "try_attach", attach)
     monkeypatch.setattr(backend_mod.Backend, "healthy", healthy)
 
@@ -413,6 +415,7 @@ def test_pipeline_stops_a_spawned_backend_when_startup_fails(tmp_path: Path, mon
     def fake_wait(backend, config, *, on_progress=None, should_stop=None):
         return backend_mod.ReadyResult(ready=False, reason="超时", exit_code=None)
 
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
     monkeypatch.setattr(backend_mod, "Backend", FakeBackend)
     monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait)
 
@@ -447,6 +450,7 @@ def test_pipeline_cleans_up_when_the_wait_loop_raises(tmp_path: Path, monkeypatc
     def exploding_wait(backend, config, *, on_progress=None, should_stop=None):
         raise RuntimeError("boom")
 
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
     monkeypatch.setattr(backend_mod, "Backend", FakeBackend)
     monkeypatch.setattr(backend_mod, "wait_until_ready", exploding_wait)
 
@@ -3232,6 +3236,7 @@ def test_an_interrupted_update_still_owes_the_pull_on_the_next_run(
     # the plan was recorded: the checkout is already at v2, the base still points v1.
     _git(work, "pull", "--ff-only", "origin", "main")
     synced: list[bool] = []
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
     monkeypatch.setattr(
         frontend_mod, "sync_dependencies", lambda config, bus, *, dry_run: synced.append(True) or True
     )

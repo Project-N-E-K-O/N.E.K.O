@@ -16,6 +16,44 @@
     const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     var CLICK_THRESHOLD = 5; // px – 移动距离低于此值视为点击
 
+    // Under Track 1A protocol v1 authoritative snapshots, same-window mode is
+    // strictly determined by `snapshot.hostKind !== 'standalone'` (never hardcode
+    // `hostKind === 'pet'`), falling back to legacy `__NEKO_SAME_WINDOW_CHAT__`
+    // before the first snapshot arrives or on legacy desktop shells.
+    var legacyIsSameWindowChatHost = typeof I.isSameWindowChatHost === 'function'
+        ? I.isSameWindowChatHost
+        : null;
+    I.isSameWindowChatHost = function isSameWindowChatHost() {
+        if (
+            I.surfaceProtocol
+            && typeof I.surfaceProtocol.hasAuthoritativeSnapshot === 'function'
+            && I.surfaceProtocol.hasAuthoritativeSnapshot()
+        ) {
+            var hostKind = typeof I.surfaceProtocol.getHostKind === 'function'
+                ? I.surfaceProtocol.getHostKind()
+                : null;
+            if (hostKind !== null) {
+                return I.surfaceProtocol.isSameWindowHostKind(hostKind);
+            }
+        }
+        return legacyIsSameWindowChatHost ? !!legacyIsSameWindowChatHost() : false;
+    };
+
+    function connectSurfaceProtocolAndAdapters() {
+        if (I.surfaceProtocol && typeof I.surfaceProtocol.connect === 'function') {
+            I.surfaceProtocol.connect();
+        }
+        if (I.standaloneWindowAdapter && typeof I.standaloneWindowAdapter.init === 'function') {
+            I.standaloneWindowAdapter.init();
+        }
+        if (I.legacyDesktopShim && typeof I.legacyDesktopShim.init === 'function') {
+            I.legacyDesktopShim.init();
+        }
+        if (I.gameLeaseBridge && typeof I.gameLeaseBridge.init === 'function') {
+            I.gameLeaseBridge.init();
+        }
+    }
+
     function getCurrentIdleChatLifecycleSequence() {
         var sequence = Number(window.__nekoIdleChatLifecycleSequence);
         return Number.isSafeInteger(sequence) && sequence > 0 ? sequence : 0;
@@ -28,13 +66,31 @@
         // 同窗：拖球挪的是整块视图，球在页面里不动；按屏幕坐标报位置，线头才会甩。
         var offsetX = 0;
         var offsetY = 0;
+        var screenRect = {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height
+        };
         if (dragState.sameWindowView) {
+            var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
             var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-            var viewBounds = api ? api.getBounds() : null;
+            if (!geo && api && typeof api.getGeometry === 'function') {
+                try { geo = api.getGeometry(); } catch (_) { geo = null; }
+            }
+            var viewBounds = (geo && geo.bounds) || (api && typeof api.getBounds === 'function' ? api.getBounds() : null);
+            var rawZoom = geo && Number(geo.zoomFactor);
+            var zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.25, Math.min(5, rawZoom)) : 1;
             if (viewBounds) {
                 offsetX = viewBounds.x;
                 offsetY = viewBounds.y;
             }
+            screenRect = {
+                left: rect.left * zoom + offsetX,
+                top: rect.top * zoom + offsetY,
+                width: rect.width * zoom,
+                height: rect.height * zoom
+            };
         }
         window.dispatchEvent(new CustomEvent('neko:chat-yarn-user-drag', {
             detail: {
@@ -44,12 +100,7 @@
                 coordinateSpace: dragState.sameWindowView ? 'screen' : 'viewport',
                 moved: dragState.moved === true,
                 lifecycleSequence: dragState.yarnLifecycleSequence,
-                screenRect: {
-                    left: rect.left + offsetX,
-                    top: rect.top + offsetY,
-                    width: rect.width,
-                    height: rect.height
-                },
+                screenRect: screenRect,
                 timestamp: Date.now()
             }
         }));
@@ -65,15 +116,27 @@
         var shell = I.getShell();
         if (!shell) return;
         if (I.isYuiGuideDragLocked()) return;
+        if (typeof I.isHostDragActive === 'function' && I.isHostDragActive()) return;
+        var startProtoSnap = I.surfaceProtocol && typeof I.surfaceProtocol.getLatestSnapshot === 'function'
+            ? I.surfaceProtocol.getLatestSnapshot()
+            : null;
+        if (startProtoSnap && startProtoSnap.hostDragActive === true) return;
 
         var opts = options || {};
-        var compactSurface = !!(opts.compactSurface && I.getCurrentChatSurfaceMode() === 'compact' && !I.minimized);
+        var surfaceMode = I.getCurrentChatSurfaceMode();
+        var isMinimized = surfaceMode === 'minimized';
+        var compactSurface = !!(opts.compactSurface && surfaceMode === 'compact');
         var rect = shell.getBoundingClientRect();
         // 同窗：收起后的球在视图里不动，拖它就是挪整块视图（按屏幕坐标算，视图在光标底下跟着走）。
-        var sameWindowApi = I.minimized && typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        var sameWindowApi = isMinimized && typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        var startGeo = sameWindowApi
+            ? (typeof I.getSurfaceGeometry === 'function'
+                ? I.getSurfaceGeometry()
+                : (typeof sameWindowApi.getGeometry === 'function' ? sameWindowApi.getGeometry() : null))
+            : null;
         var sameWindowView = sameWindowApi
             && Number.isFinite(opts.screenX) && Number.isFinite(opts.screenY)
-            ? sameWindowApi.getBounds()
+            ? ((startGeo && startGeo.bounds) || (typeof sameWindowApi.getBounds === 'function' ? sameWindowApi.getBounds() : null))
             : null;
         I.dragState = {
             sameWindowView: sameWindowView,
@@ -92,7 +155,7 @@
             startClientY: clientY,
             compactSurface: compactSurface,
             moved: false,
-            minimizedYarn: !!(I.minimized && (typeof I.usesPageMinimizedBall === 'function'
+            minimizedYarn: !!(isMinimized && (typeof I.usesPageMinimizedBall === 'function'
                 ? I.usesPageMinimizedBall()
                 : !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow()))),
             yarnLifecycleSequence: getCurrentIdleChatLifecycleSequence(),
@@ -109,14 +172,21 @@
 
     // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
     // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
-    // 视图里事件的 screenX 按宿主窗原点算、不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    // 用视图的屏幕原点加页面坐标，不用事件的 screenX：它在 Windows 上实测已经含视图偏移
+    // （Electron 41.2.0），在 macOS 上没测过。
     function isPointerOffSameWindowHost(api, clientX, clientY) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
-        var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
-        var area = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
+        var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+        if (!geo && typeof api.getGeometry === 'function') {
+            try { geo = api.getGeometry(); } catch (_) { geo = null; }
+        }
+        var view = (geo && geo.bounds) || (typeof api.getBounds === 'function' ? api.getBounds() : null);
+        var area = (geo && geo.workArea) || (typeof api.getWorkArea === 'function' ? api.getWorkArea() : null);
         if (!view || !area) return false;
-        var x = view.x + clientX;
-        var y = view.y + clientY;
+        var rawZoom = geo && Number(geo.zoomFactor);
+        var zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.25, Math.min(5, rawZoom)) : 1;
+        var x = view.x + clientX * zoom;
+        var y = view.y + clientY * zoom;
         return x < area.x || y < area.y || x >= area.x + area.width || y >= area.y + area.height;
     }
 
@@ -137,9 +207,17 @@
             }
             if (!I.dragState.moved) return;
             var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
-            // 桌面端在挪视图：这里只甩线头（触屏时把触点报过去，桌面端读不到触点）。
-            if (I.dragState.hostDrag) {
-                if (I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
+            var dragProto = I.surfaceProtocol || (typeof window !== 'undefined' && window.nekoChatSurfaceProtocol) || null;
+            var latestSnap = dragProto && typeof dragProto.getLatestSnapshot === 'function'
+                ? dragProto.getLatestSnapshot()
+                : null;
+            var hostDragOwned = I.dragState.hostDrag === true
+                || (latestSnap && latestSnap.hostDragActive === true)
+                || (typeof I.isHostDragActive === 'function' && I.isHostDragActive());
+            // 桌面端在挪视图：暂停本页写入；仅在本次手势已成功交接宿主拖拽（dragState.hostDrag === true）
+            // 时转发触点，避免未交接的本地触屏手势把坐标误发给无关的宿主拖拽。
+            if (hostDragOwned) {
+                if (I.dragState.hostDrag === true && I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
                     api.moveHostDrag({ clientX: clientX, clientY: clientY });
                 }
                 dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
@@ -162,12 +240,34 @@
                 return;
             }
             if (api) {
-                api.setBounds({
+                // 大小按视图现在的：拖动途中气泡收完，视图只变小、原点没动时没有通知，按起拖时的会又撑回去。
+                var nowGeo = typeof I.getSurfaceGeometry === 'function'
+                    ? I.getSurfaceGeometry()
+                    : (typeof api.getGeometry === 'function' ? api.getGeometry() : null);
+                var viewNow = (nowGeo && nowGeo.bounds) || (typeof api.getBounds === 'function' ? api.getBounds() : null);
+                var nextDragBounds = {
                     x: Math.round(sameWindowView.x + sdx),
                     y: Math.round(sameWindowView.y + sdy),
-                    width: sameWindowView.width,
-                    height: sameWindowView.height
-                }, { shift: false, reason: 'ball-drag' });
+                    width: (viewNow || sameWindowView).width,
+                    height: (viewNow || sameWindowView).height
+                };
+                var canSyncDragBounds = !!(
+                    dragProto
+                    && typeof dragProto.isSnapshotDriven === 'function'
+                    && dragProto.isSnapshotDriven()
+                    && typeof dragProto.syncBounds === 'function'
+                    && (
+                        typeof api.syncBounds === 'function'
+                        || (typeof dragProto.getDesktopChatSurface === 'function'
+                            && dragProto.getDesktopChatSurface()
+                            && typeof dragProto.getDesktopChatSurface().syncBounds === 'function')
+                    )
+                );
+                if (canSyncDragBounds) {
+                    dragProto.syncBounds({ bounds: nextDragBounds, reason: 'ball-drag' }, { shift: false, reason: 'ball-drag' });
+                } else if (typeof api.setBounds === 'function') {
+                    api.setBounds(nextDragBounds, { shift: false, reason: 'ball-drag' });
+                }
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
             return;
@@ -221,6 +321,13 @@
         }
 
         var shell = I.getShell();
+        var currentSurfaceMode = I.getCurrentChatSurfaceMode();
+        var isMinimized = currentSurfaceMode === 'minimized';
+        var isShellBall = typeof I.isShellMinimized === 'function' && I.isShellMinimized();
+        var isRenderedShellBall = !!(
+            shell && shell.classList && typeof shell.classList.contains === 'function'
+            && shell.classList.contains('is-minimized')
+        );
         if (shell) {
             shell.classList.remove('is-dragging');
             var rect = shell.getBoundingClientRect();
@@ -228,7 +335,7 @@
             // 否则 restorePosition 会把完整窗口放到悬浮球位置
             // 移动端坐标也不持久化，避免污染桌面端保存的位置
             // full 是可拖动的完整窗口：拖完记住位置，刷新/展开后回到这里（不再每次居中）。
-            if (!I.minimized && !I.isMobileWidth() && I.getCurrentChatSurfaceMode() === 'full') {
+            if (!isMinimized && !isShellBall && !I.isMobileWidth() && currentSurfaceMode === 'full') {
                 I.rememberExpandedShellPosition(rect.left, rect.top);
                 I.persistPosition(rect.left, rect.top);
             }
@@ -237,6 +344,9 @@
 
         I.dragState = null;
         document.body.classList.remove('react-chat-window-dragging');
+        if (completedDragState.hostDrag && typeof I.resumeDeferredElectronIdleDockPosition === 'function') {
+            I.resumeDeferredElectronIdleDockPosition();
+        }
         if (wasCompactSurface && wasMoved) {
             var compactRect = I.getCurrentCompactSurfaceRect();
             if (compactRect) {
@@ -250,14 +360,17 @@
         // 移动过的拖拽不该再变成点击：吞掉 mouseup 落点补发的那一次 click。
         if (wasMoved) {
             I.armDragReleaseClickGuard();
-            if (I.minimized && opts.type === 'mouseup' && opts.button === 0 && !opts.suppressClick) {
+            if ((isMinimized || isRenderedShellBall) && opts.type === 'mouseup' && opts.button === 0 && !opts.suppressClick) {
                 I.reopenMinimizedMessageAfterDrag?.(opts.clientX, opts.clientY);
             }
+        }
+        if (completedDragState.hostDrag && typeof I.resumeDeferredMinimizedPreviewShrink === 'function') {
+            I.resumeDeferredMinimizedPreviewShrink();
         }
 
         // 最小化状态下，未发生拖拽移动 → 视为点击，恢复窗口
         // 但 suppressClick=true（如教程接管强制中断）时不触发，避免误展开
-        if (I.minimized && !wasMoved && !opts.suppressClick) {
+        if ((isMinimized || isRenderedShellBall) && !wasMoved && !opts.suppressClick) {
             if (changedTouch && I.isMobileWidth()) {
                 I.armMobileExpandClickGuard(changedTouch.clientX, changedTouch.clientY);
             }
@@ -335,14 +448,17 @@
             if (!view || !detail || !detail.bounds) return;
             var dx = Number(detail.dx) || 0;
             var dy = Number(detail.dy) || 0;
+            var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+            var rawZoom = detail.zoomFactor !== undefined ? Number(detail.zoomFactor) : (geo && Number(geo.zoomFactor));
+            var zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.25, Math.min(5, rawZoom)) : 1;
             I.dragState.sameWindowView = {
                 x: view.x - dx,
                 y: view.y - dy,
                 width: Number(detail.bounds.width) || view.width,
                 height: Number(detail.bounds.height) || view.height
             };
-            if (Number.isFinite(I.dragState.grabClientX)) I.dragState.grabClientX += dx;
-            if (Number.isFinite(I.dragState.grabClientY)) I.dragState.grabClientY += dy;
+            if (Number.isFinite(I.dragState.grabClientX)) I.dragState.grabClientX += dx / zoom;
+            if (Number.isFinite(I.dragState.grabClientY)) I.dragState.grabClientY += dy / zoom;
         });
 
         // 同窗：桌面端挪视图途中，换到别的屏以后本页可能收不到 mousemove；视图每挪一次桌面端都会
@@ -381,7 +497,7 @@
         // click 守卫）。Electron 下由 preload-chat-react.js 用原生窗口拖拽接管，这里早退。
         window.addEventListener('neko:compact-surface-drag-grab', function (event) {
             if (I.isElectronChatWindow()) return;
-            if (I.getCurrentChatSurfaceMode() !== 'compact' || I.minimized) return;
+            if (I.getCurrentChatSurfaceMode() !== 'compact') return;
             var detail = event && event.detail ? event.detail : {};
             if (!Number.isFinite(detail.clientX) || !Number.isFinite(detail.clientY)) return;
             startDrag(detail.clientX, detail.clientY, { compactSurface: true });
@@ -418,7 +534,7 @@
         if (I.isYuiGuideDragLocked()) return;
         // 手机端仅允许向上拖动调整高度（北侧边缘）
         if (I.isMobileWidth() && direction !== 'n') return;
-        if (I.minimized) return;
+        if (I.getCurrentChatSurfaceMode() === 'minimized') return;
 
         var rect = shell.getBoundingClientRect();
         I.resizeState = {
@@ -756,12 +872,27 @@
         var tutorialLockActive = I.isHomeTutorialRunning();
         I.state.homeTutorialInteractionLocked = tutorialLockActive;
         I.state.homeTutorialInputLocked = false;
-        I.state.chatSurfaceMode = I.readInitialChatSurfaceMode();
+        var initialSurfaceMode = I.readInitialChatSurfaceMode();
+        if (I.shellStateMachine && typeof I.shellStateMachine.applyInitialSurfaceMode === 'function') {
+            I.shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);
+        } else {
+            I.lastRestorableChatSurfaceMode = initialSurfaceMode;
+            if (I.getCurrentChatSurfaceMode() !== 'minimized') {
+                I.state.chatSurfaceMode = initialSurfaceMode;
+            }
+        }
         if (tutorialLockActive) {
             I.setHomeTutorialInputLocked(true, 'tutorial-startup');
         }
-        I.lastRestorableChatSurfaceMode = I.state.chatSurfaceMode;
-        I.resetCompactChatState();
+        var hasConvergedAuthoritativeSnapshot = !!(
+            I.shellStateMachine
+            && typeof I.shellStateMachine.getState === 'function'
+            && I.shellStateMachine.getState().authoritativeSnapshotActive
+            && I.shellStateMachine.getState().lastSnapshotSeq >= 0
+        );
+        if (!hasConvergedAuthoritativeSnapshot) {
+            I.resetCompactChatState();
+        }
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
             compactChatState: I.getCurrentCompactChatState(),
@@ -824,6 +955,7 @@
         setTimeout(I.refreshAssistantAvatarUrls, 0);
         setTimeout(I.refreshAssistantAvatarUrls, 500);
         I.ensureElectronChatMinimizedStateBridge();
+        connectSurfaceProtocolAndAdapters();
 
         // 恢复手机端用户设置的高度
         try {
@@ -840,13 +972,13 @@
         var header = I.getHeader();
         if (header) {
             header.addEventListener('mouseenter', function () {
-                if (!I.minimized) return;
+                if (I.getCurrentChatSurfaceMode() !== 'minimized') return;
                 var shell = I.getShell();
                 var ico = shell && shell.querySelector('.react-chat-minimized-icon');
                 I.applyMinimizedBallSkin(ico);
             });
             header.addEventListener('mouseleave', function () {
-                if (!I.minimized) return;
+                if (I.getCurrentChatSurfaceMode() !== 'minimized') return;
                 var shell = I.getShell();
                 var ico = shell && shell.querySelector('.react-chat-minimized-icon');
                 I.applyMinimizedBallSkin(ico);
@@ -865,7 +997,12 @@
             I.scheduleCompactMinimizeBallTracking();
             var overlay = I.getOverlay();
             if (overlay && !overlay.hidden) {
-                if (I.minimized) {
+                var resizeSurfaceMode = I.getCurrentChatSurfaceMode();
+                var resizeMinimized = resizeSurfaceMode === 'minimized';
+                if (resizeMinimized && I.isSameWindowChatHost()) {
+                    // 同窗：视图是贴着球（和气泡）开的，球不会在外面。视口比视图晚一拍，
+                    // 按旧视口夹反而把球挪离桌面端记着的位置。
+                } else if (resizeMinimized) {
                     // 最小化态下，根据当前布局（桌面圆球 / 手机胶囊）重新贴到视口内。
                     // 手机胶囊宽度由 CSS !important 控制（width: calc(100vw - 12px)），
                     // 这里只需修正左上角坐标，避免旋转屏或拖窗后溢出。
@@ -1108,8 +1245,18 @@
                 await window.__nekoStorageLocationStartupBarrier;
             } catch (_) {}
         }
-        init();
-        applyInitialComposerHiddenState();
+        try {
+            init();
+            applyInitialComposerHiddenState();
+        } finally {
+            var isElectronPetWindow = !!(
+                window.__LANLAN_IS_ELECTRON_PET__ === true
+                && !(document.body && document.body.classList && document.body.classList.contains('electron-chat-window'))
+            );
+            if (!isElectronPetWindow && typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
+                I.flushPendingAuthoritativeSnapshotReconcile();
+            }
+        }
     }
 
     if (document.readyState === 'loading') {
@@ -1231,6 +1378,8 @@
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
         getChatSurfaceMode: function () { return I.getCurrentChatSurfaceMode(); },
+        // 收放动画没放完时，新的模式请求先排着、放完才生效；没有排着的返回 null。
+        getPendingChatSurfaceMode: function () { return I.pendingChatSurfaceMode ? I.pendingChatSurfaceMode.mode : null; },
         isDesktopHomeCompactSurfaceRoute: I.isDesktopHomeCompactSurfaceRoute,
         getCompactSurfaceBaseRect: I.getCompactSurfaceBaseRect,
         republishCompactSurfaceLayoutChange: I.republishCompactSurfaceLayoutChange,
@@ -1249,8 +1398,34 @@
         // dismiss 一致性能 cover decline / later 路径。
         handleMiniGameInviteResolved: I.handleMiniGameInviteResolved,
         restoreWebAskHistory: I.restoreWebAskHistory,
+        getShellState: function () { return I.shellStateMachine ? I.shellStateMachine.getState() : null; },
+        applyAuthoritativeSurfaceSnapshot: function (snapshot) {
+            if (I.surfaceProtocol && typeof I.surfaceProtocol.ingestSnapshot === 'function') {
+                var result = I.surfaceProtocol.ingestSnapshot(snapshot);
+                if (result && result.machineResult) return result.machineResult;
+                if (I.shellStateMachine && result && result.applied) {
+                    return { applied: true, state: I.shellStateMachine.getState() };
+                }
+                return result || { applied: false };
+            }
+            return I.shellStateMachine ? I.shellStateMachine.applyAuthoritativeSnapshot(snapshot) : { applied: false };
+        },
+        acquireLease: function (leaseInput) {
+            return I.shellStateMachine ? I.shellStateMachine.acquireLease(leaseInput) : { accepted: false, reason: 'missing-state-machine' };
+        },
+        releaseLease: function (owner, options) {
+            return I.shellStateMachine ? I.shellStateMachine.releaseLease(owner, options) : { accepted: false, reason: 'missing-state-machine' };
+        },
+        getSurfaceProtocolCapabilities: function () {
+            return I.surfaceProtocol && typeof I.surfaceProtocol.getCapabilities === 'function'
+                ? I.surfaceProtocol.getCapabilities()
+                : null;
+        },
+        getLaunchCoordinatorState: function () { return I.launchCoordinator ? I.launchCoordinator.getState() : null; },
         isMounted: function () { return I.mounted; }
     });
+
+    connectSurfaceProtocolAndAdapters();
 
     if (window.nekoChatHistory) {
         window.nekoChatHistory.connect({

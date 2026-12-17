@@ -126,6 +126,7 @@ from config import (
 )
 from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
+from memory.pinned_observations import _observation
 from memory.script_fold import fold_script
 from utils.logger_config import get_module_logger
 
@@ -996,10 +997,8 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 
 
 # Every key the recall path reads off an archived fact, and who reads it.
-# Archive rows are projected onto exactly this set at load time (#2550): a real
-# archived fact carries 20+ fields, recall looks at 15, and the difference is
-# permanently resident once the pool cache holds it. Measured on 50k synthetic
-# archived rows: 70MB → 33MB (-53%), on top of the -65% from shedding vectors.
+# Project archive rows at load time (#2550). Extra fields would stay resident
+# for the lifetime of each cached shard.
 #
 #   id                                   _drop_archive_overlap, result rendering
 #   text                                 _hard_filter, _bm25_rank, rendering
@@ -1016,7 +1015,7 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 #
 # Deliberately NOT carried over: embedding (archive never enters the vector
 # pool), plus importance / hash / schema_version / absorbed /
-# signal_processed / tags / source / speaker_id — all write-path or
+# signal_processed / tags / speaker_id — all write-path or
 # reflection-synthesis concerns that no recall consumer touches.
 #
 # ⚠️ Adding a field read to any recall consumer means adding it here too, or it
@@ -1025,7 +1024,7 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 # ``test_projected_rows_still_render_every_result_field`` runs a full recall over
 # an archived row and asserts every rendered field survived, so the two cannot
 # drift apart unnoticed.
-_ARCHIVE_RECALL_KEYS = frozenset({
+_ARCHIVE_RESULT_KEYS = frozenset({
     'id', 'text',
     'score', 'suppress', 'suppressed', 'permanent_suppression',
     'protected', 'target_type', 'status',
@@ -1036,11 +1035,18 @@ _ARCHIVE_RECALL_KEYS = frozenset({
 })
 
 
+# Kept only for exact observation checks before ranking. Test the full row
+# first: the projection alone cannot rule out imported or mixed-speaker facts.
+_ARCHIVE_OBSERVATION_KEYS = ('source', 'source_message_ids', 'source_created_at')
+_ARCHIVE_RECALL_KEYS = _ARCHIVE_RESULT_KEYS.union(_ARCHIVE_OBSERVATION_KEYS)
+
+
 def _project_archive_row(row: dict) -> dict:
     """Keep only the keys recall reads. Absent keys stay absent — every consumer
     goes through ``.get()``, so "missing" and "present but None" are already
     indistinguishable to them, and the sparse form is the smaller of the two."""
-    return {k: v for k, v in row.items() if k in _ARCHIVE_RECALL_KEYS}
+    keys = _ARCHIVE_RECALL_KEYS if _observation(row) else _ARCHIVE_RESULT_KEYS
+    return {k: v for k, v in row.items() if k in keys}
 
 
 async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
@@ -1410,6 +1416,9 @@ def _tag_tier(
             )
             continue
         d = dict(it)
+        if tier == 'fact_archive' and 'source' in d:
+            for key in _ARCHIVE_OBSERVATION_KEYS:
+                d.pop(key, None)
         d['_tier'] = tier
         # MemoryRecallReranker._hard_filter looks at target_type='reflection'
         # to drop terminal-status reflections. Tag explicitly so the filter

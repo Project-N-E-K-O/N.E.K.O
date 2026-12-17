@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN"{% if role_runtime_enabled is defined and role_runtime_enabled() %} data-neko-role-runtime="1"{% endif %}>
 
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">

@@ -5653,16 +5653,14 @@ class Live2DManager {
             this.setButtonActive('mic', isRecording);
         }
 
-        // 同步屏幕分享按钮状态
-        // 屏幕分享状态通过 DOM 元素判断（screenButton 的 active class 或 stopButton 的 disabled 状态）
-        let isScreenSharing = false;
-        const screenButton = document.getElementById('screenButton');
-        const stopButton = document.getElementById('stopButton');
-        if (screenButton && screenButton.classList.contains('active')) {
-            isScreenSharing = true;
-        } else if (stopButton && !stopButton.disabled) {
-            isScreenSharing = true;
-        }
+        // 同步屏幕分享按钮状态（与全仓统一通过 SessionControlStore.isScreenSharing() 读取；
+        // 无 store 的隔离环境安全降级为 false，不再把 stop 按钮可用态误推为正在录屏）
+        const sessionControl = window.nekoSessionControl;
+        const isScreenSharing = Boolean(
+            sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : false
+        );
         if (this._floatingButtons.screen) {
             this.setButtonActive('screen', isScreenSharing);
         }
@@ -5729,6 +5727,45 @@ class Live2DManager {
      */
     isFullscreenTrackingEnabled() {
         return this._fullscreenTrackingEnabled === true;
+    }
+
+    /**
+     * 返回用于截图/头像采样的渲染画布（供 AvatarRuntimeHost 统一接口调用）
+     * @returns {HTMLCanvasElement|null}
+     */
+    getCaptureDrawable() {
+        if (!this.currentModel || this.currentModel.destroyed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('live2d-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
+        return (this.pixi_app && this.pixi_app.view) || document.getElementById('live2d-canvas') || null;
+    }
+
+    /**
+     * 返回浮动按钮/弹窗的屏幕锚点边界（与 VRM / MMD / PNGTuber 对偶）
+     * @returns {Object|null}
+     */
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        if (!bounds) return null;
+        const left = Number(bounds.left);
+        const right = Number(bounds.right);
+        const top = Number(bounds.top);
+        const bottom = Number(bounds.bottom);
+        if (![left, right, top, bottom].every(Number.isFinite)) return null;
+        return {
+            left,
+            right,
+            top,
+            bottom,
+            width: Number.isFinite(bounds.width) ? bounds.width : (right - left),
+            height: Number.isFinite(bounds.height) ? bounds.height : (bottom - top),
+            centerX: Number.isFinite(bounds.centerX) ? bounds.centerX : (left + right) / 2,
+            centerY: Number.isFinite(bounds.centerY) ? bounds.centerY : (top + bottom) / 2
+        };
     }
 }
 

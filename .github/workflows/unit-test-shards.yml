@@ -277,6 +277,9 @@ jobs:
           tests/frontend/desktop_window_gravity.test.cjs
           tests/frontend/desktop_window_sensing_cat1.test.cjs
           tests/frontend/cat_happy_independent_action.test.cjs
+          tests/frontend/cat_emotion_reaction.test.cjs
+          tests/frontend/cat_mind_interaction_consequences.test.cjs
+          tests/frontend/cat_resource_registry.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
           tests/frontend/cat_playground_drag_collision.test.cjs
@@ -323,6 +326,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/app-shell/package-lock.json
+
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: |
+          npm ci
+          npm run build
 
       - name: Install locked browser test dependencies
         run: |
@@ -419,6 +434,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/app-shell/package-lock.json
+
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: |
+          npm ci
+          npm run build
 
       - name: Install locked browser test dependencies
         run: |

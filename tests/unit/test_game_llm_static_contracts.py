@@ -800,8 +800,9 @@ def test_soccer_voice_chat_uses_official_host_microphone_bridge():
     assert "maxPreloadEntries" in audio_host
     assert "controller.dispose()" in audio_host
 
-    assert "document.getElementById('micButton')" in host_bridge
-    assert "micButton.click()" in host_bridge
+    assert "window.nekoSessionControl" in host_bridge
+    assert "sessionControl.startVoice(" in host_bridge
+    assert "micButton.click()" not in host_bridge
     assert "window.stopMicCapture" in host_bridge
     assert "routeMatches(request)" in host_bridge
     assert "setInterval(function () { broadcastState({}, false); }, STATE_POLL_INTERVAL_MS)" in host_bridge

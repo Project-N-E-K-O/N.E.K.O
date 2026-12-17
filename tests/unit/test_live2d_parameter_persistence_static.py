@@ -3,7 +3,7 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 import pytest
 
@@ -637,8 +637,8 @@ def test_live2d_action_and_expression_slots_are_exclusive():
 
 
 def test_saved_idle_restore_stops_only_an_existing_idle_motion():
-    source = (APP_INTERPAGE_PATH / "bootstrap-resources-and-model-reload.js").read_text(
-        encoding="utf-8"
+    source = read_path_or_parts(
+        APP_INTERPAGE_PATH / "bootstrap-resources-and-model-reload.js"
     )
     start = source.index("async function restoreLive2DIdleAnimationOnMainPage")
     end = source.index("window.restoreLive2DIdleAnimationOnMainPage", start)

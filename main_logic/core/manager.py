@@ -83,6 +83,12 @@ class LLMSessionManager(
     ):
         # Host-owned output; None preserves the desktop transport.
         self._dialogue_output = dialogue_output
+        self.lanlan_name = lanlan_name
+        # Event-driven state machine centralizes turn-ownership & Stage 2
+        # playback/lifecycle flags. Initialized first so every Stage 2
+        # property assignment in __init__ writes directly into self.state
+        # without touching the __new__ test-double fallback.
+        self.state = SessionStateMachine(lanlan_name=lanlan_name)
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None
@@ -184,7 +190,6 @@ class LLMSessionManager(
         self.emotion_pattern = re.compile('<(.*?)>')
 
         self.lanlan_prompt = lanlan_prompt
-        self.lanlan_name = lanlan_name
         # Get character-related configuration.
         self._config_manager = get_config_manager()
 
@@ -602,11 +607,6 @@ class LLMSessionManager(
         self._pending_ai_voice_echo_chunks = deque()
         self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
 
-        # Event-driven state machine centralizes turn-ownership signals, letting proactive pipeline
-        # frequently check is_proactive_preempted with O(1) reads. Emission sites include
-        # handle_new_message / stream_text entry / prepare_proactive_delivery /
-        # finish_proactive_delivery / system_router.proactive_chat, etc.
-        self.state = SessionStateMachine(lanlan_name=lanlan_name)
         # Focus mode: mirror enter/exit to the frontend as a subtle cognition
         # indicator (very faint glow badge; see react-neko-chat). Inert by default: the
         # SM only enters Focus when FOCUS_MODE_ENABLED. The badge needs only
@@ -620,6 +620,7 @@ class LLMSessionManager(
         # _push_focus_indicator is idempotent on this cached state so the two
         # layers never double-fire.
         self._focus_indicator_active = False
+        self._focus_thinking_lock = asyncio.Lock()
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
         self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)
@@ -671,3 +672,11 @@ class LLMSessionManager(
         # refresh before actual session entry to align descriptions with
         # then-known user_language.
         self._register_builtin_tools()
+
+        # A character keeps its kernel across text sessions and provider switches.
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import get_runtime
+
+            get_runtime(self)

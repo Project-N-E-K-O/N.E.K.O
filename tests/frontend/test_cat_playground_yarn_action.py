@@ -61,6 +61,32 @@ def _assert_ball_returned(page: Page):
     assert page.evaluate("playVisibility.length === 0")
 
 
+def test_dragging_playing_cat_charges_only_the_actual_interruption(yarn_action_page: Page):
+    page = yarn_action_page
+    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-cat-mind.js"))
+    page.evaluate("""() => {
+        window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
+            detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
+        }));
+    }""")
+    assert page.evaluate("startYarnPlay()")
+    _wait_started(page)
+    x, y = _cat_point(page)
+    page.mouse.move(x, y)
+    before = page.evaluate("nekoCatMind.getState()")
+    page.mouse.down()
+    assert page.evaluate("nekoCatMind.getState().fields") == before["fields"]
+    assert page.evaluate("nekoCatMind.getState().emotions.angry") == 0
+    page.mouse.move(x + 35, y - 40)
+    page.mouse.up()
+    assert page.evaluate("manualFacts.some(f => f.reason === 'return-ball-drag-active' && f.interruptedYarn)")
+    assert page.evaluate("nekoCatMind.getState().emotions") == {
+        "happy": max(0, before["emotions"]["happy"] - 8), "angry": 16, "sad": 0,
+    }
+    assert page.evaluate("playResults.length === 1 && playResults[0].result !== 'done'")
+    _assert_ball_returned(page)
+
+
 def test_play_uses_the_loaded_full_cycle_then_restores_the_same_ball(yarn_action_page: Page):
     page = yarn_action_page
     assert page.evaluate("startYarnPlay()")

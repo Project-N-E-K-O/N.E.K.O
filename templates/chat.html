@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!-- data-nk-scrollbar="native"：聊天窗自己画滑块；桌面端的紧凑聊天窗只认它上报的点击范围，样式库的浮动滚动条不在其中，整页不用 -->
-<html lang="en" data-nk-scrollbar="native">
+<html lang="en" data-nk-scrollbar="native"{% if role_runtime_enabled is defined and role_runtime_enabled() %} data-neko-role-runtime="1"{% endif %}>
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -15,6 +15,10 @@
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
+    <!-- 会话控制单一状态源（与 index.html 同序加载，独立运行） -->
+    <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
+    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
@@ -213,22 +217,16 @@
            仍不注入任何 full 形态样式/动画/mask。玻璃流光只在上方带门槛的 Electron full
            独立窗口（neko-electron-runtime + attr=full）复活，两者互不影响。
            ────────────────────────────────────────────────────────────────────── */
-        body.yui-guide-chat-buttons-disabled #react-chat-window-shell button,
-        body.yui-guide-chat-buttons-disabled #toggle-chat-btn {
+        body.yui-guide-chat-buttons-disabled #react-chat-window-shell button {
             pointer-events: none !important;
         }
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-panel,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input-shell,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input,
-        body.yui-guide-chat-buttons-disabled #text-input-area,
-        body.yui-guide-chat-buttons-disabled #textInputBox,
-        body.yui-guide-chat-buttons-disabled #neko-resize-handle,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .react-chat-resize-edge {
             pointer-events: none !important;
         }
-        body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input,
-        body.yui-guide-chat-buttons-disabled #textInputBox,
-        body.yui-guide-chat-buttons-disabled #toggle-chat-btn {
+        body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input {
             caret-color: transparent !important;
             user-select: none !important;
         }
@@ -261,13 +259,16 @@
            对同名 @keyframes 做二次解析，且 !important 阻止 prefers-reduced-motion
            等未来覆盖，已移除。 */
 
+        /* 这一段高度都是给「聊天自己一扇窗」留的。同窗（body.neko-same-window-chat，桌面端加的）时视图按内容
+           开大小，几乎总比 494 矮，收成球时只有球那么大，都不套。用 :where() 排除，不改变选择器的权重：
+           桌面端收起独立窗口时要盖过这几条。 */
         /* GalGame 模式：撑高窗口和外壳，预留 A/B/C 一来就有位置，避免
            jump-resize；输入壳本身不再硬撑 min-height，由 .composer-galgame-slot
            的 max-height 过渡驱动自然长高，参见 react-neko-chat styles.css。 */
-        body.galgame-mode-enabled #react-chat-window-shell {
+        body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 320px !important;
         }
-        body.galgame-mode-enabled {
+        body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) {
             min-height: 385px !important;
         }
 
@@ -276,43 +277,43 @@
            之上。窗口偏小时 input-shell 整块被推出可视区，用户点不到也敲不了字。
            身上贴 composer-has-attachments 时直接抬高 shell/body 兜住附件 + input
            的总高度（385 ≈ chat-body 留白 + 90 附件 + ~190 输入区）。 */
-        body.composer-has-attachments #react-chat-window-shell {
+        body.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 320px !important;
         }
-        body.composer-has-attachments {
+        body.composer-has-attachments:where(:not(.neko-same-window-chat)) {
             min-height: 385px !important;
         }
         /* GalGame + 附件并存的极端情况：两个兜底叠加，否则 attachments 仍能
            吃掉 galgame slot 的 ~110px 预算把输入区顶出。直接拉到 495px 让
            A/B/C + 附件 + 输入框三件套同屏可见。 */
-        body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell {
+        body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 430px !important;
         }
-        body.galgame-mode-enabled.composer-has-attachments {
+        body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) {
             min-height: 495px !important;
         }
         /* 屏幕小、窗口撑不到那么高（1366×768 放大到 150% 最多 430）：外壳不再比窗口高，
            选项、图片、输入框各让一点，发送和那排工具留在窗口里 */
         @media (max-height: 494px) {
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
                 min-height: calc(100vh - 60px) !important;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-galgame-slot.is-open {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-galgame-slot.is-open {
                 max-height: 68px;
                 overflow-y: auto;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-attachment-card {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-attachment-card {
                 width: 40px;
                 height: 40px;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .full-visit-bar {
                 flex-wrap: nowrap;
                 overflow-x: auto;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar > * {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .full-visit-bar > * {
                 flex: none;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-input {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-input {
                 min-height: 36px;
             }
         }
@@ -324,66 +325,6 @@
         #react-chat-window-shell .composer-bottom-tools > .composer-tool-divider:nth-last-child(2) {
             display: inline !important;
         }
-        /* 隐藏旧版 chat */
-        #chat-container { display: none !important; }
-        /* 旧版 chat 样式保留但不激活（app-*.js 的 getElementById 依赖 DOM 存在）*/
-        /*chat-container 填满窗口（窗口大小由 JS 控制）*/
-        .legacy-chat-style #chat-container {
-            position: fixed !important;
-            left: 0 !important; top: 0 !important;
-            width: 100% !important; height: 100% !important;
-            max-height: 100% !important;
-            border: none !important; margin: 0 !important;
-            bottom: auto !important; right: auto !important;
-            /* 独立窗口容器始终 100%，禁用 index.css 的 width/height 过渡
-               —— 否则 setBounds 缩窗时容器会动画延迟跟随，导致跳变 */
-            transition: box-shadow 0.2s ease, transform 0.32s ease !important;
-        }
-        #chat-container::before { border-radius: 8px !important; }
-        #chat-header { cursor: grab; user-select: none; }
-
-        /* 折叠态毛线球 */
-        #chat-container.minimized {
-            width: 51px !important; height: 51px !important;
-            max-height: 51px !important; min-width: 0 !important; min-height: 0 !important;
-            border-radius: 50% !important;
-            background: transparent image-set(url('/static/assets/neko-idle/chat-minimized-yarn-ball-116.png?v={{ static_asset_version }}') 1x, url('/static/assets/neko-idle/chat-minimized-yarn-ball-232.png?v={{ static_asset_version }}') 2x) center / contain no-repeat !important;
-            box-shadow: none !important;
-            animation: none !important;
-            cursor: pointer !important;
-            image-rendering: auto !important;
-            left: 50% !important; top: 50% !important;
-            transform: translate(-50%, -50%) !important;
-            overflow: visible !important;
-        }
-        /* 折叠态禁用原生拖拽，改用 JS 手动拖拽 + 点击展开 */
-        #chat-container.minimized,
-        #chat-container.minimized * {
-            -webkit-app-region: no-drag !important;
-        }
-        /* 折叠球拖拽中：禁用呼吸动画和 box-shadow，减少透明窗口 setBounds 重绘开销 */
-        #chat-container.minimized.dragging {
-            animation: none !important;
-            box-shadow: none !important;
-            transition: none !important;
-        }
-        #chat-container.minimized::before {
-            border-radius: 50% !important;
-            background: transparent !important;
-        }
-
-        /* resize 手柄 */
-        #neko-resize-handle {
-            position: absolute; right: 2px; bottom: 2px;
-            width: 16px; height: 16px; z-index: 100;
-            cursor: nwse-resize; opacity: 0.7; pointer-events: auto;
-            background-image: linear-gradient(135deg,
-                transparent 0 35%, rgba(68,183,254,.42) 35% 43%,
-                transparent 43% 52%, rgba(68,183,254,.58) 52% 60%,
-                transparent 60% 70%, rgba(68,183,254,.78) 70% 78%,
-                transparent 78% 100%);
-        }
-        #neko-resize-handle:hover { opacity: 1; }
 
         /* 暗色模式透明背景覆盖 —— dark-mode.css / index.css 的 max-width:768px
            媒体查询会将 html/body 背景设为 #000，但 chat 窗口宽度 400px 始终命中。
@@ -395,88 +336,6 @@
         html[data-theme="dark"]:not(.lanlan-pet-mode),
         html[data-theme="dark"]:not(.lanlan-pet-mode) body {
             background: transparent !important;
-        }
-
-        /* resize 期间：CSS 变量即时跟随鼠标，min() 确保不超过 viewport 防止裁切
-           —— 缩小时 CSS 变量 < viewport → 即时生效；放大时 CSS 变量 > viewport → 钳位到 100vw/vh，等 setBounds 追上 */
-        html.neko-resizing #chat-container {
-            width: min(var(--neko-resize-w, 100%), 100vw) !important;
-            height: min(var(--neko-resize-h, 100%), 100vh) !important;
-            max-height: min(var(--neko-resize-h, 100%), 100vh) !important;
-            transition: none !important;
-        }
-        html.neko-resizing #chat-container::before {
-            /* 禁用 backdrop-filter 大幅减少 resize 期间 GPU 重绘压力 */
-            backdrop-filter: none !important;
-            -webkit-backdrop-filter: none !important;
-            transition: none !important;
-        }
-        html.neko-resizing #chat-content-wrapper {
-            scroll-behavior: auto !important;
-        }
-
-        /* 折叠动画：缩小 + 淡出 */
-        #chat-container.neko-collapsing {
-            transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-                        opacity 0.28s ease !important;
-            transform-origin: left bottom !important;
-            transform: scale(0.12) !important;
-            opacity: 0 !important;
-            pointer-events: none !important;
-            overflow: hidden !important;
-        }
-        /* 展开动画起始态 */
-        #chat-container.neko-expand-start {
-            transform: scale(0.12) !important;
-            opacity: 0 !important;
-            transition: none !important;
-            pointer-events: none !important;
-        }
-        /* 展开动画目标态 */
-        #chat-container.neko-expanding {
-            transform: scale(1) !important;
-            opacity: 1 !important;
-            transition: transform 0.28s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-                        opacity 0.28s ease !important;
-            transform-origin: left bottom !important;
-            pointer-events: none !important;
-        }
-
-        /* 独立窗口始终使用桌面样式，屏蔽 index.css / dark-mode.css 768px 移动端媒体查询
-           —— 300px 缓冲扩展策略会使 viewport 跨越 768px 断点，导致布局跳变 */
-        #chat-header {
-            height: 48px !important;
-            font-size: inherit !important;
-        }
-        #chat-content-wrapper {
-            padding: 16px !important;
-            padding-top: 48px !important;
-            background: rgba(249, 249, 249, 0.7) !important;
-        }
-        #text-input-area {
-            padding: 12px !important;
-            background: rgba(255, 255, 255, 0.5) !important;
-            /* 禁用 index.css 的 transition: all 0.3s，避免 resize 时布局动画 */
-            transition: none !important;
-        }
-        #textInputBox {
-            height: 102px !important;
-        }
-        #button-group {
-            gap: 6px !important;
-        }
-        #textSendButton,
-        #screenshotButton {
-            padding: 8px 16px !important;
-            font-size: inherit !important;
-            min-width: auto !important;
-        }
-        /* 暗色模式同理（桌面默认值：dark-mode.css line 146, 172）*/
-        [data-theme="dark"] #chat-content-wrapper {
-            background: rgba(25, 25, 25, 0.8) !important;
-        }
-        [data-theme="dark"] #text-input-area {
-            background: rgba(40, 40, 40, 0.65) !important;
         }
     </style>
 </head>
@@ -507,62 +366,6 @@
     <div id="live2d-container" style="display:none;"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" style="display:none;"><canvas id="vrm-canvas"></canvas></div>
     <div id="subtitle-display" class="hidden" style="display:none;"><span id="subtitle-text"></span></div>
-
-    <!-- 与 index.html 完全相同的 chat DOM -->
-    <div id="chat-container">
-        <div id="chat-header">
-            <img src="/static/icons/chat_icon.png" data-i18n-alt="chat.title" alt="对话"
-                style="width:28px;height:28px;object-fit:contain;margin-right:6px;vertical-align:middle;image-rendering:-webkit-optimize-contrast;image-rendering:crisp-edges;">
-            <span id="chat-title" data-i18n="chat.title">対話</span>
-        </div>
-        <button id="toggle-chat-btn" data-i18n-title="common.minimize" title="最小化"><img
-                src='/static/icons/expand_icon_off.png' alt="最小化" data-i18n-alt="common.minimize"
-                width="32" height="32" style="object-fit:cover;pointer-events:none;"></button>
-        <div id="chat-tooltip" data-i18n="chat.tooltip">✨ 対話区</div>
-        <div id="chat-content-wrapper">
-            <div id="chatContainer"></div>
-        </div>
-        <div id="text-input-area">
-            <div id="screenshot-thumbnail-container">
-                <div id="screenshots-header">
-                    <span id="screenshots-title" data-i18n="chat.screenshotsTitle">📸 待发送截图</span><span
-                        id="screenshot-count-wrapper"> (<span id="screenshot-count">0</span>)</span>
-                    <button id="clear-all-screenshots" data-i18n="chat.clearAll">清空全部</button>
-                </div>
-                <div id="screenshots-list"></div>
-            </div>
-            <div id="text-input-row">
-                <textarea id="textInputBox" data-i18n-placeholder="chat.textInputPlaceholder"
-                    placeholder="文字聊天模式...回车发送，Shift+回车换行" tabindex="0"></textarea>
-                <div id="button-group">
-                    <button id="textSendButton"><img src="/static/icons/send_icon.png" alt=""><span
-                            data-i18n="chat.send">发送</span></button>
-                    <button id="screenshotButton"><img src="/static/icons/chat_shot.png" alt=""><span
-                            class="desktop-text" data-i18n="chat.screenshot">截图</span><span class="mobile-text"
-                            data-i18n="chat.takePhoto">拍照</span></button>
-                </div>
-            </div>
-        </div>
-        <div id="neko-resize-handle"></div>
-    </div>
-
-    <!--
-        ⚠️ 以下按钮永远不会显示，但绝对不能删除！
-        JS 层（app-buttons.js / app-websocket.js / app-screen.js 等）通过
-        getElementById 获取这些元素的引用，用来：
-          1. 绑定 click 事件 → 触发 WebSocket 后端调用（start_session / end_session / stream_data）
-          2. 读写 disabled / active / recording 等状态 → 判断当前会话模式
-        删除这些元素会导致 getElementById 返回 null，所有语音、屏幕共享、会话管理功能静默失败。
-        因为用户永远看不到这些按钮，所以也不需要做 i18n 翻译。
-    -->
-    <div id="sidebar" style="display:none;">
-        <button id="micButton">开始语音</button>
-        <button id="muteButton" disabled>暂停</button>
-        <button id="screenButton" disabled>屏幕</button>
-        <button id="stopButton" disabled>停止</button>
-        <button id="resetSessionButton">重置</button>
-        <button id="returnSessionButton">返回</button>
-    </div>
 
     <!-- React Chat（与 index.html 完全相同的 DOM 结构）-->
     <!-- overlay 默认 hidden（与 index.html 一致）：在 React 挂载完成、shell 已带
@@ -671,6 +474,8 @@
 
     <!-- 跳过：Live2D/VRM/Three.js、common_ui.js(DOM拖拽不兼容)、touch-config、tutorial -->
     <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
@@ -688,6 +493,7 @@
 
     <!-- app 模块（与 index.html 完全相同的加载顺序）-->
     <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
@@ -727,13 +533,7 @@
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
@@ -746,6 +546,7 @@
     <script src="/static/app/app-chat-adapter.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-reply-tail.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/display-relay.js?v={{ static_asset_version }}"></script>
     <script src="/static/vrm/motion/bridge.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-telemetry.js?v={{ static_asset_version }}"></script>
@@ -763,6 +564,9 @@
     <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
     <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-01-surface-protocol.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
@@ -772,6 +576,9 @@
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
     <!-- 毛线球和聊天条同窗（桌面版 Windows、macOS）：视图换原点时把本页按像素摆的元素挪回原位 -->
     <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/standalone-window-adapter.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/legacy-desktop-shim.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/game-lease-bridge.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
@@ -789,914 +596,6 @@
     <!-- Independent chat windows surface the same retained persona choices. -->
     <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version }}"></script>
 
-    <script>
-    // =====================================================================
-    // 独立窗口：窗口级 resize / 折叠（拖拽由 -webkit-app-region: drag 原生处理）
-    // =====================================================================
-    (function() {
-        'use strict';
-        var W = window.nekoChatWindow;
-        if (!W) return;
-
-        var box = document.getElementById('chat-container');
-        var hdr = document.getElementById('chat-header');
-        var btn = document.getElementById('toggle-chat-btn');
-        var wrap = document.getElementById('chat-content-wrapper');
-        var tia = document.getElementById('text-input-area');
-        var rh  = document.getElementById('neko-resize-handle');
-        var hasVisibleLegacyBox = !!(
-            box && (typeof window.getComputedStyle !== 'function' || window.getComputedStyle(box).display !== 'none')
-        );
-
-        // BALL: 折叠态毛线球窗口总尺寸（CSS .minimized 51px 内容 + 32px Electron 窗口边框/透明余量）
-        var BALL = 83;
-        // NEKO-PC full 折叠由主进程落成 88×88；保留 2px DWM/缩放取整容差。
-        // 不能复用 BALL + 4（87），否则页面重载时会把真实 88px 球误判为展开窗口并撑高。
-        var ELECTRON_COLLAPSED_MAX_SIZE = 90;
-        var MIN_W = 300;
-        var MIN_H_BASE = 200;
-        // GalGame 模式开启时输入框需要额外 ~110px 容纳 A/B/C 选项 + 间距，
-        // 否则用户首次进入会看到选项被裁切到 send 按钮下方。
-        // GAL 模式的 320px 是内容壳最低高度；独立窗口还有 top/bottom inset，
-        // 需要把外层窗口最小高度抬高，否则压扁后输入区底部会被窗口裁掉。
-        var MIN_H_GALGAME = 385;
-        // 附件预览（截图 / 导入图片）也需要相同量级的兜底：单卡片 90px + 内边距，
-        // 没有兜底时窗口偏小附件会把 input-shell 推出可视区。和 galgame 同级（385）。
-        var MIN_H_ATTACHMENTS = 385;
-        // 极端情况：galgame slot 与附件预览并存。两份预算叠加（slot ~110 + 附件 ~110）。
-        var MIN_H_GALGAME_ATTACHMENTS = 495;
-        function isGalgameModeOn() {
-            return !!(document.body && document.body.classList.contains('galgame-mode-enabled'));
-        }
-        function hasComposerAttachments() {
-            return !!(document.body && document.body.classList.contains('composer-has-attachments'));
-        }
-        function currentMinH() {
-            var gal = isGalgameModeOn();
-            var att = hasComposerAttachments();
-            if (gal && att) return MIN_H_GALGAME_ATTACHMENTS;
-            if (gal) return MIN_H_GALGAME;
-            if (att) return MIN_H_ATTACHMENTS;
-            return MIN_H_BASE;
-        }
-        function isReactElectronCollapsed() {
-            var shell = document.getElementById('react-chat-window-shell');
-            return !!(shell && (
-                shell.classList.contains('neko-e-collapsed') ||
-                shell.classList.contains('neko-e-animating') ||
-                shell.classList.contains('is-minimized') ||
-                shell.classList.contains('is-collapsing') ||
-                shell.classList.contains('is-expanding')
-            ));
-        }
-        Object.defineProperty(window, '__nekoChatMinH', {
-            get: currentMinH,
-            configurable: true
-        });
-
-        // GalGame 模式开/关、或附件 0↔N 切换时，若当前窗口高度小于新最小值，
-        // 主动 setBounds 撑高，否则切到 ON / 贴上附件后会看到内容被窗口裁掉。
-        function syncWindowToMinH() {
-            if (collapsed || resizing || animating || isReactElectronCollapsed()) return;
-            var minH = currentMinH();
-            try {
-                W.getBounds().then(function(b) {
-                    if (!b) return;
-                    if (isReactElectronCollapsed()) return;
-                    if (b.width <= ELECTRON_COLLAPSED_MAX_SIZE && b.height <= ELECTRON_COLLAPSED_MAX_SIZE) return;
-                    if (b.height >= minH) return;
-                    W.setBounds(b.x, b.y, b.width, minH);
-                });
-            } catch (_) {}
-        }
-        // body class 由 app-react-chat-window 在 toggle 时刷新；这里订阅
-        // 主动同步事件，避免轮询 / MutationObserver 的重绘开销。
-        window.addEventListener('react-chat-window:galgame-mode-change', syncWindowToMinH);
-        // 附件 0↔N 切换走对称事件；setComposerAttachments 在 dedupe 后只在
-        // 跨边界时 dispatch，所以这里不会因为附件计数增减触发不必要的 setBounds。
-        window.addEventListener('react-chat-window:composer-attachments-change', syncWindowToMinH);
-        // 启动时不再主动撑高：app-react-chat-window 在 storage barrier 之后
-        // 调 setGalgameModeEnabled(readPref) 把 false→true 翻转一次，change 事件
-        // 兜底；ON 持久化时这条路径必走、OFF 持久化时不会触发不必要的扩大。
-
-        var collapsed = false;
-        var animating = false;
-        var savedWH = null;
-        var resizing = false;
-
-        // ---- 滚动辅助 ----
-        // 在 scroll 事件中持续跟踪是否处于底部附近，
-        // MutationObserver / resize 回调使用缓存值而非重新计算，
-        // 避免 DOM 变更后 scrollHeight 已增大导致 isNearBottom() 误判。
-        var wasNearBottom = true;
-        function isNearBottom() {
-            if (!wrap) return true;
-            return wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 60;
-        }
-        function scrollToBottom(instant) {
-            if (!hasVisibleLegacyBox || !wrap || !wasNearBottom) return;
-            wrap.scrollTo({ top: wrap.scrollHeight, behavior: instant ? 'instant' : 'smooth' });
-            wasNearBottom = true;
-        }
-        if (hasVisibleLegacyBox && wrap) {
-            wrap.addEventListener('scroll', function() {
-                wasNearBottom = isNearBottom();
-            });
-            new MutationObserver(function() { scrollToBottom(resizing); })
-                .observe(wrap, { childList: true, subtree: true });
-        }
-        // resize 期间也跟随滚动
-        window.addEventListener('resize', function() {
-            if (collapsed) return;
-            scrollToBottom(resizing);
-        });
-
-        // tooltip 自动消失
-        var tooltip = document.getElementById('chat-tooltip');
-        if (tooltip) setTimeout(function(){ tooltip.classList.add('hidden'); }, 5000);
-
-        // ===================== resize handle（右下角拖拽调整大小）=====================
-        // 预缓冲策略：mousedown 时将窗口扩展到工作区最大可用空间，
-        // 拖拽期间仅更新 CSS 变量（零 IPC），mouseup 时一次 setBounds 裁剪至最终尺寸。
-        var _pendingBounds = null;
-        var _expandMax = null;
-        var _cleanupTimer = 0;
-        var _cleanupListener = null;
-        var anchorSX = 0, anchorSY = 0;
-        var snapBounds = null;
-
-        if (rh) rh.addEventListener('mousedown', function(e) {
-            if (collapsed || animating) return;
-            e.preventDefault();
-            e.stopPropagation();
-
-            resizing = true;
-            anchorSX = e.screenX;
-            anchorSY = e.screenY;
-
-            // 同步快照窗口位置/尺寸
-            snapBounds = {
-                x: window.screenX,
-                y: window.screenY,
-                w: window.outerWidth,
-                h: window.outerHeight
-            };
-
-            var root = document.documentElement;
-            // 初始 CSS 变量 = 当前尺寸，防止容器暂时撑满缓冲区
-            root.style.setProperty('--neko-resize-w', snapBounds.w + 'px');
-            root.style.setProperty('--neko-resize-h', snapBounds.h + 'px');
-            root.classList.add('neko-resizing');
-
-            // 移除上一轮残留的 cleanup 监听，防止新拖拽期间误触清理
-            if (_cleanupListener) {
-                window.removeEventListener('resize', _cleanupListener);
-                _cleanupListener = null;
-            }
-            if (_cleanupTimer) { clearTimeout(_cleanupTimer); _cleanupTimer = 0; }
-
-            // 异步获取工作区，预扩展窗口至工作区最大可用空间
-            _expandMax = null;
-            W.getWorkArea().then(function(wa) {
-                if (!wa || !resizing) return;
-                _expandMax = {
-                    w: wa.x + wa.width - snapBounds.x,
-                    h: wa.y + wa.height - snapBounds.y
-                };
-                // 预扩展到工作区最大尺寸（窗口透明，扩展区域不可见）
-                // 这样无论用户拖多快，CSS 变量都不会超出 viewport
-                W.setBounds(snapBounds.x, snapBounds.y, _expandMax.w, _expandMax.h);
-            });
-        });
-
-        document.addEventListener('mousemove', function(e) {
-            if (!resizing || !snapBounds) return;
-
-            var dx = e.screenX - anchorSX;
-            var dy = e.screenY - anchorSY;
-            var w = Math.max(MIN_W, snapBounds.w + dx);
-            var h = Math.max(currentMinH(), snapBounds.h + dy);
-            if (_expandMax) {
-                w = Math.min(w, _expandMax.w);
-                h = Math.min(h, _expandMax.h);
-            }
-
-            _pendingBounds = { x: snapBounds.x, y: snapBounds.y, w: w, h: h };
-            document.body.style.cursor = 'nwse-resize';
-
-            // 仅更新 CSS 变量（同步零延迟），不调 setBounds — 零 IPC 开销
-            var root = document.documentElement;
-            root.style.setProperty('--neko-resize-w', w + 'px');
-            root.style.setProperty('--neko-resize-h', h + 'px');
-        });
-
-        document.addEventListener('mouseup', function() {
-            if (!resizing) return;
-            resizing = false;
-            document.body.style.cursor = '';
-
-            var root = document.documentElement;
-            var fw = _pendingBounds ? _pendingBounds.w : snapBounds.w;
-            var fh = _pendingBounds ? _pendingBounds.h : snapBounds.h;
-
-            // 确保 CSS 变量最终值正确
-            root.style.setProperty('--neko-resize-w', fw + 'px');
-            root.style.setProperty('--neko-resize-h', fh + 'px');
-
-            // 单次 setBounds 裁剪窗口到最终尺寸
-            W.setBounds(snapBounds.x, snapBounds.y, fw, fh);
-
-            // 等待窗口实际 resize 至目标尺寸后，再移除 CSS 变量覆盖
-            var doCleanup = function() {
-                if (_cleanupTimer) { clearTimeout(_cleanupTimer); _cleanupTimer = 0; }
-                window.removeEventListener('resize', doCleanup);
-                _cleanupListener = null;
-                // 用双 rAF 保证浏览器已将窗口尺寸更新到 DOM
-                requestAnimationFrame(function() {
-                    requestAnimationFrame(function() {
-                        root.classList.remove('neko-resizing');
-                        root.style.removeProperty('--neko-resize-w');
-                        root.style.removeProperty('--neko-resize-h');
-                    });
-                });
-            };
-            _cleanupListener = doCleanup;
-            window.addEventListener('resize', doCleanup);
-            _cleanupTimer = setTimeout(doCleanup, 300);
-
-            _pendingBounds = null;
-            _expandMax = null;
-            snapBounds = null;
-        });
-
-        // ===================== 折叠/展开（带动画）=====================
-        if (btn) btn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            if (animating) return;
-            // 展开态 btn 仍触发折叠
-            if (!collapsed) collapseChat();
-        });
-
-        // ===================== 折叠态手动拖拽 + 点击展开 =====================
-        // 拖拽由主进程 DRAG_START/DRAG_STOP 驱动（用 screen.getCursorScreenPoint 轮询），
-        // 避免 Chromium 合成 mousemove 时 screenX 偏移导致的反馈环漂移。
-        var _ballDragging = false, _ballMoved = false;
-        var _ballSX = 0, _ballSY = 0;
-        var CLICK_THRESH = 5;
-
-        if (box) {
-            box.addEventListener('mousedown', function(e) {
-                if (!collapsed || animating) return;
-                e.preventDefault();
-                _ballDragging = true;
-                _ballMoved = false;
-                _ballSX = e.screenX;
-                _ballSY = e.screenY;
-                // 拖拽期间禁用呼吸动画等昂贵效果，大幅减少透明窗口 setBounds 的重绘开销
-                box.classList.add('dragging');
-                // 将 mousedown 时刻的精确 screen 坐标传给主进程，消除 IPC 延迟偏差
-                W.dragStart(e.screenX, e.screenY);
-            });
-        }
-
-        document.addEventListener('mousemove', function(e) {
-            if (!_ballDragging) return;
-            // 注意：Chromium 在 SetWindowPos 后合成的 mousemove 的 screenX 不可靠，
-            // 但仅用于阈值判断（是点击还是拖拽），不用于计算窗口位置，所以可接受。
-            var dx = e.screenX - _ballSX;
-            var dy = e.screenY - _ballSY;
-            if (Math.abs(dx) > CLICK_THRESH || Math.abs(dy) > CLICK_THRESH) {
-                _ballMoved = true;
-            }
-        });
-
-        document.addEventListener('mouseup', function() {
-            if (!_ballDragging) return;
-            _ballDragging = false;
-            if (box) box.classList.remove('dragging');
-            W.dragStop();
-            if (!_ballMoved && collapsed && !animating) {
-                expandChat();
-            } else if (_ballMoved && collapsed) {
-                // 拖拽结束后检测出界并回弹
-                checkBoundsAndSnap();
-            }
-        });
-
-        function collapseChat() {
-            animating = true;
-            W.getBounds().then(function(b) {
-                if (!b) { animating = false; return; }
-                savedWH = { w: b.width, h: b.height };
-
-                if (!box) {
-                    doCollapse(b);
-                    return;
-                }
-
-                // 启动缩小 + 淡出动画
-                box.classList.add('neko-collapsing');
-
-                var finished = false;
-                var onTransEnd = function(ev) {
-                    if (ev.propertyName !== 'transform') return;
-                    box.removeEventListener('transitionend', onTransEnd);
-                    if (!finished) { finished = true; doCollapse(b); }
-                };
-                box.addEventListener('transitionend', onTransEnd);
-
-                // 安全超时
-                setTimeout(function() {
-                    box.removeEventListener('transitionend', onTransEnd);
-                    if (!finished) { finished = true; doCollapse(b); }
-                }, 400);
-            });
-        }
-
-        function doCollapse(b) {
-            if (collapsed) return;
-            collapsed = true;
-
-            // 隐藏内容区
-            if (hdr) hdr.style.display = 'none';
-            if (wrap) wrap.style.display = 'none';
-            if (tia) tia.style.display = 'none';
-            if (rh) rh.style.display = 'none';
-
-            // 计算呼吸球位置（左下角对齐）
-            var cx = b.x;
-            var cy = b.y + b.height - BALL;
-            W.getWorkArea().then(function(wa) {
-                if (wa) {
-                    cx = Math.max(wa.x, Math.min(wa.x + wa.width - BALL, cx));
-                    cy = Math.max(wa.y, Math.min(wa.y + wa.height - BALL, cy));
-                }
-                W.setBounds(cx, cy, BALL, BALL);
-
-                // 等窗口实际缩小后再显示呼吸球
-                var shown = false;
-                var showBall = function() {
-                    if (shown) return;
-                    shown = true;
-                    window.removeEventListener('resize', showBall);
-                    if (box) {
-                        box.classList.remove('neko-collapsing');
-                        box.classList.add('minimized');
-                    }
-                    animating = false;
-                };
-                window.addEventListener('resize', showBall);
-                setTimeout(showBall, 200);
-            });
-        }
-
-        function expandChat() {
-            animating = true;
-            var w = savedWH ? savedWH.w : 400;
-            var h = savedWH ? savedWH.h : 560;
-
-            W.getBounds().then(function(b) {
-                if (!b) { animating = false; return; }
-                var newX = b.x;
-                var newY = b.y + BALL - h;
-
-                W.getWorkArea().then(function(wa) {
-                    if (wa) {
-                        // 钳制尺寸到工作区，防止在更小屏幕上展开溢出
-                        w = Math.min(w, wa.width);
-                        h = Math.min(h, wa.height);
-                        newX = Math.max(wa.x, Math.min(wa.x + wa.width - w, newX));
-                        newY = Math.max(wa.y, Math.min(wa.y + wa.height - h, newY));
-                    }
-
-                    // 1. setBounds 到目标尺寸
-                    W.setBounds(newX, newY, w, h);
-
-                    // 2. 等窗口 resize 后启动展开动画
-                    var started = false;
-                    var startExpand = function() {
-                        if (started) return;
-                        started = true;
-                        window.removeEventListener('resize', startExpand);
-
-                        collapsed = false;
-
-                        if (hdr) hdr.style.display = '';
-                        if (wrap) wrap.style.display = '';
-                        if (tia) tia.style.display = '';
-                        if (rh) rh.style.display = '';
-
-                        if (!box) {
-                            finishExpand();
-                            return;
-                        }
-
-                        // 移除 minimized，设置展开起始态（缩小 + 透明）
-                        box.classList.remove('minimized');
-                        box.classList.add('neko-expand-start');
-
-                        // 强制 reflow 提交起始态，再切换到展开动画
-                        void box.offsetHeight;
-                        box.classList.remove('neko-expand-start');
-                        box.classList.add('neko-expanding');
-
-                        var done = false;
-                        var onEnd = function(ev) {
-                            if (ev.propertyName !== 'transform') return;
-                            box.removeEventListener('transitionend', onEnd);
-                            if (!done) { done = true; finishExpand(); }
-                        };
-                        box.addEventListener('transitionend', onEnd);
-                        setTimeout(function() {
-                            box.removeEventListener('transitionend', onEnd);
-                            if (!done) { done = true; finishExpand(); }
-                        }, 400);
-                    };
-                    window.addEventListener('resize', startExpand);
-                    setTimeout(startExpand, 150);
-                });
-            });
-        }
-
-        function finishExpand() {
-            if (box) box.classList.remove('neko-expanding');
-            animating = false;
-            scrollToBottom(false);
-        }
-
-        // ===================== 游戏窗口联动（收缩 → 还原）=====================
-        // mini-game 路由激活时把 chat.html 收成呼吸球（复用已有 collapseChat
-        // 动画+样式，等同于用户点击右上角最小化按钮的效果）并搬到工作区左下角；
-        // 路由结束时按之前的 (bounds, collapsed?) 快照还原。
-        //
-        // 单一事件源：app-websocket.js 收到 ``game_window_state_change`` 后
-        // dispatch ``neko-game-window-state-change``，多窗口模式 RAW_MESSAGE
-        // forwarding 自动转给 chat.html follower。closed 路径覆盖率与
-        // ``is_game_route_active`` 同源（_finalize 翻 false 时一并推 closed），
-        // 不会出现"游戏已结束但 UI 仍锁着球态"的孤岛。
-        var _gameMinimizeSnap = null;
-        // "用户当前是否仍应处于游戏最小化态"的目标态。所有异步分支（getBounds
-        // / rAF / collapseChat 700ms 落定 / restore 100ms 展开）都拿这个 flag
-        // 跟事件入口对照来判定 stale。
-        //
-        // 修两条 race：
-        // (1) codex P2：原版只在异步回调里写 _gameMinimizeSnap。opened →
-        //     getBounds pending 期间收到 closed → restore 因 snap=null 早返
-        //     → getBounds 落地把 snap 写出来 + 收成球态搬左下角 → 无 closed
-        //     抵消 → UI 永远卡球态。
-        // (2) CodeRabbit Major：closed 撞上 collapseChat() 进行中时，原版
-        //     restore 走 fallback setBounds 回原 bounds，但 doCollapse 内部
-        //     的 getWorkArea+setBounds 在动画 transitionend 后才跑，会把窗口
-        //     再 setBounds 到 ball 位 → 用户看到游戏已结束但聊天框已经被收
-        //     成球态、停在原始底部。
-        //
-        // 修法：
-        // - opened 设 active=true 后调 _gameMinimizeForGame，每条 await 出口
-        //   都 re-check active；closed 同理设 active=false 后调 restore。
-        // - restore 看到 animating=true 时 rAF 重试到动画落定再消费快照——避
-        //   开 doCollapse / expandChat 内部 setBounds 与 restore setBounds 抢位。
-        var _gameWindowActive = false;
-
-        function _moveBallToWorkAreaBottomLeft() {
-            return W.getWorkArea().then(function(wa) {
-                if (!wa) return;
-                if (!collapsed) return; // 状态在异步等待期变了 → 放弃，避免把展开窗口吸到 BALL 尺寸
-                // codex P1：getWorkArea pending 期间 closed 可能已到 → restore
-                // 已经把窗口搬回原 bounds；此时再 setBounds 到工作区左下角会
-                // 把刚还原的位置又覆盖掉，留个孤儿球在屏幕角。recheck 游戏态
-                // flag 与 snap 双双健在才搬位。
-                if (!_gameWindowActive || !_gameMinimizeSnap) return;
-                W.setBounds(wa.x, wa.y + wa.height - BALL, BALL, BALL);
-            });
-        }
-
-        function _gameMinimizeForGame() {
-            if (!_gameWindowActive || _gameMinimizeSnap) return;
-            if (animating) {
-                // 正在收/展过程中 → 等下一帧重试；rAF callback 自身仍 re-check
-                // active，closed 在 rAF 期间到达会让重试 noop
-                requestAnimationFrame(_gameMinimizeForGame);
-                return;
-            }
-            W.getBounds().then(function(b0) {
-                if (!b0 || !_gameWindowActive || _gameMinimizeSnap) return;
-                _gameMinimizeSnap = {
-                    bounds: { x: b0.x, y: b0.y, width: b0.width, height: b0.height },
-                    wasCollapsed: collapsed,
-                    // savedWH 是 collapseChat 折叠时记的展开尺寸；如果用户进游戏前
-                    // 已经手动折叠过一次，这个值非空，要原样保留以便 closed 还原后
-                    // 再用户手点展开时尺寸不变。
-                    savedWHBefore: savedWH ? { w: savedWH.w, h: savedWH.h } : null
-                };
-                if (collapsed) {
-                    _moveBallToWorkAreaBottomLeft();
-                } else {
-                    collapseChat();
-                    // collapseChat → doCollapse 内部链路：transitionend / 200ms timeout
-                    // 之后 collapsed=true、animating=false。这里给一个保守 700ms
-                    // 缓冲（400ms 折叠动画 + 200ms ball-show + 100ms IPC 余量），
-                    // 折叠真落定后再搬位置。
-                    setTimeout(function() {
-                        if (!_gameWindowActive || !_gameMinimizeSnap) return;
-                        if (collapsed && !animating) _moveBallToWorkAreaBottomLeft();
-                    }, 700);
-                }
-            });
-        }
-
-        function _gameRestoreAfterGame() {
-            if (_gameWindowActive || !_gameMinimizeSnap) return;
-            if (animating) {
-                // collapseChat / expandChat 进行中时不能立刻消费快照——doCollapse
-                // 的 getWorkArea+setBounds（或 expandChat 的对偶链）会在动画
-                // transitionend 后跑、把窗口拉到自己的目标位，覆盖 restore
-                // setBounds。等 animating 落定后再走 restore 主链路。
-                requestAnimationFrame(_gameRestoreAfterGame);
-                return;
-            }
-            // snap 一旦在本帧消费就 null 出去，避免 rAF 重入二次消费
-            var snap = _gameMinimizeSnap;
-            _gameMinimizeSnap = null;
-            if (snap.wasCollapsed) {
-                if (!collapsed) {
-                    // codex P2：进游戏前球态 + 用户在 game 期间手动点球展开了
-                    // → 当前是展开态，DOM 已 hdr/wrap/tia 显示。如果还按 snap.bounds
-                    // (BALL × BALL) setBounds，窗口被压成 82×82 但 DOM 仍展开 →
-                    // 内容裁切，UI broken 直到用户再次手动恢复。尊重用户当前展开
-                    // 意图，不强行复位窗口尺寸；只恢复 savedWHBefore（让用户下次
-                    // 主动 collapse 时尺寸是进游戏前那个，而不是 game 期 collapseChat
-                    // 写入的中间值）。
-                    if (snap.savedWHBefore) savedWH = { w: snap.savedWHBefore.w, h: snap.savedWHBefore.h };
-                    return;
-                }
-                // 进游戏前球态 + 现在仍是球态 → 球搬回原坐标即可，savedWH 还原
-                // 成进游戏之前的展开尺寸（不是当前游戏期间窗口尺寸的副本）
-                W.setBounds(snap.bounds.x, snap.bounds.y, snap.bounds.width, snap.bounds.height);
-                if (snap.savedWHBefore) savedWH = { w: snap.savedWHBefore.w, h: snap.savedWHBefore.h };
-                return;
-            }
-            // 进游戏前是展开态、当前是球态 → 把 expandChat 的目标尺寸钉到原 bounds
-            // 让动画展开到原大小；球先搬到原 bounds 的底部对齐位（与 expandChat
-            // 内部 newY = b.y + BALL - h 推算的"展开后还原原顶端"语义一致）。
-            if (!collapsed) {
-                // 异常态（用户在 game 期间手动展开了？）—— 至少 setBounds 回去，
-                // 不动画，不再调 expandChat（会被 animating guard 拦住）。注：
-                // animating 在此分支已被入口的 rAF 等待保证为 false，不需要再
-                // OR 一遍（github-code-quality bot 指出原版 `|| animating` 永
-                // 远为 false 是 dead branch）。
-                W.setBounds(snap.bounds.x, snap.bounds.y, snap.bounds.width, snap.bounds.height);
-                if (snap.savedWHBefore) savedWH = { w: snap.savedWHBefore.w, h: snap.savedWHBefore.h };
-                return;
-            }
-            var b = snap.bounds;
-            W.setBounds(b.x, b.y + b.height - BALL, BALL, BALL);
-            setTimeout(function() {
-                // 100ms 内若 opened 又来（race：closed → restore → opened，
-                // 100ms 期间 active 翻 true），不再 expand 让新 opened 链路接手
-                if (_gameWindowActive) return;
-                if (!collapsed || animating) return;
-                savedWH = { w: b.width, h: b.height };
-                expandChat();
-            }, 100);
-        }
-
-        var _drawingGuessChatHiddenSnap = null;
-        var _drawingGuessChatHideActive = false;
-        var _drawingGuessChatWasVisible = null;
-        var _drawingGuessChatHideGeneration = 0;
-        var _drawingGuessChatDocumentVisibilityEpoch = 0;
-        var _drawingGuessChatPendingShow = null;
-
-        document.addEventListener('visibilitychange', function() {
-            _drawingGuessChatDocumentVisibilityEpoch += 1;
-        });
-
-        function _isDrawingGuessGame(detail) {
-            var gameType = String((detail && detail.gameType) || '').toLowerCase().replace(/-/g, '_');
-            return gameType === 'drawing_guess';
-        }
-
-        function _drawingGuessChatVisibilitySnapshot() {
-            var visible = !document.hidden;
-            var epoch = _drawingGuessChatDocumentVisibilityEpoch;
-            if (typeof W.isIdleTargetAvailable === 'function') {
-                try {
-                    visible = W.isIdleTargetAvailable() === true;
-                } catch (_) {
-                    visible = false;
-                }
-            }
-            if (typeof W.getIdleTargetAvailabilityEpoch === 'function') {
-                try {
-                    var bridgeEpoch = Number(W.getIdleTargetAvailabilityEpoch());
-                    if (Number.isFinite(bridgeEpoch) && bridgeEpoch >= 0) epoch = bridgeEpoch;
-                } catch (_) {
-                    // The document visibility epoch remains a safe fallback.
-                }
-            }
-            return { visible: visible, epoch: epoch };
-        }
-
-        function _isDrawingGuessChatVisible() {
-            var visibility = _drawingGuessChatVisibilitySnapshot();
-            var pendingShow = _drawingGuessChatPendingShow;
-            _drawingGuessChatPendingShow = null;
-            // W.show() is one-way IPC. Until visibility advances, a following
-            // game must supersede that outstanding show with a matching hide.
-            return visibility.visible || !!(
-                pendingShow && pendingShow.epoch === visibility.epoch
-            );
-        }
-
-        function _hideChatForDrawingGuess() {
-            if (!_gameWindowActive) return;
-            if (typeof W.hide !== 'function' || typeof W.show !== 'function') {
-                _gameMinimizeForGame();
-                return;
-            }
-            if (!_drawingGuessChatHideActive) {
-                // Latch this before getBounds or hide: repeated reconciliation
-                // runs after W.hide() must not overwrite the pre-game state.
-                _drawingGuessChatWasVisible = _isDrawingGuessChatVisible();
-                _drawingGuessChatHideActive = true;
-                _drawingGuessChatHideGeneration += 1;
-            }
-            if (typeof W.setCompactChatBallTemporarilyHidden === 'function') {
-                W.setCompactChatBallTemporarilyHidden(true);
-            }
-            if (_drawingGuessChatHiddenSnap) {
-                if (_drawingGuessChatHiddenSnap.wasVisible) W.hide();
-                return;
-            }
-            if (animating) {
-                requestAnimationFrame(_hideChatForDrawingGuess);
-                return;
-            }
-            var hideGeneration = _drawingGuessChatHideGeneration;
-            function hideWithSnap(b0) {
-                if (hideGeneration !== _drawingGuessChatHideGeneration
-                    || !_drawingGuessChatHideActive || !_gameWindowActive || _drawingGuessChatHiddenSnap) return;
-                _drawingGuessChatHiddenSnap = {
-                    bounds: b0 ? { x: b0.x, y: b0.y, width: b0.width, height: b0.height } : null,
-                    savedWHBefore: savedWH ? { w: savedWH.w, h: savedWH.h } : null,
-                    wasVisible: _drawingGuessChatWasVisible === true
-                };
-                if (_drawingGuessChatHiddenSnap.wasVisible) W.hide();
-            }
-            if (typeof W.getBounds !== 'function') {
-                hideWithSnap(null);
-                return;
-            }
-            W.getBounds().then(hideWithSnap).catch(function() {
-                hideWithSnap(null);
-            });
-        }
-
-        function _restoreChatAfterDrawingGuess() {
-            // Invalidate getBounds callbacks before clearing the current
-            // ownership state; a later game round must not reuse old bounds.
-            _drawingGuessChatHideGeneration += 1;
-            _drawingGuessChatHideActive = false;
-            var snap = _drawingGuessChatHiddenSnap;
-            _drawingGuessChatHiddenSnap = null;
-            _drawingGuessChatWasVisible = null;
-            if (typeof W.show !== 'function') {
-                _gameRestoreAfterGame();
-                return;
-            }
-            if (typeof W.setCompactChatBallTemporarilyHidden === 'function') {
-                W.setCompactChatBallTemporarilyHidden(false);
-            }
-            if (snap && snap.wasVisible) {
-                var visibilityBeforeShow = _drawingGuessChatVisibilitySnapshot();
-                _drawingGuessChatPendingShow = { epoch: visibilityBeforeShow.epoch };
-                W.show();
-            }
-            if (!snap) return;
-            if (snap.bounds && typeof W.setBounds === 'function') {
-                W.setBounds(snap.bounds.x, snap.bounds.y, snap.bounds.width, snap.bounds.height);
-            }
-            if (snap.savedWHBefore) savedWH = { w: snap.savedWHBefore.w, h: snap.savedWHBefore.h };
-        }
-
-        window.addEventListener('neko-game-window-state-change', function(ev) {
-            var detail = ev && ev.detail ? ev.detail : {};
-            if (detail.action === 'opened') {
-                _gameWindowActive = true;
-                if (_isDrawingGuessGame(detail)) {
-                    _hideChatForDrawingGuess();
-                } else {
-                    _gameMinimizeForGame();
-                }
-            } else if (detail.action === 'closed') {
-                _gameWindowActive = false;
-                if (_drawingGuessChatHideActive || _drawingGuessChatHiddenSnap) {
-                    _restoreChatAfterDrawingGuess();
-                } else {
-                    _gameRestoreAfterGame();
-                }
-            }
-        });
-
-        // Bootstrap reconciliation：edge-triggered 的 game_window_state_change WS
-        // 事件只在 activate / finalize 推送，订阅者初次加载时若 route 已经在
-        // active 状态会听不到历史 opened（chat.html 是后开起来的窗口，可能
-        // game 已经先跑起来了）。init 路径主动查 /api/game/route/active，
-        // active 就自己 dispatch opened 让 UI 对齐。codex P1。
-        // closed 不需要 sync——初始 _gameWindowActive=false / snap=null 就是
-        // idle 状态，已对齐。
-        // WS reconnect 后 missing closed 的还原是更复杂的 case（需要订阅
-        // reconnect 事件 + 主动检查），本 PR 暂不覆盖。
-        (function syncGameWindowStateOnInit() {
-            var lan = '';
-            try {
-                if (window.appState && typeof window.appState.lanlan_name === 'string') {
-                    lan = window.appState.lanlan_name;
-                }
-                if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
-                    lan = window.lanlan_config.lanlan_name;
-                }
-            } catch (_) {}
-            if (!lan) {
-                // lanlan_name 还没解析出来 → 100ms 后重试一次（chat.html 通常
-                // 在 appState 已就绪后才挂这个 IIFE，但 storage barrier 等可能
-                // 让 appState 滞后，给一次 retry 兜底）
-                setTimeout(syncGameWindowStateOnInit, 100);
-                return;
-            }
-            // Bootstrap snapshot vs. live socket: this fetch can start while route
-            // A is active and resolve after A's `closed` event has already been
-            // handled, and the dispatch below would then re-open a dead route on
-            // this page. Every close path advances the route state revision, so
-            // compare it across the request the same way the reconnect
-            // reconciliation in app-websocket.js does.
-            var routeRevisionAtBootstrap = -1;
-            try {
-                if (window.appState) {
-                    routeRevisionAtBootstrap = Number(window.appState.gameRouteStateRevision) || 0;
-                }
-            } catch (_) {}
-            fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
-                .then(function(resp) { return resp && resp.ok ? resp.json() : null; })
-                .then(function(data) {
-                    if (!data || !data.active) return;
-                    try {
-                        if (routeRevisionAtBootstrap >= 0 && window.appState
-                            && (Number(window.appState.gameRouteStateRevision) || 0)
-                                !== routeRevisionAtBootstrap) {
-                            console.log('[GameWindow] 忽略晚到的启动路由快照');
-                            return;
-                        }
-                    } catch (_) {}
-                    try {
-                        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-                            detail: {
-                                action: 'opened',
-                                lanlanName: data.lanlan_name || lan,
-                                gameType: data.game_type || '',
-                                sessionId: data.session_id || '',
-                                routeInstanceId: data.sdk_route_instance_id || ''
-                            }
-                        }));
-                    } catch (_) {}
-                })
-                .catch(function() { /* 静默 —— bootstrap 失败不影响普通态 UI */ });
-        })();
-
-        // ===================== 边界检测与回弹 =====================
-        var _bounceAnim = null;
-        var _bouncing = false;
-
-        function checkBoundsAndSnap() {
-            if (animating || resizing || _bouncing) return;
-            var bx = window.screenX, by = window.screenY;
-            var bw = window.outerWidth, bh = window.outerHeight;
-
-            W.getWorkArea().then(function(wa) {
-                if (!wa || animating || resizing || _bouncing) return;
-
-                // 钳位：窗口完全在工作区内
-                var tx = Math.max(wa.x, Math.min(wa.x + wa.width - bw, bx));
-                var ty = Math.max(wa.y, Math.min(wa.y + wa.height - bh, by));
-
-                if (tx === bx && ty === by) return;
-
-                // 取消正在进行的回弹动画
-                if (_bounceAnim) { cancelAnimationFrame(_bounceAnim); _bounceAnim = null; }
-
-                _bouncing = true;
-                var startX = bx, startY = by;
-                var startTime = performance.now();
-                var DURATION = 220;
-
-                function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
-
-                function step(now) {
-                    var elapsed = now - startTime;
-                    var progress = Math.min(elapsed / DURATION, 1);
-                    var ease = easeOutCubic(progress);
-                    var cx = Math.round(startX + (tx - startX) * ease);
-                    var cy = Math.round(startY + (ty - startY) * ease);
-                    // 用 setBounds 替代 setPosition —— Windows 上 transparent 窗口
-                    // setPosition 会导致尺寸漂移（DWM 重新计算非客户区）
-                    W.setBounds(cx, cy, bw, bh);
-
-                    if (progress < 1) {
-                        _bounceAnim = requestAnimationFrame(step);
-                    } else {
-                        _bounceAnim = null;
-                        _bouncing = false;
-                    }
-                }
-                _bounceAnim = requestAnimationFrame(step);
-            });
-        }
-
-        // 拖拽结束检测：轮询 screenX/screenY，位置稳定后触发边界检查
-        (function() {
-            // 只有桌面端接管了完整窗的全部边界入口，才停用页面回弹。
-            if (W.managesFullChatWorkArea === true
-                && document.body.matches('.neko-electron-runtime[data-chat-host-kind="full"]')) return;
-            var lastX = window.screenX, lastY = window.screenY;
-            var wasMoving = false;
-            var stableFrames = 0;
-
-            setInterval(function() {
-                // 回弹动画 / 呼吸球拖拽期间跟踪位置但不检测
-                if (_bouncing || animating || resizing || _ballDragging) {
-                    lastX = window.screenX;
-                    lastY = window.screenY;
-                    wasMoving = false;
-                    stableFrames = 0;
-                    return;
-                }
-
-                var cx = window.screenX, cy = window.screenY;
-                if (cx !== lastX || cy !== lastY) {
-                    wasMoving = true;
-                    stableFrames = 0;
-                    lastX = cx;
-                    lastY = cy;
-                } else if (wasMoving) {
-                    stableFrames++;
-                    if (stableFrames >= 3) {
-                        wasMoving = false;
-                        stableFrames = 0;
-                        checkBoundsAndSnap();
-                    }
-                }
-            }, 60);
-        })();
-
-        console.log('[Chat Standalone] ready');
-
-        // ===== 截图结果监听（多窗口模式下 Pet 窗口代为全屏截图裁剪后回传）=====
-        window.addEventListener('neko:screenshot-result', function(e) {
-            var result = e.detail;
-            if (result && result.dataUrl) {
-                if (window.appButtons && typeof window.appButtons.enqueueCapturedScreenshotResult === 'function') {
-                    window.appButtons.enqueueCapturedScreenshotResult(result).catch(function(error) {
-                        console.warn('[Screenshot] proxy result queue failed:', error);
-                        if (typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(
-                                typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25',
-                                5000
-                            );
-                        }
-                    });
-                    return;
-                }
-                // 优先写入旧版 pending list DOM，再由 syncPendingComposerAttachments
-                // 自动同步到 React Chat，确保 legacy sendTextPayloadInternal 和 React 都读到同一套数据。
-                if (typeof window.addScreenshotToList === 'function') {
-                    window.addScreenshotToList(result.dataUrl);
-                } else if (window.reactChatWindowHost) {
-                    var state = window.reactChatWindowHost.getState();
-                    var attachments = (state && state.composerAttachments) ? state.composerAttachments.slice() : [];
-                    attachments.push({
-                        id: 'screenshot-' + Date.now(),
-                        url: result.dataUrl,
-                        alt: (typeof window.t === 'function' ? window.t('chat.pendingImageAlt', { index: attachments.length + 1 }) : '') || ('图片 ' + (attachments.length + 1))
-                    });
-                    window.reactChatWindowHost.setComposerAttachments(attachments);
-                }
-                if (typeof window.showStatusToast === 'function') {
-                    window.showStatusToast(
-                        typeof window.t === 'function' ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
-                        3000
-                    );
-                }
-            } else if (result && result.error) {
-                if (typeof window.showStatusToast === 'function') {
-                    window.showStatusToast(
-                        (typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25') + (result.error ? ': ' + result.error : ''),
-                        5000
-                    );
-                }
-            }
-        });
-    })();
-    </script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     {% include 'templates/_click_guide_scripts.html' %}
 </body>

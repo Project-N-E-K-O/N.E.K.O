@@ -35,6 +35,7 @@ from .._infra import (
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
     classify_server_close,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -575,6 +576,7 @@ def qwen_realtime_tts_worker(request_queue, response_queue, audio_api_key, voice
                         qwen_audio_jitter.end_interrupt()
                         audio_done.reset()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if rejected_speech_id is not None and (

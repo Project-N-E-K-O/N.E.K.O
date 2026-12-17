@@ -59,6 +59,7 @@ from utils.natural_expression_candidates import CandidateMinerError, normalize_l
 from . import gates, review, runtime
 from ._shared import logger, validate_lanlan_name
 from .gates import _INITIAL_DELAY_HABITUAL_PHRASES
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .locale_state import get_character_prompt_locale
 from .runtime import app
 
@@ -242,6 +243,7 @@ async def _arefresh_claimed(name: str, *, now: float, force: bool) -> bool:
 
 
 @app.post("/internal/memory/{lanlan_name}/habitual_phrases/recompute")
+@character_write_policy(CharacterWriteMode.PATH)
 async def recompute_habitual_phrases(lanlan_name: str):
     """Recompute one character's avoid list now, for the memory browser.
 

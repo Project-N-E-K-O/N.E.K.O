@@ -27,7 +27,7 @@
     // The input-area buttons become "get control" while read-only; the
     // terminal-control module handles their clicks. Matched by selector so
     // the React chat bundle does not need rebuilding.
-    var ALLOW_SELECTOR = '[' + ALLOW_ATTR + '], #micButton, #textSendButton, [id$="-btn-mic"], '
+    var ALLOW_SELECTOR = '[' + ALLOW_ATTR + '], #textSendButton, [id$="-btn-mic"], '
         + '.send-button-circle, [data-compact-hit-region-id="input:tool-toggle"], '
         // Startup notices (changelog, notices, survey) cover the page until
         // closed, so closing one is allowed. What that sends the server is

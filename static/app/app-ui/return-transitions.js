@@ -709,7 +709,13 @@
         container.style.transform = hasReturnRect ? getModelCatTransitionScaleTransform() : 'none';
         if (options.clearPointerEvents) {
             if (!I.keepAvatarRootContainerPassthrough(container)) {
-                container.style.removeProperty('pointer-events');
+                if (typeof I.setGoodbyePointerBlocked === 'function') {
+                    I.setGoodbyePointerBlocked(container, false, { clearLegacyInlineNone: true });
+                } else {
+                    container.style.removeProperty('pointer-events');
+                }
+            } else if (typeof I.setGoodbyePointerBlocked === 'function') {
+                I.setGoodbyePointerBlocked(container, false);
             }
         }
         return true;

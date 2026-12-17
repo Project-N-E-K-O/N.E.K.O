@@ -614,8 +614,6 @@
                 target.closest('#react-chat-window-root .composer-input')
                 || target.closest('#react-chat-window-root .composer-input-shell')
                 || target.closest('#react-chat-window-root .composer-panel')
-                || target.closest('#text-input-area')
-                || target.closest('#textInputBox')
             );
         }
 
@@ -1537,8 +1535,57 @@
             return undefined;
         }
 
+        resolveSettingControl(settingKeys, fallbackSelector, scopedPanel) {
+            const keys = Array.isArray(settingKeys) ? settingKeys : [settingKeys];
+            const isControlVisible = (node) => {
+                if (!node) return false;
+                const switchRow = typeof node.closest === 'function'
+                    ? node.closest('[role="switch"]')
+                    : null;
+                const candidate = switchRow || node.parentElement || node;
+                return !!(candidate && this.isElementVisible(candidate));
+            };
+            const findVisibleInRoot = (root) => {
+                if (!root || typeof root.querySelectorAll !== 'function') {
+                    return null;
+                }
+                for (let i = 0; i < keys.length; i += 1) {
+                    const key = keys[i];
+                    if (!key) continue;
+                    const nodes = root.querySelectorAll(`[data-neko-setting="${key}"]`);
+                    for (let j = 0; j < nodes.length; j += 1) {
+                        const node = nodes[j];
+                        if (isControlVisible(node)) {
+                            return node;
+                        }
+                    }
+                }
+                return null;
+            };
+            const fromPanel = findVisibleInRoot(scopedPanel);
+            if (fromPanel) {
+                return fromPanel;
+            }
+            const byFallback = this.resolveElement(fallbackSelector);
+            if (byFallback && isControlVisible(byFallback)) {
+                return byFallback;
+            }
+            const fromDocument = typeof document !== 'undefined' ? findVisibleInRoot(document) : null;
+            if (fromDocument) {
+                return fromDocument;
+            }
+            return byFallback || null;
+        }
+
         getDay4MouseTrackingTarget() {
-            const checkbox = this.resolveElement('#${p}-mouse-tracking-toggle');
+            const animPanel = typeof this.getAvatarFloatingSidePanel === 'function'
+                ? this.getAvatarFloatingSidePanel('animation-settings')
+                : null;
+            const checkbox = this.resolveSettingControl(
+                'mouseTrackingEnabled',
+                '#${p}-mouse-tracking-toggle',
+                animPanel
+            );
             if (!checkbox) {
                 return null;
             }
@@ -1666,7 +1713,11 @@
                 return anchor;
             }
 
-            const toggle = this.resolveElement('#${p}-toggle-proactive-vision');
+            const toggle = this.resolveSettingControl(
+                ['proactiveVisionEnabled', 'privacyMode'],
+                '#${p}-toggle-proactive-vision',
+                privacyPanel
+            );
             const switchRow = toggle && typeof toggle.closest === 'function'
                 ? toggle.closest('[role="switch"]')
                 : null;
@@ -2086,8 +2137,7 @@
                 '#react-chat-window-root .compact-chat-surface-shell',
                 '#react-chat-window-root .composer-input',
                 '#react-chat-window-root .composer-input-shell',
-                '#react-chat-window-root .composer-panel',
-                '#text-input-area'
+                '#react-chat-window-root .composer-panel'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2116,8 +2166,7 @@
                 '#react-chat-window-root [data-compact-geometry-part="inputBody"]',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root [data-compact-geometry-owner="surface"][data-compact-geometry-item="input"]',
-                '#react-chat-window-root .composer-panel',
-                '#text-input-area'
+                '#react-chat-window-root .composer-panel'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2151,8 +2200,7 @@
                 '#react-chat-window-root',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root .composer-panel',
-                '#react-chat-window-root .composer-input',
-                '#text-input-area'
+                '#react-chat-window-root .composer-input'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {
@@ -2924,8 +2972,7 @@
                 '#react-chat-window-root [data-compact-drag-surface="true"]',
                 '#react-chat-window-root .composer-input-shell',
                 '#react-chat-window-root .composer-panel',
-                '#react-chat-window-root .composer-input',
-                '#text-input-area'
+                '#react-chat-window-root .composer-input'
             ];
 
             for (let index = 0; index < preferredSelectors.length; index += 1) {

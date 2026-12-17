@@ -130,15 +130,12 @@ def _publishable(uid):
 
 @asynccontextmanager
 async def _views_locked(name):
-    admission = runtime._begin_character_request(name)
-    if admission is None:
-        raise ValueError('character_release_in_progress')
-    try:
+    with runtime.lifecycle_gate.admit_foreground_write(name) as admitted:
+        if not admitted:
+            raise ValueError('character_release_in_progress')
         async with runtime._get_settle_lock(name), runtime._reload_lock:
             async with runtime.fact_store._get_persist_alock(name), runtime.reflection_engine._get_alock(name), runtime.persona_manager._get_alock(name):
                 yield
-    finally:
-        runtime._end_character_request(name, admission)
 
 
 def _recover_snapshot(name):
@@ -1141,7 +1138,11 @@ async def consume(uid):
             or name in _capture_requests):
         return False
     from . import review
-    if any(name in tasks and not tasks[name].done() for tasks in (review.correction_tasks, review.compress_backup_tasks)):
+    from .task_registry import CharacterTaskKind
+    if review.task_registry.has_active(
+        name,
+        kinds=(CharacterTaskKind.CORRECTION, CharacterTaskKind.COMPRESS_BACKUP),
+    ):
         return False
     async with _views_locked(name):
         await _complete_file_commit(_recover_snapshot, name)

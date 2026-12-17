@@ -28,6 +28,23 @@
     const PLAYGROUND_EVENT = 'neko:idle-cat1-playground-state';
     const ACTIVE_CLASS = 'is-cat1-desktop-window-top-edge-active';
     const WALKING_CLASS = 'is-cat1-desktop-window-top-edge-walking';
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
     const FACING_RIGHT_CLASS = 'is-cat1-desktop-window-top-edge-facing-right';
     const DROPPING_CLASS = 'is-cat1-desktop-window-top-edge-dropping';
     const TARGET_OPPORTUNITY_NONE = 'none';
@@ -290,7 +307,7 @@
     function stopFramesAndTimer(state) {
         if (!state) return;
         if (state.frame) {
-            window.cancelAnimationFrame(state.frame);
+            cancelPacedFrame(state.frame);
             state.frame = 0;
         }
         if (state.dropTimer) {
@@ -302,6 +319,7 @@
     function finishState(state, options) {
         if (!state || currentAction !== state || state.phase === 'idle') return false;
         stopFramesAndTimer(state);
+        if (state.walkActivity) _settleNekoDesktopCatWalk(state);
         state.phase = 'idle';
         if (window.NekoEdgePeekController) window.NekoEdgePeekController.clear(state.button);
         clearOwnClasses(state);
@@ -325,10 +343,14 @@
         return finishState(state, options || {});
     }
 
-    function finishPerch(state) {
+    function finishPerch(state, rect) {
         if (!state || currentAction !== state || state.phase !== 'walking') return;
         stopFramesAndTimer(state);
         setContainerPosition(state.container, state.target.left, state.target.top);
+        if (typeof _recordNekoDesktopCatWalkStep === 'function') {
+            _recordNekoDesktopCatWalkStep(state, rect);
+            _settleNekoDesktopCatWalk(state);
+        }
         state.phase = 'perched';
             if (window.NekoEdgePeekController) { window.NekoEdgePeekController.setPhase(state.button, 'peeking'); window.NekoEdgePeekController.applyLock(state.button, window.edgePeekLockEnabled === true); }
         setOwnClasses(state);
@@ -351,7 +373,7 @@
         const dy = target.top - rect.top;
         const distance = Math.hypot(dx, dy);
         if (distance <= WALK_FINISH_DISTANCE_PX) {
-            finishPerch(state);
+            finishPerch(state, rect);
             return;
         }
         const previousAt = state.lastStepAt || timestamp;
@@ -365,7 +387,8 @@
         const nextLeft = rect.left + dx * ratio;
         const nextTop = rect.top + dy * ratio;
         setContainerPosition(state.container, nextLeft, nextTop);
-        state.frame = window.requestAnimationFrame((nextTimestamp) => {
+        if (typeof _recordNekoDesktopCatWalkStep === 'function') _recordNekoDesktopCatWalkStep(state, rect);
+        state.frame = schedulePacedFrame((nextTimestamp) => {
             state.frame = 0;
             stepWalk(state, nextTimestamp);
         });

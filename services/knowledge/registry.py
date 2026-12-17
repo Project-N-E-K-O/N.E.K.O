@@ -84,6 +84,7 @@ class PackRecord:
     archive_sha256: str = ""
     # Identity of the import that published this revision, absent on older installs.
     import_job_id: str = ""
+    notified_release: int = 0
 
     @property
     def effective_material_type(self) -> str:
@@ -119,6 +120,8 @@ class PackRecord:
             payload["origin"] = self.origin
         if self.archive_sha256:
             payload["archive_sha256"] = self.archive_sha256
+        if self.notified_release:
+            payload["notified_release"] = self.notified_release
         if self.import_job_id:
             payload["import_job_id"] = self.import_job_id
         return payload
@@ -221,6 +224,7 @@ def _parse_record(pack_id: str, raw: object) -> PackRecord:
         origin=origin,
         archive_sha256=archive_sha256,
         import_job_id=import_job_id,
+        notified_release=_count(raw.get("notified_release", 0)),
     )
 
 

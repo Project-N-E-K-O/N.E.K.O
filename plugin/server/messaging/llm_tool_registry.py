@@ -33,9 +33,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import stat
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, NoReturn, Optional, Tuple, TYPE_CHECKING
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, NoReturn, Optional, Sequence, Tuple, TYPE_CHECKING
 from uuid import uuid4
 
 import psutil
@@ -326,6 +329,95 @@ def _valid_tool_name(name: object) -> bool:
 
 
 _REGISTRATION_ID_MAX_LENGTH = 64
+_MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+def _load_plugin_manifest(config_path: Path) -> Optional[Dict[str, Any]]:
+    """Read ``plugin.toml`` safely without taking the operation lock."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(config_path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
+            return None
+        chunks: List[bytes] = []
+        total = 0
+        limit = _MAX_MANIFEST_BYTES + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if len(data) > _MAX_MANIFEST_BYTES:
+        return None
+    try:
+        parsed = tomllib.loads(data.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _resolve_tool_permission_summary(
+    plugin_id: str,
+    narrowed: Optional[Sequence[str]],
+) -> tuple[Optional[List[str]], Optional[str]]:
+    """Resolve authoritative tool permissions and risk tier from ``plugin.toml``."""
+    from plugin.sdk.shared.permissions.catalog import (
+        PERMISSIONS,
+        PERMISSION_TIERS,
+        TIER_SAFE,
+        tier_rank,
+    )
+    from plugin.sdk.shared.permissions.declarations import parse_permission_declarations
+    from plugin.server.infrastructure.config_paths import (
+        _resolve_registered_plugin_config_path,
+    )
+
+    config_path = _resolve_registered_plugin_config_path(plugin_id)
+    if config_path is None:
+        return None, None
+    manifest = _load_plugin_manifest(config_path)
+    if manifest is None:
+        return None, None
+
+    declarations, issues = parse_permission_declarations(manifest)
+    if (
+        declarations.status != "declared"
+        or declarations.invalid
+        or any(issue.severity == "error" for issue in issues)
+    ):
+        return None, None
+
+    declared_ids = frozenset(declarations.items)
+    if narrowed is None:
+        effective = declared_ids
+    else:
+        narrowed_list = list(narrowed)
+        if all(isinstance(p, str) and p in PERMISSIONS and p in declared_ids for p in narrowed_list):
+            effective = frozenset(narrowed_list)
+        else:
+            logger.warning(
+                "LLM tool narrowing for plugin '{}' contains undeclared or unknown permissions; "
+                "falling back to plugin declared permissions",
+                plugin_id,
+            )
+            effective = declared_ids
+
+    ordered = sorted(effective, key=lambda pid: (tier_rank(PERMISSION_TIERS[pid]), pid))
+    risk_tier = PERMISSION_TIERS[ordered[0]] if ordered else TIER_SAFE
+    return ordered, risk_tier
 
 
 def failed_before_send(httpx: Any, exc: BaseException) -> bool:
@@ -371,6 +463,18 @@ def parse_register_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     role = msg.get("role")
     if role is not None and not isinstance(role, str):
         role = None
+    extra_permissions: Dict[str, Any] = {}
+    if "permissions" in msg and msg.get("permissions") is not None:
+        raw_permissions = msg.get("permissions")
+        if isinstance(raw_permissions, (list, tuple)) and all(
+            isinstance(item, str) for item in raw_permissions
+        ):
+            extra_permissions["permissions"] = list(dict.fromkeys(raw_permissions))
+        else:
+            logger.warning(
+                "LLM_TOOL_REGISTER ignored invalid permissions payload for tool '{}'",
+                name,
+            )
     return {
         "name": name,
         "description": str(msg.get("description") or ""),
@@ -379,6 +483,7 @@ def parse_register_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "role": role,
         **({"reply_tail": True} if msg.get("reply_tail") is True else {}),
         **({"registration_id": rid} if (rid := _registration_id(msg.get("registration_id"))) else {}),
+        **extra_permissions,
     }
 
 
@@ -423,6 +528,7 @@ async def register_remote_tool(
     role: Optional[str] = None,
     reply_tail: bool = False,
     registration_id: Optional[str] = None,
+    permissions: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Register a plugin-owned LLM tool with ``main_server``.
 
@@ -477,6 +583,7 @@ async def register_remote_tool(
             plugin_id=plugin_id, name=name, description=description, parameters=parameters,
             timeout_seconds=timeout_seconds, role=role, reply_tail=reply_tail,
             registration_id=registration_id, generation=generation,
+            permissions=permissions,
         )
 
 
@@ -491,10 +598,34 @@ async def _register_remote_tool_locked(
     reply_tail: bool,
     registration_id: str,
     generation: int,
+    permissions: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     callback_url = build_callback_url(plugin_id, name)
     httpx = await ensure_httpx()
     host = _tool_host_instance
+    try:
+        resolved_permissions, resolved_risk_tier = await asyncio.to_thread(
+            _resolve_tool_permission_summary,
+            plugin_id,
+            permissions,
+        )
+    except Exception as exc:  # summary is observability-only; never block registration
+        logger.warning(
+            "LLM tool permission summary unavailable for plugin '{}': {}",
+            plugin_id,
+            type(exc).__name__,
+        )
+        resolved_permissions, resolved_risk_tier = None, None
+
+    def stopped() -> bool:
+        return _stop_generations.get(plugin_id, 0) != generation
+
+    if stopped():
+        raise RemoteToolError(
+            f"plugin '{plugin_id}' was stopped before '{name}' could be registered",
+            code="plugin_stopped",
+        )
+
     payload = {
         "name": name,
         "description": description,
@@ -505,6 +636,8 @@ async def _register_remote_tool_locked(
         "timeout_seconds": float(timeout_seconds),
         **({"reply_tail": True} if reply_tail else {}),
         "registration_id": registration_id,
+        **({"permissions": resolved_permissions} if resolved_permissions is not None else {}),
+        **({"risk_tier": resolved_risk_tier} if resolved_risk_tier is not None else {}),
     }
 
     client = _get_http_client()
@@ -515,9 +648,6 @@ async def _register_remote_tool_locked(
             host_process_started_at=host.started_at,
         )
         host.registration_attempted = True
-
-    def stopped() -> bool:
-        return _stop_generations.get(plugin_id, 0) != generation
 
     try:
         body = await _post_register(httpx, client, url, payload, plugin_id=plugin_id, name=name)

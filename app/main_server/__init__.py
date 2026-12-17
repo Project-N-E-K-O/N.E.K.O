@@ -224,10 +224,12 @@ from main_routers.workshop_router import (
 )  # noqa
 from main_routers.local_access import is_direct_loopback_request  # noqa
 
+from main_logic.role_runtime.settings import enabled as role_runtime_enabled  # noqa
+
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
-
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["role_runtime_enabled"] = role_runtime_enabled
 templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
@@ -1118,10 +1120,11 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             # initialize_character_data creates fresh-install characters.json.
             # Failures log without blocking startup.
             try:
+                from main_logic.role_runtime.composition import backfill_startup_character_uids
                 from utils.character_memory import character_config_mutation_lock
 
                 async with character_config_mutation_lock:
-                    await _config_manager.abackfill_character_uids()
+                    await backfill_startup_character_uids(_config_manager, _iter_session_managers)
             except Exception as e:
                 logger.warning("角色稳定 id 补发失败，下次启动重试: %s", e)
             await _sync_memory_server_after_startup_import(import_result)
@@ -1567,6 +1570,21 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"voice identity cleanup failed: {e}")
+        # Revoke all active roles before the bounded shutdown step can be skipped.
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import begin_shutdown, close_all
+
+            owners = [mgr for _, mgr in _iter_session_managers()
+                      if getattr(mgr, "_role_runtime", None) is not None]
+            begin_shutdown(owners)
+            shutdown_cancellation = await _run_shutdown_step(
+                lambda: close_all(()),
+                what="role runtime cleanup",
+                deadline_monotonic=time.monotonic() + 3.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+
         cleanup()
         # join_sync_connector_threads already gathers joins concurrently.
         shutdown_cancellation = await _run_shutdown_step(

@@ -768,6 +768,7 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
     for (let index = 0; index < 20 && !r.journey.pairMovePlan; index++) await r.advance(30000);
     const plan = r.journey.pairMovePlan; assert.ok(plan);
     const entryFields = r.window.nekoCatMind.getState().fields, x = r.body.x;
+    const heldAt = r.now();
     assert.ok(r.window.nekoCatMind.getState().pendingActionRequest.runId);
     assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, r.body, {
       pointerId: 19, clientX: r.body.x + 48, clientY: r.body.y + 48,
@@ -777,7 +778,7 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
     await r.runFrames(scenario === 'short held' ? 1000 : 13000);
     assert.equal(r.body.x, x); assert.equal(r.window.nekoCatMind.getState().activeAction, null);
     assert.equal(r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move, undefined);
-    for (const field of ['appetite', 'energy', 'sleepiness']) assert.equal(r.window.nekoCatMind.getState().fields[field], entryFields[field]);
+    for (const field of ['satiety', 'energy']) assert.equal(r.window.nekoCatMind.getState().fields[field], entryFields[field]);
     if (scenario === 'short held') {
       assert.equal(r.journey.pairMovePlan, plan);
       assert.equal(moveResults(r).length, 0);
@@ -786,7 +787,11 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
       pointerId: 19, clientX: r.body.x + 48, clientY: r.body.y + 48,
       type: 'pointerup', preventDefault() {}, stopPropagation() {},
     });
+    const providers = r.window.NekoCatMindActionProviders;
+    const settledOnRelease = providers.isResting('cat1');
+    const releasedAt = r.now();
     await r.frame();
+    const settledAt = settledOnRelease ? releasedAt : r.now();
     if (scenario === 'short held') {
       const started = r.window.nekoCatMind.getState();
       assert.equal(started.activeAction.actionId, 'cat1_small_move');
@@ -805,7 +810,10 @@ for (const scenario of ['short held', 'expired accepted lease', 'image never loa
       assert.notEqual(ended.pendingActionRequest?.actionId, 'cat1_small_move');
       assert.notEqual(ended.activeAction?.actionId, 'cat1_small_move');
       assert.equal(ended.actionCooldowns.cat1_small_move, undefined);
-      for (const field of ['appetite', 'energy', 'sleepiness']) assert.equal(ended.fields[field], entryFields[field]);
+      // Leaving the held/loading state bills elapsed time, never a movement cost.
+      assert.equal(providers.isResting('cat1'), true);
+      assert.equal(ended.fields.satiety, entryFields.satiety);
+      assert.equal(ended.fields.energy, entryFields.energy - .5622 * ((settledAt - heldAt) / 60000));
       r.load(); await r.runFrames(1000); assert.equal(moveResults(r).length, 1);
     }
   });
@@ -855,7 +863,7 @@ for (const terminal of ['done', 'cancelled']) {
     assert.equal(held.result.detail.durationMs, control.result.detail.durationMs);
     assert.equal(held.result.timestamp - held.r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move.startedAt,
       control.result.timestamp - control.r.window.nekoCatMind.getState().actionCooldowns.cat1_small_move.startedAt + 1500);
-    for (const field of ['appetite', 'energy', 'sleepiness']) {
+    for (const field of ['satiety', 'energy']) {
       assert.equal(held.fields[field], control.fields[field], `held time must not change physical ${field}`);
     }
   });
@@ -874,7 +882,7 @@ test('ordinary small move retains its original elapsed result duration and no un
   assert.equal(moveResults(r)[0].detail.durationMs, r.now() - startedAt);
   assert.equal(moveResults(r)[0].detail.durationMs, 777);
   assert.equal(moveResults(r)[0].detail.pathDistancePx, 0);
-  for (const field of ['appetite', 'energy', 'sleepiness']) {
+  for (const field of ['satiety', 'energy']) {
     assert.equal(r.window.nekoCatMind.getState().fields[field], started.fields[field]);
   }
 });

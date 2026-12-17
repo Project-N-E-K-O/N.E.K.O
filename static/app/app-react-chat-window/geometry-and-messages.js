@@ -896,12 +896,19 @@
         I.compactSurfacePendingModelOpen = false;
         overlay.hidden = false;
         document.body.classList.add('react-chat-window-open');
+        if (I.shellStateMachine && typeof I.shellStateMachine.setVisible === 'function') {
+            I.shellStateMachine.setVisible(true);
+        }
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyDeferredModelReveal === 'function') {
+            I.launchCoordinator.notifyDeferredModelReveal();
+        }
         I.syncCompactSurfaceAnchor();
         I.scheduleCompactMinimizeBallTracking();
         I.scheduleMobileContentLayout();
         if (I.state.galgameModeEnabled) {
             var seqAtReveal = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(2000).then(function () {
+            I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+                if (drainResult && drainResult.cancelled === true) return;
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtReveal) return;
                 var overlayNow = I.getOverlay();
@@ -1066,7 +1073,7 @@
         var overlay = I.getOverlay();
         var shell = I.getShell();
         var root = I.getRoot();
-        if (!overlay || overlay.hidden || !shell || !root || I.minimized || !I.isMobileWidth()) {
+        if (!overlay || overlay.hidden || !shell || !root || I.getCurrentChatSurfaceMode() === 'minimized' || !I.isMobileWidth()) {
             I.clearMobileContentCap();
             return;
         }
@@ -1152,6 +1159,7 @@
     function getConfiguredAssistantName() {
         return sanitizeDisplayName(
             window.__NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__
+            || window.nekoWindowRole?.pinnedName
             || (window.appState && window.appState.lanlan_name)
             || (window.lanlan_config && window.lanlan_config.lanlan_name)
             || window._currentCatgirl
@@ -1278,11 +1286,23 @@
         }, payload || {});
     }
 
+    var AVATAR_TOOL_REQUEST_PROP_NAMES = {
+        avatarToolMenuOpenRequest: true,
+        compactToolFanOpenRequest: true,
+        compactHistoryOpenRequest: true,
+        compactToolWheelRotateRequest: true,
+        compactToolWheelIndexRequest: true
+    };
+
     I.setTutorialChatRequest = function setTutorialChatRequest(propName, payload) {
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             [propName]: createTutorialChatRequest(payload)
         });
-        I.renderWindow();
+        I.renderWindow(
+            Object.prototype.hasOwnProperty.call(AVATAR_TOOL_REQUEST_PROP_NAMES, propName)
+                ? { type: 'patchSlices', slices: ['extensions'] }
+                : undefined
+        );
         return true;
     }
 
@@ -1409,7 +1429,7 @@
                 avatarUrl: avatarUrl
             });
         });
-        if (changed) I.renderWindow();
+        if (changed) I.renderWindow({ type: 'replaceMessages' });
     }
 
     I.sortMessages = function sortMessages(messages) {
@@ -1520,5 +1540,181 @@
             window.showStatusToast(message, duration || 3000);
         }
     }
+
+    // Slice builders for NekoChatWindow.createStore / mountWithStore incremental path.
+    // Kept separate from I.buildRenderProps (which remains the legacy mount() fallback).
+    I.getConfiguredUserNameForStore = function getConfiguredUserNameForStore() {
+        return getConfiguredUserName() || undefined;
+    };
+
+    I.getConfiguredAssistantNameForStore = function getConfiguredAssistantNameForStore() {
+        return getConfiguredAssistantName() || undefined;
+    };
+
+    I.getCatLocalDisplayMessages = function getCatLocalDisplayMessages() {
+        var catLocalTextOnly = typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive();
+        if (!catLocalTextOnly || typeof I.getCatLocalChatDisplayMessages !== 'function') {
+            return [];
+        }
+        var catMessages = I.getCatLocalChatDisplayMessages();
+        return Array.isArray(catMessages) ? catMessages : [];
+    };
+
+    I.buildSurfaceSlice = function buildSurfaceSlice() {
+        var viewProps = I.ensureViewProps();
+        var cancelSeq = (typeof I.compactMinimizeCancelSeq === 'number'
+            && Number.isFinite(I.compactMinimizeCancelSeq)
+            && I.compactMinimizeCancelSeq >= 0)
+            ? Math.floor(I.compactMinimizeCancelSeq)
+            : 0;
+        return {
+            chatSurfaceMode: typeof I.getCurrentChatSurfaceMode === 'function'
+                ? I.getCurrentChatSurfaceMode()
+                : (I.state && I.state.chatSurfaceMode),
+            compactChatState: typeof I.getCurrentCompactChatState === 'function'
+                ? I.getCurrentCompactChatState()
+                : (I.state && I.state.compactChatState),
+            compactMinimizeCancelSeq: cancelSeq,
+            compactUnfoldFrom: I.compactUnfoldFrom || null,
+            compactInputLocked: viewProps.compactInputLocked,
+            catLocalTextOnly: typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()
+        };
+    };
+
+    I.buildComposerSlice = function buildComposerSlice(visitViewArg) {
+        var viewProps = I.ensureViewProps();
+        var visitView = visitViewArg !== undefined
+            ? visitViewArg
+            : (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null);
+        return {
+            composerHidden: typeof I.getEffectiveComposerHidden === 'function'
+                ? I.getEffectiveComposerHidden()
+                : !!(I.state && (I.state.composerHidden || I.state.goodbyeComposerHidden)),
+            goodbyeComposerHidden: typeof I.state.goodbyeComposerHidden === 'boolean'
+                ? I.state.goodbyeComposerHidden
+                : undefined,
+            composerDisabled: (visitView && visitView.composerDisabled)
+                ? true
+                : viewProps.composerDisabled,
+            composerAttachments: Array.isArray(I.state.composerAttachments)
+                ? I.state.composerAttachments
+                : undefined,
+            inputPlaceholder: (visitView && visitView.inputPlaceholder)
+                ? visitView.inputPlaceholder
+                : viewProps.inputPlaceholder,
+            inputHint: viewProps.inputHint,
+            audioMessageTarget: typeof I.state.onComposerAudioMessage === 'function'
+                ? (I.state.audioMessageTarget || undefined)
+                : undefined,
+            rollbackDraft: I.state.rollbackDraft || undefined,
+            _rollbackKey: I.state._rollbackKey || undefined,
+            _avatarToolDeactivationKey: I.state._avatarToolDeactivationKey || undefined
+        };
+    };
+
+    I.buildExtensionsSlice = function buildExtensionsSlice(visitViewArg) {
+        var viewProps = I.ensureViewProps();
+        var visitView = visitViewArg !== undefined
+            ? visitViewArg
+            : (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null);
+        var visitOwnsComposer = typeof I.isVisitChatActive === 'function' && I.isVisitChatActive();
+        return {
+            translateEnabled: viewProps.translateEnabled,
+            galgameModeEnabled: !!I.state.galgameModeEnabled,
+            galgameOptions: !visitOwnsComposer && Array.isArray(I.state.galgameOptions)
+                ? I.state.galgameOptions
+                : [],
+            galgameOptionsLoading: !visitOwnsComposer && !!I.state.galgameOptionsLoading,
+            choicePrompt: typeof I.getRevealedChoicePrompt === 'function'
+                ? I.getRevealedChoicePrompt()
+                : null,
+            theaterPresentation: viewProps.theaterPresentation,
+            visitBar: visitView ? visitView.bar : null,
+            avatarToolRequests: {
+                avatarToolMenuOpenRequest: viewProps.avatarToolMenuOpenRequest || null,
+                compactToolFanOpenRequest: viewProps.compactToolFanOpenRequest || null,
+                compactHistoryOpenRequest: viewProps.compactHistoryOpenRequest || null,
+                compactToolWheelRotateRequest: viewProps.compactToolWheelRotateRequest || null,
+                compactToolWheelIndexRequest: viewProps.compactToolWheelIndexRequest || null
+            }
+        };
+    };
+
+    I.buildChromeSlice = function buildChromeSlice() {
+        var viewProps = I.ensureViewProps();
+        return {
+            title: viewProps.title,
+            iconSrc: viewProps.iconSrc,
+            userName: getConfiguredUserName() || undefined,
+            assistantName: getConfiguredAssistantName() || undefined,
+            sendButtonLabel: viewProps.sendButtonLabel,
+            chatWindowAriaLabel: viewProps.chatWindowAriaLabel,
+            messageListAriaLabel: viewProps.messageListAriaLabel,
+            composerToolsAriaLabel: viewProps.composerToolsAriaLabel,
+            composerAttachmentsAriaLabel: viewProps.composerAttachmentsAriaLabel,
+            importImageButtonLabel: viewProps.importImageButtonLabel,
+            screenshotButtonLabel: viewProps.screenshotButtonLabel,
+            importImageButtonAriaLabel: viewProps.importImageButtonAriaLabel,
+            screenshotButtonAriaLabel: viewProps.screenshotButtonAriaLabel,
+            removeAttachmentButtonAriaLabel: viewProps.removeAttachmentButtonAriaLabel,
+            failedStatusLabel: viewProps.failedStatusLabel,
+            jukeboxButtonLabel: viewProps.jukeboxButtonLabel,
+            jukeboxButtonAriaLabel: viewProps.jukeboxButtonAriaLabel,
+            avatarGeneratorButtonLabel: viewProps.avatarGeneratorButtonLabel,
+            avatarGeneratorButtonAriaLabel: viewProps.avatarGeneratorButtonAriaLabel,
+            exportConversationButtonLabel: viewProps.exportConversationButtonLabel,
+            exportConversationButtonAriaLabel: viewProps.exportConversationButtonAriaLabel,
+            translateButtonLabel: viewProps.translateButtonLabel,
+            translateButtonAriaLabel: viewProps.translateButtonAriaLabel,
+            galgameToggleButtonLabel: viewProps.galgameToggleButtonLabel,
+            galgameToggleButtonAriaLabel: viewProps.galgameToggleButtonAriaLabel,
+            galgameLoadingLabel: viewProps.galgameLoadingLabel
+        };
+    };
+
+    I.buildHandlersSlice = function buildHandlersSlice() {
+        var viewProps = I.ensureViewProps();
+        return {
+            onComposerAudioMessage: typeof I.state.onComposerAudioMessage === 'function'
+                ? I.handleComposerAudioMessage
+                : undefined,
+            onAudioMessageActiveChange: I.handleAudioMessageActiveChange,
+            onNekoPowerAskWaitingChange: I.handleNekoPowerAskWaitingChange,
+            onMinimizedChatMessageChange: I.handleMinimizedChatMessageChange,
+            onCompactChatStateChange: I.handleCompactChatStateChange,
+            onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
+            onCompactUnfoldPainted: I.handleCompactUnfoldPainted,
+            onMessageAction: I.handleMessageAction,
+            onComposerImportImage: I.handleComposerImportImage,
+            onComposerScreenshot: I.handleComposerScreenshot,
+            onComposerRemoveAttachment: I.handleComposerRemoveAttachment,
+            onComposerSubmit: I.handleComposerSubmit,
+            onAvatarInteraction: I.handleAvatarInteraction,
+            onAvatarToolStateChange: I.handleAvatarToolStateChange,
+            onJukeboxClick: I.handleJukeboxClick,
+            onAvatarGeneratorClick: I.handleAvatarGeneratorClick,
+            onExportConversationClick: I.handleExportConversationClick,
+            onTranslateToggle: I.handleTranslateToggle,
+            onGalgameModeToggle: I.handleGalgameModeToggle,
+            onGalgameOptionSelect: I.handleGalgameOptionSelect,
+            onTheaterSubmit: typeof I.state.onTheaterSubmit === 'function'
+                ? I.handleTheaterSubmit
+                : undefined,
+            onTheaterSuggestedInputSelect: typeof I.state.onTheaterSuggestedInputSelect === 'function'
+                ? I.handleTheaterSuggestedInputSelect
+                : undefined,
+            onTheaterEnd: I.handleTheaterEnd,
+            onVisitBarAction: I.handleVisitBarAction,
+            onChoiceSelect: I.handleChoiceSelect,
+            onOpenPowerDetail: (viewProps && typeof viewProps.onOpenPowerDetail === 'function')
+                ? viewProps.onOpenPowerDetail
+                : I.handleOpenPowerDetail,
+            onMiniGameLaunch: I.handleMiniGameLaunch,
+            onWatchTogetherLaunch: I.handleWatchTogetherLaunch,
+            onStickerOptimisticUpdate: I.handleStickerOptimisticUpdate,
+            onStickerOptimisticDiscard: I.handleStickerOptimisticDiscard,
+            onStickerBatchSubmit: I.handleStickerBatchSubmit
+        };
+    };
 
 })();

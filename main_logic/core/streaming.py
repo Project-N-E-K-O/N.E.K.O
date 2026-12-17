@@ -28,7 +28,15 @@ from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
-from main_logic.session_state import ProactivePhase, SessionEvent, session_reply_in_progress
+from main_logic.session_state import (
+    ProactivePhase,
+    SessionEvent,
+    begin_manager_session_start,
+    end_manager_session_start,
+    rotate_manager_speech_id,
+    session_reply_in_progress,
+    set_manager_session_ready,
+)
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
 from utils.language_utils import get_global_language_full
@@ -841,9 +849,8 @@ class StreamingMixin:
         # this, concurrent microphone work can recreate an audio session before
         # the attachment/text handoff starts its offline replacement.
         async with self.input_cache_lock:
-            self.session_ready = False
-        self._starting_session_count += 1
-        self._starting_input_mode = "text"
+            set_manager_session_ready(self, False)
+        begin_manager_session_start(self, "text")
         try:
             if self.session:
                 # preserve_pending_input: this teardown is a step in replacing the session in place with offline,
@@ -863,9 +870,7 @@ class StreamingMixin:
                     preserve_pending_input=True,
                 )
         finally:
-            self._starting_session_count = max(0, self._starting_session_count - 1)
-            if self._starting_session_count == 0:
-                self._starting_input_mode = None
+            end_manager_session_start(self, reset_count=False)
         # Do not await between releasing the guard and entering start_session;
         # its synchronous prologue reacquires the startup ownership.
         try:
@@ -1076,6 +1081,7 @@ class StreamingMixin:
                     no_interrupt = is_sticker_msg
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
                     combined_items: list[dict] = []
+                    had_queued_stickers = False
                     sticker_epoch = int(getattr(self, "_pending_sticker_epoch", 0) or 0)
 
                     def _sticker_turn_invalidated() -> bool:
@@ -1151,6 +1157,7 @@ class StreamingMixin:
                         # so chronological order is preserved inside one turn.
                         pending_stickers = getattr(self, "_pending_sticker_items", None)
                         if isinstance(pending_stickers, list) and pending_stickers:
+                            had_queued_stickers = True
                             absorbed = list(pending_stickers)
                             pending_stickers.clear()
                             self._pending_sticker_meta = None
@@ -1181,13 +1188,54 @@ class StreamingMixin:
 
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
+                    local_read = False
+                    role_session = self.session
+                    owner = getattr(self, "_role_runtime", None)
+                    if (owner is not None and record_data.strip() and is_chat_input_source(message_source)):
+                        from main_logic.role_runtime.runtime import interrupt
+
+                        interrupt(self)
+                        # A local original is a system card, not a prompt. Keep mixed
+                        # submissions on the normal path so their attachments are consumed.
+                        if (
+                            not is_sticker_msg and not had_queued_stickers
+                            and message.get("input_kind") in (None, "", "text")
+                            and record_data == data and data == message.get("data")
+                            and not message.get("attachments")
+                            and isinstance(self.session, OmniOfflineClient)
+                            and not getattr(self.session, "_pending_images", None)
+                            and not getattr(self.session, "_pending_plugin_images", None)
+                            and owner.component("work") is not None
+                        ):
+                            from main_logic.role_runtime.install_work import try_local_read
+
+                            revision = owner.input_revision
+
+                            def _same_read_turn():
+                                return (self.session is role_session and owner.current()
+                                        and owner.input_revision == revision)
+
+                            local_read = await try_local_read(
+                                owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                            )
+                            if not _same_read_turn():
+                                return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
                     # sharing one time budget. Query with visible original user text (record_data),
                     # not data that may contain hidden scaffolding.
-                    _turn_context_job = self._start_turn_context(
+                    _turn_context_job = None if local_read else self._start_turn_context(
                         record_data, ingress_time=self._user_input_ingress_time(message),
                     )
+                    role_reader = None
+                    if (
+                        not local_read and not is_sticker_msg and is_chat_input_source(message_source)
+                        and isinstance(role_session, OmniOfflineClient)
+                        and getattr(self, "_role_runtime", None) is not None
+                    ):
+                        from main_logic.role_runtime import expression
+
+                        role_reader = expression.begin(self._role_runtime, record_data, "text")
                     # Update user activity timestamp (symmetric with handle_input_transcript / _record_external_user_input).
                     # The idle-reset loop uses this field for silence duration; omitting it for text
                     # would make text-only sessions always appear silent ≥ 30 min and reset incorrectly.
@@ -1229,6 +1277,8 @@ class StreamingMixin:
                         async with self.lock:
                             interrupted_speech_id = self.current_speech_id
 
+                        if local_read and not _same_read_turn():
+                            return
                         # Then stop the **producer**: an offline session may be running an independent-ASR
                         # external turn (_external_voice_submit_task), or an ordinary text response not yet
                         # fully received. speech_id rotates below; without cancellation that stream
@@ -1255,9 +1305,20 @@ class StreamingMixin:
                         # settled by the new response's _finalize_turn_after_emit; if no new response occurs, settle after input processing
                         # when the session becomes idle.
 
+                        if local_read and not _same_read_turn():
+                            return
                         self.audio_resampler.clear()
                         await self._clear_tts_pipeline()
+                        if local_read and not _same_read_turn():
+                            return
                         await self.send_user_activity(interrupted_speech_id)
+
+                    if local_read:
+                        # Seal the command just like a local menu command. No assistant
+                        # turn, text callback, memory analysis or fresh speech id.
+                        if _same_read_turn():
+                            await self._emit_agent_callback_turn_end(message.get("request_id"))
+                        return
 
                     # Then generate a new speech_id for this response (TTS and lipsync).
                     sticker_requeued = False
@@ -1274,10 +1335,7 @@ class StreamingMixin:
                                 )
                             sticker_requeued = True
                         else:
-                            self.current_speech_id = str(uuid4())
-                            self._tts_done_queued_for_turn = False
-                            self._tts_done_pending_until_ready = False
-                            new_user_sid = self.current_speech_id
+                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.
@@ -1653,6 +1711,11 @@ class StreamingMixin:
                                 and self.current_speech_id == new_user_sid
                             ):
                                 stream_text_kwargs.pop("turn_context")
+                            if (
+                                role_reader is not None and self.session is role_session
+                                and self.current_speech_id == new_user_sid
+                            ):
+                                expression.attach(stream_text_kwargs, role_reader)
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
                             if is_chat_input_source(message_source):

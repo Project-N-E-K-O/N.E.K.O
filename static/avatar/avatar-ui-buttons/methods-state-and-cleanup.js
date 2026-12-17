@@ -1,5 +1,17 @@
 Object.assign(AvatarButtonMixin.methods, {
     stateAndCleanup(ManagerPrototype, prefix, options) {
+        const readSessionScreenSharing = () => {
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return Boolean(sessionControl.isScreenSharing());
+            }
+            if (sessionControl && typeof sessionControl.getState === 'function') {
+                const state = sessionControl.getState();
+                return Boolean(state && (state.screenSharing || (state.screen && state.screen.active)));
+            }
+            return false;
+        };
+
         const getVoiceSessionQuickControlsRail = (btnWrapper) => {
             if (btnWrapper._nekoVoiceSessionQuickControlsRail) {
                 return btnWrapper._nekoVoiceSessionQuickControlsRail;
@@ -330,10 +342,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 setVoiceSessionQuickButtonVisible(screenShareBtn, visible, 45);
             };
 
-            const currentScreenShareState = () => {
-                const hiddenScreenButton = document.getElementById('screenButton');
-                return !!(hiddenScreenButton && hiddenScreenButton.classList.contains('active'));
-            };
+            const currentScreenShareState = () => readSessionScreenSharing();
 
             const updateScreenShareState = (active) => {
                 screenShareActive = Boolean(active);
@@ -392,13 +401,16 @@ Object.assign(AvatarButtonMixin.methods, {
                 updateScreenShareState(screenShareActive);
             });
 
-            const hiddenScreenButton = document.getElementById('screenButton');
-            let screenStateObserver = null;
-            if (hiddenScreenButton && typeof MutationObserver !== 'undefined') {
-                screenStateObserver = new MutationObserver(() => {
+            const sessionControl = window.nekoSessionControl;
+            let unsubscribeScreenShareState = null;
+            if (sessionControl && typeof sessionControl.subscribeScreenSharing === 'function') {
+                unsubscribeScreenShareState = sessionControl.subscribeScreenSharing((sharing) => {
+                    updateScreenShareState(Boolean(sharing));
+                });
+            } else if (sessionControl && typeof sessionControl.subscribe === 'function') {
+                unsubscribeScreenShareState = sessionControl.subscribe(() => {
                     updateScreenShareState(currentScreenShareState());
                 });
-                screenStateObserver.observe(hiddenScreenButton, { attributes: true, attributeFilter: ['class'] });
             }
 
             const micToggleHandler = (event) => {
@@ -421,7 +433,10 @@ Object.assign(AvatarButtonMixin.methods, {
                 updateState: updateScreenShareState,
                 updateVoiceSessionState: updateVoiceSessionState,
                 cleanup: () => {
-                    if (screenStateObserver) screenStateObserver.disconnect();
+                    if (typeof unsubscribeScreenShareState === 'function') {
+                        unsubscribeScreenShareState();
+                        unsubscribeScreenShareState = null;
+                    }
                     window.removeEventListener('live2d-mic-toggle', micToggleHandler);
                     const slot = screenShareBtn._nekoVoiceSessionQuickControlSlot;
                     if (slot) slot.remove();
@@ -536,11 +551,10 @@ Object.assign(AvatarButtonMixin.methods, {
             }
 
             // 桌面槽位由 social 取代，但移动布局仍有独立的 screen 按钮。
-            // 桌面快捷按钮与移动端完整按钮都以隐藏的 #screenButton 为真实状态，
+            // 桌面快捷按钮与移动端完整按钮都以 SessionControlStore 为真实状态，
             // 避免重建按钮后保留乐观状态。
-            const screenButton = document.getElementById('screenButton');
-            if ((this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) && screenButton) {
-                this.setButtonActive('screen', screenButton.classList.contains('active'));
+            if (this._floatingButtons.screen || this._floatingButtons['screen-share-quick']) {
+                this.setButtonActive('screen', readSessionScreenSharing());
             }
         };
 

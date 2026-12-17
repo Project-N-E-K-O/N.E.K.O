@@ -570,9 +570,8 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
    驱动，game_route_end 时同步还原（class 由 templates/index.html 内联
    监听器在 closed 时移除）。
    覆盖范围分两类：
-     1) 静态容器：avatar 三家（live2d/vrm/mmd）+ chat 主面板 + 字幕条 +
+     1) 静态容器：avatar 三家（live2d/vrm/mmd）+ 字幕条 +
         React chat 浮窗 + avatar preview 弹窗 + status toast。
-        #sidebar 自带 inline display:none 不需要再列。
      2) 动态浮动 UI：avatar-ui-buttons parts 用 `{prefix}-floating-buttons` /
         `{prefix}-return-button-container` / `{prefix}-lock-icon` 三组 ID
         命名约定（live2d / vrm / mmd 各一份）注入到 body，靠属性后缀
@@ -604,7 +603,6 @@ body.neko-game-active #live2d-container,
 body.neko-game-active #vrm-container,
 body.neko-game-active #mmd-container,
 body.neko-game-active #pngtuber-container,
-body.neko-game-active #chat-container,
 body.neko-game-active #status-toast,
 body.neko-game-active #subtitle-display,
 body.neko-game-active #react-chat-window-overlay,
@@ -625,8 +623,28 @@ body.neko-game-active [id$="-lock-icon"] {
    于是锁掉回继承的 none、永久点不动（直到一次 goodbye→return 重新设上 auto）。
    这条兜底把锁的静止态钉成可点；拖拽屏蔽（body.neko-model-dragging …!important）、
    游戏态隐藏、教程 preparing 隐藏（均用 !important none）仍能正常压住它。 */
-[id$="-lock-icon"] {
+[id$="-lock-icon"],
+.live2d-trigger-btn,
+.vrm-trigger-btn,
+.mmd-trigger-btn,
+.pngtuber-trigger-btn,
+.live2d-popup,
+.vrm-popup,
+.mmd-popup,
+.pngtuber-popup,
+[data-neko-sidepanel],
+[data-neko-interactive="true"] {
     pointer-events: auto;
+}
+
+/* Unified declarative pointer-events gate (window.NekoPointerGate).
+   Interactive avatar controls opt in via static `pointer-events: auto` above
+   while `html, body { pointer-events: none; }` preserves desktop click-through.
+   Any blocking source adds its token via `NekoPointerGate.blockElement(el, reason)`,
+   which sets `data-neko-pe-blocked="true"` until all blocking tokens clear. */
+[data-neko-pe-blocked="true"],
+[data-neko-pe-blocked="true"] * {
+    pointer-events: none !important;
 }
 
 /* Goodbye 后的 return 入口 Phase 2 改为 CAT1 占位表现，但继续复用原有
@@ -1417,96 +1435,6 @@ body.neko-game-active [id$="-lock-icon"] {
 #vrm-canvas.minimized {
     opacity: 0;
     visibility: hidden;
-}
-
-/* 当 adapter 激活时，彻底隐藏旧聊天容器 */
-body.react-chat-adapter-active #chat-container {
-    display: none !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
-    width: 0 !important;
-    height: 0 !important;
-    overflow: hidden !important;
-}
-
-/* 看板娘聊天框-容器 */
-#chat-container {
-    pointer-events: auto;
-    /* 恢复鼠标交互 */
-    position: fixed;
-    left: 20px;
-    bottom: 70px;
-    width: 400px;
-    max-height: 500px;
-    height: 500px;
-    /* 背景设为透明，backdrop-filter 移至 ::before 伪元素以避免合成器泄漏 */
-    background: transparent;
-    border-radius: 8px;
-    /* Fluent Design 标准圆角 */
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    /* 微妙的高光边框 */
-    padding: 0;
-    box-sizing: border-box;
-    overflow: hidden;
-    z-index: 20;
-    /* Fluent Design 多层阴影创造深度 */
-    box-shadow:
-        0 2px 4px rgba(0, 0, 0, 0.04),
-        0 8px 16px rgba(0, 0, 0, 0.08),
-        0 16px 32px rgba(0, 0, 0, 0.04);
-    scroll-behavior: smooth;
-    display: flex;
-    flex-direction: column;
-    transform-origin: left bottom;
-    transform: scale(1);
-    transition: width 0.3s ease, height 0.3s ease, max-height 0.3s ease, padding 0.3s ease, box-shadow 0.2s ease, transform 0.32s ease;
-}
-
-#chat-container.collapsing {
-    transform: scale(var(--chat-collapse-scale-x, 1), var(--chat-collapse-scale-y, 1));
-    transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
-    will-change: transform;
-}
-
-/* 展开动画：从最小化尺寸过渡到完整尺寸 */
-#chat-container.expanding {
-    transform: scale(var(--chat-expand-scale-x, 1), var(--chat-expand-scale-y, 1));
-    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1);
-    will-change: transform;
-}
-
-#chat-container.expanding::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-/* 调整大小期间的性能优化 */
-#chat-container.is-resizing::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-#chat-container.is-resizing * {
-    transition: none !important;
-}
-
-/* Fluent Design Acrylic 材质层：将 backdrop-filter 隔离到伪元素上，
-   避免它与滚动子元素同层合成导致 Chromium 透明区域泄漏 */
-#chat-container::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(255, 255, 255, 0.65);
-    backdrop-filter: saturate(180%) blur(20px);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-radius: inherit;
-    z-index: -1;
-    pointer-events: none;
 }
 
 /* 内部内容包裹器，负责滚动 - Fluent Design */
@@ -2469,12 +2397,6 @@ body.react-chat-window-dragging {
 }
 
 /* 聊天消息样式  */
-#chatContainer {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
 .message {
     padding: 10px 14px;
     border-radius: 12px;
@@ -3877,101 +3799,6 @@ body.react-chat-window-dragging {
     display: none;
 }
 
-/* --- 最小化状态 --- */
-#chat-container.minimized::before {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: transparent;
-}
-
-#chat-container.minimized {
-    background: transparent;
-    box-shadow: none;
-    opacity: 1;
-    width: 51px !important;
-    height: 51px !important;
-    max-height: 51px !important;
-    min-width: 0 !important;
-    min-height: 0 !important;
-    padding: 0;
-    cursor: pointer;
-    border-radius: 50%;
-    transition: none;
-    animation: none;
-    will-change: auto;
-    image-rendering: auto !important;
-}
-
-#chat-container.minimized #chat-header {
-    display: none;
-}
-
-#chat-container.minimized #chat-content-wrapper {
-    /* 隐藏内容区域 */
-    opacity: 0;
-    visibility: hidden;
-    height: 0;
-    /* 确保不占空间 */
-    padding: 0;
-    overflow: hidden;
-    /* 隐藏滚动条 */
-}
-
-#chat-container.minimized #text-input-area {
-    display: none;
-}
-
-#chat-container.minimized #chat-tooltip,
-#chat-container.minimized .music-player-bar {
-    display: none !important;
-}
-
-#chat-container.minimized #toggle-chat-btn {
-    /* 将按钮充满整个容器 */
-    top: 0;
-    right: 0;
-    left: auto;
-    bottom: 0;
-    width: 100%;
-    height: 100%;
-    transform: none;
-    background: transparent;
-    border-radius: 0;
-}
-
-#chat-container.minimized #toggle-chat-btn:hover {
-    transform: none;
-}
-
-/* 拖动中：禁用昂贵的视觉效果，使用 transform 走 GPU 合成 */
-#chat-container.dragging {
-    transition: none !important;
-    animation: none !important;
-    will-change: transform;
-    transform-origin: 0 0;
-}
-
-#chat-container.dragging::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-#chat-container.dragging #toggle-chat-btn {
-    transition: none !important;
-}
-
-#chat-container.dragging * {
-    animation: none !important;
-}
-
-#chat-container.minimized #toggle-chat-btn img {
-    width: 100% !important;
-    height: 100% !important;
-    object-fit: contain;
-    image-rendering: auto !important;
-}
-
 #input-row {
     display: flex;
     margin-top: 12px;
@@ -4024,19 +3851,6 @@ body.react-chat-window-dragging {
         width: 100%;
         height: 100%;
         z-index: 5;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-container {
-        width: 90vw;
-        left: 5vw;
-        bottom: 10px;
-        max-height: 60vh;
-        height: 60vh;
-        padding: 0;
-        /* 禁用容器尺寸过渡，避免影响输入区 */
-        transition: none !important;
-        background: transparent;
-        box-shadow: none;
     }
 
     :where(body:not(.lanlan-pet-mode)) #chat-header {
@@ -4136,69 +3950,6 @@ body.react-chat-window-dragging {
 }
 
 @media only screen and (max-width: 768px) {
-
-    /* 移动端：折叠时容器完全透明且不拦截触摸事件 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed {
-        width: 48px !important;
-        min-width: 48px !important;
-        max-width: 48px !important;
-        height: 48px;
-        min-height: 48px;
-        max-height: 48px;
-        overflow: hidden;
-        pointer-events: none !important;
-        background: transparent !important;
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        box-shadow: none !important;
-        border: none !important;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed::before {
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        background: transparent !important;
-    }
-
-    /* 移动端：折叠时仅切换按钮可交互 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed #toggle-chat-btn {
-        pointer-events: auto !important;
-        left: 8px;
-        right: auto;
-        top: 8px;
-        transform: none;
-        position: relative;
-    }
-
-    /* 移动端：折叠时隐藏输入区和音乐调节条 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed #text-input-area,
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed .music-player-bar {
-        display: none !important;
-    }
-}
-
-@media only screen and (max-width: 768px) {
-
-    /* 移动端：最小化仅折叠内容区，输入区常驻显示 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized #text-input-area {
-        display: block;
-    }
-
-    /* 移动端：最小化时保持容器尺寸，让输入区可见可用 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized {
-        width: 90vw;
-        left: 5vw;
-        bottom: 5px;
-        height: auto;
-        max-height: none;
-        padding: 0;
-        cursor: default;
-        border-radius: 8px;
-        /* 移动端保持矩形圆角 */
-        animation: none;
-        /* 移动端不需要呼吸效果 */
-        background: transparent;
-    }
 
     /* React chat window 移动端规则仅作用于 index.html 等真正的浏览器手机端。
        chat.html 是 Electron 独立窗口（无论拖得多窄都应走 PC 逻辑），
@@ -4343,12 +4094,6 @@ body.react-chat-window-dragging {
         object-fit: contain;
         pointer-events: none;
         image-rendering: auto !important;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized::before {
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        background: transparent !important;
     }
 }
 

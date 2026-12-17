@@ -14,7 +14,10 @@
 
 """Protocol constants shared by conversation-settings persistence paths."""
 
+WORK_COMPANION_KEYS = {"hobbies": "companionHobbies", "focus": "companionFocus"}
+
 ALLOWED_CONVERSATION_SETTINGS = frozenset({
+    *WORK_COMPANION_KEYS.values(),
     "activityContextPromptEnabled",
     "proactiveChatEnabled",
     "proactiveVisionEnabled",
@@ -53,6 +56,10 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "visitMemoryEnabled",
     "visitVoiceEnabled",
 })
+
+# A complete archive from before work companions has neither optional key.
+REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS.difference(WORK_COMPANION_KEYS.values())
+
 # Accepted values for ``independentAsrProviderPreference``. "auto" follows the
 # Core route; every other value must be a user-selectable provider key in
 # main_logic/asr_client/_registry_meta.py (kept in sync by a unit test, since

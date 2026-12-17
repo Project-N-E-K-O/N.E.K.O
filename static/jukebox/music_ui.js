@@ -8,8 +8,6 @@
     // --- 集中配置中心 ---
     const MUSIC_CONFIG = {
         dom: {
-            containerId: 'chat-container',
-            insertBeforeId: 'text-input-area',
             barId: 'music-player-bar'
         },
         assets: {
@@ -762,93 +760,26 @@
         return currentMusicPlaybackId || '';
     }
 
-    // --- 跨窗口 React 聊天镜像：把本窗口写入 reactChatWindowHost 的
-    // append/update 动作同步广播给其他窗口，解决 PR #780 之后的问题 ——
-    // proactive 聊天只在 leader（通常是 Pet/index.html）触发，后端下发的
-    // 音乐卡片 / meme 气泡只会出现在 leader 的 React chat 里，chat.html
-    // 作为 follower 不再发 /api/proactive_chat 也就收不到响应，它的 React
-    // chat 里只能看到 WS 推的纯文字消息。通过这里的 mirror 把 leader 的
-    // 卡片/气泡广播到 follower，让 chat.html 也能同步渲染。
-    //
-    // 不走 'neko_music_coord' 是为了职责分离：那个 channel 仅用于
-    // "谁在播音乐/是否占用"的互斥协调，这里是 UI 层消息镜像，语义不同。
-    const CHAT_MIRROR_CHANNEL_NAME = 'neko_chat_ui_mirror';
-    function applyChatMirror(data) {
-        if (!data || typeof data !== 'object') return;
-        if (data.target && data.target !== MUSIC_COORD_SENDER_ID) return;
-        if (data.type === 'listening_context_request' || data.type === 'listening_context_response') {
-            window.dispatchEvent(new CustomEvent('neko:listening-context', { detail: data }));
-            return;
-        }
-        if (data.type === 'recommendation_request' || data.type === 'recommendation_snapshot' || data.type === 'recommendation_reset') {
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-            return;
-        }
-        const host = window.reactChatWindowHost;
-        if (!host) return;
-        try {
-            if (data.type === 'append' && typeof host.appendMessage === 'function' && data.message) {
-                host.appendMessage(data.message);
-            } else if (data.type === 'update' && typeof host.updateMessage === 'function' && data.messageId) {
-                host.updateMessage(data.messageId, data.patch || {});
-            } else return;
-            window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
-        } catch (e) {
-            console.warn('[Music UI] 镜像 React chat 消息失败:', e);
-        }
-    }
-    let chatMirrorChannel = null;
-    try {
-        if (typeof BroadcastChannel !== 'undefined') {
-            chatMirrorChannel = new BroadcastChannel(CHAT_MIRROR_CHANNEL_NAME);
-            chatMirrorChannel.onmessage = (event) => {
-                const data = event && event.data;
-                if (!data || typeof data !== 'object') return;
-                if (!data.sender || data.sender === MUSIC_COORD_SENDER_ID) return;
-                applyChatMirror(data);
-            };
-            window.addEventListener('pagehide', (event) => {
-                if (event.persisted) return;
-                try {
-                    if (chatMirrorChannel) { chatMirrorChannel.close(); chatMirrorChannel = null; }
-                } catch (_) { /* ignore */ }
-            });
-        }
-    } catch (e) {
-        console.log('[Music UI] chat mirror channel 不可用:', e);
-    }
-
-    const broadcastChatMirror = (payload) => {
-        if (getMusicIpcBridge()) {
-            postMusicPlayerBridgeEvent('chat_mirror', payload);
-            return;
-        }
-        if (!chatMirrorChannel) return;
-        try {
-            chatMirrorChannel.postMessage(Object.assign({ sender: MUSIC_COORD_SENDER_ID, ts: Date.now() }, payload));
-        } catch (_) { /* ignore */ }
-    };
-    window.__nekoBroadcastChatMirror = broadcastChatMirror;
-
-    // 对外暴露的"本地 append + 广播镜像"两合一 helper —— 供 app-proactive.js
-    // 等下游在想让一条消息同时落到所有窗口的 React chat 时使用。
-    // 下游不要直接调 reactChatWindowHost.appendMessage，否则就只在本窗口显示。
+    // 跨窗口 React 聊天镜像总线已独立到 static/app/cross-window-chat-mirror.js；
+    // 这里仅保留消费侧薄封装，在未加载总线脚本的隔离单测中回退到本地 host 写入。
     const mirrorHostAppend = (host, message) => {
-        if (!message) return;
-        if (host && typeof host.appendMessage === 'function') {
+        if (typeof window.__nekoMirrorChatAppend === 'function') {
+            window.__nekoMirrorChatAppend(host, message);
+            return;
+        }
+        if (message && host && typeof host.appendMessage === 'function') {
             host.appendMessage(message);
         }
-        broadcastChatMirror({ type: 'append', message: message });
     };
     const mirrorHostUpdate = (host, messageId, patch) => {
-        if (!messageId) return;
-        if (host && typeof host.updateMessage === 'function') {
+        if (typeof window.__nekoMirrorChatUpdate === 'function') {
+            window.__nekoMirrorChatUpdate(host, messageId, patch);
+            return;
+        }
+        if (messageId && host && typeof host.updateMessage === 'function') {
             host.updateMessage(messageId, patch || {});
         }
-        broadcastChatMirror({ type: 'update', messageId: messageId, patch: patch || {} });
     };
-    window.__nekoMirrorChatAppend = mirrorHostAppend;
-    window.__nekoMirrorChatUpdate = mirrorHostUpdate;
 
     // --- 跨窗口 player bar 镜像 ---
     // 继承 PR #780 "leader 独占 audio" 的设计：只有一个窗口持有 APlayer 实例
@@ -1378,7 +1309,7 @@
     function getPreferredMusicMountTarget(options = {}) {
         const renderHere = shouldRenderMusicBarInThisSurface();
         const allowInactiveOwner = !!options.allowInactiveOwner;
-        if (!renderHere && !allowInactiveOwner) return { mountTarget: null, insertBeforeEl: null };
+        if (!renderHere && !allowInactiveOwner) return { mountTarget: null };
 
         const mode = getChatMusicSurfaceMode();
         let reactMount = null;
@@ -1387,13 +1318,7 @@
 
         if (!reactMount && mode !== 'compact') reactMount = getFullMusicMountTarget();
         if (!reactMount && mode !== 'full') reactMount = getCompactMusicMountTarget();
-        if (reactMount) return { mountTarget: reactMount, insertBeforeEl: null };
-
-        const legacyMount = document.getElementById(MUSIC_CONFIG.dom.containerId);
-        return {
-            mountTarget: legacyMount,
-            insertBeforeEl: legacyMount ? document.getElementById(MUSIC_CONFIG.dom.insertBeforeId) : null
-        };
+        return { mountTarget: reactMount || null };
     }
 
     function requestCompactMusicGeometrySync() {
@@ -1449,11 +1374,7 @@
             requestCompactMusicGeometrySync();
             return true;
         }
-        if (target.insertBeforeEl && target.insertBeforeEl.parentNode === target.mountTarget) {
-            target.mountTarget.insertBefore(musicBar, target.insertBeforeEl);
-        } else {
-            target.mountTarget.appendChild(musicBar);
-        }
+        target.mountTarget.appendChild(musicBar);
         requestCompactMusicGeometrySync();
         return true;
     }
@@ -2031,10 +1952,7 @@
         if (!sender || sender === MUSIC_COORD_SENDER_ID) return false;
         const payload = event.payload || {};
         try {
-            if (event.type === 'chat_mirror') {
-                applyChatMirror(Object.assign({}, payload, { sender }));
-                return true;
-            } else if (event.type === 'coord') {
+            if (event.type === 'coord') {
                 if (payload.coordType === 'request_state') {
                     // 晚加入的窗口请求当前 owner 状态：我是 owner 就立即补发一帧 bar_state，
                     // 让它无需等下一次 timeupdate / 心跳就能镜像出播放器条。
@@ -2932,7 +2850,7 @@
 
         // --- 1. DOM 基础架构 ---
         if (isFirstRender) {
-            // 优先使用紧凑历史目标，其次 React composer 挂载点，最后回退旧 chat-container。
+            // 优先使用紧凑表面挂载点，其次 React composer 挂载点。
             const mountTarget = getPreferredMusicMountTarget({ allowInactiveOwner: true }).mountTarget;
             if (!mountTarget) return musicPlayResult(false, 'player_error');
 

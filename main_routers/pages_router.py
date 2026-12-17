@@ -95,6 +95,16 @@ def _template_static_asset_version_paths() -> tuple[Path, ...]:
     return tuple(sorted(paths))
 
 
+# App shell IIFE outputs are built into a gitignored directory. Register their
+# absolute paths explicitly rather than relying on template scans (which skip
+# files that do not yet exist at import time) so rebuilding refreshes versions.
+_APP_SHELL_ASSET_VERSION_PATHS = (
+    _PROJECT_ROOT / "static/dist/app-shell/neko-pet-shell.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/init.js",
+)
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
 _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/yui-guide.css",
@@ -128,6 +138,8 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/tutorial/core/round-prelude-controller.js",
     _PROJECT_ROOT / "static/tutorial/core/universal-manager.js",
     _PROJECT_ROOT / "static/avatar/avatar-performance-stage.js",
+    _PROJECT_ROOT / "static/avatar/avatar-runtime-host.js",
+    _PROJECT_ROOT / "static/avatar/avatar-3d-ui-anchor.js",
     _PROJECT_ROOT / "static/live2d/live2d-interaction.js",
     _PROJECT_ROOT / "static/live2d/live2d-init.js",
     _PROJECT_ROOT / "static/live2d/live2d-ui-buttons.js",
@@ -137,15 +149,19 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/pngtuber-core.js",
     _PROJECT_ROOT / "static/social-embed.js",
     _PROJECT_ROOT / "static/i18n-i18next.js",
+    _PROJECT_ROOT / "static/app/session-control-store.js",
+    _PROJECT_ROOT / "static/app/game-route-sync.js",
     _PROJECT_ROOT / "static/app/app-auto-goodbye.js",
     _PROJECT_ROOT / "static/app/app-widget-mode.js",
     _PROJECT_ROOT / "static/app/app-widget-interaction.js",
     _PROJECT_ROOT / "static/app/app-cat-mind.js",
     _PROJECT_ROOT / "static/app/app-cat-mind-debug.js",
-    *_PROJECT_ROOT.glob("static/app/app-interpage/*.js"),
     *_PROJECT_ROOT.glob("static/app/app-ui/*.js"),
     _PROJECT_ROOT / "static/common_ui.js",
     _PROJECT_ROOT / "static/common-ui-hud.js",
+    _PROJECT_ROOT / "static/app/cross-window-bus.js",
+    _PROJECT_ROOT / "static/app/cross-window-chat-mirror.js",
+    _PROJECT_ROOT / "static/app/app-settings-store.js",
     _PROJECT_ROOT / "static/jukebox/music_ui.js",
     _PROJECT_ROOT / "static/css/music_ui.css",
     _PROJECT_ROOT / "static/assets/music/music-cover-placeholder.png",
@@ -195,6 +211,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
     *_THEATER_CURTAIN_ASSET_PATHS,
+    *_APP_SHELL_ASSET_VERSION_PATHS,
     *_TEMPLATE_STATIC_ASSET_VERSION_PATHS,
 )
 _STATIC_ASSET_CACHE_TTL = 30.0
@@ -202,6 +219,7 @@ _static_asset_version_cache: tuple[float, str] = (0.0, "0")
 _REACT_CHAT_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.css",
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.iife.js",
+    *_APP_SHELL_ASSET_VERSION_PATHS,
     _PROJECT_ROOT / "static/css/minimized-chat-message.css",
     _PROJECT_ROOT / "static/css/chat-yarn-ball.css",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),

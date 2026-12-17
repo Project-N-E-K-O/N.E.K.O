@@ -52,6 +52,8 @@ X-Neko-Tool-Registration-Token: <token>
 | `role` | 已存在的角色名；`null` 表示所有当前角色 | `null` |
 | `source` | 供 `clear` 使用的生命周期标签；插件应使用 `plugin:<id>` | `"external"` |
 | `timeout_seconds` | 大于 0 且不超过 300 | `30` |
+| `permissions` | 可选，由插件宿主结合 `plugin.toml` 解析后的权限 ID 列表 | `null` |
+| `risk_tier` | 可选，最高风险等级（`"high"`、`"medium"`、`"low"`、`"safe"`） | `null` |
 
 注册会替换每个目标 registry 中的同名工具。非空 `role` 不存在时返回 HTTP `404`；字段校验失败返回 HTTP `422`。
 
@@ -149,7 +151,7 @@ X-Neko-Tool-Registration-Token: <token>
 
 ## 列表
 
-`GET /api/tools` 列出全部当前角色；`GET /api/tools?role=Lanlan` 只选择一个角色，角色不存在时返回 HTTP `404`。
+`GET /api/tools` 列出全部当前角色；`GET /api/tools?role=Lanlan` 只选择一个角色，角色不存在时返回 HTTP `404`。对于已由插件宿主结合 `plugin.toml` 解析权限摘要的插件工具，条目中会携带只读字段 `permissions` 与 `risk_tier`（未声明 `[permissions]`、声明无法解析或内置工具等情况均为 `null`）。
 
 ```json
 {
@@ -161,7 +163,9 @@ X-Neko-Tool-Registration-Token: <token>
         "description": "Get weather for a location.",
         "source": "plugin:weather",
         "callback_url": "http://127.0.0.1:9333/tools/get_weather",
-        "is_remote": true
+        "is_remote": true,
+        "permissions": ["system.network:connect"],
+        "risk_tier": "high"
       }
     ]
   }

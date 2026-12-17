@@ -3,6 +3,7 @@ import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
 import { PowerDetailContext } from './PowerDetailContext';
 import { extractBlockPreviewParts, hasRichCompanionPreviewBlock } from './messagePreview';
 import {
+  memo,
   useState,
   useEffect,
   useLayoutEffect,
@@ -13,6 +14,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useReplyTailPresentation } from './useReplyTailPresentation';
@@ -95,6 +97,8 @@ import CompactExportHistoryPanel, {
 } from './CompactExportHistoryPanel';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from './i18n';
+import type { ChatStore, ChatStoreSlices } from './chat-store';
+import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
 import {
   type ChatMessage,
   type MessageAction,
@@ -721,6 +725,411 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
           onChange={props.onMinimizedChatMessageChange} />
         <NekoTooltipLayer />
       </ChatScreenVisibilityProvider>
+    </PowerDetailContext.Provider>
+  );
+}
+
+const selectMessages = (s: ChatStoreSlices) => s.messages;
+const selectSurfaceSlice = (s: ChatStoreSlices) => s.surface;
+const selectExtensionsSlice = (s: ChatStoreSlices) => s.extensions;
+const selectIsFullSurface = (s: ChatStoreSlices) => s.surface.chatSurfaceMode === 'full';
+const selectOnOpenPowerDetail = (s: ChatStoreSlices) => s.handlers.onOpenPowerDetail;
+
+const selectMessageReportHandlers = (s: ChatStoreSlices) => ({
+  onNekoPowerAskWaitingChange: s.handlers.onNekoPowerAskWaitingChange,
+  onMinimizedChatMessageChange: s.handlers.onMinimizedChatMessageChange,
+});
+
+const selectSurfaceDispatchFields = (s: ChatStoreSlices) => ({
+  isFull: s.surface.chatSurfaceMode === 'full',
+  catLocalTextOnly: !!s.surface.catLocalTextOnly,
+  theaterActive: !!s.extensions.theaterPresentation?.active,
+  audioMessageTarget: s.composer.audioMessageTarget,
+  composerDisabled: !!s.composer.composerDisabled,
+  composerHidden: !!s.composer.composerHidden,
+  onComposerAudioMessage: s.handlers.onComposerAudioMessage,
+  onAudioMessageActiveChange: s.handlers.onAudioMessageActiveChange,
+});
+
+const selectFullSurfaceFields = (s: ChatStoreSlices) => ({
+  chatSurfaceMode: s.surface.chatSurfaceMode,
+  catLocalTextOnly: s.surface.catLocalTextOnly,
+});
+
+const selectFullComposerFields = (s: ChatStoreSlices) => ({
+  composerHidden: s.composer.composerHidden,
+  composerDisabled: s.composer.composerDisabled,
+  composerAttachments: s.composer.composerAttachments,
+  inputPlaceholder: s.composer.inputPlaceholder,
+  rollbackDraft: s.composer.rollbackDraft,
+  _rollbackKey: s.composer._rollbackKey,
+  _avatarToolDeactivationKey: s.composer._avatarToolDeactivationKey,
+});
+
+const selectFullExtensionsFields = (s: ChatStoreSlices) => ({
+  translateEnabled: s.extensions.translateEnabled,
+  galgameModeEnabled: s.extensions.galgameModeEnabled,
+  galgameOptions: s.extensions.galgameOptions,
+  galgameOptionsLoading: s.extensions.galgameOptionsLoading,
+  choicePrompt: s.extensions.choicePrompt,
+  visitBar: s.extensions.visitBar,
+  theaterPresentation: s.extensions.theaterPresentation,
+});
+
+const selectFullChromeFields = (s: ChatStoreSlices) => ({
+  title: s.chrome.title,
+  iconSrc: s.chrome.iconSrc,
+  userName: s.chrome.userName,
+  assistantName: s.chrome.assistantName,
+  sendButtonLabel: s.chrome.sendButtonLabel,
+  chatWindowAriaLabel: s.chrome.chatWindowAriaLabel,
+  messageListAriaLabel: s.chrome.messageListAriaLabel,
+  composerToolsAriaLabel: s.chrome.composerToolsAriaLabel,
+  composerAttachmentsAriaLabel: s.chrome.composerAttachmentsAriaLabel,
+  importImageButtonLabel: s.chrome.importImageButtonLabel,
+  screenshotButtonLabel: s.chrome.screenshotButtonLabel,
+  importImageButtonAriaLabel: s.chrome.importImageButtonAriaLabel,
+  screenshotButtonAriaLabel: s.chrome.screenshotButtonAriaLabel,
+  removeAttachmentButtonAriaLabel: s.chrome.removeAttachmentButtonAriaLabel,
+  failedStatusLabel: s.chrome.failedStatusLabel,
+  jukeboxButtonLabel: s.chrome.jukeboxButtonLabel,
+  jukeboxButtonAriaLabel: s.chrome.jukeboxButtonAriaLabel,
+  translateButtonLabel: s.chrome.translateButtonLabel,
+  translateButtonAriaLabel: s.chrome.translateButtonAriaLabel,
+  galgameToggleButtonLabel: s.chrome.galgameToggleButtonLabel,
+  galgameToggleButtonAriaLabel: s.chrome.galgameToggleButtonAriaLabel,
+  galgameLoadingLabel: s.chrome.galgameLoadingLabel,
+});
+
+const selectFullHandlersFields = (s: ChatStoreSlices) => ({
+  onMessageAction: s.handlers.onMessageAction,
+  onComposerImportImage: s.handlers.onComposerImportImage,
+  onComposerScreenshot: s.handlers.onComposerScreenshot,
+  onComposerRemoveAttachment: s.handlers.onComposerRemoveAttachment,
+  onComposerSubmit: s.handlers.onComposerSubmit,
+  onAvatarInteraction: s.handlers.onAvatarInteraction,
+  onAvatarToolStateChange: s.handlers.onAvatarToolStateChange,
+  onJukeboxClick: s.handlers.onJukeboxClick,
+  onTranslateToggle: s.handlers.onTranslateToggle,
+  onGalgameModeToggle: s.handlers.onGalgameModeToggle,
+  onGalgameOptionSelect: s.handlers.onGalgameOptionSelect,
+  onChoiceSelect: s.handlers.onChoiceSelect,
+  onVisitBarAction: s.handlers.onVisitBarAction,
+});
+
+const selectCompactComposerFields = (s: ChatStoreSlices) => ({
+  composerHidden: s.composer.composerHidden,
+  goodbyeComposerHidden: s.composer.goodbyeComposerHidden,
+  composerDisabled: s.composer.composerDisabled,
+  composerAttachments: s.composer.composerAttachments,
+  inputPlaceholder: s.composer.inputPlaceholder,
+  rollbackDraft: s.composer.rollbackDraft,
+  _rollbackKey: s.composer._rollbackKey,
+  _avatarToolDeactivationKey: s.composer._avatarToolDeactivationKey,
+});
+
+const selectCompactChromeFields = (s: ChatStoreSlices) => ({
+  title: s.chrome.title,
+  iconSrc: s.chrome.iconSrc,
+  userName: s.chrome.userName,
+  assistantName: s.chrome.assistantName,
+  sendButtonLabel: s.chrome.sendButtonLabel,
+  chatWindowAriaLabel: s.chrome.chatWindowAriaLabel,
+  composerAttachmentsAriaLabel: s.chrome.composerAttachmentsAriaLabel,
+  importImageButtonLabel: s.chrome.importImageButtonLabel,
+  screenshotButtonLabel: s.chrome.screenshotButtonLabel,
+  importImageButtonAriaLabel: s.chrome.importImageButtonAriaLabel,
+  screenshotButtonAriaLabel: s.chrome.screenshotButtonAriaLabel,
+  removeAttachmentButtonAriaLabel: s.chrome.removeAttachmentButtonAriaLabel,
+  failedStatusLabel: s.chrome.failedStatusLabel,
+  jukeboxButtonAriaLabel: s.chrome.jukeboxButtonAriaLabel,
+  translateButtonLabel: s.chrome.translateButtonLabel,
+  translateButtonAriaLabel: s.chrome.translateButtonAriaLabel,
+  galgameToggleButtonLabel: s.chrome.galgameToggleButtonLabel,
+  galgameToggleButtonAriaLabel: s.chrome.galgameToggleButtonAriaLabel,
+  galgameLoadingLabel: s.chrome.galgameLoadingLabel,
+});
+
+const selectCompactHandlersFields = (s: ChatStoreSlices) => ({
+  onMessageAction: s.handlers.onMessageAction,
+  onComposerImportImage: s.handlers.onComposerImportImage,
+  onComposerScreenshot: s.handlers.onComposerScreenshot,
+  onComposerRemoveAttachment: s.handlers.onComposerRemoveAttachment,
+  onComposerSubmit: s.handlers.onComposerSubmit,
+  onTheaterSubmit: s.handlers.onTheaterSubmit,
+  onAvatarInteraction: s.handlers.onAvatarInteraction,
+  onAvatarToolStateChange: s.handlers.onAvatarToolStateChange,
+  onJukeboxClick: s.handlers.onJukeboxClick,
+  onMiniGameLaunch: s.handlers.onMiniGameLaunch,
+  onWatchTogetherLaunch: s.handlers.onWatchTogetherLaunch,
+  onStickerOptimisticUpdate: s.handlers.onStickerOptimisticUpdate,
+  onStickerOptimisticDiscard: s.handlers.onStickerOptimisticDiscard,
+  onStickerBatchSubmit: s.handlers.onStickerBatchSubmit,
+  onOpenPowerDetail: s.handlers.onOpenPowerDetail,
+  onTranslateToggle: s.handlers.onTranslateToggle,
+  onGalgameModeToggle: s.handlers.onGalgameModeToggle,
+  onGalgameOptionSelect: s.handlers.onGalgameOptionSelect,
+  onTheaterSuggestedInputSelect: s.handlers.onTheaterSuggestedInputSelect,
+  onTheaterEnd: s.handlers.onTheaterEnd,
+  onChoiceSelect: s.handlers.onChoiceSelect,
+  onVisitBarAction: s.handlers.onVisitBarAction,
+  onCompactChatStateChange: s.handlers.onCompactChatStateChange,
+  onCompactMinimizeRequest: s.handlers.onCompactMinimizeRequest,
+  onCompactUnfoldPainted: s.handlers.onCompactUnfoldPainted,
+});
+
+function StoreScreenVisibilityHost({ store, children }: { store: ChatStore; children: ReactNode }) {
+  const messages = useChatStoreSelector(store, selectMessages);
+  return (
+    <ChatScreenVisibilityProvider messages={messages as ChatMessage[]}>
+      {children}
+    </ChatScreenVisibilityProvider>
+  );
+}
+
+const StoreMessageReportsHost = memo(function StoreMessageReportsHost({ store }: { store: ChatStore }) {
+  const messages = useChatStoreSelector(store, selectMessages);
+  const isFull = useChatStoreSelector(store, selectIsFullSurface);
+  const handlers = useChatStoreSelector(store, selectMessageReportHandlers, shallowEqualObject);
+  const messageList = messages as ChatMessage[];
+  useReplyTailPresentation(messageList, false, undefined, false, '', '', true, isFull);
+  useNekoPowerAskDrafts(messageList);
+  return (
+    <>
+      <NekoPowerAskWaitingReport messages={messageList} onChange={handlers.onNekoPowerAskWaitingChange} />
+      <MinimizedChatMessageReport messages={messageList} onChange={handlers.onMinimizedChatMessageChange} />
+    </>
+  );
+});
+
+type StoreSurfaceBridgeProps = {
+  store: ChatStore;
+  audioMessageControl: ReactNode;
+  audioMessageActive: boolean;
+};
+
+// Isolated bridge for FullChatSurface (red line #1: never merges FullChatSurface
+// and CompactChatApp into one tree, and subscribes only to slices FullChatSurface reads).
+const StoreFullChatSurfaceBridge = memo(function StoreFullChatSurfaceBridge({
+  store,
+  audioMessageControl,
+  audioMessageActive,
+}: StoreSurfaceBridgeProps) {
+  const messages = useChatStoreSelector(store, selectMessages);
+  const surface = useChatStoreSelector(store, selectFullSurfaceFields, shallowEqualObject);
+  const composer = useChatStoreSelector(store, selectFullComposerFields, shallowEqualObject);
+  const extensions = useChatStoreSelector(store, selectFullExtensionsFields, shallowEqualObject);
+  const chrome = useChatStoreSelector(store, selectFullChromeFields, shallowEqualObject);
+  const handlers = useChatStoreSelector(store, selectFullHandlersFields, shallowEqualObject);
+
+  return (
+    <FullChatSurface
+      audioMessageControl={audioMessageControl}
+      audioMessageActive={audioMessageActive}
+      messages={messages as ChatMessage[]}
+      chatSurfaceMode={surface.chatSurfaceMode}
+      catLocalTextOnly={surface.catLocalTextOnly}
+      composerHidden={composer.composerHidden}
+      composerDisabled={!!composer.composerDisabled || audioMessageActive}
+      composerAttachments={composer.composerAttachments as ComposerAttachment[] | undefined}
+      inputPlaceholder={composer.inputPlaceholder}
+      rollbackDraft={composer.rollbackDraft}
+      _rollbackKey={composer._rollbackKey}
+      _avatarToolDeactivationKey={composer._avatarToolDeactivationKey}
+      translateEnabled={extensions.translateEnabled}
+      galgameModeEnabled={extensions.galgameModeEnabled}
+      galgameOptions={extensions.galgameOptions as GalgameOption[] | undefined}
+      galgameOptionsLoading={extensions.galgameOptionsLoading}
+      choicePrompt={extensions.choicePrompt}
+      visitBar={extensions.visitBar}
+      theaterPresentation={extensions.theaterPresentation}
+      title={chrome.title}
+      iconSrc={chrome.iconSrc}
+      userName={chrome.userName}
+      assistantName={chrome.assistantName}
+      sendButtonLabel={chrome.sendButtonLabel}
+      chatWindowAriaLabel={chrome.chatWindowAriaLabel}
+      messageListAriaLabel={chrome.messageListAriaLabel}
+      composerToolsAriaLabel={chrome.composerToolsAriaLabel}
+      composerAttachmentsAriaLabel={chrome.composerAttachmentsAriaLabel}
+      importImageButtonLabel={chrome.importImageButtonLabel}
+      screenshotButtonLabel={chrome.screenshotButtonLabel}
+      importImageButtonAriaLabel={chrome.importImageButtonAriaLabel}
+      screenshotButtonAriaLabel={chrome.screenshotButtonAriaLabel}
+      removeAttachmentButtonAriaLabel={chrome.removeAttachmentButtonAriaLabel}
+      failedStatusLabel={chrome.failedStatusLabel}
+      jukeboxButtonLabel={chrome.jukeboxButtonLabel}
+      jukeboxButtonAriaLabel={chrome.jukeboxButtonAriaLabel}
+      translateButtonLabel={chrome.translateButtonLabel}
+      translateButtonAriaLabel={chrome.translateButtonAriaLabel}
+      galgameToggleButtonLabel={chrome.galgameToggleButtonLabel}
+      galgameToggleButtonAriaLabel={chrome.galgameToggleButtonAriaLabel}
+      galgameLoadingLabel={chrome.galgameLoadingLabel}
+      onMessageAction={handlers.onMessageAction}
+      onComposerImportImage={handlers.onComposerImportImage}
+      onComposerScreenshot={handlers.onComposerScreenshot}
+      onComposerRemoveAttachment={handlers.onComposerRemoveAttachment}
+      onComposerSubmit={handlers.onComposerSubmit}
+      onAvatarInteraction={handlers.onAvatarInteraction}
+      onAvatarToolStateChange={handlers.onAvatarToolStateChange}
+      onJukeboxClick={handlers.onJukeboxClick}
+      onTranslateToggle={handlers.onTranslateToggle}
+      onGalgameModeToggle={handlers.onGalgameModeToggle}
+      onGalgameOptionSelect={handlers.onGalgameOptionSelect}
+      onChoiceSelect={handlers.onChoiceSelect}
+      onVisitBarAction={handlers.onVisitBarAction}
+    />
+  );
+});
+
+// Isolated bridge for CompactChatApp (red line #1: stays a separate subtree from
+// FullChatSurface and subscribes only to slices CompactChatApp reads).
+const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
+  store,
+  audioMessageControl,
+  audioMessageActive,
+}: StoreSurfaceBridgeProps) {
+  const messages = useChatStoreSelector(store, selectMessages);
+  const surface = useChatStoreSelector(store, selectSurfaceSlice);
+  const composer = useChatStoreSelector(store, selectCompactComposerFields, shallowEqualObject);
+  const extensions = useChatStoreSelector(store, selectExtensionsSlice);
+  const chrome = useChatStoreSelector(store, selectCompactChromeFields, shallowEqualObject);
+  const handlers = useChatStoreSelector(store, selectCompactHandlersFields, shallowEqualObject);
+
+  return (
+    <CompactChatApp
+      audioMessageControl={audioMessageControl}
+      audioMessageActive={audioMessageActive}
+      messages={messages as ChatMessage[]}
+      chatSurfaceMode={surface.chatSurfaceMode}
+      compactChatState={surface.compactChatState}
+      compactMinimizeCancelSeq={surface.compactMinimizeCancelSeq}
+      compactUnfoldFrom={surface.compactUnfoldFrom}
+      compactInputLocked={surface.compactInputLocked}
+      catLocalTextOnly={surface.catLocalTextOnly}
+      composerHidden={composer.composerHidden}
+      goodbyeComposerHidden={composer.goodbyeComposerHidden}
+      composerDisabled={!!composer.composerDisabled || audioMessageActive}
+      composerAttachments={composer.composerAttachments as ComposerAttachment[] | undefined}
+      inputPlaceholder={composer.inputPlaceholder}
+      rollbackDraft={composer.rollbackDraft}
+      _rollbackKey={composer._rollbackKey}
+      _avatarToolDeactivationKey={composer._avatarToolDeactivationKey}
+      translateEnabled={extensions.translateEnabled}
+      galgameModeEnabled={extensions.galgameModeEnabled}
+      galgameOptions={extensions.galgameOptions as GalgameOption[] | undefined}
+      galgameOptionsLoading={extensions.galgameOptionsLoading}
+      choicePrompt={extensions.choicePrompt}
+      theaterPresentation={extensions.theaterPresentation}
+      visitBar={extensions.visitBar}
+      avatarToolMenuOpenRequest={extensions.avatarToolRequests.avatarToolMenuOpenRequest}
+      compactToolFanOpenRequest={extensions.avatarToolRequests.compactToolFanOpenRequest}
+      compactHistoryOpenRequest={extensions.avatarToolRequests.compactHistoryOpenRequest}
+      compactToolWheelRotateRequest={extensions.avatarToolRequests.compactToolWheelRotateRequest}
+      compactToolWheelIndexRequest={extensions.avatarToolRequests.compactToolWheelIndexRequest}
+      title={chrome.title}
+      iconSrc={chrome.iconSrc}
+      userName={chrome.userName}
+      assistantName={chrome.assistantName}
+      sendButtonLabel={chrome.sendButtonLabel}
+      chatWindowAriaLabel={chrome.chatWindowAriaLabel}
+      composerAttachmentsAriaLabel={chrome.composerAttachmentsAriaLabel}
+      importImageButtonLabel={chrome.importImageButtonLabel}
+      screenshotButtonLabel={chrome.screenshotButtonLabel}
+      importImageButtonAriaLabel={chrome.importImageButtonAriaLabel}
+      screenshotButtonAriaLabel={chrome.screenshotButtonAriaLabel}
+      removeAttachmentButtonAriaLabel={chrome.removeAttachmentButtonAriaLabel}
+      failedStatusLabel={chrome.failedStatusLabel}
+      jukeboxButtonAriaLabel={chrome.jukeboxButtonAriaLabel}
+      translateButtonLabel={chrome.translateButtonLabel}
+      translateButtonAriaLabel={chrome.translateButtonAriaLabel}
+      galgameToggleButtonLabel={chrome.galgameToggleButtonLabel}
+      galgameToggleButtonAriaLabel={chrome.galgameToggleButtonAriaLabel}
+      galgameLoadingLabel={chrome.galgameLoadingLabel}
+      onMessageAction={handlers.onMessageAction}
+      onComposerImportImage={handlers.onComposerImportImage}
+      onComposerScreenshot={handlers.onComposerScreenshot}
+      onComposerRemoveAttachment={handlers.onComposerRemoveAttachment}
+      onComposerSubmit={handlers.onComposerSubmit}
+      onTheaterSubmit={handlers.onTheaterSubmit}
+      onAvatarInteraction={handlers.onAvatarInteraction}
+      onAvatarToolStateChange={handlers.onAvatarToolStateChange}
+      onJukeboxClick={handlers.onJukeboxClick}
+      onMiniGameLaunch={handlers.onMiniGameLaunch}
+      onWatchTogetherLaunch={handlers.onWatchTogetherLaunch}
+      onStickerOptimisticUpdate={handlers.onStickerOptimisticUpdate}
+      onStickerOptimisticDiscard={handlers.onStickerOptimisticDiscard}
+      onStickerBatchSubmit={handlers.onStickerBatchSubmit}
+      onOpenPowerDetail={handlers.onOpenPowerDetail}
+      onTranslateToggle={handlers.onTranslateToggle}
+      onGalgameModeToggle={handlers.onGalgameModeToggle}
+      onGalgameOptionSelect={handlers.onGalgameOptionSelect}
+      onTheaterSuggestedInputSelect={handlers.onTheaterSuggestedInputSelect}
+      onTheaterEnd={handlers.onTheaterEnd}
+      onChoiceSelect={handlers.onChoiceSelect}
+      onVisitBarAction={handlers.onVisitBarAction}
+      onCompactChatStateChange={handlers.onCompactChatStateChange}
+      onCompactMinimizeRequest={handlers.onCompactMinimizeRequest}
+      onCompactUnfoldPainted={handlers.onCompactUnfoldPainted}
+    />
+  );
+});
+
+const StoreSurfaceDispatcher = memo(function StoreSurfaceDispatcher({ store }: { store: ChatStore }) {
+  const audioGuideLocked = useGuideChatButtonLock();
+  const dispatch = useChatStoreSelector(store, selectSurfaceDispatchFields, shallowEqualObject);
+  const target = !dispatch.catLocalTextOnly && !dispatch.theaterActive
+    ? dispatch.audioMessageTarget
+    : undefined;
+  const send = dispatch.onComposerAudioMessage;
+  const audioComposer = useAudioMessageComposer({
+    target: send ? target : undefined,
+    disabled: dispatch.composerDisabled || dispatch.composerHidden || audioGuideLocked,
+    send,
+  });
+  const audioMessageControl = send && target ? <AudioMessageComposer composer={audioComposer} /> : null;
+  const onAudioMessageActiveChange = dispatch.onAudioMessageActiveChange;
+  useEffect(() => {
+    onAudioMessageActiveChange?.(audioComposer.active, audioComposer.phase);
+  }, [audioComposer.active, audioComposer.phase, onAudioMessageActiveChange]);
+
+  return dispatch.isFull
+    ? (
+      <StoreFullChatSurfaceBridge
+        store={store}
+        audioMessageControl={audioMessageControl}
+        audioMessageActive={audioComposer.active}
+      />
+    )
+    : (
+      <StoreCompactChatAppBridge
+        store={store}
+        audioMessageControl={audioMessageControl}
+        audioMessageActive={audioComposer.active}
+      />
+    );
+});
+
+/**
+ * Store-backed top-level dispatcher mounted by `mount()` / `mountWithStore()`.
+ * Keeps `FullChatSurface` and `CompactChatApp` strictly isolated (red line #1)
+ * and subscribes per slice without spreading the whole `ChatStoreSlices` object.
+ */
+export function StoreChatWindowRoot({ store }: { store: ChatStore }) {
+  const onOpenPowerDetail = useChatStoreSelector(store, selectOnOpenPowerDetail);
+  const visibilityChildren = useMemo(() => (
+    <>
+      <StoreSurfaceDispatcher store={store} />
+      <StoreMessageReportsHost store={store} />
+      <NekoTooltipLayer />
+    </>
+  ), [store]);
+
+  return (
+    <PowerDetailContext.Provider value={onOpenPowerDetail}>
+      <StoreScreenVisibilityHost store={store}>
+        {visibilityChildren}
+      </StoreScreenVisibilityHost>
     </PowerDetailContext.Provider>
   );
 }

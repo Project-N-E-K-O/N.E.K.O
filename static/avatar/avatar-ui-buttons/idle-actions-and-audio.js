@@ -225,7 +225,9 @@ function _playNekoIdleCat1EatAction(button) {
         ? playgroundState
         : null;
     if (playground && _isAnyNekoIdleCat1IndependentActionActive('eat')) return false;
-    const actionAssetUrl = _pickNekoIdleCat1EatActionAssetUrl();
+    const normalAsset = _pickNekoIdleCat1EatActionAssetUrl();
+    const actionAssetUrl = typeof _resolveNekoCatMoodAsset === 'function'
+        ? _resolveNekoCatMoodAsset(normalAsset, 'cat1', 'eat') : normalAsset;
     if (!actionAssetUrl) return false;
 
     _cancelNekoIdleCat1EatAction(button, { restoreArt: false });
@@ -509,11 +511,11 @@ const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES = Object.freeze({
     }),
     hiss: Object.freeze({
         key: 'hiss', slot: 'action.cat1.hiss', capability: 'cat1_hiss',
-        requestName: 'requestCat1Hiss', layout: 'normal', appearanceState: 'angry',
-        // Its Cat Mind start consumes harassment and arms a cooldown, so it is
-        // reported only once the art has loaded and playback really began.
-        startedOnPlayback: true,
-        // Same level as the local-chat hiss easter egg (core.js chat hiss volume).
+        requestName: 'requestCat1Hiss', layout: 'normal', startedOnPlayback: true,
+        interaction: Object.freeze({
+            replaceMenuReason: 'cat1-hiss-preempt',
+            onPlaybackStarted: () => window.nekoCatMind?.confirmCatHissPlayback?.()
+        }),
         sound: Object.freeze({ slot: 'cat1.hiss', volume: 0.12, startDelayMs: 0 }),
         startedReason: 'cat1-hiss-action', cancelledReason: 'cat1-hiss-action-cancelled',
         finishedReason: 'cat1-hiss-action-finished'
@@ -613,6 +615,12 @@ function _getNekoIdleCat1VisualActionProfile(actionKey) {
     return _NEKO_IDLE_VISUAL_ACTION_PROFILES[actionKey] || null;
 }
 
+// Explicit previews have no interaction source or gameplay effects.
+function _getNekoIdleVisualActionInteraction(profile, options) {
+    return options.interaction === 'contextmenu' || options.interaction === 'recovery'
+        ? profile.interaction : null;
+}
+
 function _getNekoIdleVisualActionTier(profile) {
     return profile && profile.tier ? profile.tier : _NEKO_IDLE_TIER_CAT1;
 }
@@ -658,18 +666,19 @@ function _isNekoIdleCat1VisualActionActive(button, actionKey = '') {
     return !!(state && state.active && (!actionKey || state.actionKey === actionKey));
 }
 
-function _isAnyNekoIdleCat1VisualActionActive() {
+function _isAnyNekoIdleCat1VisualActionActive(exceptButton = null) {
     let active = false;
     _forEachNekoIdleReturnButton((button) => {
         if (active) return;
-        active = _isNekoIdleCat1VisualActionActive(button);
+        active = button !== exceptButton && _isNekoIdleCat1VisualActionActive(button);
     });
     return active;
 }
 
 function _getNekoIdleCat1VisualActionAssetUrl(button) {
     const profile = _getNekoIdleCat1ActiveVisualActionProfile(button);
-    return profile ? _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot) : '';
+    if (!profile) return '';
+    return button.__nekoIdleCat1VisualActionState.assetUrl || _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
 }
 
 function _setNekoIdleCat1VisualActionClass(button, activeProfile = null) {
@@ -768,9 +777,12 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
     state.token += 1;
     state.active = false;
     state.actionKey = '';
+    state.contextMenu = false;
+    const source = state.assetUrl || _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
+    state.assetUrl = '';
+    state.geometryAssetUrl = '';
     if (button.__nekoIdleCat1PlaygroundDropState?.active) {
         const art = button.querySelector('.neko-idle-return-art');
-        const source = _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
         if (art?.__nekoIdleTransitionTo && _isNekoIdleAnimationRestartUrlForSource(art.__nekoIdleTransitionTo, source)) {
             _cleanupNekoIdleArtTransition(art);
         }
@@ -779,7 +791,20 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         clearTimeout(state.audioStartTimer);
         state.audioStartTimer = 0;
     }
-    if (state.audio) _stopNekoIdleSoundAudio(state);
+    const requestedReason = options.reason || profile.cancelledReason;
+    if (state.audio) {
+        const shouldFadeOutHissOnDrag = profile.key === 'hiss' &&
+            requestedReason === 'return-ball-drag-active' &&
+            !state.audioRetryCleanup &&
+            !state.audio.paused &&
+            !state.audio.ended &&
+            typeof _fadeOutNekoIdleSoundAudio === 'function';
+        if (shouldFadeOutHissOnDrag) {
+            _fadeOutNekoIdleSoundAudio(state, 200);
+        } else {
+            _stopNekoIdleSoundAudio(state);
+        }
+    }
     if (state.sourceLoadCleanup) {
         state.sourceLoadCleanup();
         state.sourceLoadCleanup = null;
@@ -793,15 +818,7 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         state.entryTimer = 0;
     }
     _setNekoIdleCat1VisualActionClass(button, null);
-    const requestedReason = options.reason || profile.cancelledReason;
     const isFinished = requestedReason === profile.finishedReason;
-    if (profile.appearanceState) {
-        // Finishing or being dragged mid-action keeps the emotional look for
-        // a short tail; return, tier change and other cancels end it at once.
-        _endNekoIdleCatAppearanceState(profile.appearanceState, {
-            hold: isFinished || /drag/.test(String(requestedReason))
-        });
-    }
     const tierTransitionRequired = isFinished &&
         _getNekoIdleVisualActionTerminalTier(profile) !== _getNekoIdleVisualActionTier(profile);
     const tierTransitionFinished = !tierTransitionRequired ||
@@ -829,18 +846,39 @@ function _finishNekoIdleCat1VisualAction(button, actionKey, token) {
     });
 }
 
-function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, cycleMs, repeatCount, canContinue) {
+function _startNekoIdleCat1VisualActionSoundCycle(state, sound) {
+    const src = _getNekoCatVoiceUrl(sound.slot);
+    if (!src) return false;
+    const audio = _prepareNekoIdleSound(state, src, sound.volume);
+    if (!audio || state.audio !== audio) return false;
+    if (isNekoIdleCatAudioEnabled()) {
+        _startNekoIdleSound(state, audio, { retryOnNotAllowed: true });
+    } else {
+        _stopNekoIdleSoundAudio(state);
+    }
+    return true;
+}
+
+function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, cycleMs, repeatCount, canContinue, initialCycle = 0) {
+    if (initialCycle >= repeatCount) return;
     const { slot, volume, startDelayMs } = sound;
     const src = _getNekoCatVoiceUrl(slot);
     if (!src) return;
 
     const scheduleAt = (time, callback) => {
+        const delayMs = Math.max(0, time - Date.now());
+        if (delayMs <= 0) {
+            if (!state.active || state.token !== token) return;
+            if (canContinue && !canContinue()) return;
+            callback();
+            return;
+        }
         state.audioStartTimer = setTimeout(() => {
             if (!state.active || state.token !== token) return;
             if (canContinue && !canContinue()) return;
             state.audioStartTimer = 0;
             callback();
-        }, Math.max(0, time - Date.now()));
+        }, delayMs);
     };
     const prepareCycle = (cycle) => {
         // The image loops on its own, so keep every cue anchored to its first load.
@@ -859,7 +897,11 @@ function _scheduleNekoIdleCat1VisualActionSound(state, sound, token, startedAt, 
             }
         });
     };
-    prepareCycle(0);
+    if (initialCycle > 0) {
+        scheduleAt(startedAt + initialCycle * cycleMs, () => prepareCycle(initialCycle));
+    } else {
+        prepareCycle(0);
+    }
 }
 
 function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
@@ -876,11 +918,17 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
     if (currentTier !== sourceTier && !prepareCat1) return false;
     if (_isNekoIdleReturnDragActionBlocking(button) || _isAnyNekoIdleReturnDragActionBlocking()) return false;
     if (_isNekoIdleCompactSurfaceDragging()) return false;
-    if (_isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return false;
+    const interaction = _getNekoIdleVisualActionInteraction(profile, options);
+    // An interaction may run inside its own release click guard, never during a return.
+    if (interaction
+        ? _isAnyNekoIdleReturnPending(button)
+        : _isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return false;
     if (_isNekoCatMindTransitionActive(button)) return false;
     if (_isNekoIdleCat1EdgePeekActive(button)) return false;
-    if (_isNekoIdleCat1VisualActionActive(button) ||
-        _isAnyNekoIdleCat1IndependentActionActive('visual-actions') ||
+    const replaceMenu = interaction?.replaceMenuReason && options.interaction === 'contextmenu' &&
+        button.__nekoIdleCat1VisualActionState?.contextMenu === true;
+    if ((!replaceMenu && _isNekoIdleCat1VisualActionActive(button)) ||
+        _isAnyNekoIdleCat1IndependentActionActive('visual-actions', { exceptVisualButton: replaceMenu ? button : null }) ||
         (typeof _isNekoCatMindAudioActionActive === 'function' && _isNekoCatMindAudioActionActive())) return false;
     const container = _getNekoIdleReturnContainerFromButton(button);
     if (!container || container.style.display === 'none') return false;
@@ -888,6 +936,8 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
     if (!art) return false;
     const actionSrc = _getNekoIdleCat1VisualActionAssetUrlForSlot(profile.slot);
     if (!actionSrc) return false;
+    // Only the previous right-click presentation may yield, after all gates.
+    if (replaceMenu) _cancelNekoIdleCat1VisualAction(button, { reason: interaction.replaceMenuReason });
     if (prepareCat1) {
         if (prepareCat1() !== true) return false;
         if (_normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) !== _NEKO_IDLE_TIER_CAT1) return false;
@@ -913,13 +963,15 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
 
     state.active = true;
     state.actionKey = actionKey;
+    state.contextMenu = options.contextMenu === true;
+    state.assetUrl = actionSrc;
+    state.geometryAssetUrl = actionSrc;
     state.token += 1;
     state.resumeJourney = shouldResumeJourney;
     state.presentationOnTerminal = typeof options.onTerminal === 'function'
         ? options.onTerminal
         : null;
     const token = state.token;
-    if (profile.appearanceState) _beginNekoIdleCatAppearanceState(profile.appearanceState, sourceTier);
 
     _setNekoIdleCat1VisualActionClass(button, profile);
     const ownsPlayback = () => {
@@ -957,27 +1009,45 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
             currentState.entryTimer = 0;
         }
         const startedAt = Date.now();
+        interaction?.onPlaybackStarted?.();
         if ((playground || profile.startedOnPlayback === true) &&
             typeof options.onPlaybackStarted === 'function') {
             options.onPlaybackStarted();
             if (!canContinuePlayback()) return;
         }
+        const repeatCount = profile.repeatCount || 1;
+        // Start zero-delay sounds immediately on the first frame so they stay
+        // close to the triggering gesture and cannot lose a 0ms timer race.
+        const startImmediateSound = !!(profile.sound && !(Number(profile.sound.startDelayMs) > 0));
+        if (startImmediateSound) {
+            _startNekoIdleCat1VisualActionSoundCycle(currentState, profile.sound);
+        }
         _getNekoIdleAnimationDurationMs(actionSrc).then((durationMs) => {
             if (!canContinuePlayback()) return;
             const latestState = button.__nekoIdleCat1VisualActionState;
             const cycleMs = Number(durationMs) || 0;
-            const repeatCount = profile.repeatCount || 1;
             const elapsedMs = Math.max(0, Date.now() - startedAt);
             const delayMs = Math.max(0, cycleMs * repeatCount - elapsedMs);
+            if (profile.sound && cycleMs > 0) {
+                if (startImmediateSound) {
+                    if (repeatCount > 1) {
+                        _scheduleNekoIdleCat1VisualActionSound(
+                            latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
+                            playground ? canContinuePlayback : null, 1
+                        );
+                    }
+                } else {
+                    _scheduleNekoIdleCat1VisualActionSound(
+                        latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
+                        playground ? canContinuePlayback : null, 0
+                    );
+                }
+            }
             latestState.timer = setTimeout(() => {
                 if (!canContinuePlayback()) return;
                 latestState.timer = 0;
                 _finishNekoIdleCat1VisualAction(button, actionKey, token);
             }, delayMs);
-            if (profile.sound && cycleMs > 0) {
-                _scheduleNekoIdleCat1VisualActionSound(latestState, profile.sound, token, startedAt, cycleMs, repeatCount,
-                    playground ? canContinuePlayback : null);
-            }
         });
     };
     const animateEntry = options.animateEntry === true ||
@@ -1270,10 +1340,34 @@ function _restoreNekoIdleCat1StretchActionArt(button, state, options = {}) {
     }
 }
 
+// Reuse the runner's actual playback boundary and duration. Loading and
+// the stretch final hold do not add work, and cancellation consumes it once.
+let _nekoCatPlaybackSequence = 0;
+function _beginNekoCatMindPlaybackActivity(state, src, startedAt) {
+    state.playbackActivity = {
+        startedAt,
+        activityId: state.catMindRunId || `cat1-playback:${startedAt}:${++_nekoCatPlaybackSequence}`,
+        durationMs: typeof _getNekoCatAppearanceDurationMs === 'function' ? _getNekoCatAppearanceDurationMs(src) : 0
+    };
+}
+
+function _takeNekoCatMindPlaybackActivity(state) {
+    const activity = state.playbackActivity;
+    state.playbackActivity = null;
+    if (!activity) return { playbackProgress: 0 };
+    const elapsed = Math.max(0, Date.now() - activity.startedAt);
+    return {
+        activityId: activity.activityId,
+        startedAt: activity.startedAt,
+        playbackProgress: activity.durationMs > 0 ? Math.min(1, elapsed / activity.durationMs) : 0
+    };
+}
+
 function _cancelNekoIdleCat1StretchAction(button, options = {}) {
     const state = button && button.__nekoIdleCat1StretchActionState;
     if (!state) return;
     const wasActive = !!state.active;
+    const activity = _takeNekoCatMindPlaybackActivity(state);
     const presentationOnTerminal = typeof state.presentationOnTerminal === 'function'
         ? state.presentationOnTerminal
         : null;
@@ -1302,12 +1396,17 @@ function _cancelNekoIdleCat1StretchAction(button, options = {}) {
     _setNekoIdleCat1StretchActionClass(button, false);
     _restoreNekoIdleCat1StretchActionArt(button, state, options);
     state.resumeJourney = false;
-    if (wasActive && presentationOnTerminal) {
+    if (wasActive) {
         const reason = options.reason || 'cat1-stretch-action-cancelled';
         const result = _getNekoCatMindCancelResult(reason, 'cat1-stretch-action-finished');
-        try {
-            presentationOnTerminal(result, { reason });
-        } catch (_) {}
+        if (activity.activityId) {
+            window.nekoCatMind?.settleBodyActivity?.({
+                ...activity, kind: 'stretch', completed: result === _NEKO_CAT_MIND_ACTION_RESULTS.DONE
+            });
+        }
+        if (presentationOnTerminal) {
+            try { presentationOnTerminal(result, { reason, ...activity }); } catch (_) {}
+        }
     }
 }
 
@@ -1387,6 +1486,7 @@ function _playNekoIdleCat1StretchAction(button, options = {}) {
             if (!canContinuePlayback()) return;
         }
         const startedAt = Date.now();
+        _beginNekoCatMindPlaybackActivity(state, stretchSrc, startedAt);
         if (!playground) {
             _setNekoIdleReturnArtSource(art, stretchSrc, _NEKO_IDLE_TIER_CAT1, { animate: true });
         }
@@ -1397,6 +1497,7 @@ function _playNekoIdleCat1StretchAction(button, options = {}) {
         _getNekoIdleAnimationDurationMs(stretchSrc).then((durationMs) => {
             if (!canContinuePlayback()) return;
             const latestState = button.__nekoIdleCat1StretchActionState;
+            latestState.playbackActivity.durationMs = durationMs;
             const elapsedMs = Math.max(0, Date.now() - startedAt);
             const delayMs = Math.max(0, (Number(durationMs) || 0) - elapsedMs) +
                 _NEKO_IDLE_CAT1_STRETCH_FINAL_HOLD_MS;
@@ -1444,6 +1545,18 @@ function _findNekoIdleCat1PresentationButton() {
     return button || null;
 }
 
+function _canNekoIdleCat1PresentInteraction(button) {
+    if (!button || !_isNekoCatMindButtonContainerVisible(button) || button.isConnected === false ||
+        _getNekoIdleReturnContainerFromButton(button).getAttribute('data-neko-return-visible') === 'false') return false;
+    const yarn = _getNekoCatMindYarnRuntimeGateSnapshot();
+    if (yarn.yarnDragActive || yarn.yarnSettling) return false;
+    // Drag teardown leaves an idle journey unsettled until its next sync.
+    // Only actual movement owns the position during that gap.
+    const journey = button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey;
+    return _isNekoIdleCat1PlaygroundDropActive(button) || !journey ||
+        !_isNekoIdleCat1PositionStateMoving(journey, true);
+}
+
 function _requestNekoIdleCat1HissStretchPresentation() {
     if (!_isNekoCatActionResourceAvailable('cat1_hiss_stretch')) return false;
     const button = _findNekoIdleCat1PresentationButton();
@@ -1465,7 +1578,9 @@ function _requestNekoIdleCat1HissStretchPresentation() {
 function _requestNekoIdleCat1VisualActionPresentation(actionKey, options = {}) {
     const profile = _getNekoIdleCat1VisualActionProfile(actionKey);
     if (!profile || !_isNekoCatActionResourceAvailable(profile.capability)) return false;
-    const userButton = options.userInitiated === true ? options.button : null;
+    const interaction = _getNekoIdleVisualActionInteraction(profile, options);
+    if (interaction && !_canNekoIdleCat1PresentInteraction(options.button)) return false;
+    const userButton = !interaction && options.userInitiated === true ? options.button : null;
     if (userButton && _isNekoCatMindAudioActionActive()) {
         const userTier = _normalizeNekoIdleReturnTier(
             userButton.getAttribute('data-neko-idle-tier')
@@ -1476,7 +1591,7 @@ function _requestNekoIdleCat1VisualActionPresentation(actionKey, options = {}) {
             _stopNekoIdleSleepSoundAudio({ reason: 'user-visual-action' });
         }
     }
-    const preparedButton = actionKey === 'scared' && typeof options.prepareCat1 === 'function'
+    const preparedButton = interaction || (actionKey === 'scared' && typeof options.prepareCat1 === 'function')
         ? options.button
         : null;
     const sourceTier = profile.tier || _NEKO_IDLE_TIER_CAT1;
@@ -1626,7 +1741,7 @@ function _isNekoIdleCat1IndependentActionActive(button, capability, options = {}
 
 function _isAnyNekoIdleCat1IndependentActionActive(capability, options = {}) {
     return _isAnyNekoIdleCat1EatActionActive() ||
-        _isAnyNekoIdleCat1VisualActionActive() ||
+        _isAnyNekoIdleCat1VisualActionActive(options.exceptVisualButton) ||
         _isAnyNekoIdleCat1StretchActionActive() ||
         _isAnyNekoIdleCat1PlayActionActive() ||
         _isAnyNekoIdleCat1PlaygroundDropActive(capability, options) ||
@@ -1824,7 +1939,11 @@ function _cancelNekoIdleCat1PlayAction(button, options = {}) {
     if (!state) return;
     const wasActive = !!state.active;
     const playgroundControl = state.playgroundYarnControl;
+    if (wasActive && state.playbackActivity) {
+        state.playbackActivity.cancelled = options.reason !== 'cat1-play-action-finished';
+    }
     const playbackStarted = state.playbackStarted;
+    const activity = _takeNekoCatMindPlaybackActivity(state);
     const presentationOnTerminal = typeof state.presentationOnTerminal === 'function'
         ? state.presentationOnTerminal
         : null;
@@ -1856,12 +1975,13 @@ function _cancelNekoIdleCat1PlayAction(button, options = {}) {
         );
         _reportNekoCatMindStateActionResult(state, result, {
             reason: options.reason || 'cat1-play-action-cancelled',
+            detail: activity,
             durationMs: playgroundControl && !playbackStarted ? 0 : undefined
         });
         if (presentationOnTerminal) {
             try {
                 presentationOnTerminal(result, {
-                    reason: options.reason || 'cat1-play-action-cancelled'
+                    ...activity, reason: options.reason || 'cat1-play-action-cancelled'
                 });
             } catch (_) {}
         }
@@ -1966,6 +2086,9 @@ function _playNekoIdleCat1PlayAction(button) {
             return false;
         }
     }
+    const playSrc = typeof _resolveNekoCatMoodAsset === 'function'
+        ? _resolveNekoCatMoodAsset(_NEKO_IDLE_CAT1_PLAY_ASSET_URL, 'cat1', 'play_yarn') : _NEKO_IDLE_CAT1_PLAY_ASSET_URL;
+    state.assetUrl = playSrc;
     const run = isCatMindRun
         ? _beginNekoCatMindStateAction(state, _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN, _NEKO_IDLE_TIER_CAT1, {
             source: catMindRunOptions.source, requestId: catMindRunOptions.requestId
@@ -2007,6 +2130,7 @@ function _playNekoIdleCat1PlayAction(button) {
         }
         const startedAt = Date.now();
         state.playbackStarted = true;
+        _beginNekoCatMindPlaybackActivity(state, playSrc, startedAt);
         if (playground && run) {
             run.startedAt = startedAt;
             state.catMindStartedAt = startedAt;
@@ -2020,12 +2144,13 @@ function _playNekoIdleCat1PlayAction(button) {
             }
         } else {
             _setNekoIdleCat1PlayYarnHidden(state, true);
-            _setNekoIdleReturnArtSource(art, _NEKO_IDLE_CAT1_PLAY_ASSET_URL, _NEKO_IDLE_TIER_CAT1, { animate: false });
-            _syncNekoIdleCat1CompactMirrorReaction(button, container, _NEKO_IDLE_CAT1_PLAY_ASSET_URL, 'cat1-play-action');
+            _setNekoIdleReturnArtSource(art, playSrc, _NEKO_IDLE_TIER_CAT1, { animate: false });
+            _syncNekoIdleCat1CompactMirrorReaction(button, container, playSrc, 'cat1-play-action');
         }
-        _getNekoIdleAnimationDurationMs(_NEKO_IDLE_CAT1_PLAY_ASSET_URL).then((durationMs) => {
+        _getNekoIdleAnimationDurationMs(playSrc).then((durationMs) => {
             if (!canContinuePlayback()) return;
             const latestState = button.__nekoIdleCat1PlayActionState;
+            latestState.playbackActivity.durationMs = durationMs;
             const elapsedMs = Math.max(0, Date.now() - startedAt);
             const delayMs = Math.max(0, (Number(durationMs) || 0) - elapsedMs);
             latestState.timer = setTimeout(markGifDone, delayMs);
@@ -2035,7 +2160,7 @@ function _playNekoIdleCat1PlayAction(button) {
     };
     if (playground) {
         if (!canContinuePlayback()) return true;
-        _setNekoIdleCat1ActionArtForPlayback(art, _NEKO_IDLE_CAT1_PLAY_ASSET_URL, state, {
+        _setNekoIdleCat1ActionArtForPlayback(art, playSrc, state, {
             animate: false,
             canContinue: canContinuePlayback,
             onReady: startPlayback,

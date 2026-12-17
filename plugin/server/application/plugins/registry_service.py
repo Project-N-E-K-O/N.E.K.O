@@ -530,13 +530,22 @@ def _prepare_conflicting_preferences(
             if owner in sources:
                 # A later metadata scan can fail. Keep even a retained
                 # registration pointing at its migrated preference.
-                with state.acquire_plugins_write_lock():
-                    live = state.plugins.get(pid)
-                    if (not isinstance(live, dict) or live.get("runtime_override_key") != pid
-                            or live.get("config_path") != meta.get("config_path")):
-                        continue
-                    live["runtime_override_key"] = owner
-                state.invalidate_snapshot_cache("plugins")
+                def _apply_migrated_override_key(
+                    live: dict[str, Any] | None,
+                    _pid: str = pid,
+                    _expected_path: object = meta.get("config_path"),
+                    _owner: str = owner,
+                ) -> dict[str, Any] | None:
+                    if (
+                        not isinstance(live, dict)
+                        or live.get("runtime_override_key") != _pid
+                        or live.get("config_path") != _expected_path
+                    ):
+                        return None
+                    live["runtime_override_key"] = _owner
+                    return live
+
+                state.runtime_registry.update_plugin_meta(pid, _apply_migrated_override_key)
     return blocked, unassigned
 
 
@@ -1398,17 +1407,23 @@ def _apply_discovery_record_sync(
     prior_meta: dict[str, object] | None = None
     if source_replacement:
         resolved_id = runtime_plugin_id
-        with state.acquire_plugins_write_lock():
-            existing_live = state.plugins.get(resolved_id)
+        replacement_dump = plugin_meta.model_dump(mode="python")
+        replacement_dump["config_path"] = str(record.config_path)
+        replacement_dump["entry_point"] = record.entry_point
+
+        def _apply_source_replacement(existing_live: dict[str, Any] | None) -> dict[str, Any]:
+            nonlocal prior_meta
             if isinstance(existing_live, dict):
                 prior_meta = dict(existing_live)
             elif isinstance((existing_snapshot or {}).get(resolved_id), dict):
                 prior_meta = dict((existing_snapshot or {})[resolved_id])
-            replacement_dump = plugin_meta.model_dump(mode="python")
-            replacement_dump["config_path"] = str(record.config_path)
-            replacement_dump["entry_point"] = record.entry_point
-            state.plugins[resolved_id] = replacement_dump
-        state.invalidate_snapshot_cache("plugins")
+            return replacement_dump
+
+        state.runtime_registry.update_plugin_meta(
+            resolved_id,
+            _apply_source_replacement,
+            always_invalidate=True,
+        )
     else:
         pre_register_snapshot = (
             existing_snapshot
@@ -1446,51 +1461,47 @@ def _apply_discovery_record_sync(
 
     removed_project_concurrently = False
     read_error: Exception | None = None
-    try:
-        with state.acquire_plugins_write_lock():
-            if is_project_source and isinstance(project_id, str) and project_id:
-                from plugin.server.infrastructure import authoring_project_store
 
-                try:
-                    records = authoring_project_store.list_records()
-                except Exception as exc:
-                    if isinstance(prior_meta, dict):
-                        state.plugins[resolved_id] = dict(prior_meta)
-                    else:
-                        state.plugins.pop(resolved_id, None)
-                    read_error = exc
-                else:
-                    if not any(
-                        item.project_id == project_id
-                        for item in records
-                    ):
-                        if (
-                            isinstance(prior_meta, dict)
-                            and prior_meta.get("source") != PROJECT_SOURCE
-                        ):
-                            state.plugins[resolved_id] = dict(prior_meta)
-                        else:
-                            state.plugins.pop(resolved_id, None)
-                        removed_project_concurrently = True
-            if read_error is None and not removed_project_concurrently:
-                current_meta = state.plugins.get(resolved_id)
-                merged = dict(current_meta) if isinstance(current_meta, dict) else {}
-                if (
-                    is_project_source
-                    and isinstance(existing_target_meta, dict)
-                    and existing_target_meta.get("project_id") == project_id
-                ):
-                    for runtime_key in ("runtime_startup_state", "runtime_startup_error"):
-                        if runtime_key in existing_target_meta:
-                            merged[runtime_key] = existing_target_meta[runtime_key]
-                for key in _MANAGED_META_KEYS:
-                    if key in payload:
-                        merged[key] = payload[key]
-                    else:
-                        merged.pop(key, None)
-                state.plugins[resolved_id] = merged
-    finally:
-        state.invalidate_snapshot_cache("plugins")
+    def _merge_registered_meta(current_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+        nonlocal removed_project_concurrently, read_error
+        if is_project_source and isinstance(project_id, str) and project_id:
+            from plugin.server.infrastructure import authoring_project_store
+
+            try:
+                records = authoring_project_store.list_records()
+            except Exception as exc:
+                read_error = exc
+                if isinstance(prior_meta, dict):
+                    return dict(prior_meta)
+                return None
+            if not any(item.project_id == project_id for item in records):
+                removed_project_concurrently = True
+                if isinstance(prior_meta, dict) and prior_meta.get("source") != PROJECT_SOURCE:
+                    return dict(prior_meta)
+                return None
+
+        merged = dict(current_meta) if isinstance(current_meta, dict) else {}
+        if (
+            is_project_source
+            and isinstance(existing_target_meta, dict)
+            and existing_target_meta.get("project_id") == project_id
+        ):
+            for runtime_key in ("runtime_startup_state", "runtime_startup_error"):
+                if runtime_key in existing_target_meta:
+                    merged[runtime_key] = existing_target_meta[runtime_key]
+        for key in _MANAGED_META_KEYS:
+            if key in payload:
+                merged[key] = payload[key]
+            else:
+                merged.pop(key, None)
+        return merged
+
+    state.runtime_registry.update_plugin_meta(
+        resolved_id,
+        _merge_registered_meta,
+        remove_if_none=True,
+        always_invalidate=True,
+    )
     if read_error is not None:
         raise read_error
     if removed_project_concurrently:
@@ -1511,27 +1522,26 @@ def _remove_config_path_aliases_sync(
 ) -> list[str]:
     resolved_path = _resolve_config_path(config_path, read_cache=read_cache)
     running_ids = _list_running_plugin_ids_sync()
-    removed: list[str] = []
-    kept_running: list[str] = []
-    with state.acquire_plugins_write_lock():
-        for plugin_id, raw_meta in list(state.plugins.items()):
+
+    def _prune_aliases(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+        removed_ids: list[str] = []
+        kept_ids: list[str] = []
+        for plugin_id, raw_meta in list(plugins_map.items()):
             if plugin_id == keep_plugin_id or not isinstance(raw_meta, dict):
                 continue
-            if (
-                _resolve_meta_config_path(raw_meta, read_cache=read_cache)
-                != resolved_path
-            ):
+            if _resolve_meta_config_path(raw_meta, read_cache=read_cache) != resolved_path:
                 continue
             if plugin_id in running_ids:
                 preserved = dict(raw_meta)
                 preserved["runtime_source_missing"] = True
-                state.plugins[plugin_id] = preserved
-                kept_running.append(plugin_id)
+                plugins_map[plugin_id] = preserved
+                kept_ids.append(plugin_id)
                 continue
-            state.plugins.pop(plugin_id, None)
-            removed.append(plugin_id)
-    if removed or kept_running:
-        state.invalidate_snapshot_cache("plugins")
+            plugins_map.pop(plugin_id, None)
+            removed_ids.append(plugin_id)
+        return kept_ids, removed_ids
+
+    _kept_running, removed = state.runtime_registry.update_plugins_batch(_prune_aliases)
     return removed
 
 
@@ -1540,22 +1550,23 @@ def _remove_stale_plugin_metadata_sync(
     *,
     running_ids: set[str],
 ) -> tuple[list[str], list[str]]:
-    removed: list[str] = []
-    kept_running: list[str] = []
-    with state.acquire_plugins_write_lock():
+    def _prune_stale(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+        removed_ids: list[str] = []
+        kept_ids: list[str] = []
         for plugin_id in sorted(stale_ids):
-            raw_meta = state.plugins.get(plugin_id)
+            raw_meta = plugins_map.get(plugin_id)
             if not isinstance(raw_meta, dict):
                 continue
             if plugin_id in running_ids:
                 raw_meta["runtime_source_missing"] = True
-                state.plugins[plugin_id] = raw_meta
-                kept_running.append(plugin_id)
+                plugins_map[plugin_id] = raw_meta
+                kept_ids.append(plugin_id)
                 continue
-            state.plugins.pop(plugin_id, None)
-            removed.append(plugin_id)
-    if removed or kept_running:
-        state.invalidate_snapshot_cache("plugins")
+            plugins_map.pop(plugin_id, None)
+            removed_ids.append(plugin_id)
+        return kept_ids, removed_ids
+
+    kept_running, removed = state.runtime_registry.update_plugins_batch(_prune_stale)
     return removed, kept_running
 
 
@@ -1788,6 +1799,11 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                     candidates.add(mpid)
                     frontier.append(mpid)
 
+    reg = getattr(state, "runtime_registry", None)
+    mark_standby = getattr(reg, "mark_standby_plugins", None) if reg is not None else None
+    if callable(mark_standby):
+        mark_standby(deferred_ids, demote_ids=candidates)
+
     return _build_ordered_plugin_ids_sync(candidates)
 
 
@@ -1834,6 +1850,19 @@ def _get_autostart_plugin_groups_sync() -> tuple[list[str], list[str]]:
     independent = [plugin_id for plugin_id in ordered if plugin_id not in declaring]
     dependent = [plugin_id for plugin_id in ordered if plugin_id in declaring]
     return independent, dependent
+
+
+def _reconcile_standby_states_sync(plugin_ids: Sequence[str] | None = None) -> None:
+    """Best-effort sync of ``STANDBY`` / ``REGISTERED`` states using effective activation config."""
+    try:
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_lazy_activation_service().reconcile_standby_states_sync(plugin_ids)
+    except Exception:
+        # Best-effort standby reconciliation; never fail metadata refresh.
+        pass
 
 
 class PluginRegistryService:
@@ -2005,6 +2034,7 @@ class PluginRegistryService:
                         missing_ids.add(plugin_id)
             missing_ids -= refreshed_ids
             removed, removed_running = _remove_stale_plugin_metadata_sync(missing_ids, running_ids=running_ids)
+            _reconcile_standby_states_sync(tuple(refreshed_ids))
             return {
                 "success": not failed,
                 "added": added,
@@ -2137,6 +2167,7 @@ class PluginRegistryService:
             status = "added"
             if previous_plugin_id in existing_snapshot:
                 status = "unchanged" if previous_managed == current_managed else "updated"
+            _reconcile_standby_states_sync((resolved_id,))
 
             return {
                 "success": True,

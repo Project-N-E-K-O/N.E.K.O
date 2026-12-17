@@ -19,6 +19,93 @@
     const PROGRAMMATIC_GOODBYE_RETURN_TIMEOUT_MS = 15000;
     let programmaticGoodbyeReturnPromise = null;
 
+    I.setGoodbyePointerBlocked = function setGoodbyePointerBlocked(element, blocked, options) {
+        if (!element) return;
+        if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+            window.NekoPointerGate.setElementBlocked(element, 'goodbye', blocked, options);
+            return;
+        }
+        if (blocked) {
+            if (typeof element.setAttribute === 'function') {
+                element.setAttribute('data-neko-pe-blocked', 'true');
+            }
+            if (element.style && typeof element.style.setProperty === 'function') {
+                element.style.setProperty('pointer-events', 'none', 'important');
+            }
+        } else {
+            if (typeof element.removeAttribute === 'function') {
+                element.removeAttribute('data-neko-pe-blocked');
+            }
+            if (options && options.clearLegacyInlineNone === true && element.style &&
+                typeof element.style.getPropertyValue === 'function' &&
+                typeof element.style.removeProperty === 'function') {
+                const inlineVal = String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+                if (inlineVal === 'none') element.style.removeProperty('pointer-events');
+            }
+        }
+    };
+    const setGoodbyePointerBlocked = I.setGoodbyePointerBlocked;
+
+    function clearGoodbyeBlockIfHeld(el) {
+        if (!el) return;
+        const gate = window.NekoPointerGate;
+        const hadGoodbye = (gate && typeof gate.isElementBlocked === 'function')
+            ? gate.isElementBlocked(el, 'goodbye')
+            : (typeof el.getAttribute === 'function' && el.getAttribute('data-neko-pe-blocked') === 'true');
+        I.setGoodbyePointerBlocked(el, false, hadGoodbye ? { clearLegacyInlineNone: true } : undefined);
+    }
+
+    I.clearGoodbyePointerBlocks = function clearGoodbyePointerBlocks() {
+        if (typeof document === 'undefined') return;
+        const interactiveIds = [
+            'live2d-canvas',
+            'vrm-container',
+            'vrm-canvas',
+            'mmd-container',
+            'mmd-canvas'
+        ];
+        for (let i = 0; i < interactiveIds.length; i++) {
+            const el = document.getElementById(interactiveIds[i]);
+            if (el) {
+                clearGoodbyeBlockIfHeld(el);
+            }
+        }
+        const pngtuberContainer = document.getElementById('pngtuber-container');
+        if (pngtuberContainer) {
+            // Preserve #pngtuber-container root passthrough (pointer-events: none !important);
+            // only release the 'goodbye' token so child .pngtuber-image becomes clickable again.
+            I.setGoodbyePointerBlocked(pngtuberContainer, false);
+            const pngtuberImage = typeof pngtuberContainer.querySelector === 'function'
+                ? pngtuberContainer.querySelector('.pngtuber-image')
+                : null;
+            if (pngtuberImage) {
+                clearGoodbyeBlockIfHeld(pngtuberImage);
+            }
+        }
+        if (typeof document.querySelectorAll === 'function') {
+            const popupSelectors = [
+                '[id^="live2d-popup-"]',
+                '[id^="vrm-popup-"]',
+                '[id^="mmd-popup-"]',
+                '[id^="pngtuber-popup-"]'
+            ];
+            for (let i = 0; i < popupSelectors.length; i++) {
+                const popups = document.querySelectorAll(popupSelectors[i]);
+                if (popups && typeof popups.forEach === 'function') {
+                    popups.forEach((popup) => {
+                        clearGoodbyeBlockIfHeld(popup);
+                    });
+                }
+            }
+        }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:goodbye-state-cleared', () => {
+            I.clearGoodbyePointerBlocks();
+        });
+    }
+
     I.cancelGoodbyeReturn = function cancelGoodbyeReturn(reason = 'goodbye') {
         const operation = I.nekoCatReturnOperation;
         I.nekoCatReturnOperation = null;
@@ -229,19 +316,13 @@
     };
 
     function initFloatingButtonListeners() {
-        // DOM refs from orchestrator
-        const micButton = I.S.dom.micButton;
-        const screenButton = I.S.dom.screenButton;
-        const resetSessionButton = I.S.dom.resetSessionButton;
-        const muteButton = I.S.dom.muteButton;
-        const stopButton = I.S.dom.stopButton;
-        const textSendButton = I.S.dom.textSendButton;
-        const textInputBox = I.S.dom.textInputBox;
-        const screenshotButton = I.S.dom.screenshotButton;
-
         // 麦克风按钮（toggle模式） — Live2D / VRM 浮动按钮共用
         function isScreenSharingActive() {
-            return !!(screenButton && screenButton.classList.contains('active'));
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return sessionControl.isScreenSharing();
+            }
+            return false;
         }
 
         let screenSharingStartedByVoice = false;
@@ -376,16 +457,24 @@
                 if (I.S.voiceStartPending || window.isMicStarting) {
                     return;
                 }
-                if (!micButton.classList.contains('active')) {
-                    micButton.click();
-                    await waitForVoiceRecordingReady(5000);
-                } else {
-                    // 按钮卡在 active 但未真正录音：清状态后重试
-                    micButton.classList.remove('active');
-                    micButton.classList.remove('recording');
-                    micButton.disabled = false;
-                    micButton.click();
-                    await waitForVoiceRecordingReady(5000);
+                const sessionControl = window.nekoSessionControl;
+                if (sessionControl && typeof sessionControl.startVoice === 'function') {
+                    // 按钮卡在 active 但未真正录音时，通过原子 prePatch+forceEnable 在
+                    // 门控放行后再清状态重试，避免被 readonly/handover 拒绝时脏改状态或空等 5s。
+                    const startResult = !sessionControl.isMicActive()
+                        ? sessionControl.startVoice({
+                            reason: 'floating-mic-toggle',
+                            requestControlOnReadonly: true
+                        })
+                        : sessionControl.startVoice({
+                            reason: 'floating-mic-stale-recovery',
+                            requestControlOnReadonly: true,
+                            forceEnable: true,
+                            prePatch: { mic: { active: false, recording: false, disabled: false } }
+                        });
+                    if (startResult !== false) {
+                        await waitForVoiceRecordingReady(5000);
+                    }
                 }
                 if (toggleGeneration !== floatingMicToggleGeneration) {
                     return;
@@ -1499,6 +1588,30 @@
         });
 
         // 睡觉按钮（请她离开）
+        const runGoodbyeResetClickIfActive = (reason) => {
+            const goodbyeStillActive = !!(
+                (window.live2dManager && window.live2dManager._goodbyeClicked) ||
+                (window.vrmManager && window.vrmManager._goodbyeClicked) ||
+                (window.mmdManager && window.mmdManager._goodbyeClicked)
+            );
+            if (!goodbyeStillActive) {
+                console.log('[App] 跳过过期的 resetSession：当前已不在 goodbye 状态', reason || '');
+                return false;
+            }
+            console.log('[App] 触发 resetSession，当前 goodbyeClicked 状态:', window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined', 'reason:', reason || 'delayed-goodbye-reset');
+            // 语音启动会把离开控制置为 disabled；程序化触发需先恢复，
+            // 后续最终控制状态仍交给 reset handler 统一收口。
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.resetSession === 'function') {
+                return sessionControl.resetSession({
+                    forceEnable: true,
+                    reason: reason || 'delayed-goodbye-reset'
+                });
+            }
+            console.error('[App] sessionControl.resetSession 未找到！');
+            return false;
+        };
+
         window.addEventListener('live2d-goodbye-click', (event) => {
             const goodbyeDetail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             const live2DPeekEdgeAnchor = goodbyeDetail.edgeAnchor
@@ -1584,31 +1697,34 @@
             }
             console.log('[App] 设置 goodbyeClicked 为 true，当前状态:', window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined', 'VRM:', window.vrmManager ? window.vrmManager._goodbyeClicked : 'undefined');
 
-            // 立即关闭所有弹窗
+            // 立即关闭所有弹窗（四种渲染后端对称通过 NekoPointerGate 挂起交互）
             const allLive2dPopups = document.querySelectorAll('[id^="live2d-popup-"]');
             allLive2dPopups.forEach(popup => {
                 popup.style.setProperty('display', 'none', 'important');
                 popup.style.setProperty('visibility', 'hidden', 'important');
                 popup.style.setProperty('opacity', '0', 'important');
-                popup.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(popup, true);
             });
             const allVrmPopups = document.querySelectorAll('[id^="vrm-popup-"]');
             allVrmPopups.forEach(popup => {
                 popup.style.setProperty('display', 'none', 'important');
                 popup.style.setProperty('visibility', 'hidden', 'important');
                 popup.style.setProperty('opacity', '0', 'important');
-                popup.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(popup, true);
             });
             const allPngtuberPopups = document.querySelectorAll('[id^="pngtuber-popup-"]');
             allPngtuberPopups.forEach(popup => {
                 popup.style.setProperty('display', 'none', 'important');
                 popup.style.setProperty('visibility', 'hidden', 'important');
                 popup.style.setProperty('opacity', '0', 'important');
-                popup.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(popup, true);
             });
-            // 关闭 MMD 弹窗
-            document.querySelectorAll('[id^="mmd-popup-"]').forEach(popup => {
+            const allMmdPopups = document.querySelectorAll('[id^="mmd-popup-"]');
+            allMmdPopups.forEach(popup => {
                 popup.style.setProperty('display', 'none', 'important');
+                popup.style.setProperty('visibility', 'hidden', 'important');
+                popup.style.setProperty('opacity', '0', 'important');
+                setGoodbyePointerBlocked(popup, true);
             });
             if (window.live2dManager && window.live2dManager._popupTimers) {
                 Object.values(window.live2dManager._popupTimers).forEach(timer => {
@@ -1653,12 +1769,12 @@
             // 不立即隐藏 canvas，先仅禁用交互
             const live2dCanvas = document.getElementById('live2d-canvas');
             if (live2dCanvas) {
-                live2dCanvas.style.setProperty('pointer-events', 'none', 'important');
-                console.log('[App] 已禁用 live2d-canvas 交互（pointer-events: none），等待过渡动画完成后再隐藏');
+                setGoodbyePointerBlocked(live2dCanvas, true);
+                console.log('[App] 已禁用 live2d-canvas 交互（NekoPointerGate:goodbye），等待过渡动画完成后再隐藏');
             }
 
-            // 语音启动中 resetSessionButton 会短暂 disabled；先在 goodbye 事件内让 Live2D
-            // 立即进入退出态，避免旧 reset click 被浏览器吞掉时模型停在原位。
+            // 语音启动中 reset 控件会短暂 disabled；先在 goodbye 事件内让 Live2D
+            // 立即进入退出态，避免 reset 触发被拦截时模型停在原位。
             const live2dContainerForGoodbye = document.getElementById('live2d-container');
             if (live2dContainerForGoodbye) {
                 I.playModelGoodbyeExit(live2dContainerForGoodbye, savedGoodbyeRect);
@@ -1690,21 +1806,21 @@
             // VRM 也先仅禁用交互
             const vrmCanvas = document.getElementById('vrm-canvas');
             if (vrmContainer) {
-                vrmContainer.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(vrmContainer, true);
                 console.log('[App] 已禁用 vrm-container 交互，等待过渡动画完成后再隐藏');
             }
             if (vrmCanvas) {
-                vrmCanvas.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(vrmCanvas, true);
                 console.log('[App] 已禁用 vrm-canvas 交互');
             }
 
             // MMD：禁用交互 + 立即停物理；容器退场统一走 playModelGoodbyeExit。
             const mmdCanvas = document.getElementById('mmd-canvas');
             if (mmdContainer) {
-                mmdContainer.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(mmdContainer, true);
             }
             if (mmdCanvas) {
-                mmdCanvas.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(mmdCanvas, true);
             }
             if (window._mmdCanvasFadeInId) {
                 clearTimeout(window._mmdCanvasFadeInId);
@@ -1718,10 +1834,10 @@
             }
 
             if (isPngtuberActive && pngtuberContainer) {
-                pngtuberContainer.style.setProperty('pointer-events', 'none', 'important');
+                setGoodbyePointerBlocked(pngtuberContainer, true);
                 const pngtuberImage = pngtuberContainer.querySelector('.pngtuber-image');
                 if (pngtuberImage) {
-                    pngtuberImage.style.setProperty('pointer-events', 'none', 'important');
+                    setGoodbyePointerBlocked(pngtuberImage, true);
                 }
             }
             if (isPngtuberActive && pngtuberContainer) {
@@ -2003,88 +2119,9 @@
                 });
             }
 
-            // 隐藏 side-btn 按钮和侧边栏
-            const sidebar = document.getElementById('sidebar');
-            const sidebarbox = document.getElementById('sidebarbox');
-
-            if (sidebar) {
-                sidebar.style.setProperty('display', 'none', 'important');
-                sidebar.style.setProperty('visibility', 'hidden', 'important');
-                sidebar.style.setProperty('opacity', '0', 'important');
-            }
-
-            if (sidebarbox) {
-                sidebarbox.style.setProperty('display', 'none', 'important');
-                sidebarbox.style.setProperty('visibility', 'hidden', 'important');
-                sidebarbox.style.setProperty('opacity', '0', 'important');
-            }
-
-            const sideButtons = document.querySelectorAll('.side-btn');
-            sideButtons.forEach(btn => {
-                btn.style.setProperty('display', 'none', 'important');
-                btn.style.setProperty('visibility', 'hidden', 'important');
-                btn.style.setProperty('opacity', '0', 'important');
-            });
-
-            // 自动折叠对话区
-            const chatContainerEl = document.getElementById('chat-container');
-            const isMobile = typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768);
-            const collapseClass = isMobile ? 'mobile-collapsed' : 'minimized';
-
-            console.log('[App] 请他离开 - 检查对话区状态 - 存在:', !!chatContainerEl, '当前类列表:', chatContainerEl ? chatContainerEl.className : 'N/A', '将添加类:', collapseClass);
-
-            if (chatContainerEl && !chatContainerEl.classList.contains(collapseClass)) {
-                console.log('[App] 自动折叠对话区');
-                chatContainerEl.classList.add(collapseClass);
-                console.log('[App] 折叠后类列表:', chatContainerEl.className);
-
-                if (isMobile) {
-                    const chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    const chatHeader = document.getElementById('chat-header');
-                    const textInputArea = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.display = 'none';
-                    if (chatHeader) chatHeader.style.display = 'none';
-                    if (textInputArea) textInputArea.style.display = 'none';
-                }
-
-                const toggleChatBtn = document.getElementById('toggle-chat-btn');
-                if (toggleChatBtn) {
-                    const iconImg = toggleChatBtn.querySelector('img');
-                    if (iconImg) {
-                        iconImg.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png';
-                        iconImg.srcset = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png 1x, /static/assets/neko-idle/chat-minimized-yarn-ball-232.png 2x';
-                        iconImg.style.imageRendering = 'auto';
-                        iconImg.alt = window.t ? window.t('common.expand') : '展开';
-                    }
-                    toggleChatBtn.title = window.t ? window.t('common.expand') : '展开';
-
-                    if (isMobile) {
-                        toggleChatBtn.style.display = 'block';
-                        toggleChatBtn.style.visibility = 'visible';
-                        toggleChatBtn.style.opacity = '1';
-                    }
-                }
-            }
-
-            // 触发原有的离开逻辑
-            const runGoodbyeResetClickIfActive = (reason) => {
-                const goodbyeStillActive = !!(
-                    (window.live2dManager && window.live2dManager._goodbyeClicked) ||
-                    (window.vrmManager && window.vrmManager._goodbyeClicked) ||
-                    (window.mmdManager && window.mmdManager._goodbyeClicked)
-                );
-                if (!goodbyeStillActive) {
-                    console.log('[App] 跳过过期的 resetSessionButton.click()：当前已不在 goodbye 状态', reason || '');
-                    return false;
-                }
-                console.log('[App] 触发 resetSessionButton.click()，当前 goodbyeClicked 状态:', window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined', 'reason:', reason || 'delayed-goodbye-reset');
-                // 语音启动会把侧栏离开按钮置为 disabled；程序化 click 需要先恢复，
-                // 后续最终按钮状态仍交给 reset handler 统一收口。
-                resetSessionButton.disabled = false;
-                resetSessionButton.click();
-                return true;
-            };
-            if (resetSessionButton) {
+            // 触发原有的离开逻辑（经 SessionControlStore 显式动作）
+            const sessionControlForGoodbye = window.nekoSessionControl;
+            if (sessionControlForGoodbye && typeof sessionControlForGoodbye.resetSession === 'function') {
                 if (window._goodbyeResetClickTimerId) {
                     clearTimeout(window._goodbyeResetClickTimerId);
                 }
@@ -2093,9 +2130,9 @@
                     runGoodbyeResetClickIfActive('delayed-goodbye-reset');
                 }, 10);
             } else {
-                console.error('[App] resetSessionButton 未找到！');
-        }
-    });
+                console.error('[App] sessionControl.resetSession 未找到！');
+            }
+        });
 
         function restoreReturnBallAfterBlockedModelViewport(event) {
             const eventType = String(event && event.type || '');
@@ -2352,10 +2389,11 @@
             if (!isCurrentReturn()) return;
 
             // 恢复 VRM canvas 的可见性
+            I.clearGoodbyePointerBlocks();
+
             const vrmCanvas = document.getElementById('vrm-canvas');
             if (vrmCanvas && !window._vrmCanvasFadeInId) {
                 vrmCanvas.style.removeProperty('visibility');
-                vrmCanvas.style.removeProperty('pointer-events');
                 vrmCanvas.style.visibility = 'visible';
                 console.log('[App] 已恢复 vrm-canvas 的可见性');
             }
@@ -2364,7 +2402,6 @@
             const live2dCanvas = document.getElementById('live2d-canvas');
             if (live2dCanvas && !window._returnFadeTimer) {
                 live2dCanvas.style.removeProperty('visibility');
-                live2dCanvas.style.removeProperty('pointer-events');
                 live2dCanvas.style.visibility = 'visible';
                 live2dCanvas.style.pointerEvents = 'auto';
                 console.log('[App] 已恢复 live2d-canvas 的可见性');
@@ -2443,9 +2480,8 @@
 
                 const allLive2dPopups = document.querySelectorAll('[id^="live2d-popup-"]');
                 allLive2dPopups.forEach(popup => {
-                    popup.style.removeProperty('pointer-events');
                     popup.style.removeProperty('visibility');
-                    popup.style.pointerEvents = 'auto';
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有Live2D弹窗的交互能力，数量:', allLive2dPopups.length);
             }
@@ -2474,9 +2510,8 @@
 
                 const allVrmPopups = document.querySelectorAll('[id^="vrm-popup-"]');
                 allVrmPopups.forEach(popup => {
-                    popup.style.removeProperty('pointer-events');
                     popup.style.removeProperty('visibility');
-                    popup.style.pointerEvents = 'auto';
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有VRM弹窗的交互能力，数量:', allVrmPopups.length);
             }
@@ -2505,15 +2540,22 @@
 
                 const allMmdPopups = document.querySelectorAll('[id^="mmd-popup-"]');
                 allMmdPopups.forEach(popup => {
-                    popup.style.removeProperty('pointer-events');
                     popup.style.removeProperty('visibility');
-                    popup.style.pointerEvents = 'auto';
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有MMD弹窗的交互能力，数量:', allMmdPopups.length);
             }
 
-            // 恢复对话区
-            const chatContainerEl = document.getElementById('chat-container');
+            if (window.vrmManager && window.vrmManager._uiAnchorController &&
+                typeof window.vrmManager._uiAnchorController.markDirty === 'function') {
+                window.vrmManager._uiAnchorController.markDirty('all');
+            }
+            if (window.mmdManager && window.mmdManager._uiAnchorController &&
+                typeof window.mmdManager._uiAnchorController.markDirty === 'function') {
+                window.mmdManager._uiAnchorController.markDirty('all');
+            }
+
+            // 恢复 PNGTuber 浮动按钮
             const pngtuberFloatingButtons = document.getElementById('pngtuber-floating-buttons');
             if (isReturningToPngtuber && pngtuberFloatingButtons) {
                 pngtuberFloatingButtons.style.removeProperty('display');
@@ -2525,64 +2567,22 @@
 
                 const allPngtuberPopups = document.querySelectorAll('[id^="pngtuber-popup-"]');
                 allPngtuberPopups.forEach(popup => {
-                    popup.style.removeProperty('pointer-events');
                     popup.style.removeProperty('visibility');
-                    popup.style.pointerEvents = 'auto';
+                    clearGoodbyeBlockIfHeld(popup);
                 });
-            }
-
-            const isMobile = isMobileViewport;
-            const collapseClass = isMobile ? 'mobile-collapsed' : 'minimized';
-
-            console.log('[App] 检查对话区状态 - 存在:', !!chatContainerEl, '类列表:', chatContainerEl ? chatContainerEl.className : 'N/A', '目标类:', collapseClass);
-
-            if (chatContainerEl && (chatContainerEl.classList.contains('minimized') || chatContainerEl.classList.contains('mobile-collapsed'))) {
-                console.log('[App] 自动恢复对话区');
-                chatContainerEl.classList.remove('minimized');
-                chatContainerEl.classList.remove('mobile-collapsed');
-                console.log('[App] 恢复后类列表:', chatContainerEl.className);
-
-                if (isMobile) {
-                    const chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    const chatHeader = document.getElementById('chat-header');
-                    const textInputArea = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.removeProperty('display');
-                    if (chatHeader) chatHeader.style.removeProperty('display');
-                    if (textInputArea) textInputArea.style.removeProperty('display');
-                }
-
-                const toggleChatBtn = document.getElementById('toggle-chat-btn');
-                if (toggleChatBtn) {
-                    const iconImg = toggleChatBtn.querySelector('img');
-                    if (iconImg) {
-                        iconImg.src = '/static/icons/expand_icon_off.png';
-                        iconImg.removeAttribute('srcset');
-                        iconImg.style.imageRendering = '';
-                        iconImg.alt = window.t ? window.t('common.minimize') : '最小化';
-                    }
-                    toggleChatBtn.title = window.t ? window.t('common.minimize') : '最小化';
-
-                    if (typeof scrollToBottom === 'function') {
-                        setTimeout(scrollToBottom, 300);
-                    }
-
-                    if (isMobile) {
-                        toggleChatBtn.style.removeProperty('display');
-                        toggleChatBtn.style.removeProperty('visibility');
-                        toggleChatBtn.style.removeProperty('opacity');
-                    }
-                }
-            } else {
-                console.log('[App] 对话区未恢复 - 条件不满足');
             }
 
             // 恢复基本的按钮状态
             I.S.isSwitchingMode = true;
 
             // 清除所有语音相关的状态类
-            micButton.classList.remove('recording');
-            micButton.classList.remove('active');
-            screenButton.classList.remove('active');
+            const returnSessionControl = window.nekoSessionControl;
+            if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                returnSessionControl.patch({
+                    mic: { recording: false, active: false },
+                    screen: { active: false }
+                }, 'return-click-clear-voice-classes');
+            }
 
             // 确保停止录音状态
             I.S.isRecording = false;
@@ -2649,24 +2649,19 @@
                 }
             }
 
-            // 启用所有基本输入按钮
-            micButton.disabled = false;
-            textSendButton.disabled = false;
-            textInputBox.disabled = false;
-            screenshotButton.disabled = false;
-            resetSessionButton.disabled = false;
-
-            // 禁用语音控制按钮
-            muteButton.disabled = true;
-            screenButton.disabled = true;
-            stopButton.disabled = true;
+            // 启用基本输入按钮并禁用语音控制按钮
+            if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                returnSessionControl.patch({
+                    mic: { disabled: false },
+                    reset: { disabled: false },
+                    mute: { disabled: true },
+                    screen: { disabled: true },
+                    stop: { disabled: true }
+                }, 'return-click-restore-controls');
+            }
 
             // 显示文本输入区
             I.S.voiceChatActive = false;
-            const textInputArea = document.getElementById('text-input-area');
-            if (textInputArea) {
-                textInputArea.classList.remove('hidden');
-            }
             if (typeof window.syncVoiceChatComposerHidden === 'function') {
                 window.syncVoiceChatComposerHidden(false);
             }
@@ -2759,10 +2754,8 @@
     I.mod.returnFromGoodbye = I.returnFromGoodbye;
 
     // ================================================================
-    //  5. ensureHiddenElements & final UI init  (app.js lines 11354-11420)
+    //  5. ensureHiddenElements & final UI init  (wrapup-final-guards.js)
     // ================================================================
-
-    /** Force sidebar/sidebarbox/status to stay hidden. */
 
     Object.assign(window.appUi, I.mod || {});
 })();

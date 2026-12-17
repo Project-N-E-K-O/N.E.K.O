@@ -17,41 +17,49 @@ _session_manager_getter: _SessionManagerGetter | None = None
 
 _DETAIL_TEMPLATES = {
     'en': {
+        'research': 'Use a detail from these notes naturally, or skip this topic: {summary}',
         'interest': 'Recent focus: {value}',
         'online': 'Online supplement: after searching "{query}", the concrete angle is: {angle}. Use one concrete detail naturally; if it cannot fit this turn, do not raise this topic.',
         'final': 'Generate only one natural opening sentence, as if it just came to mind. Do not say "based on your recent interests" and do not make it feel like a survey.'
     },
     'es': {
+        'research': 'Usa un detalle de estas notas con naturalidad o deja pasar el tema: {summary}',
         'interest': 'Lo que le importa ahora: {value}',
         'online': 'Complemento en línea: tras buscar "{query}", el ángulo concreto es: {angle}. Usa un detalle concreto de forma natural; si no encaja en este turno, no saques este tema.',
         'final': 'Genera solo una frase inicial natural, como si se te acabara de ocurrir. No digas "según tus intereses recientes" ni lo hagas sonar como una encuesta.'
     },
     'ja': {
+        'research': '次のメモから一つ自然に使えない場合は、この話題を見送ってください。調べた内容：{summary}',
         'interest': '最近気にしていること：{value}',
         'online': 'オンライン補足：「{query}」で調べた具体的な角度：{angle}。具体情報を一つだけ自然に使ってください。このターンで自然に使えないなら、この話題は持ち出さないでください。',
         'final': '自然な一言の切り出しだけを生成してください。ふと思い出したように短く。「最近の興味によると」のような言い方や、アンケートっぽい聞き方は避けてください。'
     },
     'ko': {
+        'research': '다음 메모에서 한 가지를 자연스럽게 쓸 수 없으면 이 화제는 건너뛰세요. 조사 메모: {summary}',
         'interest': '요즘 신경 쓰는 것: {value}',
         'online': '온라인 보충: "{query}" 검색 후 얻은 구체적인 각도: {angle}. 구체 정보 하나를 자연스럽게 사용하세요. 이번 턴에 자연스럽지 않다면 이 화제를 꺼내지 마세요.',
         'final': '자연스러운 첫 문장 하나만 생성하세요. 문득 떠올린 말처럼 짧게 말하세요. "최근 관심사에 따르면" 같은 표현이나 설문처럼 느껴지는 질문은 피하세요.'
     },
     'pt': {
+        'research': 'Use um detalhe destas notas com naturalidade ou deixe o assunto de lado: {summary}',
         'interest': 'O que anda importando: {value}',
         'online': 'Complemento online: após buscar "{query}", o ângulo concreto é: {angle}. Use um detalhe concreto com naturalidade; se não couber neste turno, não puxe este assunto.',
         'final': 'Gere apenas uma frase de abertura natural, como se tivesse acabado de lembrar. Não diga "com base nos seus interesses recentes" e não soe como um questionário.'
     },
     'ru': {
+        'research': 'Используй одну деталь из этих заметок естественно или пропусти тему: {summary}',
         'interest': 'Что сейчас занимает: {value}',
         'online': 'Онлайн-дополнение: после поиска "{query}" конкретный угол такой: {angle}. Естественно используй одну конкретную деталь; если она не подходит этому ходу, не поднимай эту тему.',
         'final': 'Сгенерируй только одну естественную вступительную фразу, будто она просто пришла в голову. Не говори "судя по твоим недавним интересам" и не делай это похожим на анкету.'
     },
     'zh': {
+        'research': '自然用上笔记中的一个具体信息，如果不合适就跳过这个话题。研究笔记：{summary}',
         'interest': '最近关注：{value}',
         'online': '联网补充：查询「{query}」后得到的具体角度：{angle}。必须自然用上其中一个具体信息；如果这轮用不上，就不要发起这个话题。',
         'final': '请只生成一句自然开场，像随口想起来，不要说“根据你的近期兴趣”，不要像问卷。'
     },
     'zh-TW': {
+        'research': '自然用上筆記中的一個具體資訊，如果不合適就跳過這個話題。研究筆記：{summary}',
         'interest': '最近關注：{value}',
         'online': '聯網補充：查詢「{query}」後得到的具體角度：{angle}。必須自然用上其中一個具體資訊；如果這輪用不上，就不要發起這個話題。',
         'final': '請只生成一句自然開場，像隨口想起來，不要說「根據你的近期興趣」，不要像問卷。'
@@ -97,11 +105,15 @@ def build_topic_hook_callback(material: Mapping[str, Any], *, lang: str) -> dict
     # We deliberately do not ship small-model-authored angle/opening/deepening
     # text — that is the Phase-2 model's job.
     template = _detail_template_for_lang(lang)
+    summary = material.get("_research_summary")
+    supplement = ""
+    if summary:
+        supplement = template["research"].format(summary=summary)
+    elif online_angle:
+        supplement = template["online"].format(query=online_query, angle=online_angle)
     detail_parts = [
         template["interest"].format(value=interest) if interest else "",
-        (
-            template["online"].format(query=online_query, angle=online_angle)
-        ) if online_angle else "",
+        supplement,
         template["final"],
     ]
     detail = "\n".join(part for part in detail_parts if part)

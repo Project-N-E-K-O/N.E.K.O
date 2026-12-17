@@ -218,8 +218,8 @@ def test_floating_mic_click_uses_cross_window_guard_and_explains_it():
     # The floating microphone's click handler is bound during page-wide DOM initialization and cannot be loaded into a vm alone; verify it shares
     # the same cross-window check with startMicCapture and displays a visible notice when blocked.
     source = (ROOT / "static/app/app-buttons.js").read_text(encoding="utf-8")
-    start = source.index("micButton.addEventListener('click', async function () {")
-    guard = source[start:source.index("micButton.classList.add('active');", start)]
+    start = source.index("async function handleStartVoiceAction() {")
+    guard = source[start:source.index("sessionControl.setMicState({ active: true }", start)]
     assert "window.nekoTheaterRuntime.blocksOrdinaryVoice()" in guard
     assert "getState().active" not in guard
     assert "theater.voiceUnavailable" in guard

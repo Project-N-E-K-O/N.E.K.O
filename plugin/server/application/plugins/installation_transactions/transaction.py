@@ -385,20 +385,8 @@ def _default_migrate_profiles(plugin_id: str, manifest_path: Path) -> bool:
 
 def _default_remove_runtime_metadata(plugin_id: str) -> None:
     from plugin.core.state import state
-    from plugin.server.application.plugins.lifecycle_service import (
-        _pop_plugin_host_sync,
-        _remove_event_handlers_sync,
-    )
 
-    _pop_plugin_host_sync(plugin_id)
-    _remove_event_handlers_sync(plugin_id)
-    removed = False
-    with state.acquire_plugins_write_lock():
-        if plugin_id in state.plugins:
-            state.plugins.pop(plugin_id, None)
-            removed = True
-    if removed:
-        state.invalidate_snapshot_cache("plugins")
+    state.runtime_registry.unregister_plugin(plugin_id)
 
 
 def _default_clear_llm_tools(plugin_id: str) -> None:

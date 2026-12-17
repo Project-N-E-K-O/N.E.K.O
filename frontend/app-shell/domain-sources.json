@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "domains": {
+    "interpage": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "nekoCrossWindowBus",
+        "YuiGuideCommon"
+      ]
+    }
+  },
+  "directories": {
+    "static/app/app-interpage": {
+      "domain": "interpage",
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "nekoCrossWindowBus",
+        "YuiGuideCommon"
+      ],
+      "sources": [
+        "frontend/app-shell/src/interpage/bootstrap-resources-and-model-reload.ts",
+        "frontend/app-shell/src/interpage/composer-voice-sync.ts",
+        "frontend/app-shell/src/interpage/cross-window-broadcast-and-bridge.ts",
+        "frontend/app-shell/src/interpage/guide-message-relay.ts",
+        "frontend/app-shell/src/interpage/guide-overlay.ts",
+        "frontend/app-shell/src/interpage/guide-targets.ts",
+        "frontend/app-shell/src/interpage/listeners-and-api.ts"
+      ]
+    }
+  },
+  "files": {
+    "static/app/app-interpage/bootstrap-resources-and-model-reload.js": "frontend/app-shell/src/interpage/bootstrap-resources-and-model-reload.ts",
+    "static/app/app-interpage/composer-voice-sync.js": "frontend/app-shell/src/interpage/composer-voice-sync.ts",
+    "static/app/app-interpage/cross-window-broadcast-and-bridge.js": "frontend/app-shell/src/interpage/cross-window-broadcast-and-bridge.ts",
+    "static/app/app-interpage/guide-message-relay.js": "frontend/app-shell/src/interpage/guide-message-relay.ts",
+    "static/app/app-interpage/guide-overlay.js": "frontend/app-shell/src/interpage/guide-overlay.ts",
+    "static/app/app-interpage/guide-targets.js": "frontend/app-shell/src/interpage/guide-targets.ts",
+    "static/app/app-interpage/listeners-and-api.js": "frontend/app-shell/src/interpage/listeners-and-api.ts"
+  }
+}

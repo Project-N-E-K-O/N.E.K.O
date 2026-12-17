@@ -21,6 +21,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from utils.config_manager import get_config_manager
+from memory._store_state import ReflectionSharedState
 from memory.persona import (
     PersonaManager,
 )
@@ -52,9 +53,15 @@ class ReflectionEngine(
     _UPGRADABLE_FEEDBACK = {None, 'confirmed', 'auto_confirmed'}
 
     def __init__(
-        self, fact_store: FactStore, persona_manager: PersonaManager,
+        self,
+        fact_store: FactStore,
+        persona_manager: PersonaManager,
         event_log: EventLog | None = None,
+        *,
+        shared_state: ReflectionSharedState | None = None,
     ):
+        state = shared_state if shared_state is not None else ReflectionSharedState()
+        self._shared_state = state
         self._config_manager = get_config_manager()
         self._fact_store = fact_store
         self._persona_manager = persona_manager
@@ -68,10 +75,10 @@ class ReflectionEngine(
         # right choice per the CLAUDE rule: when threading.Lock spans an await, switch to
         # asyncio.Lock". Lock is lazily created to avoid event-loop binding
         # at module-import time.
-        self._alocks: dict[str, asyncio.Lock] = {}
+        self._alocks: dict[str, asyncio.Lock] = state.alocks
         # threading.Lock guards the dict itself (reads/writes of _alocks are
         # pure Python, no await inside this critical section).
-        self._alocks_guard = threading.Lock()
+        self._alocks_guard = state.alocks_guard
         # In-process synthesis-failure backoff mirror {name: {key: {"n", "at"}}}, the authoritative working copy
         # within the session; disk provides only persistence and restart recovery. Thus even if synth_backoff.json
         # cannot be written (read-only filesystem/permissions), failure counts remain and the dead-letter gate still works
@@ -80,8 +87,12 @@ class ReflectionEngine(
         # Process-local erase generations for scoped subjects. A synthesis
         # captures one before its out-of-lock LLM call and rechecks it before
         # append, so a concurrent scoped_forget can invalidate late results.
-        self._subject_forget_epochs: dict[tuple[str, str, str], int] = {}
-        self._active_subject_forgets: set[tuple[str, str, str]] = set()
+        self._subject_forget_epochs: dict[tuple[str, str, str], int] = (
+            state.forget_fence.generations
+        )
+        self._active_subject_forgets: set[tuple[str, str, str]] = (
+            state.forget_fence.active_forgets
+        )
 
     def _get_alock(self, name: str) -> asyncio.Lock:
         """Get (or lazily create) the per-character asyncio.Lock.

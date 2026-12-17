@@ -553,6 +553,7 @@ class _GenaiMixin:
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
+        proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
         # counts rounds that executed nothing (nameless fragments) too.
         rounds_used = overrides.pop("_tool_rounds_used", None)
@@ -741,6 +742,8 @@ class _GenaiMixin:
                         # OpenAI-compat reasoning_content path). The thought TEXT
                         # itself is still dropped.
                         if getattr(part, "thought", False):
+                            if proposal is not None:
+                                proposal.thought(getattr(part, "text", None) or "")
                             await self._notify_reasoning_active()
                             if not generation_is_active():
                                 # Thought parts are never yielded, so callers
@@ -751,6 +754,8 @@ class _GenaiMixin:
                         text = getattr(part, "text", None) or ""
                         fn_call = getattr(part, "function_call", None)
                         if fn_call is not None:
+                            if proposal is not None:
+                                proposal.invalidate()
                             saw_tool_call_fragment = True
                             tc_name = (getattr(fn_call, "name", "") or "").strip()
                             if not tc_name:
@@ -782,6 +787,8 @@ class _GenaiMixin:
                                 ),
                             ))
                         elif text:
+                            if proposal is not None:
+                                text = proposal.feed(text)
                             if tool_leak_filter is not None:
                                 text = self._filter_tool_leak_content(
                                     text, tool_leak_filter, provider=tool_leak_provider,
@@ -852,6 +859,9 @@ class _GenaiMixin:
 
             if not generation_is_active():
                 return
+            if proposal is not None and (tail := proposal.end(iter_finish_reason, iter_block_reason)):
+                streamed_text_buffer += tail
+                yield LLMStreamChunk(content=tail)
             if last_usage_meta is not None and not usage_emitted:
                 try:
                     counts = _extract_genai_usage_dict(last_usage_meta)
@@ -1151,6 +1161,8 @@ class _GenaiMixin:
                         continue
                     text = getattr(part, "text", None) or ""
                     if text:
+                        if proposal is not None:
+                            text = proposal.feed(text)
                         if tool_leak_filter is not None:
                             text = self._filter_tool_leak_content(
                                 text, tool_leak_filter, provider=tool_leak_provider,
@@ -1175,6 +1187,8 @@ class _GenaiMixin:
                     final_last_usage_meta,
                     success=True,
                 )
+        if proposal is not None and (tail := proposal.end(final_finish_reason, final_block_reason)):
+            yield LLMStreamChunk(content=tail)
         # Persist this forced-finalize call's own diagnostics, including prompt_tokens.
         # Keep prompt_tokens local and assign unconditionally after streaming; blocked/missing usage writes None,
         # never prior iteration values that contaminate INFO/LLM_NO_RESPONSE diagnostics.

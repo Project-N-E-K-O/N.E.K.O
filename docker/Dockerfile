@@ -26,8 +26,10 @@ WORKDIR /src
 
 # Copy frontend source code from local build context
 COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
+COPY frontend/shared-contracts /src/frontend/shared-contracts
 COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
+COPY frontend/app-shell /src/frontend/app-shell
 
 # Repo paths outside the frontend projects that the builds below read:
 #  - static/app/app-react-chat-window/{yarn-ball,minimized-yarn-ball}.js: page scripts imported by react-neko-chat tests, which `tsc -b` checks
@@ -56,6 +58,9 @@ WORKDIR /src/frontend/plugin-manager
 RUN npm ci && npm run build-only
 
 WORKDIR /src/frontend/react-neko-chat
+RUN npm ci && npm run build
+
+WORKDIR /src/frontend/app-shell
 RUN npm ci && npm run build
 
 # --- Stage 2: Runtime ---
@@ -222,10 +227,12 @@ RUN cd /app && \
 
 # 7. Copy frontend build artifacts
 # Note: react-neko-chat's vite.config.ts writes to outDir `../../static/react/neko-chat`
-# (relative to its package root), so the actual build output lives at
-# /src/static/react/neko-chat — NOT /src/frontend/react-neko-chat/dist.
+# and app-shell's scripts/build.mjs writes to `../../static/dist/app-shell`
+# (relative to each package root), so their build outputs live under `/src/static/...`
+# rather than `/src/frontend/<pkg>/dist`.
 COPY --from=frontend-builder /src/frontend/plugin-manager/dist /app/frontend/plugin-manager/dist
 COPY --from=frontend-builder /src/static/react/neko-chat /app/static/react/neko-chat
+COPY --from=frontend-builder /src/static/dist/app-shell /app/static/dist/app-shell
 
 # 7b. Extract built-in Live2D models (assets/<name>.tar.gz → static/<name>/)
 RUN cd /app && for model in yui-origin yui-lolita yui-sister; do \

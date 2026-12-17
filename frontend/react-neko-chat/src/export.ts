@@ -1,18 +1,24 @@
+import { createChatStore } from './chat-store';
 import {
   mount,
   mountAvatarToolEditor,
   mountChatWindow,
+  mountWithStore,
   unmount,
   unmountChatWindow,
 } from './mount';
 import { mountPluginContent, unmountPluginContent } from './mount-plugin-content';
 
+const createStore = createChatStore;
+
 const api = {
   mount,
   unmount,
   mountChatWindow,
-  mountAvatarToolEditor,
   unmountChatWindow,
+  createStore,
+  mountWithStore,
+  mountAvatarToolEditor,
   mountPluginContent,
   unmountPluginContent,
 };
@@ -29,10 +35,29 @@ if (typeof window !== 'undefined') {
 }
 
 export {
+  createStore,
+  createChatStore,
+  mount,
+  unmount,
+  mountWithStore,
   mountAvatarToolEditor,
   mountChatWindow,
   unmountChatWindow,
   mountPluginContent,
   unmountPluginContent,
 };
+export type {
+  AvatarToolRequestSlice,
+  ChatCaptionSlice,
+  ChatChromeLabelsSlice,
+  ChatComposerSlice,
+  ChatExtensionsPatch,
+  ChatExtensionsSlice,
+  ChatStore,
+  ChatStoreSlices,
+  ChatSurfaceSlice,
+  ChatWindowHandlers,
+  DeepReadonly,
+  ReadonlyChatMessage,
+} from './chat-store';
 export type { PluginContentBlock } from './mount-plugin-content';

@@ -32,14 +32,16 @@ def test_asr_authority_is_per_key_not_granted_by_unrelated_setting_change():
         "S.independentAsrAuthoritative = true;" in user_gate
     ), "ASR authority must be granted only when the user change touched that key"
 
-    # (1) A merged server GET grants authority.
+    # (1) A merged server GET grants authority before load completion.
     merge_block = settings_source.split(
         "const mergeSettled = loadSettingsFromServer().then(serverResult => {",
         1,
     )[1]
     assert "S.independentAsrAuthoritative = true;" in merge_block.split(
-        "startPeriodicSync();", 1
+        "}).finally(() => {", 1
     )[0]
+    assert "startPeriodicSync" not in settings_source
+    assert "setInterval(" not in settings_source
 
     # (2) A full snapshot from a successful partial POST or 412 grants the same
     # server authority when the boot GET was unavailable.
@@ -98,9 +100,12 @@ def test_cross_window_adopted_values_roll_the_dirty_baseline():
     # user intent with no clock race at all.
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     apply_index = listener_block.index("const changed = applySharedRuntimeSettings(incoming);")
     roll_index = listener_block.index("_settingsBaseline[key] = S[key];")
@@ -124,9 +129,12 @@ def test_equal_write_ids_are_broken_by_explicit_asr_intent():
     # makes both delivery orders converge on the user's choice.
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     assert (
         "|| (meta.writeId === _lastAppliedSharedWriteId && asrMarkedExplicit)"

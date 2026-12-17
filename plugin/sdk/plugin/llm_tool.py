@@ -104,9 +104,10 @@ class LlmToolMeta:
     # register) can remove exactly this registration and never a newer one
     # of the same name. ``None`` on the decorator / sync paths.
     registration_id: str | None = None
-    # Component narrowing (``permissions=``): checked when the tool is
-    # registered and recorded on its ``__llm_tool__{name}`` entry. Not sent
-    # to main_server.
+    # Resolved entry permissions (component ``permissions=`` merged with any
+    # matching entry hooks on ``__llm_tool__{name}``): when provided, it is
+    # forwarded to the host via IPC so the host can resolve and report a
+    # read-only permission summary to ``main_server``.
     permissions: tuple[str, ...] | None = None
 
     def to_ipc_payload(self, *, plugin_id: str) -> dict[str, Any]:
@@ -125,6 +126,7 @@ class LlmToolMeta:
             "role": self.role,
             **({"reply_tail": True} if self.reply_tail else {}),
             **({"registration_id": self.registration_id} if self.registration_id else {}),
+            **({"permissions": list(self.permissions)} if self.permissions is not None else {}),
         }
 
 

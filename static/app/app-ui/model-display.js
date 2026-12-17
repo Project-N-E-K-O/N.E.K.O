@@ -224,7 +224,7 @@
                 live2dCanvas.style.removeProperty('pointer-events');
             } else if (!preserveAvatarCornerPeekOpacity) {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
             live2dCanvas.style.setProperty('visibility', 'visible', 'important');
         }
@@ -405,6 +405,9 @@
             clearTimeout(window._returnFadeTimer);
             window._returnFadeTimer = null;
         }
+        if (typeof I.clearGoodbyePointerBlocks === 'function') {
+            I.clearGoodbyePointerBlocks();
+        }
 
         if (preserveYuiGuidePreparing || preserveYuiGuideAvatarMotion) {
             // 教程准备/探身演出期间只恢复渲染宿主，不启动普通半身淡入；演出负责逐帧揭示。
@@ -451,7 +454,7 @@
 
         if (live2dCanvas) {
             live2dCanvas.style.setProperty('visibility', 'visible', 'important');
-            live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+            live2dCanvas.style.setProperty('pointer-events', 'auto');
         }
 
         // 强制浏览器刷新布局
@@ -726,6 +729,9 @@
         if (window.pngtuberManager) {
             window.pngtuberManager._goodbyeClicked = false;
         }
+        if (typeof I.clearGoodbyePointerBlocks === 'function') {
+            I.clearGoodbyePointerBlocks();
+        }
 
         try {
             // 运行时检测当前已加载且可见的模型，用于 API 失败时的回退
@@ -852,7 +858,7 @@
 
                     if (vrmCanvasInner) {
                         vrmCanvasInner.style.setProperty('visibility', 'visible', 'important');
-                        vrmCanvasInner.style.setProperty('pointer-events', 'auto', 'important');
+                        vrmCanvasInner.style.setProperty('pointer-events', 'auto');
 
                         if (!isVrmAlreadyVisible) {
                             void vrmCanvasInner.offsetWidth;
@@ -885,7 +891,7 @@
                 console.log('[showCurrentModel] vrmCanvas存在:', !!vrmCanvas);
                 if (vrmCanvas) {
                     vrmCanvas.style.setProperty('visibility', 'visible', 'important');
-                    vrmCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                    vrmCanvas.style.setProperty('pointer-events', 'auto');
                     console.log('[showCurrentModel] 已设置vrmCanvas可见');
                 }
 
@@ -994,7 +1000,7 @@
                 const mmdCanvas = document.getElementById('mmd-canvas');
                 if (mmdCanvas) {
                     mmdCanvas.style.setProperty('visibility', 'visible', 'important');
-                    mmdCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                    mmdCanvas.style.setProperty('pointer-events', 'auto');
                     // 渐入动画
                     if (!isMmdAlreadyVisible) {
                         mmdCanvas.style.transition = 'none';
@@ -1119,7 +1125,7 @@
                         pngtuberImage.style.removeProperty('transition');
                         pngtuberImage.style.removeProperty('opacity');
                         pngtuberImage.style.setProperty('visibility', 'visible', 'important');
-                        pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');
+                        pngtuberImage.style.setProperty('pointer-events', 'auto');
                     });
                 }
 

@@ -603,6 +603,8 @@ export type MessageReaction = z.infer<typeof messageReactionSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 export type ComposerSubmitPayload = z.infer<typeof composerSubmitSchema>;
 export type ChatWindowSchemaProps = z.infer<typeof chatWindowPropsSchema>;
+export const chatWindowNonMessagePropsSchema = chatWindowPropsSchema.omit({ messages: true });
+export type ChatWindowNonMessageSchemaProps = z.infer<typeof chatWindowNonMessagePropsSchema>;
 
 export function hasProactiveRecommendationContent(block: Extract<MessageBlock, { type: 'proactive_recommendation' }>): boolean {
   if (block.category === 'chat') return false;
@@ -638,10 +640,10 @@ export function parseChatMessage(input: unknown): ChatMessage {
 }
 const parsedCallbackCaches = new Map<string, WeakMap<object, unknown>>();
 
-function stabilizeParsedCallbackIdentities(
+export function stabilizeParsedCallbackIdentities<T extends Record<string, unknown>>(
   input: Record<string, unknown> | undefined,
-  parsed: ChatWindowSchemaProps,
-): ChatWindowSchemaProps {
+  parsed: T,
+): T {
   if (!input) return parsed;
 
   const parsedRecord = parsed as Record<string, unknown>;
@@ -668,6 +670,14 @@ function stabilizeParsedCallbackIdentities(
   });
 
   return parsed;
+}
+
+export function parseChatWindowNonMessageProps<T extends Record<string, unknown> | undefined>(
+  input: T,
+): ChatWindowNonMessageSchemaProps {
+  const source: Record<string, unknown> = input ?? {};
+  const parsed = chatWindowNonMessagePropsSchema.parse(source) as ChatWindowNonMessageSchemaProps;
+  return stabilizeParsedCallbackIdentities(input, parsed);
 }
 
 export function parseChatWindowProps<T extends Record<string, unknown> | undefined>(input: T) {
@@ -720,6 +730,7 @@ const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
 
 type RepairedChatMessage = {
   message: Record<string, unknown>;
+  parsed: ChatMessage;
   droppedBlocks: number;
   totalBlocks: number;
   droppedActions: number;
@@ -741,24 +752,26 @@ function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage
     repaired.actions = validActions;
   }
   let droppedFields = 0;
-  const first = chatMessageSchema.safeParse(repaired);
-  if (!first.success) {
-    const badFields = new Set(first.error.issues.map(issue => String(issue.path[0])));
+  let parsed = chatMessageSchema.safeParse(repaired);
+  if (!parsed.success) {
+    const badFields = new Set(parsed.error.issues.map(issue => String(issue.path[0])));
     for (const field of badFields) {
       if (!DROPPABLE_OPTIONAL_MESSAGE_FIELDS.has(field)) return null;
       delete repaired[field];
       droppedFields += 1;
     }
-    if (!chatMessageSchema.safeParse(repaired).success) return null;
+    parsed = chatMessageSchema.safeParse(repaired);
+    if (!parsed.success) return null;
   }
   // A message whose every block was invalid would render as an empty bubble;
   // keep it only when it still has actions to show. System bubbles do not
   // render message actions, so they are never kept on actions alone.
-  const blocks = repaired.blocks as unknown[];
-  const actions = repaired.actions as unknown[] | undefined;
-  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || repaired.role === 'system')) return null;
+  const blocks = parsed.data.blocks;
+  const actions = parsed.data.actions;
+  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || parsed.data.role === 'system')) return null;
   return {
     message: repaired,
+    parsed: parsed.data,
     droppedBlocks,
     totalBlocks: blocks.length + droppedBlocks,
     droppedActions,
@@ -766,28 +779,32 @@ function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage
   };
 }
 
-export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
-  const kept: unknown[] = [];
+export function validateAndRepairMessage(raw: unknown, index = 0): ChatMessage | null {
+  const whole = chatMessageSchema.safeParse(raw);
+  if (whole.success) {
+    return whole.data;
+  }
+  const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  const repaired = record ? repairChatMessage(record) : null;
+  if (repaired) {
+    reportInvalidChatMessage(raw, index, whole.error, {
+      action: 'repaired',
+      droppedBlocks: repaired.droppedBlocks,
+      totalBlocks: repaired.totalBlocks,
+      droppedActions: repaired.droppedActions,
+      droppedFields: repaired.droppedFields,
+    });
+    return repaired.parsed;
+  }
+  reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
+  return null;
+}
+
+export function dropInvalidChatMessageParts(messages: unknown[]): ChatMessage[] {
+  const kept: ChatMessage[] = [];
   messages.forEach((raw, index) => {
-    const whole = chatMessageSchema.safeParse(raw);
-    if (whole.success) {
-      kept.push(raw);
-      return;
-    }
-    const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
-    const repaired = record ? repairChatMessage(record) : null;
-    if (repaired) {
-      reportInvalidChatMessage(raw, index, whole.error, {
-        action: 'repaired',
-        droppedBlocks: repaired.droppedBlocks,
-        totalBlocks: repaired.totalBlocks,
-        droppedActions: repaired.droppedActions,
-        droppedFields: repaired.droppedFields,
-      });
-      kept.push(repaired.message);
-      return;
-    }
-    reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
+    const validated = validateAndRepairMessage(raw, index);
+    if (validated) kept.push(validated);
   });
   return kept;
 }

@@ -22,7 +22,11 @@ import asyncio
 import time
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient, _strip_nonverbal_directives
-from main_logic.session_state import SessionEvent, session_reply_in_progress
+from main_logic.session_state import (
+    SessionEvent,
+    rotate_manager_speech_id,
+    session_reply_in_progress,
+)
 from main_logic.agent_event_bus import conversation_reply_origin
 from services.chat_sync.source import mark_turn_origin
 from main_logic.startup_greeting_policy import (
@@ -368,10 +372,8 @@ class GreetingMixin:
                 return {"accepted": False, "reason": "speak_cooldown", "interaction_id": interaction_id}
 
             async with self.lock:
-                self.current_speech_id = str(uuid4())
                 # A turn she starts herself: the toolkit refuses calls from it.
-                self._assistant_turn_speech_id = self.current_speech_id
-                self._tts_done_queued_for_turn = False
+                rotate_manager_speech_id(self, str(uuid4()), assistant_initiated=True)
 
             if hasattr(self.session, 'update_max_response_length'):
                 self.session.update_max_response_length(self._get_text_guard_max_length())
@@ -867,12 +869,10 @@ class GreetingMixin:
                     if self.state.is_proactive_preempted():
                         logger.info("[%s] trigger_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
-                    self.current_speech_id = str(uuid4())
                     # A turn she starts herself: the toolkit refuses calls from it.
-                    self._assistant_turn_speech_id = self.current_speech_id
-                    self._tts_done_queued_for_turn = False
-                    self._tts_done_pending_until_ready = False
-                    proactive_sid = self.current_speech_id
+                    proactive_sid = rotate_manager_speech_id(
+                        self, str(uuid4()), assistant_initiated=True
+                    )
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
                 if (
@@ -1111,12 +1111,10 @@ class GreetingMixin:
                     if self.state.is_proactive_preempted():
                         logger.info("[%s] trigger_cat_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
-                    self.current_speech_id = str(uuid4())
                     # A turn she starts herself: the toolkit refuses calls from it.
-                    self._assistant_turn_speech_id = self.current_speech_id
-                    self._tts_done_queued_for_turn = False
-                    self._tts_done_pending_until_ready = False
-                    proactive_sid = self.current_speech_id
+                    proactive_sid = rotate_manager_speech_id(
+                        self, str(uuid4()), assistant_initiated=True
+                    )
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
                 from main_logic.omni_offline_client._lifecycle import (
@@ -1245,12 +1243,10 @@ class GreetingMixin:
                     if self.state.is_proactive_preempted():
                         logger.info("[%s] trigger_new_character_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
-                    self.current_speech_id = str(uuid4())
                     # A turn she starts herself: the toolkit refuses calls from it.
-                    self._assistant_turn_speech_id = self.current_speech_id
-                    self._tts_done_queued_for_turn = False
-                    self._tts_done_pending_until_ready = False
-                    proactive_sid = self.current_speech_id
+                    proactive_sid = rotate_manager_speech_id(
+                        self, str(uuid4()), assistant_initiated=True
+                    )
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
                 history = getattr(self.session, "_conversation_history", None)

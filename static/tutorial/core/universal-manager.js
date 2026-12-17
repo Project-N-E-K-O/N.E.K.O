@@ -2533,7 +2533,32 @@ class UniversalTutorialManager {
                 element.style.removeProperty('transition');
             }
             element.style.removeProperty('visibility');
-            element.style.removeProperty('pointer-events');
+            if (id === 'live2d-floating-buttons') {
+                const wasGuideForcedHidden = !!(element.dataset && element.dataset.yuiGuideForcedHidden === 'true');
+                if (wasGuideForcedHidden) {
+                    delete element.dataset.yuiGuideForcedHidden;
+                }
+                if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                    window.NekoPointerGate.unblockElement(element, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+                } else if (wasGuideForcedHidden && typeof element.removeAttribute === 'function') {
+                    element.removeAttribute('data-neko-pe-blocked');
+                }
+                if (typeof element.style.getPropertyValue === 'function') {
+                    const inlinePointerEvents = String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+                    if (inlinePointerEvents === 'none') {
+                        element.style.removeProperty('pointer-events');
+                    } else if (
+                        inlinePointerEvents === 'auto'
+                        && typeof element.style.getPropertyPriority === 'function'
+                        && element.style.getPropertyPriority('pointer-events') === 'important'
+                        && typeof element.style.setProperty === 'function'
+                    ) {
+                        element.style.setProperty('pointer-events', 'auto', '');
+                    }
+                }
+            } else {
+                element.style.removeProperty('pointer-events');
+            }
         });
     }
 
@@ -2587,7 +2612,7 @@ class UniversalTutorialManager {
                 live2dCanvas.style.removeProperty('pointer-events');
             } else {
                 live2dCanvas.style.setProperty('opacity', '1', 'important');
-                live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');
+                live2dCanvas.style.setProperty('pointer-events', 'auto');
             }
         }
     }

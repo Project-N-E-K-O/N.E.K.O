@@ -226,6 +226,90 @@ def test_prompt_without_translation_loader_does_not_block_future_dialogs():
     """)
 
 
+def test_open_dialog_rolls_back_state_when_show_modal_fails():
+    run_script(r"""
+        (async()=>{
+            let remainingFailures=1;
+            const create=document.createElement;
+            document.createElement=tag=>{
+                const node=create(tag);
+                if(tag==='dialog'){
+                    const originalShowModal=node.showModal;
+                    node.showModal=function(){
+                        if(remainingFailures>0){remainingFailures-=1;throw new Error('modal_unavailable');}
+                        return originalShowModal.call(this);
+                    };
+                }
+                return node;
+            };
+            await assert.rejects(()=>window.nekoCharacterProfileSync.review(uid,candidate),/modal_unavailable/);
+            assert.equal(body.children.length,0);
+            const opened=await window.nekoCharacterProfileSync.review(uid,candidate);
+            assert.equal(opened,true);
+            assert.equal(body.children[0]?.id,'character-profile-sync-dialog');
+            assert.equal(body.children[0]?.open,true);
+            await choice(body.children[0],'close').events.click();
+            assert.equal(body.children.length,0);
+            response=()=>({characters:[]});
+            await window.nekoCharacterProfileSync.cloudImport();
+            assert.equal(body.children[0]?.id,'character-profile-sync-dialog');
+            assert.equal(body.children[0]?.open,true);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+def test_after_save_swallows_fallback_prompt_failure_and_preserves_local_save():
+    core_upload = ROOT / "static/js/character_card_manager/core-and-upload.js"
+    run_script(r"""
+        (async()=>{
+            const coreSource=fs.readFileSync(CORE_UPLOAD,'utf8').replace(/\r\n/g,'\n');
+            const start=coreSource.indexOf('\nfunction showMessage(');
+            const end=coreSource.indexOf('\n}\n',start);
+            assert(start>0&&end>start,'showMessage definition not found');
+            vm.runInThisContext(coreSource.slice(start+1,end+2));
+            window.showMessage=showMessage;
+            document.getElementById=id=>flatten(body).find(node=>node.id===id)||null;
+            global.requestAnimationFrame=fn=>fn();
+            global.setTimeout=()=>1;
+            const create=document.createElement;
+            document.createElement=tag=>{
+                const node=create(tag);
+                node.attributes={};
+                node.setAttribute=(k,v)=>{node.attributes[k]=v;};
+                node.classList={add(){},remove(){}};
+                Object.defineProperty(node,'parentElement',{get(){return this.parent;}});
+                Object.defineProperty(node,'parentNode',{get(){return this.parent;}});
+                node.removeChild=child=>{node.children=node.children.filter(x=>x!==child);};
+                if(tag==='dialog'){
+                    node.showModal=()=>{throw new Error('modal_unavailable');};
+                }
+                return node;
+            };
+            assert.equal(window.showMessage('ignored','warning'),null);
+
+            response=()=>{throw new Error('Offline');};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
+            const area=document.getElementById('message-area');
+            assert(area,'fallback toast container should be mounted');
+            assert.equal(area.children.length,1);
+            assert.equal(area.children[0].className,'ccm-toast-card ccm-toast-import-error');
+            assert.equal(area.children[0].attributes.role,'alert');
+            assert(flatten(area.children[0]).some(node=>node.textContent==='chatSync.profileSaveFailed'));
+
+            response=path=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:{}}]}:
+                {...candidate,conflict:true};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
+            assert.equal(area.children.length,2);
+
+            window.showMessage=()=>{throw new Error('toast_unavailable');};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """.replace('CORE_UPLOAD', json.dumps(str(core_upload))))
+
+
 @pytest.mark.parametrize('theme,hover', [('light', False), ('light', True), ('dark', False), ('dark', True)])
 def test_primary_sync_buttons_have_readable_text_across_the_gradient(theme, hover):
     from playwright.sync_api import sync_playwright
@@ -314,13 +398,27 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                 window.setInterval=()=>1;
                 window.writes=[];
                 window.fetch=async(path,init)=>{
-                    if(init?.method==='POST')window.writes.push({path,body:JSON.parse(init.body)});
+                    if(init?.method==='POST'&&!path.endsWith('/profile/local'))window.writes.push({path,body:JSON.parse(init.body)});
+                    if(path==='/api/chat-sync/status')return {ok:true,json:async()=>({characters:[{displayName:'Local',characterSyncId:'a'.repeat(32),binding:{bindingId:'binding',generation:1,enabled:true}}]})};
+                    if(path.endsWith('/profile/local'))return {ok:true,json:async()=>({dirty:true,conflict:false,renameRequired:false,local_hash:'b'.repeat(64),head_revision:1})};
                     return {ok:!path.endsWith('/cloud/characters'),json:async()=>({detail:'chat_sync_unavailable'})};
                 };
             }""", labels)
             page.add_script_tag(path=str(SCRIPT))
+            # The Pet and Chat preloads collect .neko-dialog and [role="dialog"] respectively.
+            # A browser click alone bypasses Windows' native input region.
+            desktop_panel = '.neko-dialog[role="dialog"]:not(.neko-dialog-overlay)'
+            page.evaluate("()=>{window.saved=window.nekoCharacterProfileSync.afterSave('Local');}")
+            prompt = page.locator('#character-profile-sync-prompt')
+            prompt.wait_for(state='visible')
+            assert prompt.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
+            prompt.get_by_role('button', name=labels['common']['cancel'], exact=True).click()
+            page.evaluate('window.saved')
+            assert page.locator(desktop_panel).count() == 0
+            assert page.evaluate('window.writes') == []
             page.evaluate('window.nekoCharacterProfileSync.cloudImport()')
             modal = page.locator('#character-profile-sync-dialog')
+            assert modal.evaluate('(node,selector)=>node.matches(selector)', desktop_panel)
             assert modal.get_by_role('status').inner_text() == labels['chatSync']['profileSaveFailed']
             assert modal.evaluate('(node)=>getComputedStyle(node).borderRadius') == '22px'
             bounds = modal.bounding_box()
@@ -334,7 +432,6 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                     local_hash:'b'.repeat(64),head_revision:2,conflict:true,renameRequired:true});
             }""")
             modal.locator('[data-profile-choice="remote"]').click()
-            prompt = page.locator('#character-profile-sync-prompt')
             assert prompt.is_visible()
             assert page.evaluate('window.writes') == []
             prompt.press('Escape')

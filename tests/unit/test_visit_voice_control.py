@@ -28,7 +28,7 @@ def _prelude():
         .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
         .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
     )
-    click = _mic_button_start_flow(BUTTONS.read_text(encoding="utf-8")) + ");"
+    click = _mic_button_start_flow(BUTTONS.read_text(encoding="utf-8"))
     capture = "async " + _js_function_block(CAPTURE.read_text(encoding="utf-8"), "startMicCapture")
     return _BRIDGE_JS + "\nfunction makeChatHarness() {\n" + chat + "\nreturn createHarness();\n}\n" + f"""
 const MIC_CLICK = {json.dumps(click)};
@@ -38,14 +38,18 @@ function installMic(ctx) {{
   const toasts = [];
   ctx.S = {{ isRecording: false, isTextSessionActive: true, voiceStartPending: false }};
   ctx.mod = {{}};
-  ctx.micButton = {{
-    disabled: false,
-    classList: {{ contains: () => false, add() {{ throw Error('ordinary voice start reached'); }} }},
-    addEventListener(_type, listener) {{ ctx.clickMic = listener; }},
+  let micDisabled = false;
+  ctx.nekoSessionControl = {{
+    isMicDisabled: () => micDisabled,
+    isMicActive: () => false,
+    setMicState(patch) {{
+      if (patch && typeof patch.disabled === 'boolean') micDisabled = patch.disabled;
+      if (patch && patch.active) throw Error('ordinary voice start reached');
+    }},
   }};
   ctx.showStatusToast = text => toasts.push(text);
   ctx.t = key => key;
-  vm.runInContext(MIC_CLICK + '\\n' + MIC_CAPTURE, ctx);
+  vm.runInContext(MIC_CLICK + '\\nwindow.clickMic = handleStartVoiceAction;\\n' + MIC_CAPTURE, ctx);
   return toasts;
 }}
 async function clickMic(ctx) {{
@@ -75,7 +79,7 @@ def test_single_window_invitation_blocks_click_and_capture_until_input_is_return
           }}
         }}
         const intact = ctx.S.isTextSessionActive && !ctx.S.voiceStartPending && !ctx.isMicStarting
-          && !ctx.micButton.disabled && chat.sent.length === 0;
+          && !ctx.nekoSessionControl.isMicDisabled() && chat.sent.length === 0;
         chat.state('ending');
         const ending = await clickMic(ctx);
         chat.state('ended');

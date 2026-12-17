@@ -48,6 +48,7 @@ from .locale_state import (
     run_with_character_prompt_locale,
 )
 from ._shared import logger, validate_lanlan_name
+from .task_registry import CharacterTaskKind
 from .gates import (
     IDLE_CHECK_INTERVAL,
     _INITIAL_DELAY_ARCHIVE,
@@ -197,25 +198,28 @@ async def _review_pinned_facts(name: str):
         )
 
     async with review._get_review_spawn_lock(name):
-        if name in review._retired_derived_task_names:
+        if review.task_registry.is_retired(name):
             return None
         # A rename / delete that finished after the idle loop read the roster
         # has already lifted its retirement: ask the roster again.
         characters = await runtime._config_manager.aload_characters()
         if name not in (characters.get('猫娘') or {}):
             return None
-        existing = review.pinned_review_tasks.get(name)
-        if existing is not None and not existing.done():
+        if review.task_registry.has_active(
+            name, kinds=(CharacterTaskKind.PINNED_REVIEW,),
+        ):
             return None
-        task = runtime._spawn_background_task(
+        task = review.task_registry.spawn_for_character(
+            CharacterTaskKind.PINNED_REVIEW,
+            name,
             _run_with_character_language(name, operation),
         )
-        review.pinned_review_tasks[name] = task
     # wait(), not await: a release cancelling the check must not cancel the
     # idle loop with it.
     await asyncio.wait({task})
-    if review.pinned_review_tasks.get(name) is task:
-        review.pinned_review_tasks.pop(name, None)
+    review.task_registry.clear_if_same(
+        CharacterTaskKind.PINNED_REVIEW, name, task,
+    )
     if task.cancelled():
         return None
     return task.result()

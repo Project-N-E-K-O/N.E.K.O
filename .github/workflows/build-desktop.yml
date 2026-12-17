@@ -52,7 +52,11 @@ on:
         description: 'Ed25519 private key for signing Portable update manifests'
         required: false
   schedule:
-    - cron: '0 0 * * *'   # Daily at 8 AM Beijing time (00:00 UTC)
+    # Daily at 04:17 Beijing time (20:17 UTC): non-top-of-hour schedule avoids
+    # GitHub's 00:00 UTC backlog (which delayed runs by 9-14h and pushed
+    # build-electron mac-arm64 into the 14:00-15:00 UTC runner crunch) while
+    # staying close to 00:00 UTC during overnight China hours.
+    - cron: '17 20 * * *'
   workflow_dispatch:
     inputs:
       version:
@@ -469,6 +473,9 @@ jobs:
           npm ci
           npm run build-only
           cd ../react-neko-chat
+          npm ci
+          npm run build
+          cd ../app-shell
           npm ci
           npm run build
 
@@ -1060,8 +1067,8 @@ jobs:
 
     # linux-arm64 is temporarily removed here too; see the note in build-python.
     runs-on: ${{ matrix.os }}
-    # 同 build-python：linux-arm64 是试验腿，失败不应让 nightly 发布判红
-    # （nightly 的门是 `needs.build-electron.result != 'failure'`）。
+    # 同 build-python：linux-arm64 是试验腿，步骤失败时 continue-on-error 让该腿保持
+    # success，不挡 nightly 发布（nightly 的门是 `needs.build-electron.result == 'success'`）。
     # (No leg sets experimental while linux-arm64 is out of the matrix; see build-python.)
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 180
@@ -1466,7 +1473,12 @@ jobs:
   # Step 3: Publish Nightly Release
   # ──────────────────────────────────────────────
   nightly:
-    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
+    # Require success() and both build-python/build-electron == 'success' (never
+    # `always()` + `!= 'failure'`): when a hosted runner cannot be acquired,
+    # GitHub marks that leg `cancelled` without cancelling the workflow run,
+    # which previously slipped past `!= 'failure'` and overwrote the complete
+    # nightly release with a build missing macOS arm64 (#302, #303, #310).
+    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && github.event_name != 'push' && success() && needs.build-python.result == 'success' && needs.build-electron.result == 'success'
     needs: [version, build-python, build-electron]
     runs-on: ubuntu-latest
     # Downloading and repacking every platform's artifacts takes 26-39 min on
@@ -1504,6 +1516,63 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
+
+      # Fail before repacking or deleting the previous nightly release if any
+      # required platform artifact is absent or empty. Experimental legs (such as
+      # linux-arm64 when enabled) are intentionally excluded from this list.
+      - name: Verify required platform artifacts
+        env:
+          WINDOWS_ONLY: ${{ inputs.windows_only == true }}
+        run: |
+          set -euo pipefail
+          if [[ "${WINDOWS_ONLY:-false}" == "true" ]]; then
+            required_backends=(python-backend-win)
+            required_desktops=(desktop-win-x64)
+          else
+            required_backends=(
+              python-backend-win
+              python-backend-mac-x64
+              python-backend-mac-arm64
+              python-backend-linux
+            )
+            required_desktops=(
+              desktop-win-x64
+              desktop-mac-x64
+              desktop-mac-arm64
+              desktop-linux-x64
+            )
+          fi
+
+          missing=0
+          for name in "${required_backends[@]}"; do
+            dir="artifacts/${name}"
+            if [[ ! -d "$dir" ]]; then
+              echo "::error::Missing required backend artifact directory: ${dir}"
+              missing=1
+            elif [[ -z "$(find "$dir" -type f -size +0c -print -quit)" ]]; then
+              echo "::error::Required backend artifact directory has no non-empty files: ${dir}"
+              missing=1
+            fi
+          done
+
+          for name in "${required_desktops[@]}"; do
+            dir="artifacts/${name}"
+            if [[ ! -d "$dir" ]]; then
+              echo "::error::Missing required desktop artifact directory: ${dir}"
+              missing=1
+              continue
+            fi
+            if [[ -z "$(find "$dir" -type f -size +0c \( -name "*.dmg" -o -name "*.zip" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.tar.gz" \) -print -quit)" ]]; then
+              echo "::error::Required desktop artifact has no non-empty installer/archive files: ${dir}"
+              missing=1
+            fi
+            if [[ -z "$(find "$dir" -type f -size +0c -name "*_manifest.json" -print -quit)" ]]; then
+              echo "::error::Required desktop artifact has no non-empty Portable manifest: ${dir}"
+              missing=1
+            fi
+          done
+
+          exit "$missing"
 
       - name: Organize release files
         env:

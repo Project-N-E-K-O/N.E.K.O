@@ -861,13 +861,13 @@ def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
     assert "source: detail && detail.source ? detail.source : 'cat1-playground'" in request_block
 
     assert "case 'idle_cat1_playground_yarn_request':" in interpage_source
-    assert "function dispatchIdleCat1PlaygroundYarnRequest(detail)" in interpage_source
+    assert "function dispatchIdleCat1PlaygroundYarnRequest(detail" in interpage_source
     assert "case 'idle_cat1_playground_yarn_activate':" in interpage_source
-    assert "function dispatchIdleCat1PlaygroundYarnActivate(detail)" in interpage_source
+    assert "function dispatchIdleCat1PlaygroundYarnActivate(detail" in interpage_source
     interpage_yarn_block = _source_slice_between(
         interpage_source,
-        "function dispatchIdleCat1PlaygroundYarnRequest(detail)",
-        "function dispatchIdleChatPairMoveBounds(detail)",
+        "function dispatchIdleCat1PlaygroundYarnRequest(detail",
+        "function dispatchIdleChatPairMoveBounds(detail",
         "cat1 playground yarn request interpage dispatch",
     )
     assert "new CustomEvent('neko:idle-cat1-playground-yarn-request'" in interpage_yarn_block
@@ -1126,7 +1126,7 @@ def test_model_cat_transition_contract_is_present():
     )
     assert "window._goodbyeResetClickTimerId = setTimeout(() => {" in source
     assert "const goodbyeStillActive = !!(" in source
-    assert "跳过过期的 resetSessionButton.click()" in source
+    assert "跳过过期的 resetSession" in source
     assert "const hadPendingGoodbyeReset = !!window._goodbyeResetClickTimerId;" in source
     assert "runGoodbyeResetClickIfActive('return-viewport-blocked')" in source
     _assert_source_order(
@@ -1331,7 +1331,8 @@ def test_pngtuber_return_restores_pointer_events():
     assert "pngtuberImage.style.removeProperty('transition');" in branch
     assert "pngtuberImage.style.removeProperty('opacity');" in branch
     assert "pngtuberImage.style.setProperty('visibility', 'visible', 'important');" in branch
-    assert "pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');" in branch
+    assert "pngtuberImage.style.setProperty('pointer-events', 'auto');" in branch
+    assert "pngtuberImage.style.setProperty('pointer-events', 'auto', 'important');" not in branch
     assert "pngtuberContainer.style.setProperty('pointer-events', 'auto', 'important');" not in branch
 
 
@@ -2410,7 +2411,7 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
     assert "...dragActivityFacts" not in native_motion
 
 
-def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id():
+def test_cat1_small_move_done_reports_actual_path_duration_and_run_activity_id():
     source = _read_avatar_ui_buttons_source()
     finish_block = _source_slice_between(
         source,
@@ -2424,10 +2425,26 @@ def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id
         "const completedPlan = state.pairMovePlan;",
         "_applyNekoIdleCat1PairMovePlan(completedPlan, 1);",
         "state.pairMovePlan = null;",
-        "activityId: completedPlan.activityId || state.catMindRunId || '',",
-        "distancePx: Math.hypot(completedPlan.dx, completedPlan.dy),",
-        "pathDistancePx: Math.hypot(completedPlan.dx, completedPlan.dy),",
-        "plannedDurationMs: completedPlan.durationMs",
+        "_getNekoIdleCat1PairMoveActivityFacts(completedPlan, Date.now())",
+        "detail: Object.assign({ restored: true }, activityFacts)",
+    )
+    facts_block = _source_slice_between(
+        source,
+        "function _beginNekoIdleCat1PairMoveActivity(plan, run)",
+        "function _dispatchNekoIdleCat1MotionInputRegionState(",
+        "cat1 small move measured activity",
+    )
+    _assert_source_order(
+        facts_block,
+        "measure the real path even when the planned destination differs",
+        "plan.activityId = run && run.runId",
+        "const actualDistance = Math.hypot(actualOffsetX, actualOffsetY);",
+        "Number(plan.activityPathDistancePx)",
+        "activityId: plan.activityId || '',",
+        "distancePx: actualDistance,",
+        "pathDistancePx: actualPathDistance,",
+        "plannedDurationMs: Math.max(0, Number(plan.durationMs) || 0)",
+        "facts.durationMs = Math.max(0, finishedAt - Number(plan.activityStartedAt));",
     )
 
     start_block = _source_slice_between(
@@ -2436,7 +2453,7 @@ def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id
         "function _refreshNekoIdleCat1Observer(button)",
         "cat1 small move start",
     )
-    assert "plan.activityId = run && run.runId ? run.runId" in start_block
+    assert "_beginNekoIdleCat1PairMoveActivity(plan, run);" in start_block
 
 
 def test_cat1_walk_done_near_chat_reports_actual_terminal_path_facts():
@@ -3676,7 +3693,7 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     prepare_sound_block = _source_slice_between(
         source,
         "function _prepareNekoIdleSound(state, src, volume)",
-        "function _startNekoIdleSound(state, audio)",
+        "function _startNekoIdleSound(state, audio, options = {})",
         "prepare idle sound block",
     )
     assert "const sfxGain = _readNekoIdleSfxGain();" in prepare_sound_block
@@ -3686,7 +3703,7 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     assert "audio.volume = audio.__nekoIdleBaseVolume * sfxGain;" in prepare_sound_block
     start_sound_block = _source_slice_between(
         source,
-        "function _startNekoIdleSound(state, audio)",
+        "function _startNekoIdleSound(state, audio, options = {})",
         "function _playNekoIdleSound(state, src, volume)",
         "start idle sound block",
     )
@@ -4814,12 +4831,14 @@ def test_return_button_idle_tier_assets_are_version_tracked():
             assert path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
             assert path.is_file()
 
-    # app-interpage follows the static/tutorial asset version because it owns tutorial bridges.
-    interpage_parts = tuple(sorted(APP_INTERPAGE_PATH.glob("*.js")))
-    assert interpage_parts
-    assert all(part_path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS for part_path in interpage_parts)
+    # app-interpage migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
+    assert not tuple(APP_INTERPAGE_PATH.glob("*.js"))
+    assert pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    assert all(
+        bundle_path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+        for bundle_path in pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    )
     assert APP_INTERPAGE_PATH not in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
-    assert all(part_path.is_file() for part_path in interpage_parts)
 
 
 def test_sleep_sound_assets_match_current_tier_assignment():

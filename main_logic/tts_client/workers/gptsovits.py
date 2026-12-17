@@ -27,7 +27,7 @@ from config import GSV_VOICE_PREFIX
 from utils.config_manager import _as_bool, get_config_manager
 from utils.gptsovits_config import gsv_ws_url_from_http_base, is_valid_http_url, redact_url_for_log, resolve_worker_gsv_api_url
 
-from .._infra import AudioDoneEmitter, TTS_SHUTDOWN_SENTINEL, _resample_audio, _enqueue_error
+from .._infra import AudioDoneEmitter, TTS_SHUTDOWN_SENTINEL, _resample_audio, _enqueue_error, emit_interrupt_ack
 from .._registry_meta import TTS_PROVIDER_REGISTRY
 from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
@@ -325,7 +325,8 @@ def gptsovits_tts_worker(request_queue, response_queue, audio_api_key, voice_id)
                 if text is None:
                     # A filtered-only utterance owns an end marker but has no
                     # text to send or socket to drain.
-                    audio_done.emit(speech.speech_id)
+                    if not speech.cancelled:
+                        audio_done.emit(speech.speech_id)
                     return
                 for attempt in range(3):
                     try:
@@ -400,10 +401,11 @@ def gptsovits_tts_worker(request_queue, response_queue, audio_api_key, voice_id)
                 if sid == TTS_SHUTDOWN_SENTINEL:
                     break
                 if sid == "__interrupt__":
-                    for speech in live_speeches:
+                    for speech in list(live_speeches):
                         retire(speech)
                     current = None
                     last_ending_task = None
+                    emit_interrupt_ack(response_queue, text)
                     continue
                 if sid is None:
                     if current is not None and not current.cancelled and not current.closed and not current.ending:

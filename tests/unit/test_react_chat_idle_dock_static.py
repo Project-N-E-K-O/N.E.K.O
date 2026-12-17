@@ -160,7 +160,7 @@ def test_electron_idle_dock_uses_desktop_return_ball_bridge():
 
 
 def test_full_chat_min_height_guard_recognizes_native_88px_collapsed_window():
-    source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    source = (APP_REACT_CHAT_WINDOW_PATH / "standalone-window-adapter.js").read_text(encoding="utf-8")
 
     assert "var ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
     assert "b.width <= ELECTRON_COLLAPSED_MAX_SIZE" in source
@@ -386,7 +386,8 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
     assert "document.addEventListener('visibilitychange'" in bridge_block
     assert "dispatchElectronChatIdleTargetUnavailable('visibility-hidden')" in bridge_block
 
-    assert "isIdleChatSurfaceAvailable = function isIdleChatSurfaceAvailable()" in interpage_source
+    assert "function isIdleChatSurfaceAvailable(): boolean" in interpage_source
+    assert "rt.isIdleChatSurfaceAvailable = isIdleChatSurfaceAvailable;" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('heartbeat-window-hidden')" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('visibility-hidden')" in interpage_source
     assert "republishCompactSurfaceLayoutChange('visibility-visible')" in interpage_source
@@ -401,8 +402,12 @@ def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync()
     source = _read(CHAT_TEMPLATE_PATH)
 
     assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
-    assert source.index('/static/app/app-interpage') < source.index('/static/app/app-react-chat-window')
-    assert '/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}' in source
+    assert (
+        source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
+        < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
+        < source.index('/static/app/app-react-chat-window')
+    )
+    assert '/static/app/app-interpage' not in source
 
 
 def test_react_chat_applies_desktop_cat1_pair_move_bounds_when_collapsed():
@@ -657,7 +662,7 @@ def test_idle_dock_minimize_fallback_preserves_pending_surface_mode():
     assert "commitPendingMinimizedSurfaceMode();" in fallback_block
     assert "flushPendingChatSurfaceModeIfNeeded();" in fallback_block
     assert (
-        "if (!minimized || getCurrentChatSurfaceMode() !== 'minimized') {"
+        "if (!isSurfaceMinimized() || getCurrentChatSurfaceMode() !== 'minimized') {"
     ) in fallback_block
 
     flush_index = fallback_block.index("flushPendingChatSurfaceModeIfNeeded();")
@@ -690,7 +695,7 @@ def test_toggle_minimized_restores_position_before_expand_when_idle_docked():
         "function toggleMinimized() {",
         "function prewarmUserDisplayName()",
     )
-    assert "minimized && idleDockActive && idleDockSavedPosition" in toggle_block
+    assert "wasMinimized && idleDockActive && idleDockSavedPosition" in toggle_block
     assert "idleDockSavedPosition.left" in toggle_block
     assert "idleDockSavedPosition.top" in toggle_block
     assert "is-idle-docked" in toggle_block
@@ -718,7 +723,7 @@ def test_idle_dock_exit_clears_cat2_to_cat1_drag_binding():
     assert "preserveScreenRect: shouldPreserveCurrentPosition ? detail.screenRect : null" in source
     assert "await commitElectronIdleDockCollapsedBounds(bridge, preserveBounds, exitGeneration)" in source
     assert "wasActive && saved && !preserveCurrentPosition" in source
-    assert "wasActive && triggered && minimized && preserveCurrentPosition" in source
+    assert "wasActive && triggered && isSurfaceMinimized() && preserveCurrentPosition" in source
     assert "setChatSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode));" in source
 
 

@@ -24,6 +24,12 @@ state co-located with its consumers):
   - ``rows``              — pure SQL-row / message-list extraction helpers
   - ``gates``             — maintenance state, feature switches, idle
                             detection, loop scheduling constants
+  - ``task_registry``     — unified ``CharacterTaskRegistry`` + late-binding
+                            ``SlotBinding`` over all per-character background
+                            task maps and admission state
+  - ``lifecycle_gate``    — unified ``CharacterLifecycleGate`` covering
+                            foreground admission, race-free draining, detached
+                            task isolation, and cross-generation engine disposal
   - ``runtime``           — FastAPI ``app``, component singletons +
                             init/reload/startup/shutdown, storage-limited
                             middleware, lifecycle endpoints, background-task
@@ -118,6 +124,18 @@ from .rows import (  # noqa: F401
     _extract_user_messages_with_ts_from_rows,
     _has_human_messages,
     _trim_to_user_msg_bracket,
+)
+
+from . import task_registry  # noqa: F401
+from .task_registry import (  # noqa: F401
+    CharacterTaskKind,
+    CharacterTaskRegistry,
+    SlotBinding,
+)
+from . import lifecycle_gate  # noqa: F401
+from .lifecycle_gate import (  # noqa: F401
+    CharacterLifecycleGate,
+    CharacterLifecyclePhase,
 )
 
 from . import runtime  # noqa: F401

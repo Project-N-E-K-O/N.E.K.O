@@ -579,18 +579,30 @@ def test_every_memory_server_background_spawn_is_drainable():
         # Process-lifetime loops + embedding bootstrap belong to no character;
         # release must not and cannot cancel them.
         ("runtime.py", "ensure_memory_server_runtime_initialized"),
-        # Register by character in compress_backup_tasks for cancel_character_derived_tasks to drain.
+    }
+    expected_registry_spawns = {
+        # Background recent-history review: registered in correction_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
+        ("review.py", "maybe_spawn_review"),
+        # Background compression: registered in compress_backup_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
         ("review.py", "_on_compress_done"),
-        # Weekly introspection: registered by character in review.introspection_tasks,
-        # drained the same way (test_character_release_cancels_a_running_introspection).
+        # Weekly introspection: registered in introspection_tasks and drained
+        # the same way (test_character_release_cancels_a_running_introspection).
         ("refine_loops.py", "_run_introspection_tick"),
-        # Periodic persona/reflection/scoped refine runs: registered by character in
-        # their respective refine task registries, drained by cancel_character_derived_tasks.
+        # Periodic persona/reflection/scoped refine runs: registered via
+        # CharacterTaskKind in their respective single-slot task maps.
         ("refine_loops.py", "_run_tracked_refine_character"),
-        # Daily pinned-section check: registered by character in
-        # review.pinned_review_tasks, drained the same way
-        # (test_a_release_cancels_a_check_waiting_on_the_model).
+        # Daily pinned-section check: registered in pinned_review_tasks and
+        # drained by CharacterTaskRegistry.cancel_and_drain.
         ("evidence_loops.py", "_review_pinned_facts"),
+    }
+    no_raw_create_task_modules = {
+        "review.py",
+        "post_turn.py",
+        "refine_loops.py",
+        "evidence_loops.py",
+        "long_term_sync.py",
     }
 
     def _callee_name(node):
@@ -600,6 +612,9 @@ def test_every_memory_server_background_spawn_is_drainable():
     tracked: set[tuple[str, str]] = set()
     untracked: set[tuple[str, str]] = set()
     durable_callers: set[tuple[str, str]] = set()
+    registry_spawned: set[tuple[str, str]] = set()
+    detached_spawners: set[tuple[str, str]] = set()
+    raw_create_tasks_in_character_modules: set[tuple[str, str]] = set()
     for source_path in sorted(Path(memory_server_package.__file__).parent.glob("*.py")):
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         parents: dict[ast.AST, ast.AST] = {}
@@ -621,9 +636,16 @@ def test_every_memory_server_background_spawn_is_drainable():
             if not isinstance(node, ast.Call):
                 continue
             key = (source_path.name, enclosing.get(node, "<module>"))
-            if _callee_name(node) == "_spawn_outbox_op":
+            callee = _callee_name(node)
+            if callee == "_spawn_outbox_op":
                 durable_callers.add(key)
-            if _callee_name(node) != "_spawn_background_task":
+            elif callee == "spawn_for_character":
+                registry_spawned.add(key)
+            elif callee == "spawn_detached_task":
+                detached_spawners.add(key)
+            elif callee == "create_task" and source_path.name in no_raw_create_task_modules:
+                raw_create_tasks_in_character_modules.add(key)
+            if callee != "_spawn_background_task":
                 continue
             parent = parents.get(node)
             if isinstance(parent, ast.Call) and _callee_name(parent) == (
@@ -634,6 +656,12 @@ def test_every_memory_server_background_spawn_is_drainable():
                 untracked.add(key)
 
     assert untracked == covered_elsewhere
+    assert registry_spawned == expected_registry_spawns
+    assert detached_spawners == {
+        ("runtime.py", "_spawn_background_task"),
+        ("task_registry.py", "_spawn_detached"),
+    }
+    assert raw_create_tasks_in_character_modules == set()
     assert ("routes.py", "api_reflect") in tracked
     assert ("outbox_infra.py", "_spawn_outbox_op") in tracked
     assert ("outbox_infra.py", "_schedule_resumed_outbox_replay") in tracked

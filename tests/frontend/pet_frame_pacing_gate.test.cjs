@@ -263,25 +263,30 @@ test('frame-pacing：非 Pet 页面 currentTimerTickFps 恒为 null', () => {
     assert.equal(sb.window.nekoFramePacing.currentTimerTickFps(), null);
 });
 
-test('契约：VRM / MMD 浮动按钮循环在定时器模式下到点直接 update，不再转一次性 rAF 多等一个 vsync', () => {
-    for (const [file, fpsExpr] of [
-        ['static/vrm/vrm-ui-buttons.js', 'this\\._idleTickFps'],
-        ['static/mmd/mmd-ui-buttons.js', 'this\\.core\\._idleTickFps'],
+test('契约：VRM / MMD 共享脏标锚定循环走 requestPacedFrame，定时器模式下到点直接 runTick，不再转一次性 rAF 多等一个 vsync', () => {
+    const anchorSrc = read('static/avatar/avatar-3d-ui-anchor.js');
+    const start = anchorSrc.indexOf('function scheduleNextFrame() {');
+    const end = anchorSrc.indexOf('function scheduleMouseStaleWake() {', start);
+    assert.ok(start > 0 && end > start, 'avatar-3d-ui-anchor.js scheduleNextFrame 定位失败');
+    const body = anchorSrc.slice(start, end);
+    assert.match(body, /pacing\.requestPacedFrame\(onFrame\)/, '优先走 nekoFramePacing.requestPacedFrame 排帧');
+    assert.match(body, /const tickFps = Number\(tickSource\._idleTickFps\) > 0 \? Number\(tickSource\._idleTickFps\) : 30;/, '无总闸时周期跟随渲染 tick');
+    const timerStart = body.indexOf('if (isBackendTimerMode) {');
+    const timerEnd = body.indexOf('const rafId = requestAnimationFrame(onFrame);', timerStart);
+    assert.ok(timerStart >= 0 && timerEnd > timerStart, '定时器分支定位失败');
+    const timerBranch = body.slice(timerStart, timerEnd);
+    assert.match(timerBranch, /setTimeout\(onFrame, Math\.max\(4, Math\.round\(1000 \/ tickFps\)\)\)/, '定时器到点直接执行 onFrame/runTick');
+    assert.doesNotMatch(timerBranch, /requestAnimationFrame/, '定时器分支里不允许再排任何 rAF');
+    const outsideTimer = body.slice(0, timerStart) + body.slice(timerEnd);
+    assert.equal((outsideTimer.match(/requestAnimationFrame\(/g) || []).length, 1, '只有 rAF 回退那一处排 rAF');
+
+    for (const [file, tickSourcePattern] of [
+        ['static/vrm/vrm-ui-buttons.js', /getTickSource:\s*\(\)\s*=>\s*this/],
+        ['static/mmd/mmd-ui-buttons.js', /getTickSource:\s*\(\)\s*=>\s*this\.core\s*\|\|\s*this/],
     ]) {
         const src = read(file);
-        const start = src.indexOf('const scheduleNext = () => {');
-        const end = src.indexOf('const update = () => {', start);
-        assert.ok(start > 0 && end > start, file + ' scheduleNext 定位失败');
-        const body = src.slice(start, end);
-        assert.match(body, new RegExp('const tickFps = Number\\(' + fpsExpr + '\\) > 0 \\? Number\\(' + fpsExpr + '\\) : 30;'), file + ' 周期跟随渲染 tick');
-        const cbStart = body.indexOf('this._uiLoopIdleTimeout = setTimeout(() => {');
-        const cbEnd = body.indexOf('}, Math.max(4, Math.round(1000 / tickFps)));', cbStart);
-        assert.ok(cbStart >= 0 && cbEnd > cbStart, file + ' 定时器回调定位失败');
-        const timerCallback = body.slice(cbStart, cbEnd);
-        assert.match(timerCallback, /update\(\);\s*$/, file + ' 定时器到点直接 update');
-        assert.doesNotMatch(timerCallback, /requestAnimationFrame/, file + ' 定时器回调里不允许再排任何 rAF');
-        const outsideTimer = body.slice(0, cbStart) + body.slice(cbEnd);
-        assert.equal((outsideTimer.match(/requestAnimationFrame\(/g) || []).length, 1, file + ' 只有 rAF 模式那一处排 rAF');
+        assert.match(src, /window\.NekoAvatar3DUIAnchor\.createController\(/, file + ' 必须接入共享 NekoAvatar3DUIAnchor');
+        assert.match(src, tickSourcePattern, file + ' 必须传递对偶的 getTickSource');
     }
 });
 
@@ -1686,3 +1691,553 @@ test('VRM 真实 animateLoop：放宽后的上限严格执行（低估成 60、r
     // 非 Pet 不放宽，且仍走原有 0.9 容差路径：96Hz（10.4ms）< 15ms 门槛，恰好隔帧渲染 = 48fps
     assert.ok(Math.abs(nonPet.fps - 48) < 0.5, rows[2] + '：非 Pet 行为与改前一致');
 }));
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PNGTuber / 猫形态游乐场 / VN Motion 帧率总闸接入
+// ─────────────────────────────────────────────────────────────────────────────
+const PNGTUBER_CORE_SRC = read('static/pngtuber-core.js');
+const VN_MOTION_SRC = read('static/theater/curtain/vn/vn-motion.js');
+
+test('frame-pacing：PNGTuber 定时器驱动被 currentTimerTickFps 识别；无活跃渲染后端时高刷 Pet 回退到 activeTimerTickFps', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 45 });
+    const pacing = sb.window.nekoFramePacing;
+    sb.window.pngtuberManager = { _idleTickMode: true, _idleTickFps: 30 };
+    assert.equal(pacing.currentTimerTickFps(), 30, 'PNGTuber 进入定时器模式时总闸可读出其帧率');
+    let ticks = 0;
+    const cancelPng = pacing.requestPacedFrame(() => { ticks += 1; });
+    assert.equal(sb.rafQueue.length, 0, 'PNGTuber 定时器驱动时不排 rAF');
+    sb.tick(34);
+    assert.equal(ticks, 1);
+    cancelPng();
+
+    // 模拟进入猫形态：所有渲染后端都已 pauseRendering（_idleTickMode = false），但 Pet 屏实测为 120Hz、配置 45fps
+    sb.window.pngtuberManager = { _idleTickMode: false, _idleTickFps: null };
+    sb.measureRefresh(120);
+    assert.equal(pacing.currentTimerTickFps(), null);
+    assert.equal(pacing.activeTimerTickFps(), 45);
+    sb.rafQueue.splice(0);
+    const cancelCat = pacing.requestPacedFrame(() => { ticks += 1; });
+    assert.equal(sb.rafQueue.length, 0, '猫形态下高刷 Pet 屏仍走定时器驱动，不把 Blink 主帧拉回 120Hz');
+    sb.tick(21);
+    assert.equal(ticks, 1, '22ms 周期未到不触发');
+    sb.tick(2);
+    assert.equal(ticks, 2, '按 45fps（22ms）触发');
+    const cancelCat2 = pacing.requestPacedFrame(() => { ticks += 1; });
+    cancelCat2();
+    sb.tick(100);
+    assert.equal(ticks, 2, '取消函数生效');
+    assert.equal(typeof cancelCat, 'function');
+}));
+
+test('PNGTuber 真实循环：Pet 高刷屏活动/空闲定时器驱动、响应帧率变更、合成同坐标去重、辅助循环降帧与 fallback', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 45 });
+    sb.measureRefresh(120);
+    sb.rafQueue.splice(0);
+    sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+    const mgr = new sb.window.PNGTuberManager();
+    sb.window.pngtuberManager = mgr;
+    mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+    mgr.canvasElement = { getBoundingClientRect() { return { left: 0, top: 0, width: 200, height: 200 }; } };
+    mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+    mgr.isLayeredActive = () => true;
+    mgr.hasMotionLayersForCurrentState = () => true;
+    mgr.layeredBreathingEnabled = () => false;
+    mgr.hasLayeredPointerTracking = () => true;
+    mgr.applyTransform = () => {};
+    mgr.updateLockIconPosition = () => {};
+    mgr.setState = (state) => { mgr.state = state; };
+    let drawCalls = 0;
+    mgr.drawLayeredState = () => { drawCalls += 1; };
+
+    // 1. 120Hz Pet + targetFrameRate=45 + 说话活动态：直接以 45fps 定时器驱动，零 rAF
+    mgr.isSpeaking = true;
+    mgr.startLayeredAnimationLoop();
+    assert.equal(mgr._idleTickMode, true);
+    assert.equal(mgr._idleTickFps, 45);
+    assert.equal(sb.rafQueue.length, 0, '活动态在 120Hz Pet 下也走定时器驱动，不排 rAF');
+    sb.tick(23);
+    assert.equal(drawCalls, 1);
+
+    // 2. 说话结束进入空闲：下一拍自动降到 30fps 地板，全程零 rAF
+    mgr.isSpeaking = false;
+    sb.tick(23);
+    assert.equal(mgr._idleTickMode, true);
+    assert.equal(mgr._idleTickFps, 30);
+    assert.equal(sb.rafQueue.length, 0);
+
+    // 3. 响应 neko-frame-rate-changed：切到 0（不限帧）且有活动 → 退回 rAF；切回 30 → 回到定时器驱动
+    mgr.isSpeaking = true;
+    sb.window.targetFrameRate = 0;
+    sb.window.dispatchEvent({ type: 'neko-frame-rate-changed' });
+    assert.equal(mgr._idleTickMode, false);
+    assert.equal(mgr._idleTickFps, null);
+    assert.equal(sb.rafQueue.length, 1, 'targetFrameRate=0 切回 rAF');
+    sb.window.targetFrameRate = 30;
+    sb.window.dispatchEvent({ type: 'neko-frame-rate-changed' });
+    assert.equal(mgr._idleTickMode, true);
+    assert.equal(mgr._idleTickFps, 30);
+    assert.equal(sb.rafQueue.length, 0, '切回 30fps 立刻取消 rAF 回定时器驱动');
+
+    // 4. 辅助循环（口型同步 / 说话弹跳）在定时器模式下走 requestPacedFrame，零 rAF 且可取消
+    let analyserReads = 0;
+    mgr.startLipSync({ fftSize: 32, getByteTimeDomainData(arr) { analyserReads += 1; arr.fill(180); } });
+    assert.equal(sb.rafQueue.length, 0, 'PNGTuber lipSync 在定时器模式下不排 rAF');
+    assert.equal(typeof mgr.lipSyncFrame, 'function');
+    sb.tick(35);
+    assert.ok(analyserReads >= 1, 'lipSync 按定时器节奏推进');
+    mgr.stopLipSync();
+    assert.equal(mgr.lipSyncFrame, null);
+    const readsAfterStop = analyserReads;
+    sb.tick(100);
+    assert.equal(analyserReads, readsAfterStop, 'stopLipSync 彻底取消定时器回调');
+
+    // 5. 桌面壳周期派发的同坐标合成 pointermove 不续命
+    mgr.isSpeaking = false;
+    mgr.handleLayeredPointerMove({ clientX: 120, clientY: 80 });
+    const firstAt = mgr.layeredPointer.at;
+    sb.tick(50);
+    mgr.handleLayeredPointerMove({ clientX: 120, clientY: 80 });
+    assert.equal(mgr.layeredPointer.at, firstAt, '同坐标合成 pointermove 不刷新时间戳');
+
+    mgr.stopLayeredAnimationLoop();
+    assert.equal(mgr._idleTickMode, false);
+    assert.equal(mgr._idleTickFps, null);
+
+    // 6. 无 nekoFramePacing（非 Pet 页面）时安全回退原生 rAF
+    delete sb.window.nekoFramePacing;
+    mgr.isSpeaking = true;
+    mgr.startLayeredAnimationLoop();
+    assert.equal(mgr._idleTickMode, false);
+    assert.equal(sb.rafQueue.length, 1, '缺总闸时回退原生 rAF');
+    mgr.stopLayeredAnimationLoop();
+    assert.equal(sb.rafQueue.length, 0);
+}));
+
+test('PNGTuber 静态呼吸（60Hz 普通屏无 motionLayers）：静止报 20fps，说话/弹跳/口型同步立刻放行原生 rAF，结束后恢复 20fps', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 60 });
+    sb.measureRefresh(60);
+    sb.rafQueue.splice(0);
+    sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+    const mgr = new sb.window.PNGTuberManager();
+    sb.window.pngtuberManager = mgr;
+    const pacing = sb.window.nekoFramePacing;
+    mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+    mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+    mgr.isLayeredActive = () => true;
+    mgr.hasMotionLayersForCurrentState = () => false;
+    mgr.layeredBreathingEnabled = () => true;
+    mgr.applyTransform = () => {};
+    mgr.updateLockIconPosition = () => {};
+    mgr.setState = (state) => { mgr.state = state; };
+    mgr.syncLayeredSpeechSlot = () => {};
+
+    // 1. 仅开启呼吸循环且静止：总闸读到 20fps 定时器模式
+    mgr.startLayeredBreathingLoop();
+    assert.equal(mgr._idleTickMode, true);
+    assert.equal(pacing.currentTimerTickFps(), 20, '静止仅呼吸时总闸可读出 20fps');
+
+    // 2. 开始说话 + 口型同步：60Hz 屏必须放行原生 rAF（绝不可压成 20fps 幻灯片）
+    sb.rafQueue.splice(0);
+    let analyserReads = 0;
+    mgr.startLipSync({ fftSize: 32, getByteTimeDomainData(arr) { analyserReads += 1; arr.fill(180); } });
+    assert.equal(mgr._idleTickMode, false, '60Hz 活跃说话期间不得锁在 20fps 空闲模式');
+    assert.equal(pacing.currentTimerTickFps(), null, '60Hz 活跃说话期间 currentTimerTickFps 必须为 null');
+    assert.ok(sb.rafQueue.length >= 1, '口型同步与说话弹跳在 60Hz 屏上走原生 rAF');
+    assert.equal(typeof mgr.lipSyncFrame, 'number', '60Hz 屏 lipSyncFrame 应为原生 rAF ID');
+    let pacedRan = 0;
+    const cancelOther = pacing.requestPacedFrame(() => { pacedRan += 1; });
+    assert.ok(sb.rafQueue.length >= 2, '其他调用方 requestPacedFrame 在 60Hz 活跃说话期也放行原生 rAF');
+    cancelOther();
+    // 呼吸循环自身 tick 推进期间也不得把 _idleTickMode 写回 20fps
+    sb.tick(60);
+    assert.equal(pacing.currentTimerTickFps(), null, '呼吸 tick 推进后活跃态仍保持放行原生 rAF');
+
+    // 3. 停止说话与口型同步：恢复 20fps 静止呼吸模式
+    mgr.stopSpeakingMouthAnimation();
+    assert.equal(mgr._idleTickMode, true, '停止说话后恢复 20fps 静止模式');
+    assert.equal(pacing.currentTimerTickFps(), 20, '停止说话后 currentTimerTickFps 回到 20');
+    assert.equal(pacedRan, 0);
+    assert.equal(analyserReads, 0);
+
+    // 4. 拖拽态同样放行 60Hz rAF，结束拖拽恢复 20fps
+    sb.sandbox.document.body.classList = { toggle() {} };
+    mgr.setModelDraggingState(true, true);
+    assert.equal(pacing.currentTimerTickFps(), null, '拖拽期间 60Hz 屏放行原生 rAF');
+    mgr.setModelDraggingState(false, false);
+    assert.equal(pacing.currentTimerTickFps(), 20, '结束拖拽后恢复 20fps');
+
+    mgr.stopLayeredBreathingLoop();
+    assert.equal(pacing.currentTimerTickFps(), null);
+}));
+
+test('PNGTuber tick 重入防双循环泄漏：drawLayeredState 内同步切帧率或重启只保留 1 个定时器，stop 后 0 触发', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 45 });
+    sb.measureRefresh(120);
+    sb.rafQueue.splice(0);
+    sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+    const mgr = new sb.window.PNGTuberManager();
+    sb.window.pngtuberManager = mgr;
+    mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+    mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+    mgr.isLayeredActive = () => true;
+    mgr.hasMotionLayersForCurrentState = () => true;
+    mgr.layeredBreathingEnabled = () => false;
+    mgr.hasLayeredPointerTracking = () => false;
+    mgr.applyTransform = () => {};
+    mgr.updateLockIconPosition = () => {};
+
+    let drawCalls = 0;
+    let triggerMode = 'rate-change';
+    mgr.drawLayeredState = () => {
+        drawCalls += 1;
+        if (triggerMode === 'rate-change') {
+            triggerMode = 'none';
+            sb.window.targetFrameRate = 30;
+            sb.window.dispatchEvent({ type: 'neko-frame-rate-changed' });
+        } else if (triggerMode === 'restart') {
+            triggerMode = 'none';
+            mgr.restartLayeredAnimationLoop();
+        }
+    };
+
+    // 1. drawLayeredState 内同步触发 neko-frame-rate-changed（45 → 30fps）：不得留下孤儿定时器
+    mgr.isSpeaking = true;
+    mgr.startLayeredAnimationLoop();
+    sb.tick(23);
+    assert.equal(drawCalls, 1);
+    assert.equal(mgr._idleTickFps, 30, '同步切帧率后立刻按 30fps 重排');
+    // 推进 100ms（30fps ≈ 33ms/帧 → 恰好 3 帧；若双循环泄漏则会 ≥ 6 帧）
+    sb.tick(100);
+    assert.equal(drawCalls, 4, '单循环 30fps 在 100ms 内恰好推进 3 帧（无双循环翻倍）');
+
+    // 2. drawLayeredState 内同步触发 restartLayeredAnimationLoop()：旧 tick 返回后绝不再排第二个定时器
+    triggerMode = 'restart';
+    sb.tick(34);
+    assert.equal(drawCalls, 5);
+    sb.tick(100);
+    assert.equal(drawCalls, 8, '同步重启后仍严格保持单循环 30fps（无孤儿定时器）');
+
+    // 3. stopLayeredAnimationLoop 后 0 次触发，确认没有任何脱离引用的孤儿定时器
+    mgr.stopLayeredAnimationLoop();
+    const callsAfterStop = drawCalls;
+    sb.tick(500);
+    assert.equal(drawCalls, callsAfterStop, 'stopLayeredAnimationLoop 后彻底静音，零孤儿定时器');
+}));
+
+test('PNGTuber 分层循环空闲 + 边缘回弹：60Hz 屏放行原生 rAF 不压 30fps，120Hz Pet 升至配置活动帧率，结束恢复 30fps', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+        const drainMicrotasks = async () => {
+            for (let i = 0; i < 4; i++) await Promise.resolve();
+        };
+        const makeLayeredMgr = (sb) => {
+            sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+            const mgr = new sb.window.PNGTuberManager();
+            sb.window.pngtuberManager = mgr;
+            mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+            mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+            mgr.isLayeredActive = () => true;
+            mgr.hasMotionLayersForCurrentState = () => true;
+            mgr.layeredBreathingEnabled = () => false;
+            mgr.hasLayeredPointerTracking = () => false;
+            mgr.drawLayeredState = () => {};
+            mgr.applyTransform = () => {};
+            mgr.updateLockIconPosition = () => {};
+            const fields = { scale: 's', offsetX: 'x', offsetY: 'y' };
+            mgr.getEdgeSnapTarget = () => ({ offsetX: 100, offsetY: 50 });
+            mgr.getActivePlacement = () => ({ fields, offsetX: 0, offsetY: 0 });
+            mgr.getActiveLayoutFields = () => fields;
+            mgr.applyEdgeSnapOffsets = () => {};
+            return mgr;
+        };
+
+        // 1. 60Hz 普通 Pet 屏：分层循环空闲在 30fps，边缘回弹必须立刻放行原生 rAF
+        const sb60 = createSandbox({ pet: true, targetFrameRate: 60 });
+        sb60.measureRefresh(60);
+        sb60.rafQueue.splice(0);
+        const mgr60 = makeLayeredMgr(sb60);
+        const pacing60 = sb60.window.nekoFramePacing;
+        mgr60.startLayeredAnimationLoop();
+        sb60.pumpFrames(1, 60); // 静止首帧进入 30fps 空闲定时器模式
+        assert.equal(mgr60._idleTickMode, true);
+        assert.equal(pacing60.currentTimerTickFps(), 30, '60Hz 屏分层循环静止时进入 30fps 空闲定时');
+        sb60.rafQueue.splice(0);
+
+        const snap60 = mgr60.snapModelIntoScreen({ animate: true, durationMs: 120 });
+        assert.equal(mgr60._idleTickMode, false, '60Hz 屏边缘回弹期间不得压在 30fps 空闲模式');
+        assert.equal(pacing60.currentTimerTickFps(), null, '60Hz 屏边缘回弹期间 currentTimerTickFps 必须放行原生 rAF');
+        assert.equal(sb60.rafQueue.length, 1, '边缘回弹首帧直接排入原生 rAF');
+        // 即使空闲 30fps 定时器在回弹中途触发，也不得把帧率压回 30fps
+        sb60.tick(34);
+        assert.equal(pacing60.currentTimerTickFps(), null, '回弹中途分层 tick 识别 _edgeSnap，继续保持原生 rAF');
+        let snap60Outcome = 'pending';
+        snap60.then((v) => { snap60Outcome = v; });
+        sb60.pumpFrames(10, 60);
+        await drainMicrotasks();
+        assert.equal(snap60Outcome, true, '60Hz 屏边缘回弹正常完成');
+        sb60.pumpFrames(2, 60);
+        assert.equal(pacing60.currentTimerTickFps(), 30, '回弹结束后分层循环回到 30fps 空闲定时');
+
+        // 1b. 回弹在分层下一次 tick 到来前即被取消：立刻恢复 30fps 空闲态
+        const snapCancel = mgr60.snapModelIntoScreen({ animate: true, durationMs: 120 });
+        let snapCancelOutcome = 'pending';
+        snapCancel.then((v) => { snapCancelOutcome = v; });
+        assert.equal(pacing60.currentTimerTickFps(), null);
+        mgr60.cancelEdgeSnapAnimation();
+        await drainMicrotasks();
+        assert.equal(snapCancelOutcome, false);
+        assert.equal(pacing60.currentTimerTickFps(), 30, '取消回弹后无需等分层下一次 tick，立刻恢复 30fps 空闲态');
+        mgr60.stopLayeredAnimationLoop();
+
+        // 2. 120Hz 高刷 Pet 屏（配置 45fps）：空闲 30fps → 边缘回弹立刻升至 45fps 定时器（不排裸 rAF）→ 结束回 30fps
+        const sb120 = createSandbox({ pet: true, targetFrameRate: 45 });
+        sb120.measureRefresh(120);
+        sb120.rafQueue.splice(0);
+        const mgr120 = makeLayeredMgr(sb120);
+        const pacing120 = sb120.window.nekoFramePacing;
+        mgr120.startLayeredAnimationLoop();
+        sb120.tick(25); // 静止首帧降到 30fps
+        assert.equal(pacing120.currentTimerTickFps(), 30, '120Hz Pet 分层静止在 30fps');
+        const snap120 = mgr120.snapModelIntoScreen({ animate: true, durationMs: 120 });
+        let snap120Outcome = 'pending';
+        snap120.then((v) => { snap120Outcome = v; });
+        assert.equal(pacing120.currentTimerTickFps(), 45, '120Hz Pet 边缘回弹立刻升到配置活动帧率 45fps');
+        assert.equal(typeof mgr120._edgeSnapAnimationFrame, 'function', '120Hz Pet 边缘回弹走 paced timer 取消函数');
+        assert.equal(sb120.rafQueue.length, 0, '120Hz Pet 边缘回弹零裸 rAF');
+        mgr120.cancelEdgeSnapAnimation();
+        await drainMicrotasks();
+        assert.equal(snap120Outcome, false);
+        assert.equal(pacing120.currentTimerTickFps(), 30, '120Hz Pet 回弹结束后立刻恢复 30fps 空闲态');
+        mgr120.stopLayeredAnimationLoop();
+    } finally {
+        mock.timers.reset();
+    }
+});
+
+test('VN Motion 真实运行：Pet 定时器驱动时走 requestPacedFrame（零裸 rAF），缺总闸回退 rAF，打断动画不悬挂 Promise', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+        const drainMicrotasks = async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+        };
+        const sb = createSandbox({ pet: true, targetFrameRate: 30 });
+        sb.window.performance = sb.sandbox.performance;
+        sb.window.innerWidth = 1280;
+        sb.window.innerHeight = 720;
+        sb.measureRefresh(120);
+        sb.rafQueue.splice(0);
+        const stagePos = { x: 0, y: 0, set(x, y) { this.x = x; this.y = y; } };
+        const stagePivot = { x: 0, y: 0, set(x, y) { this.x = x; this.y = y; } };
+        const stageScale = { x: 1, y: 1, set(x, y) { this.x = x; this.y = y; } };
+        const coreParams = Object.create(null);
+        sb.window.live2dManager = {
+            _idleTickMode: true,
+            _idleTickFps: 30,
+            currentModel: {
+                getBounds() { return { x: 0, y: 0, width: 400, height: 600 }; },
+                internalModel: {
+                    coreModel: {
+                        getParameterValueById(id) { return coreParams[id] || 0; },
+                        setParameterValueById(id, v) { coreParams[id] = v; },
+                    },
+                },
+            },
+            pixi_app: {
+                stage: {
+                    position: stagePos,
+                    pivot: stagePivot,
+                    scale: stageScale,
+                    rotation: 0,
+                    alpha: 1,
+                    visible: true,
+                },
+                ticker: { add() {}, remove() {} },
+            },
+        };
+        sb.load(VN_MOTION_SRC, 'vn-motion.js');
+        // 1. 定时器驱动下 fadeSwitch（经 accent）零裸 rAF，推进 mock 定时器即可完成
+        const p1 = sb.window.DemoVNMotion.accent('sweat', true, { duration: 100 });
+        await drainMicrotasks();
+        assert.equal(sb.rafQueue.length, 0, 'Pet 定时器驱动下 vn-motion 不排裸 rAF');
+        sb.tick(150);
+        assert.equal(await p1, true, 'accent 补间在 paced timer 驱动下完成');
+
+        // 1b. fadeSwitch 被新切换打断：旧 Promise 立即以 false 结束（不会永久 pending）
+        const pSwitchInterrupted = sb.window.DemoVNMotion.accent('sweat', false, { duration: 200 });
+        let switchInterruptedOutcome = 'still-pending';
+        pSwitchInterrupted.then((v) => { switchInterruptedOutcome = v; });
+        await drainMicrotasks();
+        const pSwitchReplacement = sb.window.DemoVNMotion.accent('sweat', true, { duration: 80 });
+        await drainMicrotasks();
+        assert.equal(
+            switchInterruptedOutcome,
+            false,
+            '被新 fadeSwitch 替换的未完成动画 Promise 必须立刻以 false 结束'
+        );
+        sb.tick(120);
+        assert.equal(await pSwitchReplacement, true, '新 fadeSwitch 动画照常完成');
+
+        // 1c. tween（dutch）被 stopTweens（shot）打断 + handheld 被替换及 reset() 打断：全部以 false 结束
+        assert.equal(await sb.window.DemoVNMotion.begin(), true);
+        const pTweenInterrupted = sb.window.DemoVNMotion.dutch(12, { duration: 240 });
+        let tweenInterruptedOutcome = 'still-pending';
+        pTweenInterrupted.then((v) => { tweenInterruptedOutcome = v; });
+        await drainMicrotasks();
+        const pShotReplacement = sb.window.DemoVNMotion.shot('CU', { duration: 80 });
+        await drainMicrotasks();
+        assert.equal(
+            tweenInterruptedOutcome,
+            false,
+            '被 stopTweens() 打断的 tween Promise 必须立刻以 false 结束'
+        );
+        sb.tick(120);
+        assert.equal(await pShotReplacement, true, '替换后的 shot 补间正常完成');
+
+        const pShakeInterrupted = sb.window.DemoVNMotion.handheld({ duration: 300 });
+        let shakeInterruptedOutcome = 'still-pending';
+        pShakeInterrupted.then((v) => { shakeInterruptedOutcome = v; });
+        await drainMicrotasks();
+        const pShakeReplacement = sb.window.DemoVNMotion.handheld({ duration: 300 });
+        let shakeResetOutcome = 'still-pending';
+        pShakeReplacement.then((v) => { shakeResetOutcome = v; });
+        await drainMicrotasks();
+        assert.equal(
+            shakeInterruptedOutcome,
+            false,
+            '被新 handheld 替换的旧 Promise 必须立刻以 false 结束'
+        );
+        sb.window.DemoVNMotion.reset();
+        await drainMicrotasks();
+        assert.equal(
+            shakeResetOutcome,
+            false,
+            '被 reset() 取消的 handheld Promise 必须立刻以 false 结束'
+        );
+
+        // 2. 删除 nekoFramePacing 后安全回退 rAF
+        delete sb.window.nekoFramePacing;
+        const p2 = sb.window.DemoVNMotion.accent('sweat', true, { duration: 60 });
+        await drainMicrotasks();
+        assert.equal(sb.rafQueue.length, 1, '缺总闸时 vn-motion 回退原生 rAF');
+        sb.pumpFrames(10, 60);
+        assert.equal(await p2, true, '回退 rAF 模式下补间同样完成');
+    } finally {
+        mock.timers.reset();
+    }
+});
+
+test('猫形态游乐场与音效淡出：Pet 定时器驱动时走 requestPacedFrame（零裸 rAF）且取消生效，缺总闸回退 rAF', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 30 });
+    sb.measureRefresh(120);
+    sb.rafQueue.splice(0);
+    // 1. 测试 idle-assets-and-question.js 的音频淡出循环（直接加载 _stopNekoIdleSoundAudio + _fadeOutNekoIdleSoundAudio）
+    const assetsSrc = read('static/avatar/avatar-ui-buttons/idle-assets-and-question.js');
+    const fadeStart = assetsSrc.indexOf('function _stopNekoIdleSoundAudio(state)');
+    const fadeEnd = assetsSrc.indexOf('function _readNekoIdleSfxGain()', fadeStart);
+    assert.ok(fadeStart > 0 && fadeEnd > fadeStart);
+    sb.load(assetsSrc.slice(fadeStart, fadeEnd), 'idle-assets-fade.js');
+    const audio = { volume: 1, paused: false, ended: false, currentTime: 1, pause() { this.paused = true; } };
+    const soundState = { audio, fadeFrame: 0, fadeToken: 0 };
+    const cancelFade = sb.sandbox._fadeOutNekoIdleSoundAudio(soundState, 100);
+    assert.equal(sb.rafQueue.length, 0, '高刷 Pet 屏上音频淡出走 paced timer，不排裸 rAF');
+    assert.equal(typeof soundState.fadeFrame, 'function');
+    sb.tick(40);
+    assert.ok(audio.volume < 1 && audio.volume > 0, '淡出按定时器推进');
+    cancelFade();
+    assert.equal(soundState.fadeFrame, 0);
+    const volAfterCancel = audio.volume;
+    sb.tick(200);
+    assert.equal(audio.volume, volAfterCancel, '取消淡出后定时器彻底停掉');
+
+    // 2. 测试 idle-playground.js 的物理主循环入口/停止
+    const pgSrc = read('static/avatar/avatar-ui-buttons/idle-playground.js');
+    const pgStart = pgSrc.indexOf('function _startNekoIdleCat1PlaygroundPhysics(button)');
+    const pgEnd = pgSrc.indexOf('function _getNekoIdleCat1PlaygroundScreenPoint(', pgStart);
+    assert.ok(pgStart > 0 && pgEnd > pgStart);
+    let pgSteps = 0;
+    sb.sandbox._stepNekoIdleCat1PlaygroundPhysics = () => { pgSteps += 1; };
+    sb.load(pgSrc.slice(pgStart, pgEnd), 'idle-playground-physics.js');
+    const pgBtn = { __nekoIdleCat1PlaygroundDropState: { active: true, released: false, frame: 0, token: 1, lastTickAt: 0 } };
+    sb.sandbox._startNekoIdleCat1PlaygroundPhysics(pgBtn);
+    assert.equal(sb.rafQueue.length, 0, '猫形态游乐场物理循环在高刷 Pet 下不排裸 rAF');
+    assert.equal(typeof pgBtn.__nekoIdleCat1PlaygroundDropState.frame, 'function');
+    sb.tick(35);
+    assert.equal(pgSteps, 1, '猫形态游乐场物理循环按 paced timer 推进');
+    pgBtn.__nekoIdleCat1PlaygroundDropState.frame = 0;
+    sb.sandbox._startNekoIdleCat1PlaygroundPhysics(pgBtn);
+    sb.sandbox._stopNekoIdleCat1PlaygroundPhysics(pgBtn);
+    assert.equal(pgBtn.__nekoIdleCat1PlaygroundDropState.frame, 0);
+    sb.tick(100);
+    assert.equal(pgSteps, 1, '停止游乐场物理循环彻底取消 paced timer');
+
+    // 3. 删除 nekoFramePacing 后安全回退原生 rAF + cancelAnimationFrame
+    delete sb.window.nekoFramePacing;
+    sb.window.requestAnimationFrame = sb.sandbox.requestAnimationFrame;
+    sb.window.cancelAnimationFrame = sb.sandbox.cancelAnimationFrame;
+    const audio2 = { volume: 1, paused: false, ended: false, currentTime: 0, pause() { this.paused = true; } };
+    const soundState2 = { audio: audio2, fadeFrame: 0, fadeToken: 0 };
+    sb.sandbox._fadeOutNekoIdleSoundAudio(soundState2, 100);
+    assert.equal(sb.rafQueue.length, 1, '缺总闸时音频淡出回退原生 rAF');
+    sb.sandbox._stopNekoIdleSoundAudio(soundState2);
+    assert.equal(sb.rafQueue.length, 0, '回退路径的 cancelAnimationFrame 生效');
+    sb.sandbox._startNekoIdleCat1PlaygroundPhysics(pgBtn);
+    assert.equal(sb.rafQueue.length, 1, '缺总闸时游乐场物理回退原生 rAF');
+    sb.sandbox._stopNekoIdleCat1PlaygroundPhysics(pgBtn);
+    assert.equal(sb.rafQueue.length, 0);
+}));
+
+test('契约：PNGTuber / 猫形态游乐场 / VN Motion 的帧循环均已接入 nekoFramePacing.requestPacedFrame', () => {
+    // 1. VN Motion：全部通过 schedulePacedFrame 排帧，仅 helper 自身保留 1 处 rAF fallback
+    assert.match(VN_MOTION_SRC, /function schedulePacedFrame\(callback\)[\s\S]*?return pacing\.requestPacedFrame\(callback\);/);
+    assert.equal((VN_MOTION_SRC.match(/\brequestAnimationFrame\(/g) || []).length, 1, 'vn-motion.js 只在 schedulePacedFrame fallback 保留 1 处 rAF');
+
+    // 2. 猫形态游乐场与桌面窗动作：全部接入 window.nekoFramePacing.requestPacedFrame
+    const catFiles = [
+        'static/avatar/avatar-ui-buttons/cat-art-input.js',
+        'static/avatar/avatar-ui-buttons/cat-edge-lift.js',
+        'static/avatar/avatar-ui-buttons/idle-assets-and-question.js',
+        'static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js',
+        'static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js',
+        'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
+        'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js',
+        'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js',
+        'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js',
+        'static/avatar/avatar-ui-buttons/idle-playground.js',
+        'static/avatar/avatar-ui-buttons/methods-return.js',
+    ];
+    for (const file of catFiles) {
+        const src = read(file);
+        assert.match(src, /nekoFramePacing/, file + ' 必须读取 window.nekoFramePacing');
+        assert.match(src, /requestPacedFrame/, file + ' 必须调用 requestPacedFrame');
+    }
+    const dragSubactionsSrc = read('static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
+    assert.match(dragSubactionsSrc, /typeof state\.frame === 'function'/);
+    assert.match(dragSubactionsSrc, /typeof state\.syncFrame === 'function'/);
+    assert.match(dragSubactionsSrc, /typeof state\.pairMoveFrame === 'function'/);
+
+    // 2b. idle-desktop-window-interactions.js 的 schedulePacedFrame/cancelPacedFrame 必须定义在调用它们的第二个 IIFE 内
+    const interactionsSrc = read('static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js');
+    const secondIifeStart = interactionsSrc.indexOf('(function () {', interactionsSrc.indexOf('(function () {') + 1);
+    assert.ok(secondIifeStart > 0);
+    assert.ok(interactionsSrc.indexOf('function schedulePacedFrame(', secondIifeStart) > secondIifeStart, 'schedulePacedFrame 须位于第二个 IIFE 作用域内');
+    assert.ok(interactionsSrc.indexOf('function cancelPacedFrame(', secondIifeStart) > secondIifeStart, 'cancelPacedFrame 须位于第二个 IIFE 作用域内');
+
+    // 2c. idle-playground.js 默认地面/空中水平阻尼须按 dt*60 缩放，低帧率调度下不改变滑行距离
+    const pgSrc = read('static/avatar/avatar-ui-buttons/idle-playground.js');
+    assert.match(pgSrc, /Math\.pow\(_NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
+    assert.match(pgSrc, /Math\.pow\(_NEKO_IDLE_CAT1_PLAYGROUND_HORIZONTAL_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
+
+    // 3. PNGTuber 对偶协议检查
+    for (const sym of [
+        '_enterIdleTickMode(',
+        '_exitIdleTickMode(',
+        '_idleTickMode',
+        '_idleTickFps',
+        'applyTargetFrameRate()',
+        'nekoFramePacing',
+        'requestPacedFrame',
+        'neko-frame-rate-changed',
+    ]) {
+        assert.ok(PNGTUBER_CORE_SRC.includes(sym), 'pngtuber-core.js 缺少对偶帧率符号: ' + sym);
+    }
+});

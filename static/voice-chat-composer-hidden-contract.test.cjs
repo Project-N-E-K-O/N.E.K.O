@@ -2,14 +2,16 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { readJsParts } = require('./app-part-test-utils.cjs');
+const {
+    readJsParts,
+    runJsPartsInNewContext,
+    runMigratedPartInContext,
+} = require('./app-part-test-utils.cjs');
 
 const appInterpageDirectory = path.join(__dirname, 'app/app-interpage');
 const source = readJsParts(appInterpageDirectory);
-const runtimeSource = readJsParts(appInterpageDirectory, { contractView: false });
 
 function createEventTarget() {
     const listeners = new Map();
@@ -147,7 +149,13 @@ function loadHarness({ pathname = '/chat_full', voiceBridge, BroadcastChannel } 
         sessionStorage: window.sessionStorage,
         BroadcastChannel,
     };
-    vm.runInNewContext(runtimeSource, context, { filename: 'app/app-interpage' });
+    const vmContext = vm.createContext(context);
+    runJsPartsInNewContext(appInterpageDirectory, vmContext);
+    const interpageEntry = runMigratedPartInContext(
+        path.join(appInterpageDirectory, 'listeners-and-api.js'),
+        vmContext,
+    );
+    interpageEntry.initInterpageDomain();
     return {
         window,
         get composerHidden() {
@@ -162,23 +170,23 @@ function loadHarness({ pathname = '/chat_full', voiceBridge, BroadcastChannel } 
 
 test('voice chat composer sync posts through BroadcastChannel and Electron bridge', () => {
     assert.match(source, /function getVoiceChatComposerHiddenElectronBridge\(\)/);
-    assert.match(source, /function postVoiceChatComposerHiddenElectron\(payload\)/);
-    assert.match(source, /function postVoiceChatComposerHiddenPayload\(payload\)/);
-    assert.match(source, /postInterpageMessage\(payload\);/);
+    assert.match(source, /function postVoiceChatComposerHiddenElectron\(payload[^)]*\)/);
+    assert.match(source, /function postVoiceChatComposerHiddenPayload\(payload[^)]*\)/);
+    assert.match(source, /(?:rt\.)?postInterpageMessage\(payload\);/);
     assert.match(source, /postVoiceChatComposerHiddenElectron\(payload\);/);
     assert.match(source, /postVoiceChatComposerHiddenPayload\(\{\s*action: 'voice_chat_active'/);
 });
 
 test('voice chat composer sync handles Electron restore events without rebroadcasting', () => {
-    assert.match(source, /function handleVoiceChatComposerHiddenMessage\(data\)/);
+    assert.match(source, /function handleVoiceChatComposerHiddenMessage\(data[^)]*\)/);
     assert.match(source, /window\.addEventListener\('neko:electron-voice-chat-composer-hidden'/);
-    assert.match(source, /handleVoiceChatComposerHiddenMessage\(\(event && event\.detail\) \|\| \{\}\);/);
+    assert.match(source, /(?:rt\.)?handleVoiceChatComposerHiddenMessage\(\(event && event\.detail\) \|\| \{\}\);/);
 });
 
 test('voice chat composer state is buffered before full chat config hydration', () => {
     assert.match(
         source,
-        /function handleVoiceChatComposerHiddenMessage\(data\) \{[\s\S]*?if \(data\.lanlan_name && !getCurrentLanlanName\(\)\) \{[\s\S]*?rememberPendingVoiceChatComposerHiddenMessage\(data\);[\s\S]*?return true;[\s\S]*?\}/,
+        /function handleVoiceChatComposerHiddenMessage\(data[^)]*\)[^{]*\{[\s\S]*?if \(data\.lanlan_name && !getCurrentLanlanName\(\)\) \{[\s\S]*?rememberPendingVoiceChatComposerHiddenMessage\(data\);[\s\S]*?return true;[\s\S]*?\}/,
     );
     assert.doesNotMatch(source, /return data\.active === false;/);
 });

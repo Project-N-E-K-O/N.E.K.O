@@ -224,7 +224,8 @@ def test_startup_backfills_after_cloudsave_bootstrap_and_before_character_init()
         assert lines, name
         return min(lines)
 
-    backfill = _first_call_line("abackfill_character_uids")
+    # The startup helper awaits the original backfill once, then refreshes existing managers.
+    backfill = _first_call_line("backfill_startup_character_uids")
     assert _first_call_line("bootstrap_local_cloudsave_environment") < backfill
     assert _first_call_line("_run_cloudsave_manager_action") < backfill
     # After initialize_character_data: on a fresh install it writes characters.json.

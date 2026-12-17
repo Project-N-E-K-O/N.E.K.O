@@ -32,9 +32,9 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     # (1) Dirty keys are recorded only inside the userInitiated gate of
     # syncSettingsToServer, synchronously alongside the hydration mark and
     # before any await.
-    sync_fn = settings_source.split(
-        "async function syncSettingsToServer(options)", 1
-    )[1].split("function startPeriodicSync()", 1)[0]
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options) {"
+    )
     assert sync_fn.count("_markUserDirtySettings();") == 1
     user_initiated_gate = _block_after(sync_fn, "if (userInitiated) {")
     assert "_markUserDirtySettings();" in user_initiated_gate
@@ -67,11 +67,41 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
         "if (_pendingSettingsKeys.has(key)) continue;"
     )
     dirty_guard_index = merge_block.index("if (_dirtySettingsKeys.has(key)")
+    cross_window_guard_index = merge_block.index(
+        "(_crossWindowKeyMutationVersions[key] || 0)"
+    )
+    accept_shared_index = merge_block.index(
+        "acceptedSharedSettings[key] = serverSettings[key];"
+    )
     mutation_index = merge_block.index("S[key] = serverSettings[key];")
-    assert pending_skip_index < dirty_guard_index < mutation_index
+    assert (
+        pending_skip_index
+        < dirty_guard_index
+        < cross_window_guard_index
+        < accept_shared_index
+        < mutation_index
+    )
     assert "&& !serverSnapshotNewerThanCurrent) continue;" in merge_block
-    assert "!_pendingSettingsKeys.has('subtitleEnabled')" in merge_block
-    assert "!_pendingSettingsKeys.has('userLanguage')" in merge_block
+    assert "> mutationVersionAtGetStart) continue;" in merge_block
+    assert (
+        "Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'subtitleEnabled')"
+        in merge_block
+    )
+    assert (
+        "Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'userLanguage')"
+        in merge_block
+    )
+    assert (
+        "window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {"
+        in merge_block
+    )
+    assert (
+        "window.subtitleBridge.setUserLanguage(S.userLanguage, {"
+        in merge_block
+    )
+    assert "persist: false" in merge_block
+    assert "saveSettings: false" in merge_block
+    assert "source: 'server-settings-boot'" in merge_block
     assert "serverSnapshotNewerThanCurrent" in merge_block
     roll_index = merge_block.index("_settingsBaseline = getConversationSettings();")
     assert pending_skip_index < roll_index < merge_block.index("saveSettings({")
@@ -83,17 +113,15 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     assert "丢弃过期的服务器合并" not in settings_source
     assert "_localSettingsGeneration" not in settings_source
 
-    # (4) Negative validation — non-user flows never dirty keys: the periodic
-    # tick passes no options (its POST is not a user change), the boot-time
+    # (4) Negative validation — non-user flows never dirty keys: periodic
+    # setInterval blind sync is completely removed, the boot-time
     # skipServerSync save bypasses syncSettingsToServer entirely, and the
     # boot-merge authority set is monotone so a toggle-and-back survives a
     # stale in-flight GET. The separate pending set is cleared only after a
     # successful POST and only while the acknowledged value is still current.
-    tick_body = settings_source.split("_syncTimerId = setInterval(() => {", 1)[1].split(
-        "}, SYNC_INTERVAL_MS);", 1
-    )[0]
-    assert "_markUserDirtySettings" not in tick_body
-    assert "_dirtySettingsKeys" not in tick_body
+    assert "startPeriodicSync" not in settings_source
+    assert "setInterval(" not in settings_source
+    assert "SYNC_INTERVAL_MS" not in settings_source
     first_launch_block = settings_source.split(
         "console.log('未找到保存的设置，使用默认值');", 1
     )[1].split("} catch (error) {", 1)[0]

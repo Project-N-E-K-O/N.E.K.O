@@ -1,4 +1,32 @@
 {
+    "workNote": {
+        "stuckReserved": "La próxima vez que escribas aquí solo «Me atasqué», te mostraré una sola vez el siguiente paso de este marcador.",
+        "stuckCooling": "La próxima vez que escribas aquí solo «Me atasqué», te mostraré el siguiente paso una sola vez. Si no ha pasado un minuto desde la última pista, omitiré el aviso y no lo enviaré después.",
+        "stuckCancelled": "He cancelado el recordatorio para cuando te atasques.",
+        "needNext": "Guarda un solo paso en el marcador con el formato «Siguiente paso: escribir pruebas».",
+        "reserved": "Si tienes tiempo al terminar esta sesión de concentración, incluiré el marcador en el aviso.",
+        "needFocus": "Primero, inicia en el chat un temporizador de concentración con aviso al terminar.",
+        "cancelled": "Desactivé el recordatorio del marcador. El temporizador sigue igual.",
+        "return": "Al volver, puedes continuar desde el marcador.",
+        "textOnly": "Los marcadores de trabajo solo admiten texto. Quita primero los archivos adjuntos.",
+        "saved": "Marcador guardado durante un máximo de 8 horas. Se borra al salir del modo de trabajo o al desconectarte.",
+        "savedText": "Dónde te quedaste",
+        "next": "Tu siguiente paso",
+        "compare": "Compara los datos de entrada y las condiciones de la prueba que pasó y la que falló. Cambia solo una cosa y vuelve a intentarlo.",
+        "noClue": "Anota «Siguiente paso: escribir pruebas» o compara dos resultados con el formato «Prueba A passed, prueba B failed».",
+        "dismissed": "Las pistas están desactivadas para este marcador. Guarda otro para volver a pedirlas.",
+        "cooldown": "Acabas de ver esta pista. Espera un minuto o actualiza el marcador.",
+        "empty": "Aún no hay marcador en esta sesión de trabajo.",
+        "cleared": "Marcador borrado. Los mensajes que ya se mostraron seguirán en el chat.",
+        "invalid": "Escribe /neko bookmark save seguido de 1 a 400 caracteres.",
+        "unavailable": "Marcador no disponible. Activa el temporizador de concentración en el modo de trabajo del dispositivo de control local."
+    },
+    "companionSession": {
+        "workTimer": {
+            "focusDone": "Se acabó el tiempo de concentración. Estírate un poco.",
+            "restDone": "Se acabó el descanso. Vuelve cuando quieras."
+        }
+    },
     "ambientContext": {
         "ballad": "Unos {bpm} BPM, con ritmo suave de balada lenta.",
         "dance": "Unos {bpm} BPM, con un pulso fuerte y regular que recuerda a la música de baile.",
@@ -3795,6 +3823,7 @@
         "useRecommended": "Usar ruta recomendada"
     },
     "character": {
+        "openInNewWindow": "Abrir en una ventana nueva",
         "moliliMasterTitle":  "Tu identidad",
         "moliliMasterDetected": "Tú en Molili: {{fields}}",
         "moliliMasterCurrentLoading":  "Cargando el perfil...",

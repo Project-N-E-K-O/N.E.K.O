@@ -37,11 +37,17 @@ owners register themselves when their module is imported.
 """
 from __future__ import annotations
 
+from collections.abc import MutableSet
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Dict
 
 from utils.logger_config import get_module_logger
+from utils.takeover_lease import (
+    TakeoverKind,
+    get_takeover_lease_registry,
+    normalize_takeover_kind,
+)
 
 logger = get_module_logger(__name__)
 
@@ -162,7 +168,9 @@ def is_external_route_active(lanlan_name: str) -> bool:
     return get_active_external_route(lanlan_name) is not None
 
 
-_mutating_characters: set[str] = set()
+_mutating_characters: MutableSet[str] = (
+    get_takeover_lease_registry().make_character_mutation_set_view()
+)
 """Character names a rename / delete transaction holds (no route may start on them meanwhile)."""
 
 
@@ -173,12 +181,12 @@ def begin_character_mutation(*names: str) -> None:
     no await in between, so a route cannot be admitted between the check and
     the transaction (callers hold the character-config mutation lock).
     """
-    _mutating_characters.update(name for name in names if name)
+    get_takeover_lease_registry().begin_character_mutation(*names)
 
 
 def end_character_mutation(*names: str) -> None:
     """The rename / delete transaction of ``names`` ended (committed or rolled back)."""
-    _mutating_characters.difference_update(names)
+    get_takeover_lease_registry().end_character_mutation(*names)
 
 
 def is_external_route_locked(
@@ -195,12 +203,28 @@ def is_external_route_locked(
     delete is in progress (:func:`begin_character_mutation`) counts as
     occupied for every kind.
     """
-    if lanlan_name in _mutating_characters:
+    lease_registry = get_takeover_lease_registry()
+    if lease_registry.has_barrier(lanlan_name):
         return True
     for spec in _registered_kinds():
         if exclude_kind is not None and spec.kind == exclude_kind:
             continue
         if _kind_is_locked(spec, lanlan_name):
+            return True
+    if lease_registry.is_locked(lanlan_name, exclude_kind=exclude_kind, explicit_only=True):
+        return True
+    # ICEBREAKER is not registered in _kinds and still activates via the legacy
+    # icebreaker_route_state view; recognize its EXCLUSIVE lease (with exact-key
+    # lookup) so turn.py's slash-command pre-check (is_route_slot_taken),
+    # game_router /route/start, visit_router, and is_character_lifecycle_locked
+    # stay aligned with TakeoverLeaseRegistry.
+    if normalize_takeover_kind(exclude_kind) is not TakeoverKind.ICEBREAKER:
+        exclusive = lease_registry.get_exclusive_lease(lanlan_name)
+        if (
+            exclusive is not None
+            and exclusive.kind is TakeoverKind.ICEBREAKER
+            and exclusive.is_locked
+        ):
             return True
     return False
 
@@ -472,4 +496,4 @@ def _restore_for_tests(snapshot: Dict[str, ExternalRouteKind]) -> None:
 
 def _reset_for_tests() -> None:
     _kinds.clear()
-    _mutating_characters.clear()
+    get_takeover_lease_registry().clear_barriers()

@@ -23,12 +23,51 @@ function isReservedPagePath(pathname) {
     return pathParts.length > 0 && RESERVED_PAGE_PATHS.has(pathParts[0]);
 }
 
+const roleWindowsEnabled = window.document?.documentElement?.dataset?.nekoRoleRuntime === '1';
+
 function explicitPageCharacterName() {
     const fromQuery = new URLSearchParams(window.location.search || '').get('lanlan_name');
-    if (fromQuery) return fromQuery;
+    if (fromQuery) return roleWindowsEnabled ? fromQuery.trim() : fromQuery;
     const pathParts = String(window.location.pathname || '').split('/').filter(Boolean);
     if (!pathParts.length || RESERVED_PAGE_PATHS.has(pathParts[0])) return '';
-    try { return decodeURIComponent(pathParts[0]); } catch (_) { return ''; }
+    try {
+        const name = decodeURIComponent(pathParts[0]);
+        return roleWindowsEnabled ? name.trim() : name;
+    } catch (_) { return ''; }
+}
+
+// A named preview still follows the default unless the window opts in.
+// Pinning is local to this document and never writes the default character.
+function pageRoleBinding() {
+    const pin = roleWindowsEnabled && window.location?.search && new URLSearchParams(window.location.search).get('pin_role') === '1';
+    let pinnedName = pin ? explicitPageCharacterName() : '';
+    return Object.freeze({
+        get pinnedName() { return pinnedName; },
+        accepts(name) { return !pinnedName || name === pinnedName; },
+        prepareRename(oldName, newName, uid, predecessor) {
+            if (!pinnedName || !newName || oldName === newName || !uid) return null;
+            // A successor may only extend the exact in-flight role. On replay
+            // there is no predecessor, so re-check the committed pin and UID.
+            if (!predecessor && oldName !== pinnedName) return null;
+            const identity = predecessor || window.appChatAvatarState?.getIdentity?.();
+            if (identity?.name !== oldName || identity.uid !== uid) return null;
+            // Wait for both the switch revision and the loaded target UID to match.
+            return () => {
+                const { pathname, search, hash } = window.location;
+                const query = new URLSearchParams(search);
+                query.set('lanlan_name', newName);
+                // Canonicalize a /<role> preview so the old name is gone from the path, too.
+                const page = isReservedPagePath(pathname) ? pathname : '/';
+                window.history.replaceState(window.history.state, '', page + '?' + query + (hash || ''));
+                pinnedName = newName;
+            };
+        },
+    });
+}
+window.nekoWindowRole = pageRoleBinding();
+if (window.nekoWindowRole.pinnedName) {
+    // The page sets a role-specific title. Later translations must not replace it with the generic app name.
+    window.document?.querySelector?.('title[data-i18n="app.title"]')?.removeAttribute('data-i18n');
 }
 
 function pageNeedsModelSnapshotSettlement() {
@@ -347,7 +386,7 @@ async function finishModelBootstrap(expected) {
 async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = false } = {}) {
     try {
         // Query and path-form previews share one parser.
-        const lanlanNameFromUrl = explicitPageCharacterName();
+        const lanlanNameFromUrl = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
 
         // Only model/bootstrap reads opt into waiting for lifecycle settlement.
         const params = new URLSearchParams();
@@ -363,6 +402,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
 
         if (data.success) {
             // Check before applying any part of the snapshot, including paths, DOM and boot side effects.
+            if (!window.nekoWindowRole.accepts(data.lanlan_name)) return false;
             const switchRevision = validPageSwitchRevision(data.switch_revision);
             const expected = window.__nekoPageModelConfigPending;
             // Explicit named previews are intentionally outside current-character
@@ -483,6 +523,9 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 && data.lanlan_name === name && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && (snapshotType === 'vrm' || (snapshotType === 'live3d' && snapshotSubType === 'vrm'))
                 ? {name, revision: switchRevision, path: modelPath} : null;
+            const prevModelType = lanlan_config.model_type;
+            const prevLive3dSubType = lanlan_config.live3d_sub_type;
+            const prevVrmModel = window.vrmManager?.currentModel?.url || window.vrmModel || '';
             // 使用API返回的model_type，并转换为小写以防后端/旧数据大小写不一致
             const modelType = (data.model_type || 'live2d').toLowerCase();
             // 将 model_type 写回 lanlan_config，减少各处"猜模式"的分支
@@ -511,40 +554,197 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 window.vrmModel = vrmModel = "";
                 window.mmdModel = "";
             }
-            // 根据model_type判断是Live2D还是Live3D (VRM/MMD)
+            // 根据model_type判断是Live2D还是Live3D (VRM/MMD) / PNGTuber，统一经由 AvatarRuntimeHost 调度
+            const avatarHost = window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.activate === 'function'
+                ? window.AvatarRuntimeHost
+                : null;
             if (modelType === 'pngtuber') {
                 cubism4Model = "";
                 window.cubism4Model = "";
                 vrmModel = "";
                 window.vrmModel = "";
                 window.mmdModel = "";
-                const live2dC = document.getElementById('live2d-container');
-                const vrmC = document.getElementById('vrm-container');
-                const mmdC = document.getElementById('mmd-container');
-                if (live2dC) {
-                    live2dC.style.display = 'none';
-                    live2dC.classList.add('hidden');
-                }
-                const live2dCanvas = document.getElementById('live2d-canvas');
-                if (live2dCanvas) {
-                    live2dCanvas.style.visibility = 'hidden';
-                    live2dCanvas.style.pointerEvents = 'none';
-                }
-                if (vrmC) vrmC.style.display = 'none';
-                if (mmdC) mmdC.style.display = 'none';
-                if (typeof window.hideOtherAvatarRuntimesForPNGTuber === 'function') {
-                    window.hideOtherAvatarRuntimesForPNGTuber();
-                }
                 const shouldSkipPngtuberBoot = window.NekoAvatarFloatingBoot
                     && typeof window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot === 'function'
                     && window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot();
-                if (shouldSkipPngtuberBoot) {
-                    if (typeof window.NekoAvatarFloatingBoot.markUserModelBootSkipped === 'function') {
-                        window.NekoAvatarFloatingBoot.markUserModelBootSkipped('pngtuber-init');
+                if (shouldSkipPngtuberBoot && typeof window.NekoAvatarFloatingBoot.markUserModelBootSkipped === 'function') {
+                    window.NekoAvatarFloatingBoot.markUserModelBootSkipped('pngtuber-init');
+                }
+                if (avatarHost && avatarHost.hasAdapter('pngtuber')) {
+                    if (shouldSkipPngtuberBoot) {
+                        console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
+                        if (typeof avatarHost.unmountOthers === 'function') {
+                            try {
+                                Promise.resolve(avatarHost.unmountOthers('pngtuber', 'tutorial-skip')).catch((err) => {
+                                    console.warn('[主页] AvatarRuntimeHost 教程跳过清理失败:', err);
+                                });
+                            } catch (err) {
+                                console.warn('[主页] AvatarRuntimeHost 教程跳过清理失败:', err);
+                            }
+                        }
+                        if (typeof avatarHost.deactivate === 'function' && avatarHost.getActiveKind?.() === 'pngtuber') {
+                            try {
+                                Promise.resolve(avatarHost.deactivate('pngtuber', 'tutorial-skip')).catch((err) => {
+                                    console.warn('[主页] AvatarRuntimeHost 教程跳过停用 PNGTuber 失败:', err);
+                                });
+                            } catch (err) {
+                                console.warn('[主页] AvatarRuntimeHost 教程跳过停用 PNGTuber 失败:', err);
+                            }
+                        }
+                        const pngtuberC = document.getElementById('pngtuber-container');
+                        if (pngtuberC) {
+                            pngtuberC.style.display = 'none';
+                            pngtuberC.classList.add('hidden');
+                        }
+                    } else {
+                        const liveVrmForPngtuber = Boolean(
+                            !window.appState?.isSwitchingCatgirl
+                            && window.vrmManager
+                            && !window.vrmManager._isDisposed
+                            && window.vrmManager.currentModel?.vrm
+                        );
+                        const hostActiveKindForPngtuber = avatarHost.getActiveKind?.() || null;
+                        const hostLatestKindForPngtuber = avatarHost.getLatestRequestedKind?.() || null;
+                        const hostTokenForPngtuber = typeof avatarHost.getSwitchToken === 'function'
+                            ? avatarHost.getSwitchToken()
+                            : null;
+                        const isHostSwitchedToOtherNonPngtuber = Boolean(
+                            (hostActiveKindForPngtuber && hostActiveKindForPngtuber !== 'vrm' && hostActiveKindForPngtuber !== 'pngtuber')
+                            || (hostLatestKindForPngtuber && hostLatestKindForPngtuber !== 'vrm' && hostLatestKindForPngtuber !== 'pngtuber')
+                        );
+                        const pendingVrmRelay = window._nekoPendingHotSwitchVrm || null;
+                        const relayHostTokenChanged = Boolean(
+                            pendingVrmRelay
+                            && pendingVrmRelay.expectedHostToken !== null
+                            && hostTokenForPngtuber !== null
+                            && pendingVrmRelay.expectedHostToken !== hostTokenForPngtuber
+                        );
+                        const validRelayForPngtuber = (liveVrmForPngtuber
+                            && pendingVrmRelay
+                            && pendingVrmRelay.manager === window.vrmManager
+                            && pendingVrmRelay.model === window.vrmManager.currentModel
+                            && (window.vrmManager._activeLoadToken ?? null) === pendingVrmRelay.expectedVrmToken
+                            && !relayHostTokenChanged
+                            && !isHostSwitchedToOtherNonPngtuber)
+                            ? pendingVrmRelay
+                            : null;
+                        const vrmPendingForInFlightPngtuber = Boolean(
+                            liveVrmForPngtuber
+                            && !validRelayForPngtuber
+                            && hostActiveKindForPngtuber === null
+                            && hostLatestKindForPngtuber === 'pngtuber'
+                            && avatarHost.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+                        );
+                        const hadMountedVrmForPngtuber = Boolean(
+                            liveVrmForPngtuber
+                            && (hostActiveKindForPngtuber === 'vrm' || validRelayForPngtuber || vrmPendingForInFlightPngtuber)
+                        );
+                        const preservedVrmMgr = hadMountedVrmForPngtuber ? window.vrmManager : null;
+                        const preservedVrmModel = preservedVrmMgr ? preservedVrmMgr.currentModel : null;
+                        const preservedPrevVrmConfig = hadMountedVrmForPngtuber
+                            ? (validRelayForPngtuber?.prevVrmConfig || {
+                                modelType: (prevModelType && prevModelType !== 'pngtuber') ? prevModelType : 'vrm',
+                                live3dSubType: (prevModelType && prevModelType !== 'pngtuber') ? (prevLive3dSubType || '') : '',
+                                vrmModel: prevVrmModel || window.vrmManager?.currentModel?.url || ''
+                            })
+                            : null;
+                        const inheritedProvisionalPngtuber = Boolean(validRelayForPngtuber?.provisionalShown);
+                        const expectedActivateToken = hostTokenForPngtuber !== null
+                            ? (hostTokenForPngtuber + 1)
+                            : null;
+                        const activatePromise = avatarHost.activate({
+                            kind: 'pngtuber',
+                            modelPath,
+                            config: lanlan_config.pngtuber || { idle_image: modelPath },
+                            unmountReason: hadMountedVrmForPngtuber ? 'switch-pending-commit' : 'switch',
+                            preserveVrmForHostSwitch: hadMountedVrmForPngtuber,
+                            prevVrmConfig: preservedPrevVrmConfig,
+                            inheritedProvisionalPngtuber,
+                            source: 'page-config'
+                        });
+                        Promise.resolve(activatePromise).catch((err) => {
+                            console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
+                            const stillOwnsFailedActivate = Boolean(
+                                hadMountedVrmForPngtuber
+                                && preservedVrmMgr
+                                && !window.appState?.isSwitchingCatgirl
+                                && (expectedActivateToken === null || avatarHost.getSwitchToken?.() === expectedActivateToken)
+                                && avatarHost.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+                                && window.vrmManager === preservedVrmMgr
+                                && !preservedVrmMgr._isDisposed
+                                && preservedVrmMgr.currentModel === preservedVrmModel
+                                && !preservedVrmMgr._goodbyeClicked
+                                && !preservedVrmMgr._isInReturnState
+                            );
+                            if (!stillOwnsFailedActivate) return;
+                            if (window._nekoPendingHotSwitchVrm
+                                && window._nekoPendingHotSwitchVrm.manager === preservedVrmMgr
+                                && window._nekoPendingHotSwitchVrm.model === preservedVrmModel) {
+                                window._nekoPendingHotSwitchVrm = null;
+                            }
+                            if (window.lanlan_config && String(window.lanlan_config.model_type || '').trim().toLowerCase() === 'pngtuber') {
+                                window.lanlan_config.model_type = preservedPrevVrmConfig?.modelType || 'vrm';
+                                window.lanlan_config.live3d_sub_type = preservedPrevVrmConfig?.live3dSubType || '';
+                            }
+                            const restoredVrmUrl = preservedPrevVrmConfig?.vrmModel || preservedVrmModel?.url || '';
+                            if (!window.vrmModel && restoredVrmUrl) {
+                                vrmModel = restoredVrmUrl;
+                                window.vrmModel = restoredVrmUrl;
+                            }
+                            if (inheritedProvisionalPngtuber
+                                && window.pngtuberManager
+                                && typeof window.pngtuberManager.hide === 'function') {
+                                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                            }
+                            const vrmC = document.getElementById('vrm-container');
+                            if (vrmC) {
+                                vrmC.classList.remove('hidden');
+                                vrmC.style.display = 'block';
+                            }
+                            const domEl = preservedVrmMgr.renderer?.domElement;
+                            if (domEl && domEl.style) {
+                                domEl.style.display = 'block';
+                                domEl.style.visibility = 'visible';
+                            }
+                            if (typeof preservedVrmMgr.resumeRendering === 'function') {
+                                try { preservedVrmMgr.resumeRendering(); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof preservedVrmMgr.setupFloatingButtons === 'function'
+                                && !document.getElementById('vrm-floating-buttons')
+                                && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                                try { preservedVrmMgr.setupFloatingButtons(); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                                try { window._restorePausedVrmIdleRotation(preservedVrmMgr); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof avatarHost.markActive === 'function') {
+                                try { avatarHost.markActive('vrm', { source: 'page-config-rollback' }); } catch (_) { /* ignore */ }
+                            }
+                        });
                     }
-                    console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
-                } else if (typeof window.loadPNGTuberAvatar === 'function') {
-                    window.loadPNGTuberAvatar(lanlan_config.pngtuber || { idle_image: modelPath });
+                } else {
+                    const live2dC = document.getElementById('live2d-container');
+                    const vrmC = document.getElementById('vrm-container');
+                    const mmdC = document.getElementById('mmd-container');
+                    if (live2dC) {
+                        live2dC.style.display = 'none';
+                        live2dC.classList.add('hidden');
+                    }
+                    const live2dCanvas = document.getElementById('live2d-canvas');
+                    if (live2dCanvas) {
+                        live2dCanvas.style.visibility = 'hidden';
+                        live2dCanvas.style.pointerEvents = 'none';
+                    }
+                    if (vrmC) vrmC.style.display = 'none';
+                    if (mmdC) mmdC.style.display = 'none';
+                    if (typeof window.hideOtherAvatarRuntimesForPNGTuber === 'function') {
+                        window.hideOtherAvatarRuntimesForPNGTuber();
+                    }
+                    if (shouldSkipPngtuberBoot) {
+                        console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
+                    } else if (typeof window.loadPNGTuberAvatar === 'function') {
+                        window.loadPNGTuberAvatar(lanlan_config.pngtuber || { idle_image: modelPath });
+                    }
                 }
             } else if (modelType === 'live3d' || modelType === 'vrm') {
                 const validPath = modelPath &&
@@ -553,7 +753,8 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                     typeof modelPath === 'string' &&
                     modelPath.trim() !== '';
                 if (validPath) {
-                    if (live3dSubType === 'mmd') {
+                    const renderer = live3dSubType === 'mmd' ? 'mmd' : 'vrm';
+                    if (renderer === 'mmd') {
                         // MMD 子类型：路径给 mmdModel，不设置 vrmModel
                         window.mmdModel = modelPath;
                         vrmModel = '';
@@ -565,46 +766,68 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         window.mmdModel = '';
                     }
                     if (explicitPreview && data.lanlan_name === name) {
-                        const renderer = live3dSubType === 'mmd' ? 'mmd' : 'vrm';
                         pinnedPageModelSnapshot = { renderer, name, path: modelPath };
                     }
                     cubism4Model = "";
                     window.cubism4Model = "";
 
                     // 尽早切换容器可见性，避免空白 live2d-container 闪烁
-                    const live2dC = document.getElementById('live2d-container');
-                    if (live2dC) { live2dC.style.display = 'none'; }
-                    if (live3dSubType === 'mmd') {
-                        const mmdC = document.getElementById('mmd-container');
-                        if (mmdC) { mmdC.style.display = 'block'; mmdC.style.visibility = 'visible'; }
+                    if (avatarHost && avatarHost.hasAdapter(renderer)) {
+                        Promise.resolve(avatarHost.activate({
+                            kind: renderer,
+                            modelPath,
+                            prepareOnly: true,
+                            source: 'page-config'
+                        })).catch((err) => {
+                            console.warn(`[主页] AvatarRuntimeHost 预切换 ${renderer} 失败:`, err);
+                        });
                     } else {
-                        const vrmC = document.getElementById('vrm-container');
-                        if (vrmC) { vrmC.style.display = 'block'; }
+                        const live2dC = document.getElementById('live2d-container');
+                        if (live2dC) { live2dC.style.display = 'none'; }
+                        if (renderer === 'mmd') {
+                            const mmdC = document.getElementById('mmd-container');
+                            if (mmdC) { mmdC.style.display = 'block'; mmdC.style.visibility = 'visible'; }
+                        } else {
+                            const vrmC = document.getElementById('vrm-container');
+                            if (vrmC) { vrmC.style.display = 'block'; }
+                        }
                     }
                 }
             } else {
-                if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                    window.pngtuberManager.hide();
-                }
-                if (window.cleanupPNGTuberOverlayUI && typeof window.cleanupPNGTuberOverlayUI === 'function') {
-                    window.cleanupPNGTuberOverlayUI();
-                }
-                const pngtuberC = document.getElementById('pngtuber-container');
-                if (pngtuberC) {
-                    pngtuberC.style.display = 'none';
-                    pngtuberC.classList.add('hidden');
-                }
-                const live2dCanvas = document.getElementById('live2d-canvas');
-                if (live2dCanvas) {
-                    live2dCanvas.style.visibility = 'visible';
-                    live2dCanvas.style.pointerEvents = '';
-                }
-                const live2dC = document.getElementById('live2d-container');
-                if (live2dC) live2dC.classList.remove('hidden');
                 cubism4Model = modelPath;
                 window.cubism4Model = cubism4Model;
                 vrmModel = "";
                 window.vrmModel = "";
+                window.mmdModel = "";
+                if (avatarHost && avatarHost.hasAdapter('live2d')) {
+                    Promise.resolve(avatarHost.activate({
+                        kind: 'live2d',
+                        modelPath,
+                        prepareOnly: true,
+                        source: 'page-config'
+                    })).catch((err) => {
+                        console.warn('[主页] AvatarRuntimeHost 预切换 Live2D 失败:', err);
+                    });
+                } else {
+                    if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
+                        window.pngtuberManager.hide();
+                    }
+                    if (window.cleanupPNGTuberOverlayUI && typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                        window.cleanupPNGTuberOverlayUI();
+                    }
+                    const pngtuberC = document.getElementById('pngtuber-container');
+                    if (pngtuberC) {
+                        pngtuberC.style.display = 'none';
+                        pngtuberC.classList.add('hidden');
+                    }
+                    const live2dCanvas = document.getElementById('live2d-canvas');
+                    if (live2dCanvas) {
+                        live2dCanvas.style.visibility = 'visible';
+                        live2dCanvas.style.pointerEvents = '';
+                    }
+                    const live2dC = document.getElementById('live2d-container');
+                    if (live2dC) live2dC.classList.remove('hidden');
+                }
             }
 
             // 动态设置页面标题
@@ -759,7 +982,7 @@ function startMultiWindowPageConfigLoad() {
                 emptyConfigRetryTimer = null;
             }
             window.removeEventListener('neko:config-injected', handler);
-            const explicitName = explicitPageCharacterName();
+            const explicitName = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
             if (explicitName && explicitName !== d.lanlan_name) {
                 resolve(await loadMatchingPageConfig(explicitName, 0, true));
                 return;
@@ -830,7 +1053,7 @@ function startMultiWindowPageConfigLoad() {
             lanlan_config.master_profile_name = window.master_profile_name;
             lanlan_config.master_nickname = window.master_nickname;
             lanlan_config.master_display_name = window.master_display_name;
-            var pageTitleName = lanlan_config.master_display_name || lanlan_config.lanlan_name;
+            var pageTitleName = window.nekoWindowRole.pinnedName || lanlan_config.master_display_name || lanlan_config.lanlan_name;
             document.title = pageTitleName ? `${pageTitleName} Terminal - Project N.E.K.O.` : 'Project N.E.K.O.';
             if (d.avatarDataUrl) await applyInjectedAvatar(d, switchRevision);
             // resolve 类型与 5s 超时分支（loadPageConfig() → bool）保持一致，
