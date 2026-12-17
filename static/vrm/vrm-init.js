@@ -998,6 +998,13 @@ window.forceUnlockVRM = function () {
     }
 };
 
+const restoreVrmFloatingButtonsIfNeeded = (mgr) => {
+    if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
+    if (typeof mgr.setupFloatingButtons !== 'function') return;
+    if (document.getElementById('vrm-floating-buttons')) return;
+    mgr.setupFloatingButtons();
+};
+
 // 手动触发主页VRM模型检查的函数
 window.checkAndLoadVRM = async function () {
     // 角色卡导出页、配置启动待定或在途模型热重载期间不自动加载
@@ -1010,8 +1017,17 @@ window.checkAndLoadVRM = async function () {
         const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
         return currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
     };
+    const isHiddenByModelManager = () => typeof window.isMainUIHiddenByModelManager === 'function'
+        && window.isMainUIHiddenByModelManager() === true;
+    const hasTemporaryRuntimeAvatarOverride = () => Boolean(
+        window.__nekoTemporaryAvatarOverrideActive === true
+        || window.nekoYuiGuideLive2dPreparing === true
+        || window.universalTutorialManager?._yuiGuideLifecycleActive === true
+        || window.universalTutorialManager?.isActive === true
+    );
     const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
     const initialLocalRenderer = getLocalRenderer();
+    const initialReloadGeneration = Number(window._modelReloadGeneration) || 0;
     try {
         // 确保配置已同步 (防止直接调用此函数时配置还没加载) 
         if (!window.VRM_PATHS.isLoaded) {
@@ -1026,6 +1042,7 @@ window.checkAndLoadVRM = async function () {
         }
         const isStillCurrentVrmCheck = () => {
             if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return false;
+            if ((Number(window._modelReloadGeneration) || 0) !== initialReloadGeneration) return false;
             if (window.appState?.isSwitchingCatgirl) return false;
             if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
                 return false;
@@ -1118,18 +1135,30 @@ window.checkAndLoadVRM = async function () {
         });
         const isCrossTypeFallback = localRendererBeforeCleanup !== 'vrm'
             || (Boolean(hostActiveBeforeCleanup) && hostActiveBeforeCleanup !== 'vrm');
+        // 教程临时 Live2D / 模型同步临时覆盖活跃时，本地非 VRM 属于有意覆盖而非跨类型漂移，
+        // 严禁在此窗口卸载临时形象或把 lanlan_config 改回 VRM。
+        if (isCrossTypeFallback && hasTemporaryRuntimeAvatarOverride()) {
+            console.debug('[VRM Check] 临时/教程形象覆盖进行中，跳过跨类型 VRM 兜底');
+            return;
+        }
+        // 目标 VRM 处于离开/返回态时，不得在无法展示目标 VRM 的前提下停用当前正在工作的旧形象。
+        if (isCrossTypeFallback && (window.vrmManager?._goodbyeClicked || window.vrmManager?._isInReturnState)) {
+            console.debug('[VRM Check] VRM 处于离开/返回状态，跳过跨类型 VRM 交接');
+            return;
+        }
         const needsCrossTypeCleanup = isCrossTypeFallback || hasOtherMountedAdapter || hasOtherVisibleContainer;
         const vrmContainer = document.getElementById('vrm-container');
         const vrmContainerWasHiddenBefore = Boolean(
             vrmContainer && (vrmContainer.style?.display === 'none' || vrmContainer.classList?.contains('hidden'))
         );
 
-        // 非跨类型兜底场景下按既有行为预先显示 VRM 容器（请安/返回态禁止取消隐藏）；
+        // 非跨类型兜底场景下按既有行为预先显示 VRM 容器（请安/返回态或模型管理器隐藏主界面时禁止取消隐藏）；
         // 跨类型兜底场景延后至 VRM 模型加载成功后统一切换，防止加载失败遮挡旧形象
         if (!needsCrossTypeCleanup
             && vrmContainer
             && !window.vrmManager?._goodbyeClicked
-            && !window.vrmManager?._isInReturnState) {
+            && !window.vrmManager?._isInReturnState
+            && !isHiddenByModelManager()) {
             vrmContainer.classList.remove('hidden');
             vrmContainer.style.display = 'block';
         }
@@ -1165,69 +1194,79 @@ window.checkAndLoadVRM = async function () {
         };
 
         // 7. 初始化Three.js场景，传入光照配置（如果存在）
-        try {
-            if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
-                const lightingConfig = catgirlConfig.lighting || null;
+        if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
+            const lightingConfig = catgirlConfig.lighting || null;
+            try {
                 await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
-                if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
-                    return;
-                }
+            } catch (vrmInitErr) {
+                restoreFailedCrossTypeVrmContainer();
+                throw vrmInitErr;
             }
+            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
+                return;
+            }
+        }
 
-            // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
-            const currentModelUrl = window.vrmManager.currentModel?.url;
-            needReload = currentModelUrl !== modelUrl;
+        // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
+        const currentModelUrl = window.vrmManager.currentModel?.url;
+        needReload = currentModelUrl !== modelUrl;
 
-            const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
-            if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
-                // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
-                const getFilename = window._vrmPathUtils?.getFilename;
-                const normalizePath = window._vrmPathUtils?.normalizePath;
+        const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
+        if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
+            // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
+            const getFilename = window._vrmPathUtils?.getFilename;
+            const normalizePath = window._vrmPathUtils?.normalizePath;
 
-                if (!getFilename || !normalizePath) {
-                    console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
-                    needReload = true;
+            if (!getFilename || !normalizePath) {
+                console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
+                needReload = true;
+            } else {
+                // Normalize local path segments without turning encoded delimiters
+                // into URL query/fragment syntax. Custom URLs retain exact identity.
+                const normalizeLocalUrl = (value) => {
+                    try {
+                        const url = new URL(value, 'http://vrm.local');
+                        return url.pathname.split('/').map(segment =>
+                            encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
+                    }
+                    catch (_) { return value; }
+                };
+                const currentPath = normalizeLocalUrl(currentModelUrl);
+                const newPath = normalizeLocalUrl(modelUrl);
+                const currentFilename = getFilename(currentPath);
+                const newFilename = getFilename(newPath);
+
+                // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
+                if (currentFilename && newFilename && currentFilename === newFilename) {
+                    needReload = false;
                 } else {
-                    // Normalize local path segments without turning encoded delimiters
-                    // into URL query/fragment syntax. Custom URLs retain exact identity.
-                    const normalizeLocalUrl = (value) => {
-                        try {
-                            const url = new URL(value, 'http://vrm.local');
-                            return url.pathname.split('/').map(segment =>
-                                encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
-                        }
-                        catch (_) { return value; }
-                    };
-                    const currentPath = normalizeLocalUrl(currentModelUrl);
-                    const newPath = normalizeLocalUrl(modelUrl);
-                    const currentFilename = getFilename(currentPath);
-                    const newFilename = getFilename(newPath);
-
-                    // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
-                    if (currentFilename && newFilename && currentFilename === newFilename) {
+                    // 如果文件名不同，尝试规范化路径匹配
+                    const normalizedCurrent = normalizePath(currentPath);
+                    const normalizedNew = normalizePath(newPath);
+                    if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
                         needReload = false;
-                    } else {
-                        // 如果文件名不同，尝试规范化路径匹配
-                        const normalizedCurrent = normalizePath(currentPath);
-                        const normalizedNew = normalizePath(newPath);
-                        if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
-                            needReload = false;
-                        } else if (currentModelUrl === modelUrl) {
-                            // 最后尝试完整路径精确匹配
-                            needReload = false;
-                        }
+                    } else if (currentModelUrl === modelUrl) {
+                        // 最后尝试完整路径精确匹配
+                        needReload = false;
                     }
                 }
             }
+        }
+        // 若真实 VRMManager 明确记录 _loadState 且非 'ready'（如包围盒无效提前回退为 'idle'），
+        // 即便 URL 相同也必须重新加载，避免卡在未就绪状态。
+        if (!needReload && typeof window.vrmManager?._loadState === 'string' && window.vrmManager._loadState !== 'ready') {
+            needReload = true;
+        }
 
-            if (needReload) {
+        if (needReload) {
+            try {
                 const loadingPromise = window.vrmManager.loadModel(modelUrl);
                 checkLoadToken = window.vrmManager?._activeLoadToken;
                 await loadingPromise;
+            } catch (vrmLoadErr) {
+                restoreFailedCrossTypeVrmContainer();
+                throw vrmLoadErr;
             }
-        } catch (vrmLoadErr) {
-            restoreFailedCrossTypeVrmContainer();
-            throw vrmLoadErr;
         }
 
         // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
@@ -1235,7 +1274,17 @@ window.checkAndLoadVRM = async function () {
             || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
             return;
         }
-        if (!checkVrmManager.currentModel?.vrm) {
+        const isVrmLoadReady = typeof checkVrmManager._loadState === 'string'
+            ? checkVrmManager._loadState === 'ready'
+            : true;
+        if (!checkVrmManager.currentModel?.vrm || !isVrmLoadReady) {
+            restoreFailedCrossTypeVrmContainer();
+            return;
+        }
+        const isVrmInGoodbyeOrReturn = Boolean(
+            checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
+        );
+        if (isCrossTypeFallback && (isVrmInGoodbyeOrReturn || hasTemporaryRuntimeAvatarOverride())) {
             restoreFailedCrossTypeVrmContainer();
             return;
         }
@@ -1247,6 +1296,10 @@ window.checkAndLoadVRM = async function () {
                     isStale: () => !isStillCurrentVrmCheck()
                         || window.vrmManager !== checkVrmManager
                         || checkVrmManager._isDisposed
+                        || (isCrossTypeFallback && (
+                            Boolean(checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState)
+                            || hasTemporaryRuntimeAvatarOverride()
+                        ))
                         || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken),
                     forceAllOthers: isCrossTypeFallback || hasOtherVisibleContainer
                 });
@@ -1258,7 +1311,8 @@ window.checkAndLoadVRM = async function () {
                     || window.vrmManager !== checkVrmManager
                     || checkVrmManager._isDisposed
                     || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)
-                    || !checkVrmManager.currentModel?.vrm) {
+                    || !checkVrmManager.currentModel?.vrm
+                    || (typeof checkVrmManager._loadState === 'string' && checkVrmManager._loadState !== 'ready')) {
                     return;
                 }
             } else {
@@ -1286,16 +1340,31 @@ window.checkAndLoadVRM = async function () {
                 window.lanlan_config.live3d_sub_type = '';
             }
         }
-        const isVrmInGoodbyeOrReturn = Boolean(
-            checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
-        );
-        if (!isVrmInGoodbyeOrReturn) {
+        const canPresentVrm = !isVrmInGoodbyeOrReturn && !isHiddenByModelManager();
+        if (canPresentVrm) {
             if (vrmContainer) {
                 vrmContainer.classList.remove('hidden');
                 vrmContainer.style.display = 'block';
+                vrmContainer.style.visibility = 'visible';
+                if (typeof vrmContainer.style.removeProperty === 'function') {
+                    vrmContainer.style.removeProperty('pointer-events');
+                }
             }
-            if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
-                checkVrmManager.renderer.domElement.style.display = 'block';
+            const vrmCanvas = document.getElementById('vrm-canvas') || checkVrmManager.renderer?.domElement;
+            if (vrmCanvas && vrmCanvas.style) {
+                if (vrmCanvas.style.display === 'none') {
+                    vrmCanvas.style.display = 'block';
+                }
+                vrmCanvas.style.visibility = 'visible';
+                vrmCanvas.style.pointerEvents = 'auto';
+            }
+            if (checkVrmManager.renderer?.domElement && checkVrmManager.renderer.domElement !== vrmCanvas
+                && checkVrmManager.renderer.domElement.style) {
+                if (checkVrmManager.renderer.domElement.style.display === 'none') {
+                    checkVrmManager.renderer.domElement.style.display = 'block';
+                }
+                checkVrmManager.renderer.domElement.style.visibility = 'visible';
+                checkVrmManager.renderer.domElement.style.pointerEvents = 'auto';
             }
             // 空闲低频模式（_idleTickMode）下 _animationFrameId 亦为空，不得借 resumeRendering 打破空闲降帧
             if (!checkVrmManager._animationFrameId
@@ -1303,6 +1372,9 @@ window.checkAndLoadVRM = async function () {
                 && typeof checkVrmManager.resumeRendering === 'function') {
                 checkVrmManager.resumeRendering();
             }
+            // 跨类型从 Live2D/MMD/PNGTuber 切回 VRM 时，loadModel 期间 lanlan_config 尚未同步为 vrm，
+            // setupFloatingButtons 可能被配置守卫跳过；配置同步后在此补建缺失的浮动按钮。
+            restoreVrmFloatingButtonsIfNeeded(checkVrmManager);
         }
         const shouldMarkActive = !isVrmInGoodbyeOrReturn && (
             needsCrossTypeCleanup
@@ -1387,12 +1459,7 @@ function createVRMAvatarAdapter() {
                 }
             });
     };
-    const restoreFloatingButtonsIfNeeded = (mgr) => {
-        if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
-        if (typeof mgr.setupFloatingButtons !== 'function') return;
-        if (document.getElementById('vrm-floating-buttons')) return;
-        mgr.setupFloatingButtons();
-    };
+    const restoreFloatingButtonsIfNeeded = restoreVrmFloatingButtonsIfNeeded;
     const hasRequiredVRMModules = () => {
         const existingMgr = getManager();
         if (

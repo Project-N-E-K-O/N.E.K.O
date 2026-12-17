@@ -531,8 +531,10 @@ declare global {
         _lastModelReloadAt?: number;
         _lastModelReloadResult?: boolean;
         _modelReloadInFlight?: boolean;
+        _modelReloadGeneration?: number;
         _modelReloadKey?: string;
         _modelReloadPromise?: Promise<any>;
+        __nekoTemporaryAvatarOverrideActive?: boolean;
         _pendingModelReload?: {
             targetLanlanName: string;
             reloadOptions: Record<string, any>;
@@ -1494,8 +1496,12 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             return pendingPromise;
         }
 
-        // Mark in-flight
+        // Mark in-flight and advance monotonic generation so concurrent background
+        // checks (e.g. checkAndLoadVRM) detect completed reloads even after
+        // _modelReloadInFlight returns to false.
         window._modelReloadInFlight = true;
+        const currentReloadGeneration = (Number(window._modelReloadGeneration) || 0) + 1;
+        window._modelReloadGeneration = currentReloadGeneration;
         window._modelReloadKey = reloadKey;
         window._pendingModelReload = null;
 
@@ -1587,18 +1593,42 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 let newModelPath = data.model_path || '';
                 const newModelType = (data.model_type || 'live2d').toLowerCase();
                 const live3dSubType = (data.live3d_sub_type || '').toLowerCase();
+                oldModelType = window.lanlan_config?.model_type || 'live2d';
+                const oldEffectiveBeforeReload = oldModelType === 'live3d'
+                    ? ((window.lanlan_config?.live3d_sub_type || '').toLowerCase() || 'vrm')
+                    : oldModelType;
+                const hostSwitchedToNewKindDuringFetch = (() => {
+                    if (initialReloadHostToken === null
+                        || typeof window.AvatarRuntimeHost?.getSwitchToken !== 'function'
+                        || window.AvatarRuntimeHost.getSwitchToken() === initialReloadHostToken) {
+                        return false;
+                    }
+                    const latestKind = typeof window.AvatarRuntimeHost.getLatestRequestedKind === 'function'
+                        ? (window.AvatarRuntimeHost.getLatestRequestedKind() || '')
+                        : '';
+                    const activeKind = typeof window.AvatarRuntimeHost.getActiveKind === 'function'
+                        ? (window.AvatarRuntimeHost.getActiveKind() || '')
+                        : '';
+                    // 仅当宿主明确切往既非旧有效类型（如启动期 live2d-init 完成 markActive）
+                    // 也非本次目标 pngtuber 的其它类型时，才视为拉取期间归属已转移。
+                    if (latestKind && latestKind !== 'pngtuber' && latestKind !== oldEffectiveBeforeReload) {
+                        return true;
+                    }
+                    if (activeKind && activeKind !== 'pngtuber' && activeKind !== oldEffectiveBeforeReload) {
+                        return true;
+                    }
+                    return false;
+                })();
                 if (newModelType === 'pngtuber' && (
                     window.appState?.isSwitchingCatgirl
                     || (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt
                     || (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)
-                    || (initialReloadHostToken !== null
-                        && typeof window.AvatarRuntimeHost?.getSwitchToken === 'function'
-                        && window.AvatarRuntimeHost.getSwitchToken() !== initialReloadHostToken)
+                    || (Number(window._modelReloadGeneration) || 0) !== currentReloadGeneration
+                    || hostSwitchedToNewKindDuringFetch
                 )) {
                     console.log('[Model] PNGTuber 热重载在拉取配置期间已过期，跳过配置覆写与卸载');
                     return false;
                 }
-                oldModelType = window.lanlan_config?.model_type || 'live2d';
                 if (normalizedReloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
                     if (!window.Live2DModel || typeof window.Live2DModel.from !== 'function') throw new Error('live2d_loader_unavailable');
                     preparedLive2DModel = await window.Live2DModel.from(newModelPath, { autoFocus: false });
@@ -1964,10 +1994,35 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         };
                     }
                     const hostForPng = window.AvatarRuntimeHost;
-                    const isPngReloadStale = (expectedPostLoadToken: number | null = null): boolean => {
+                    const oldEffectiveKind = oldModelType === 'live3d' ? (oldLive3dSubType || 'vrm') : oldModelType;
+                    const hasPngOwnershipTransferred = (): boolean => {
                         if (window.appState?.isSwitchingCatgirl) return true;
                         if ((window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt) return true;
                         if (currentLanlanName && (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) return true;
+                        if ((Number(window._modelReloadGeneration) || 0) !== currentReloadGeneration) return true;
+                        if (window.lanlan_config && window.lanlan_config.model_type && window.lanlan_config.model_type !== 'pngtuber') {
+                            return true;
+                        }
+                        const activeHostKind = typeof hostForPng?.getActiveKind === 'function'
+                            ? (hostForPng.getActiveKind() || '')
+                            : '';
+                        if (activeHostKind && activeHostKind !== 'pngtuber' && activeHostKind !== oldEffectiveKind) {
+                            return true;
+                        }
+                        return false;
+                    };
+                    const restorePngModelTypeIfStillOwned = (): void => {
+                        if (!typeChanged || !window.lanlan_config || window.lanlan_config.model_type !== 'pngtuber') {
+                            return;
+                        }
+                        if (hasPngOwnershipTransferred()) {
+                            return;
+                        }
+                        window.lanlan_config.model_type = oldModelType;
+                        window.lanlan_config.live3d_sub_type = oldLive3dSubType || '';
+                    };
+                    const isPngReloadStale = (expectedPostLoadToken: number | null = null): boolean => {
+                        if (hasPngOwnershipTransferred()) return true;
                         const latestHostKind = typeof hostForPng?.getLatestRequestedKind === 'function'
                             ? hostForPng.getLatestRequestedKind()
                             : '';
@@ -1992,34 +2047,19 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         await window.loadPNGTuberAvatar(pngtuberConfig, pngtuberLoadOptions);
                     } catch (pngLoadErr) {
                         if (pngtuberResult.stale === true) {
-                            console.log('[Model] PNGTuber 热重载在异常路径已过期，跳过配置覆写、旧模型卸载与回滚');
+                            restorePngModelTypeIfStillOwned();
+                            console.log('[Model] PNGTuber 热重载在异常路径已过期，跳过配置覆写与旧模型卸载');
                             return false;
                         }
                         throw pngLoadErr;
                     }
                     if (pngtuberResult.stale === true) {
-                        console.log('[Model] PNGTuber 热重载已过期，跳过配置覆写、旧模型卸载与回滚');
+                        restorePngModelTypeIfStillOwned();
+                        console.log('[Model] PNGTuber 热重载已过期，跳过配置覆写与旧模型卸载');
                         return false;
                     }
                     if (pngtuberResult.aborted === true) {
-                        const oldEffectiveKind = oldModelType === 'live3d' ? (oldLive3dSubType || 'vrm') : oldModelType;
-                        const activeKindOnAbort = typeof hostForPng?.getActiveKind === 'function'
-                            ? (hostForPng.getActiveKind() || '')
-                            : '';
-                        const hostSwitchedElsewhere = Boolean(
-                            activeKindOnAbort && activeKindOnAbort !== 'pngtuber' && activeKindOnAbort !== oldEffectiveKind
-                        );
-                        const canRestoreAbortedModelType = typeChanged
-                            && window.lanlan_config
-                            && window.lanlan_config.model_type === 'pngtuber'
-                            && !window.appState?.isSwitchingCatgirl
-                            && (window.appState?._switchAttemptCounter || 0) === currentSwitchAttempt
-                            && (!currentLanlanName || (window.lanlan_config.lanlan_name || '') === currentLanlanName)
-                            && !hostSwitchedElsewhere;
-                        if (canRestoreAbortedModelType) {
-                            window.lanlan_config.model_type = oldModelType;
-                            window.lanlan_config.live3d_sub_type = oldLive3dSubType || '';
-                        }
+                        restorePngModelTypeIfStillOwned();
                         console.log('[Model] PNGTuber 热重载已中止，跳过提交与回滚:', pngtuberResult.reason || '');
                         return false;
                     }
@@ -2030,6 +2070,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         ? pngtuberResult.hostToken
                         : null;
                     if (isPngReloadStale(atomicPostLoadToken)) {
+                        restorePngModelTypeIfStillOwned();
                         console.log('[Model] PNGTuber 热重载在加载完成后已被新切换取代，跳过配置覆写与旧模型卸载');
                         return false;
                     }
@@ -2048,6 +2089,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                             ? await unmountRes
                             : unmountRes;
                         if (settledUnmount?.stale || isPngReloadStale(postLoadHostToken)) {
+                            restorePngModelTypeIfStillOwned();
                             console.log('[Model] PNGTuber 卸载旧形象时已被新切换取代，跳过提交');
                             return false;
                         }
@@ -2274,6 +2316,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     window.lanlan_config.model_type = newModelType;
                     window.lanlan_config.live3d_sub_type = live3dSubType;
                 }
+                window.__nekoTemporaryAvatarOverrideActive = Boolean(temporaryConfig);
 
                 // 5. Success toast
                 if (!suppressToast) {

@@ -2131,6 +2131,7 @@ class UniversalTutorialManager {
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         const tempConfig = this.buildTutorialTemporaryModelConfig(payload);
         const modelPath = tempConfig.model_path;
+        window.__nekoTemporaryAvatarOverrideActive = true;
         this.syncTutorialLanlanModelMode({
             model_type: 'live2d'
         });
@@ -2983,9 +2984,12 @@ class UniversalTutorialManager {
     restoreTutorialAvatarOverride() {
         const controller = this.ensureTutorialAvatarReloadController();
         if (!controller || typeof controller.restoreOverride !== 'function') {
+            window.__nekoTemporaryAvatarOverrideActive = false;
             return Promise.resolve();
         }
-        return controller.restoreOverride();
+        return Promise.resolve(controller.restoreOverride()).finally(() => {
+            window.__nekoTemporaryAvatarOverrideActive = false;
+        });
     }
 
     isCurrentRuntimeModelLive2d() {

@@ -1962,6 +1962,7 @@
 
             // 4. 根据模型类型加载相应的模型
             console.log('[猫娘切换] 检测到模型类型:', modelType, '有效类型:', effectiveModelType);
+            window.__nekoTemporaryAvatarOverrideActive = false;
             if (!supportsLocalModelRuntime()) {
                 console.log('[猫娘切换] 当前页面不加载本地模型，跳过模型热切换');
                 // chat.html 不走模型分支，在此显式恢复 composer（兜底 onclose 路径）
@@ -1989,13 +1990,22 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                const pngtuberSwitchResult = {};
-                await window.loadPNGTuberAvatar(pngtuberConfig, {
-                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId,
-                    skipMarkActive: Boolean(getAvatarHost()?.hasAdapter?.('pngtuber')),
-                    resultTarget: pngtuberSwitchResult
-                });
-                throwIfStale();
+                let pngtuberSwitchResult = {};
+                const runPngtuberSwitchLoad = async () => {
+                    pngtuberSwitchResult = {};
+                    await window.loadPNGTuberAvatar(pngtuberConfig, {
+                        isCurrent: () => S._currentSwitchAttemptId === myAttemptId,
+                        skipMarkActive: Boolean(getAvatarHost()?.hasAdapter?.('pngtuber')),
+                        resultTarget: pngtuberSwitchResult
+                    });
+                    throwIfStale();
+                };
+                await runPngtuberSwitchLoad();
+                if (pngtuberSwitchResult.stale === true) {
+                    // throwIfStale() 已通过，说明角色切换归属仍在本次 attempt；
+                    // 仅可能被非角色切换来源推进了 pngtuberLoadSequence，重试一次避免误报切换失败。
+                    await runPngtuberSwitchLoad();
+                }
                 if (pngtuberSwitchResult.stale === true) {
                     throw new Error('PNGTuber switch load superseded');
                 }

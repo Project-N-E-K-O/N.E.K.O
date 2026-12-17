@@ -692,6 +692,8 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
     const toasts = [];
     const unmountCalls = [];
     let hostToken = 1;
+    let hostActiveKind = '';
+    let hostLatestKind = '';
     const win = {
         document: doc,
         location: { pathname: '/', origin: 'http://localhost:48911', search: '', href: 'http://localhost:48911/' },
@@ -707,6 +709,8 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
         vrmModel: '/user_vrm/active.vrm',
         AvatarRuntimeHost: {
             getSwitchToken: () => hostToken,
+            getActiveKind: () => hostActiveKind,
+            getLatestRequestedKind: () => hostLatestKind,
             unmountOthers(kind, reason) {
                 unmountCalls.push({ kind, reason });
                 return { stale: false };
@@ -802,12 +806,47 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
         assert.equal(win._lastModelReloadResult, false);
         assert.deepEqual(toasts, []);
 
-        // (A3) Stale during page_config fetch (host switch token bumped before loadPNGTuberAvatar runs) -> return false.
+        // (A3-1) Unrelated startup markActive of the *previous* kind during page_config fetch must NOT abort PNGTuber reload.
         win._lastModelReloadKey = '';
         win._lastModelReloadAt = 0;
+        win.lanlan_config.model_type = 'live2d';
+        win.lanlan_config.live3d_sub_type = '';
+        hostActiveKind = '';
+        hostLatestKind = '';
         const origFetch = ctx.fetch;
         ctx.fetch = async (...args) => {
             hostToken += 1;
+            hostActiveKind = 'live2d';
+            hostLatestKind = 'live2d';
+            return origFetch(...args);
+        };
+        let loadCalledOnStartupMarkActive = false;
+        win.loadPNGTuberAvatar = async (_cfg, opts) => {
+            loadCalledOnStartupMarkActive = true;
+            hostToken += 1;
+            hostActiveKind = 'pngtuber';
+            hostLatestKind = 'pngtuber';
+            opts.resultTarget.mounted = true;
+            opts.resultTarget.hostToken = hostToken;
+            return {};
+        };
+        await rt.handleModelReload('Neko', { throwOnError: true, suppressToast: true });
+        ctx.fetch = origFetch;
+        assert.equal(loadCalledOnStartupMarkActive, true, 'startup markActive(oldKind) must not drop user PNGTuber reload');
+        assert.equal(win._lastModelReloadResult, true);
+        assert.equal(win.lanlan_config.model_type, 'pngtuber');
+
+        // (A3-2) True ownership transfer during page_config fetch (host switches to third kind) -> return false.
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
+        win.lanlan_config.model_type = 'live2d';
+        win.lanlan_config.live3d_sub_type = '';
+        hostActiveKind = 'live2d';
+        hostLatestKind = 'live2d';
+        ctx.fetch = async (...args) => {
+            hostToken += 1;
+            hostActiveKind = 'vrm';
+            hostLatestKind = 'vrm';
             return origFetch(...args);
         };
         let loadCalledOnFetchStale = false;
@@ -820,6 +859,24 @@ test('3. Issue #4960 Item 3 (app-part-test-utils VM): bootstrap-resources-and-mo
         assert.equal(fetchStaleReturn, false, 'fetch-time stale PNGTuber reload must return false');
         assert.equal(loadCalledOnFetchStale, false);
         assert.deepEqual(toasts, []);
+
+        // (A4) Stale result without ownership transfer must restore model_type symmetrically with aborted.
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
+        win.lanlan_config.model_type = 'live2d';
+        win.lanlan_config.live3d_sub_type = '';
+        hostActiveKind = 'live2d';
+        hostLatestKind = 'live2d';
+        win.loadPNGTuberAvatar = async (_cfg, opts) => {
+            opts.resultTarget.stale = true;
+            return null;
+        };
+        const unownedStaleReturn = await rt.handleModelReload('Neko', { throwOnError: true });
+        assert.equal(unownedStaleReturn, false);
+        assert.equal(win.lanlan_config.model_type, 'live2d', 'untransferred stale PNGTuber reload must restore old model_type');
+        assert.deepEqual(toasts, []);
+        hostActiveKind = '';
+        hostLatestKind = '';
 
         // (B) Non-stale load-failed -> throws into catch rollback and shows failure toast.
         win._lastModelReloadKey = '';
@@ -2276,5 +2333,257 @@ test('11. R2 review fix (CodeRabbit 4963046174): handleCatgirlSwitch resumes pau
         } finally {
             cleanup();
         }
+    }
+});
+
+test('12. R3 review fixes (cloud-pr-review + CodeRabbit R2): VRM fallback guards & PNGTuber switch stale retry', async () => {
+    // (1)-(7) vrm-init.js checkAndLoadVRM guards:
+    const vrmContainer = makeFakeElement('vrm-container');
+    vrmContainer.style.display = 'none';
+    vrmContainer.classList.add('hidden');
+    const vrmCanvas = makeFakeElement('vrm-canvas');
+    vrmCanvas.style.visibility = 'hidden';
+    vrmCanvas.style.pointerEvents = 'none';
+    const live2dContainer = makeFakeElement('live2d-container');
+    live2dContainer.style.display = 'block';
+    const mmdContainer = makeFakeElement('mmd-container');
+    mmdContainer.style.display = 'none';
+    let floatingButtonsEl = null;
+    const doc = makeFakeDocument({
+        'vrm-container': vrmContainer,
+        'vrm-canvas': vrmCanvas,
+        'live2d-container': live2dContainer,
+        'mmd-container': mmdContainer,
+    });
+    const origGetEl = doc.getElementById;
+    doc.getElementById = (id) => {
+        if (id === 'vrm-floating-buttons') return floatingButtonsEl;
+        return origGetEl(id);
+    };
+
+    let mainUIHidden = false;
+    let loadCalls = 0;
+    let loadShouldSetReady = true;
+    let fetchHook = null;
+    const vrmMgr = {
+        _isInitialized: true,
+        _isDisposed: false,
+        _goodbyeClicked: false,
+        _isInReturnState: false,
+        _animationFrameId: null,
+        _idleTickMode: false,
+        _loadState: 'idle',
+        _activeLoadToken: 1,
+        scene: {},
+        camera: {},
+        renderer: { domElement: vrmCanvas },
+        currentModel: null,
+        resumeCalls: 0,
+        pauseCalls: 0,
+        setupButtonsCalls: 0,
+        resumeRendering() { this.resumeCalls += 1; this._animationFrameId = 1; },
+        pauseRendering() { this.pauseCalls += 1; this._animationFrameId = null; },
+        setupFloatingButtons() {
+            this.setupButtonsCalls += 1;
+            floatingButtonsEl = makeFakeElement('vrm-floating-buttons');
+        },
+        async loadModel(url) {
+            loadCalls += 1;
+            this._activeLoadToken += 1;
+            this.currentModel = { url, vrm: { scene: {} } };
+            this._loadState = loadShouldSetReady ? 'ready' : 'idle';
+        },
+    };
+    const unmountCalls = [];
+    let hostActiveKind = 'live2d';
+    let hostToken = 1;
+    const { win, cleanup } = createHostVm(
+        ['static/vrm/vrm-init.js'],
+        {
+            document: doc,
+            VRM_PATHS: { isLoaded: true },
+            convertVRMModelPath: (p) => p,
+            isMainUIHiddenByModelManager: () => mainUIHidden,
+            lanlan_config: { lanlan_name: 'Miko', model_type: 'live2d', live3d_sub_type: '' },
+            vrmManager: vrmMgr,
+            AvatarRuntimeHost: {
+                getSwitchToken: () => hostToken,
+                getActiveKind: () => hostActiveKind,
+                getAdapter: (kind) => ({ isMounted: () => kind === hostActiveKind }),
+                unmountOthers: (target, reason, opts) => {
+                    if (opts?.isStale?.()) return { stale: true };
+                    unmountCalls.push({ target, reason });
+                    hostActiveKind = null;
+                    return { stale: false };
+                },
+                markActive: (kind) => {
+                    hostToken += 1;
+                    hostActiveKind = kind;
+                },
+            },
+            fetch: async () => {
+                if (typeof fetchHook === 'function') await fetchHook();
+                return {
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            Miko: {
+                                model_type: 'live3d',
+                                live3d_sub_type: 'vrm',
+                                _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/miko.vrm' } } },
+                            },
+                        },
+                    }),
+                };
+            },
+        }
+    );
+
+    try {
+        win.VRM_PATHS.isLoaded = true;
+        win.vrmManager = vrmMgr;
+        // (1) Temporary tutorial Live2D active -> checkAndLoadVRM must NOT unmount Live2D or rewrite lanlan_config.
+        win.__nekoTemporaryAvatarOverrideActive = true;
+        await win.checkAndLoadVRM();
+        assert.deepEqual(unmountCalls, [], 'tutorial temporary Live2D must not be unmounted');
+        assert.equal(win.lanlan_config.model_type, 'live2d');
+        assert.equal(loadCalls, 0);
+        win.__nekoTemporaryAvatarOverrideActive = false;
+
+        // (1b) Yui guide lifecycle active also blocks cross-type fallback.
+        win.universalTutorialManager = { _yuiGuideLifecycleActive: true };
+        await win.checkAndLoadVRM();
+        assert.deepEqual(unmountCalls, []);
+        assert.equal(win.lanlan_config.model_type, 'live2d');
+        win.universalTutorialManager = null;
+
+        // (2) Target VRM in goodbye/return state -> entire cross-type handoff skipped (old avatar stays mounted & config intact).
+        vrmMgr._goodbyeClicked = true;
+        await win.checkAndLoadVRM();
+        assert.deepEqual(unmountCalls, [], 'goodbye VRM must not unmount active other avatar');
+        assert.equal(win.lanlan_config.model_type, 'live2d');
+        assert.equal(loadCalls, 0);
+        vrmMgr._goodbyeClicked = false;
+
+        // (3) VRM loadModel returns with _loadState === 'idle' (invalid bbox) -> do NOT unmount old avatar, and next check retries!
+        loadShouldSetReady = false;
+        await win.checkAndLoadVRM();
+        assert.equal(loadCalls, 1);
+        assert.deepEqual(unmountCalls, [], 'unready VRM (_loadState=idle) must not unmount previous avatar');
+        assert.equal(win.lanlan_config.model_type, 'live2d');
+        assert.equal(vrmContainer.style.display, 'none');
+        assert.equal(vrmContainer.classList.contains('hidden'), true);
+
+        // (4) Concurrent MMD hot-reload completes during checkAndLoadVRM fetch (_modelReloadInFlight back to false, _modelReloadGeneration bumped) -> stale check aborts!
+        loadShouldSetReady = true;
+        win.lanlan_config.model_type = 'live3d';
+        win.lanlan_config.live3d_sub_type = 'mmd';
+        hostActiveKind = 'mmd';
+        win._modelReloadGeneration = 1;
+        fetchHook = async () => {
+            win._modelReloadInFlight = true;
+            win._modelReloadGeneration = 2;
+            win._modelReloadInFlight = false;
+        };
+        await win.checkAndLoadVRM();
+        fetchHook = null;
+        assert.deepEqual(unmountCalls, [], 'completed reload generation bump must abort stale checkAndLoadVRM');
+        assert.equal(win.lanlan_config.live3d_sub_type, 'mmd');
+
+        // (5) Successful cross-type fallback from MMD -> restores #vrm-canvas visibility & pointerEvents AND creates missing floating buttons!
+        // Also verifies same URL retries because _loadState was still 'idle' from step (3).
+        await win.checkAndLoadVRM();
+        assert.equal(loadCalls, 2, 'same URL must reload when _loadState was idle');
+        assert.equal(unmountCalls.length, 1);
+        assert.equal(win.lanlan_config.model_type, 'live3d');
+        assert.equal(win.lanlan_config.live3d_sub_type, 'vrm');
+        assert.equal(vrmCanvas.style.visibility, 'visible', 'canvas visibility must be restored after MMD');
+        assert.equal(vrmCanvas.style.pointerEvents, 'auto', 'canvas pointerEvents must be restored after MMD');
+        assert.equal(vrmMgr.setupButtonsCalls, 1, 'missing VRM floating buttons must be created after config sync');
+
+        // (6) Model Manager hides main UI -> steady-state visibilitychange check must NOT unhide or resumeRendering!
+        mainUIHidden = true;
+        vrmContainer.style.display = 'none';
+        vrmContainer.classList.add('hidden');
+        vrmMgr._animationFrameId = null;
+        const resumeBeforeHidden = vrmMgr.resumeCalls;
+        await win.checkAndLoadVRM();
+        assert.equal(vrmContainer.style.display, 'none', 'hidden-by-model-manager container must stay display:none');
+        assert.equal(vrmContainer.classList.contains('hidden'), true, 'hidden-by-model-manager container must keep .hidden');
+        assert.equal(vrmMgr.resumeCalls, resumeBeforeHidden, 'hidden-by-model-manager VRM must not resumeRendering');
+        assert.equal(vrmMgr.setupButtonsCalls, 1, 'steady-state check must not duplicate existing floating buttons');
+    } finally {
+        cleanup();
+    }
+
+    // (7) app-character.js PNGTuber switch retries once when pngtuberSwitchResult.stale===true while switch attempt is still current.
+    let pngLoadAttempts = 0;
+    const pngMgr = { _goodbyeClicked: true, resumeCalls: 0, resumeRendering() { this.resumeCalls += 1; } };
+    const switchVm = createHostVm(
+        ['static/avatar/avatar-runtime-host.js', 'static/app/app-character.js'],
+        {
+            WebSocket: { OPEN: 1, CLOSING: 2, CLOSED: 3 },
+            PNGTuberManager: function () {},
+            pngtuberManager: pngMgr,
+            lanlan_config: { lanlan_name: 'OldRole', model_type: 'vrm', live3d_sub_type: '' },
+            appState: {
+                socket: null,
+                isSwitchingCatgirl: false,
+                _switchAttemptCounter: 0,
+                _currentSwitchAttemptId: null,
+                _pendingCatgirlSwitch: null,
+                heartbeatInterval: null,
+                autoReconnectTimeoutId: null,
+            },
+            showStatusToast() {},
+            invalidatePendingMusicSearch() {},
+            isMainUIHiddenByModelManager: () => false,
+            loadPNGTuberAvatar: async (_cfg, opts) => {
+                pngLoadAttempts += 1;
+                if (pngLoadAttempts === 1) {
+                    opts.resultTarget.stale = true;
+                    return null;
+                }
+                opts.resultTarget.stale = false;
+                opts.resultTarget.mounted = true;
+                return pngMgr;
+            },
+            fetch: async (url) => {
+                if (String(url).includes('/api/characters')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                NewPng: {
+                                    model_type: 'pngtuber',
+                                    pngtuber: { idle_image: '/idle.png' },
+                                },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({}) };
+            },
+        },
+        {
+            showStatusToast() {},
+            clearAudioQueue: async () => {},
+            connectWebSocket() {},
+            isMainUIHiddenByModelManager: () => false,
+            stopRecording() {},
+            syncFloatingMicButtonState() {},
+            syncFloatingScreenButtonState() {},
+        }
+    );
+    try {
+        const host = switchVm.win.AvatarRuntimeHost;
+        const pngReg = makeSimpleHostAdapter('pngtuber', { current: pngMgr });
+        host.registerAdapter(pngReg.adapter);
+        await switchVm.win.handleCatgirlSwitch('NewPng', 'OldRole');
+        assert.equal(pngLoadAttempts, 2, 'PNGTuber switch must retry once on non-switch stale collision');
+        assert.equal(host.getActiveKind(), 'pngtuber');
+        assert.equal(pngMgr._goodbyeClicked, false);
+    } finally {
+        switchVm.cleanup();
     }
 });
