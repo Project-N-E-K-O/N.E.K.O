@@ -35,8 +35,20 @@ def _schedule(manager, source, target):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("boundary", ["backed_up", "published"])
-def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monkeypatch, boundary):
+@pytest.mark.parametrize(
+    ("boundary", "unavailable"),
+    [
+        ("backed_up", None),
+        ("published", None),
+        ("published", "source"),
+        ("published", "target"),
+        ("backed_up", "backup"),
+        ("backed_up", "stage"),
+        ("published", "trash"),
+        ("published", "scores"),
+    ],
+)
+def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monkeypatch, boundary, unavailable):
     manager = _make_config_manager(tmp_path)
     source = manager.app_docs_dir
     target = tmp_path / "target" / "N.E.K.O"
@@ -45,6 +57,12 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
     assert a != b
     sibling = target / "companion" / "unrelated.txt"
     sibling.write_text("stay", encoding="utf-8")
+    # The older reader knows this nested entry too. Neither selection may
+    # change before the parents of both entries have passed the same checks.
+    score = Path("state/game_scores/result.txt")
+    for root, label in ((source, "A"), (target, "B")):
+        (root / score).parent.mkdir(parents=True, exist_ok=True)
+        (root / score).write_text(label, encoding="utf-8")
     save_storage_policy(manager, selected_root=source, selection_source="custom")
 
     # Only the publishing list changes between these builds. Both sides use the
@@ -85,11 +103,44 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
         assert (target / _BOOK).read_bytes() == a
 
     monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
+    if unavailable:
+        parent = {
+            "source": source / "companion",
+            "target": target / "companion",
+            "backup": transaction / "backup" / "companion",
+            "stage": transaction / "stage" / "companion",
+            "trash": transaction / "trash" / "companion",
+            "scores": target / "state",
+        }[unavailable]
+        parent.mkdir(parents=True, exist_ok=True)
+        classify = migration.classify_entry_no_follow
+
+        def unavailable_parent(path):
+            return "file" if Path(path) == parent else classify(path)
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr(migration, "classify_entry_no_follow", unavailable_parent)
+            refusal = migration.run_pending_storage_migration(manager)
+        assert refusal["error_code"] == "migration_rollback_required"
+        assert migration.is_storage_migration_pending(refusal["payload"])
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+        assert (source / _BOOK).read_bytes() == a
+        assert (transaction / "backup" / _BOOK).read_bytes() == b
+        if boundary == "backed_up":
+            assert (transaction / "stage" / _BOOK).read_bytes() == a
+            assert not (target / _BOOK).exists()
+        else:
+            assert (target / _BOOK).read_bytes() == a
+        assert (target / score).read_text(encoding="utf-8") == "A"
+        assert (transaction / "backup" / score).read_text(encoding="utf-8") == "B"
+
+    # Once the parent is available, retry the original transaction.
     for first in (True, False):
         result = migration.run_pending_storage_migration(manager)
         assert (source / _BOOK).read_bytes() == a
         assert (target / _BOOK).read_bytes() == b
         assert sibling.read_text(encoding="utf-8") == "stay"
+        assert (target / score).read_text(encoding="utf-8") == "B"
         assert result["attempted"] is first and not result["completed"]
         assert result["payload"]["status"] == "failed"
         assert result["payload"]["error_code"] == "migration_requires_newer_version"
