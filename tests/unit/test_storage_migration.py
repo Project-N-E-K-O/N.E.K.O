@@ -411,6 +411,53 @@ def test_run_pending_storage_migration_requires_confirmation_for_existing_target
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("arrival", ["staged", "published"])
+def test_recovery_reader_rechecks_target_work_before_switch(tmp_path, monkeypatch, arrival, confirmed):
+    from utils import storage_migration as migration
+    from utils.storage_policy import save_storage_policy
+
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    config = Path("config/characters.json")
+    current = b'{"current":"A"}'
+    (source / config).parent.mkdir(parents=True)
+    (source / config).write_bytes(current)
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom",
+        confirmed_existing_target_content=confirmed,
+    )
+
+    # The target is empty at preflight. A sync adds work only after the
+    # ordinary config has been staged or has just gone live.
+    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != "companion/hobbies")
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    book = target / "companion/hobbies/book.sqlite3"
+    hook = "_copy_and_verify_entry" if arrival == "staged" else "_publish_without_overwrite"
+    original = getattr(migration, hook)
+
+    def sync_after_config(entry, destination, **kwargs):
+        result = original(entry, destination, **kwargs)
+        if destination.name == "config":
+            book.parent.mkdir(parents=True)
+            book.write_bytes(b"arrived")
+        return result
+
+    monkeypatch.setattr(migration, hook, sync_after_config)
+    result = run_pending_storage_migration(manager)
+    assert (source / config).read_bytes() == current
+    assert book.read_bytes() == b"arrived"
+    assert Path(load_storage_policy(manager)["selected_root"]) == (target if confirmed else source)
+    if confirmed:
+        assert result["completed"] and (target / config).read_bytes() == current
+    else:
+        assert result["error_code"] == "target_confirmation_required"
+        assert not (target / "config").exists()
+
+
+@pytest.mark.unit
 def test_run_pending_storage_migration_rejects_nested_source_and_target_paths(tmp_path):
     config_manager = _make_config_manager(tmp_path)
     source_root = config_manager.app_docs_dir
