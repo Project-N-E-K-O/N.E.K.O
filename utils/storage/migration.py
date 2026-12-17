@@ -1397,7 +1397,7 @@ def _keep_hobby_copy(
     def directory_info(path: Path) -> os.stat_result:
         _require_recovery_directory(path)
         info = path.lstat()
-        if not info.st_ino or not stat.S_ISDIR(info.st_mode):
+        if not stat.S_ISDIR(info.st_mode):
             raise OSError("Cannot identify the work directory")
         return info
 
@@ -1421,7 +1421,7 @@ def _keep_hobby_copy(
 
             def matches_pending(path: Path) -> bool:
                 info = directory_info(path)
-                if (info.st_dev, info.st_ino) != expected:
+                if not info.st_ino or (info.st_dev, info.st_ino) != expected:
                     return False
                 # An interruption can land on either side of the rename.
                 # Undo only this move's temporary owner-write bit.
@@ -1468,8 +1468,12 @@ def _keep_hobby_copy(
                 _move_entry_keeping_mode(original, destination, overwrite=False)
             except FileExistsError:
                 continue
-            if not os.path.samestat(info, directory_info(destination)):
-                raise OSError("Could not confirm retained work directory")
+            # The no-replace rename returned in this process. Some volumes
+            # change directory numbers on rename. Only interrupted moves need
+            # a stable cross-start identity to establish what happened.
+            if not _path_is_absent(original):
+                raise OSError("Work directory still present after rename")
+            directory_info(destination)
             confirm(destination)
             return
         raise FileExistsError("No available work retention destination")
@@ -1604,6 +1608,21 @@ def _rollback_interrupted_publish(
         target_entry = target_root / entry_name
         backup_entry = backup_root / entry_name
         was_published = entry_name in published_entries
+        if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES and entry_name in restoring_entries:
+            # The retained copy and the original target are different
+            # directories. Do not accept a replacement at either old name.
+            original = backup_entry if not _path_is_absent(backup_entry) else target_entry
+            receipt = payload.get("restoring_hobby")
+            _require_recovery_directory(original)
+            info = original.lstat()
+            if not (
+                isinstance(receipt, dict) and info.st_ino
+                and (info.st_dev, info.st_ino) == (receipt.get("dev"), receipt.get("ino"))
+            ):
+                raise StorageMigrationError(
+                    "migration_publish_conflict",
+                    f"无法确认恢复中的原目标目录，已保留事务，请人工核对: {entry_name}",
+                )
         target_existed = entry_name in original_entries
         if entry_name == publishing_entry and not was_published:
             target_existed = bool(payload.get("publishing_target_existed"))
@@ -1680,7 +1699,12 @@ def _rollback_interrupted_publish(
             _move_into_trash(entry_name, target_entry, target_proof)
             if entry_name not in restoring_entries:
                 restoring_entries.add(entry_name)
-                checkpoint(restoring_entries=sorted(restoring_entries))
+                receipt = None
+                if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                    _require_recovery_directory(backup_entry)
+                    info = backup_entry.lstat()
+                    receipt = {"dev": info.st_dev, "ino": info.st_ino}
+                checkpoint(restoring_entries=sorted(restoring_entries), restoring_hobby=receipt)
             ensure_entry_parents(target_root, entry_name)
             if classify_entry_no_follow(backup_entry) == "file":
                 # A file put at the target since the trash move (the mark is a
@@ -3713,6 +3737,7 @@ def run_pending_storage_migration(
                 publishing_entry="",
                 publishing_target_existed=False,
                 restoring_entries=[],
+                restoring_hobby={} if "restoring_hobby" in payload else None,
                 error_code="",
                 error_message="",
             )
@@ -3747,7 +3772,11 @@ def run_pending_storage_migration(
         # Never switch roots while leaving the only copy of newer data behind.
         # This point follows a complete rollback. Conflicts, uncertain commits
         # and missing sources retain their original recovery paths above.
-        if _has_recovery_only_content(source_root):
+        # A sync may have removed the last work from the source after it
+        # was checked. Keep the original root selected on a reader-only build.
+        if _has_recovery_only_content(source_root) or (
+            payload.get("retained_hobby_paths") and not _is_migrated_runtime_entry("companion/hobbies")
+        ):
             return _finish_failure(
                 "migration_requires_newer_version",
                 "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
