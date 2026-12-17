@@ -26,7 +26,9 @@ from tests.unit.test_role_expression import _owner
 @pytest.mark.parametrize("order", [
     "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
     "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
-    "rotated_during", "rotated_sequential", "interrupted_reply",
+    "rotated_before", "rotated_during", "rotated_after", "rotated_older", "rotated_sequential",
+    "interrupted_reply", "prior_announcement", "rotated_missing_response_id", "late_unannounced",
+    "rotated_corrected_then_older", "rotated_session", "rotated_reload", "rotated_duplicate_start",
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -116,11 +118,12 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         if full_turn:
             socket.feed({"type": "response.created", "response": {"id": response_id}})
         # The tool question is a paraphrase, not a transcript identity.
-        socket.feed({
-            **_raw_tool_event(call_id, response_id),
-            "name": QUERY_TOOL_NAME,
-            "arguments": json.dumps({"question": "task status", "id": "B"}),
-        })
+        event = _raw_tool_event(call_id, response_id)
+        if order in {"prior_announcement", "missing_response_id"}:
+            event.pop("response_id")
+        event["name"] = QUERY_TOOL_NAME
+        event["arguments"] = json.dumps({"question": "task status", "id": "B"})
+        socket.feed(event)
         await started.wait()
         if full_turn:
             sid = manager.current_speech_id
@@ -138,10 +141,20 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 assert manager.current_speech_id == sid
 
     receive = asyncio.create_task(client.handle_messages())
-    expected = order in {"before", "during", "after", "older", "sequential", "interrupted_reply"}
+    # Without an announced response, keep dispatching the call but let the
+    # accepted transcript invalidate its result, even for a genuine late final.
+    unproven = order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
+        not full_turn and order in {"during", "older"}
+    )
+    expected = order in {"before", "after", "sequential", "interrupted_reply"} or (
+        full_turn and order in {"during", "older"}
+    )
     try:
         async with asyncio.timeout(4):
-            if order in {"older", "corrected_then_older"}:
+            if order == "prior_announcement":
+                socket.feed({"type": "response.created", "response": {"id": "previous"}})
+                socket.feed({"type": "response.done", "response": {"id": "previous"}})
+            if order in {"older", "corrected_then_older", "prior_announcement", "late_unannounced"}:
                 speech("A")
             if order == "duplicate_start":
                 speech("B")
@@ -173,7 +186,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
             if order == "before":
                 await transcript("B")
-            await query("lookup-b", "response-1")
+            await query("lookup-b", "from-a" if order == "late_unannounced" else "response-1")
             if order == "interrupted_reply":
                 socket.feed({"type": "response.done", "response": {"id": "response-1"}})
             elif order == "sequential":
@@ -186,7 +199,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 await transcript("B")
                 if not full_turn:
                     socket.feed({"type": "response.done", "response": {"id": "second"}})
-            elif order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
+            elif unproven or order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
                 await transcript("A" if order == "older" else "B")
             elif order in {"correction", "corrected_then_older"}:
                 await transcript("C")
@@ -232,7 +245,10 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
             (call_id, "progress on task B") for call_id in call_ids
         ]
     else:
-        assert len(outputs) <= 1
+        if unproven:
+            assert len(outputs) == 1
+        else:
+            assert len(outputs) <= 1
         for item in outputs:
             assert item["call_id"] == "lookup-b"
             assert json.loads(item["output"]) == {"error": "task_query_unavailable", "retry": False}
