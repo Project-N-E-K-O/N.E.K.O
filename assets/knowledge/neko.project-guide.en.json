@@ -1954,10 +1954,11 @@
       "content": "After she answers, pick a suggested reply or type your own. Select the tool again to turn suggestions off."
     },
     {
-      "title": "Translating chat messages",
+      "title": "Subtitle toggle on the chat toolbar",
       "terms": {
         "alias": [
-          "Chat translation"
+          "Chat translation",
+          "Translating chat messages"
         ],
         "recognition": [
           "How do I translate text chat?"
@@ -1969,8 +1970,8 @@
         "English",
         "translation:guide-120:en"
       ],
-      "summary": "To read a text message in another language, use chat translation. Select “Subs” on the compact chat toolbar.",
-      "content": "Select the tool again to stop translating. For translated captions during calls use “Settings” → “Advanced” → “Subtitle Translation”."
+      "summary": "“Subs” on the compact chat toolbar and “Subtitle Translation” under “Settings” → “Advanced” control the same switch. Turn it on to see a translation of her current reply as subtitles.",
+      "content": "Select “Subs” again to turn subtitles off, including during calls. You can’t use this button to translate a selected message from chat history."
     },
     {
       "title": "Sending and adding stickers",
@@ -2199,8 +2200,8 @@
         "English",
         "translation:guide-132:en"
       ],
-      "summary": "Open “Memory” → “Settings” → “Clear chat”.",
-      "content": "Check the selected character before confirming. Clearing conversations keeps memos and theater stories. To keep a copy first, use “Export” on the chat toolbar."
+      "summary": "In “Memory”, select the character and open “Recent Chats”. Select “Clear chat”, then “Save” at the bottom to apply the change.",
+      "content": "Before saving, you can select “Discard” to undo your edits. Clearing the chat keeps memos and theater stories. To keep a copy of the chat, use “Export” on the chat toolbar first."
     },
     {
       "title": "Checking repetitive phrases",

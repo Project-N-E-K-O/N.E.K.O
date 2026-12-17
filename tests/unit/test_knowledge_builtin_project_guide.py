@@ -84,6 +84,17 @@ def test_guide_points_to_visible_actions_in_each_language(language):
     chat = labels["avatarMenu"]["settings"]["chat"]
     assert chat["surfaceMode"] in topics["guide-116"]["summary"]
     assert chat["surfaceFull"] in topics["guide-116"]["content"]
+    # The chat toolbar and Advanced settings control the same subtitle switch.
+    subtitles = topics["guide-120"]["summary"]
+    assert labels["chat"]["toolDrawerTranslate"] in subtitles
+    assert labels["avatarMenu"]["settings"]["nav"]["advanced"] in subtitles
+    assert labels["subtitle"]["enable"] in subtitles
+    # Clearing Recent Chats edits a draft until the user saves it.
+    memory = labels["memory"]
+    steps = topics["guide-132"]["summary"]
+    recent = steps.index(memory["tabRecent"])
+    assert steps.index(memory["recentClear"], recent) < steps.index(memory["save"], recent)
+    assert memory["recentDiscard"] in topics["guide-132"]["content"]
     for topic, key in (
         ("guide-127", "vaultPanelTitle"),
         ("guide-131", "strongMemory"),
@@ -131,6 +142,8 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             ("zh-CN", "怎么让你看到我的屏幕", "语音通话中手动共享屏幕"),
             ("zh-CN", "怎么关闭自动共享屏幕", "设置通话时自动共享屏幕"),
             ("en", "How do I update a knowledge pack?", "Updating a subscribed knowledge pack"),
+            ("en", "How do I translate text chat?", "Subtitle toggle on the chat toolbar"),
+            ("en", "How do I delete chat messages?", "Clearing conversations"),
             ("zh-CN", "主动搭话怎么开", "开启主动搭话"),
             ("zh-TW", "主動搭話怎麼開", "開啟主動搭話"),
             ("zh-TW", "隱私模式是什麼", "隱私模式的作用"),
