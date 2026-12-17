@@ -7853,6 +7853,35 @@
         const capturedLanlanName = window.lanlan_config?.lanlan_name || '';
         const host = window.AvatarRuntimeHost || null;
         const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+        const initialVrmManagerAtStart = window.vrmManager || null;
+        const initialVrmLoadTokenAtStart = initialVrmManagerAtStart ? (initialVrmManagerAtStart._activeLoadToken ?? 0) : 0;
+        let preservedVrmManagerRef = null;
+        let preservedVrmModelRef = null;
+        let expectedVrmToken = null;
+        const hasCompetingVrmLoadStarted = () => {
+            if (startedDuringCatgirlSwitch) return false;
+            const curVrm = window.vrmManager || null;
+            if (!curVrm || curVrm._isDisposed) return false;
+            if (preservedVrmManagerRef) {
+                if (curVrm !== preservedVrmManagerRef) {
+                    return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+                }
+                if ((curVrm._activeLoadToken ?? null) !== expectedVrmToken) {
+                    return Boolean(
+                        curVrm._isLoadingModel
+                        || (curVrm.currentModel?.vrm && curVrm.currentModel !== preservedVrmModelRef)
+                    );
+                }
+                return false;
+            }
+            if (curVrm !== initialVrmManagerAtStart) {
+                return Boolean(curVrm._isLoadingModel || curVrm.currentModel?.vrm);
+            }
+            return Boolean(
+                (curVrm._activeLoadToken ?? 0) !== initialVrmLoadTokenAtStart
+                && (curVrm._isLoadingModel || curVrm.currentModel?.vrm)
+            );
+        };
         const isSwitchScopeStillActive = () => {
             if (!startedDuringCatgirlSwitch) {
                 if (window.appState?.isSwitchingCatgirl) return false;
@@ -7874,6 +7903,7 @@
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
             && isSwitchScopeStillActive()
             && isHostTokenStillCurrent()
+            && !hasCompetingVrmLoadStarted()
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
         if (!isCurrentLoad()) {
             if (resultTarget) {
@@ -7978,7 +8008,9 @@
             || ((cfgModelType === 'live3d' && cfgLive3dSub === 'vrm')
                 ? { modelType: 'live3d', live3dSubType: 'vrm', vrmModel: preservedVrmModel?.url || '' }
                 : { modelType: 'vrm', live3dSubType: '', vrmModel: preservedVrmModel?.url || '' });
-        let expectedVrmToken = vrmToPreserveDuringLoad
+        preservedVrmManagerRef = vrmToPreserveDuringLoad;
+        preservedVrmModelRef = preservedVrmModel;
+        expectedVrmToken = vrmToPreserveDuringLoad
             ? (vrmToPreserveDuringLoad._activeLoadToken ?? null)
             : null;
         let preservedVrmRetired = false;
@@ -8214,8 +8246,7 @@
             }
             await unmountConcurrentOthers();
             if (!isCurrentLoad()) {
-                if (didShowPngtuber
-                    && loadToken === pngtuberLoadSequence
+                if (loadToken === pngtuberLoadSequence
                     && window.pngtuberManager
                     && typeof window.pngtuberManager.hide === 'function') {
                     try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }

@@ -525,7 +525,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 ? {name, revision: switchRevision, path: modelPath} : null;
             const prevModelType = lanlan_config.model_type;
             const prevLive3dSubType = lanlan_config.live3d_sub_type;
-            const prevVrmModel = vrmModel || window.vrmModel || '';
+            const prevVrmModel = window.vrmManager?.currentModel?.url || window.vrmModel || '';
             // 使用API返回的model_type，并转换为小写以防后端/旧数据大小写不一致
             const modelType = (data.model_type || 'live2d').toLowerCase();
             // 将 model_type 写回 lanlan_config，减少各处"猜模式"的分支
@@ -639,6 +639,8 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                             liveVrmForPngtuber
                             && (hostActiveKindForPngtuber === 'vrm' || validRelayForPngtuber || vrmPendingForInFlightPngtuber)
                         );
+                        const preservedVrmMgr = hadMountedVrmForPngtuber ? window.vrmManager : null;
+                        const preservedVrmModel = preservedVrmMgr ? preservedVrmMgr.currentModel : null;
                         const preservedPrevVrmConfig = hadMountedVrmForPngtuber
                             ? (validRelayForPngtuber?.prevVrmConfig || {
                                 modelType: (prevModelType && prevModelType !== 'pngtuber') ? prevModelType : 'vrm',
@@ -647,7 +649,10 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                             })
                             : null;
                         const inheritedProvisionalPngtuber = Boolean(validRelayForPngtuber?.provisionalShown);
-                        Promise.resolve(avatarHost.activate({
+                        const expectedActivateToken = hostTokenForPngtuber !== null
+                            ? (hostTokenForPngtuber + 1)
+                            : null;
+                        const activatePromise = avatarHost.activate({
                             kind: 'pngtuber',
                             modelPath,
                             config: lanlan_config.pngtuber || { idle_image: modelPath },
@@ -656,8 +661,65 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                             prevVrmConfig: preservedPrevVrmConfig,
                             inheritedProvisionalPngtuber,
                             source: 'page-config'
-                        })).catch((err) => {
+                        });
+                        Promise.resolve(activatePromise).catch((err) => {
                             console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
+                            const stillOwnsFailedActivate = Boolean(
+                                hadMountedVrmForPngtuber
+                                && preservedVrmMgr
+                                && !window.appState?.isSwitchingCatgirl
+                                && (expectedActivateToken === null || avatarHost.getSwitchToken?.() === expectedActivateToken)
+                                && avatarHost.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+                                && window.vrmManager === preservedVrmMgr
+                                && !preservedVrmMgr._isDisposed
+                                && preservedVrmMgr.currentModel === preservedVrmModel
+                                && !preservedVrmMgr._goodbyeClicked
+                                && !preservedVrmMgr._isInReturnState
+                            );
+                            if (!stillOwnsFailedActivate) return;
+                            if (window._nekoPendingHotSwitchVrm
+                                && window._nekoPendingHotSwitchVrm.manager === preservedVrmMgr
+                                && window._nekoPendingHotSwitchVrm.model === preservedVrmModel) {
+                                window._nekoPendingHotSwitchVrm = null;
+                            }
+                            if (window.lanlan_config && String(window.lanlan_config.model_type || '').trim().toLowerCase() === 'pngtuber') {
+                                window.lanlan_config.model_type = preservedPrevVrmConfig?.modelType || 'vrm';
+                                window.lanlan_config.live3d_sub_type = preservedPrevVrmConfig?.live3dSubType || '';
+                            }
+                            const restoredVrmUrl = preservedPrevVrmConfig?.vrmModel || preservedVrmModel?.url || '';
+                            if (!window.vrmModel && restoredVrmUrl) {
+                                vrmModel = restoredVrmUrl;
+                                window.vrmModel = restoredVrmUrl;
+                            }
+                            if (inheritedProvisionalPngtuber
+                                && window.pngtuberManager
+                                && typeof window.pngtuberManager.hide === 'function') {
+                                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                            }
+                            const vrmC = document.getElementById('vrm-container');
+                            if (vrmC) {
+                                vrmC.classList.remove('hidden');
+                                vrmC.style.display = 'block';
+                            }
+                            const domEl = preservedVrmMgr.renderer?.domElement;
+                            if (domEl && domEl.style) {
+                                domEl.style.display = 'block';
+                                domEl.style.visibility = 'visible';
+                            }
+                            if (typeof preservedVrmMgr.resumeRendering === 'function') {
+                                try { preservedVrmMgr.resumeRendering(); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof preservedVrmMgr.setupFloatingButtons === 'function'
+                                && !document.getElementById('vrm-floating-buttons')
+                                && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                                try { preservedVrmMgr.setupFloatingButtons(); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                                try { window._restorePausedVrmIdleRotation(preservedVrmMgr); } catch (_) { /* ignore */ }
+                            }
+                            if (typeof avatarHost.markActive === 'function') {
+                                try { avatarHost.markActive('vrm', { source: 'page-config-rollback' }); } catch (_) { /* ignore */ }
+                            }
                         });
                     }
                 } else {

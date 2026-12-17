@@ -1383,25 +1383,26 @@ function createVRMAvatarAdapter() {
                     window.vrmManager = new window.VRMManager();
                 }
                 const mgr = window.vrmManager;
+                const initialLoadToken = mgr._activeLoadToken ?? 0;
                 const isLoadSuperseded = (expectedToken = null) => Boolean(
                     (guard && typeof guard.isStale === 'function' && guard.isStale())
                     || window.vrmManager !== mgr
                     || mgr._isDisposed
-                    || (expectedToken !== undefined && expectedToken !== null && mgr._activeLoadToken !== expectedToken)
+                    || (expectedToken !== undefined && expectedToken !== null && (mgr._activeLoadToken ?? 0) !== expectedToken)
                 );
                 if (!mgr._isInitialized || !mgr.scene || !mgr.camera || !mgr.renderer) {
                     if (typeof mgr.initThreeJS === 'function') {
                         try {
                             await mgr.initThreeJS('vrm-canvas', 'vrm-container', spec.lighting || window.lanlan_config?.lighting || null);
                         } catch (err) {
-                            if (isLoadSuperseded()) {
+                            if (isLoadSuperseded(initialLoadToken)) {
                                 return { stale: true };
                             }
                             throw err;
                         }
                     }
                 }
-                if (isLoadSuperseded()) {
+                if (isLoadSuperseded(initialLoadToken)) {
                     return { stale: true };
                 }
                 const rawPath = spec.modelPath || configuredVRMAssetPath();

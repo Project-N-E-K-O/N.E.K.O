@@ -664,6 +664,13 @@
                     && !window.nekoYuiGuideSuppressFloatingToolbar) {
                     mgr.setupFloatingButtons();
                 }
+                if (configuredRenderer(window.lanlan_config) === 'vrm'
+                    && window.AvatarRuntimeHost
+                    && typeof window.AvatarRuntimeHost.markActive === 'function'
+                    && (window.AvatarRuntimeHost.getActiveKind?.() !== 'vrm'
+                        || window.AvatarRuntimeHost.getLatestRequestedKind?.() !== 'vrm')) {
+                    window.AvatarRuntimeHost.markActive('vrm', { source: 'catgirl-switch-rollback' });
+                }
             } catch (recoveryErr) {
                 console.warn('[猫娘切换] VRM UI 恢复出错:', recoveryErr);
             }
@@ -803,7 +810,48 @@
             console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件');
             return true;
         }
-        const renderer = configuredRenderer(currentConfig);
+        // 若 VRM→PNGTuber 热切换仍处于未提交暂存阶段，校验接力记录身份与令牌，
+        // 避免角色切换把临时的 pngtuber 记成切换前配置（失败回滚时导致 VRM 工具栏守卫误拦截）。
+        const pendingHotVrmRelay = (() => {
+            const relay = window._nekoPendingHotSwitchVrm || null;
+            if (!relay || !relay.prevVrmConfig) return null;
+            if (String(currentConfig?.model_type || '').trim().toLowerCase() !== 'pngtuber') return null;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return null;
+            if (relay.manager !== mgr || relay.model !== mgr.currentModel) return null;
+            if ((mgr._activeLoadToken ?? null) !== relay.expectedVrmToken) return null;
+            const host = window.AvatarRuntimeHost || null;
+            const hostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+            if (relay.expectedHostToken !== null && hostToken !== null && relay.expectedHostToken !== hostToken) {
+                return null;
+            }
+            const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+            const hostLatestKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+            if ((hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+                || (hostLatestKind && hostLatestKind !== 'vrm' && hostLatestKind !== 'pngtuber')) {
+                return null;
+            }
+            return relay;
+        })();
+        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
+        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
+        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
+        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
+        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
+        //     后续分支走偏（preload 穿透逻辑读这两个字段）
+        const previousLanlanConfig = {
+            lanlan_name: (currentConfig && currentConfig.lanlan_name) || '',
+            model_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.modelType || 'vrm')
+                : ((currentConfig && currentConfig.model_type) || ''),
+            live3d_sub_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.live3dSubType || '')
+                : ((currentConfig && currentConfig.live3d_sub_type) || ''),
+            vrm_model: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.vrmModel || pendingHotVrmRelay.model?.url || '')
+                : '',
+        };
+        const renderer = configuredRenderer(previousLanlanConfig);
         const localModelPage = ownsLocalRenderer();
         let coldTarget = null;
         let coldVrmLoad = null;
@@ -816,17 +864,6 @@
         S.isSwitchingCatgirl = true;
         _switchOldSocket = S.socket;
         _switchOldHeartbeat = S.heartbeatInterval;
-        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
-        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
-        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
-        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
-        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
-        //     后续分支走偏（preload 穿透逻辑读这两个字段）
-        const previousLanlanConfig = {
-            lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
-            model_type: (window.lanlan_config && window.lanlan_config.model_type) || '',
-            live3d_sub_type: (window.lanlan_config && window.lanlan_config.live3d_sub_type) || '',
-        };
         const restorePreviousLanlanConfig = () => {
             rolledBackRenderer = previousRenderer;
             if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
@@ -856,6 +893,17 @@
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                if (previousLanlanConfig.vrm_model && !window.vrmModel) {
+                    window.vrmModel = previousLanlanConfig.vrm_model;
+                }
+                if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (pendingHotVrmRelay?.provisionalShown
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_e) { /* ignore */ }
+                }
                 // Roll back the avatar identity, not the high-water mark of observed receipts.
                 if (isChatFollower && S._committedChatScopeRevision !== undefined) {
                     window.lanlan_config.switch_revision = S._committedChatScopeRevision;

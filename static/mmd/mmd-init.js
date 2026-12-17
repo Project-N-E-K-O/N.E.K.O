@@ -680,6 +680,11 @@ async function autoInitMMDOnMainPage() {
             }
             const detail = (window.t && window.t('mmd.managerInitFailed')) || 'MMD 管理器初始化失败';
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail });
+            if (!window.appState?.isSwitchingCatgirl
+                && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
+                && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
+                window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
+            }
             return;
         }
         if (manager) {
@@ -810,6 +815,11 @@ async function autoInitMMDOnMainPage() {
             console.error('[MMD Init] MMD 自动加载失败:', e);
             if (deferredFailure) window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'failed' });
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
+            if (!window.appState?.isSwitchingCatgirl
+                && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'mmd'
+                && window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true) {
+                window.AvatarRuntimeHost.getAdapter('vrm').retirePendingCommit();
+            }
         }
     } finally {
         if (!stillOwnsStartup()) window.MMDLoadingOverlay.end(loadingSessionId);

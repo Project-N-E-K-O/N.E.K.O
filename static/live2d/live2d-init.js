@@ -1055,6 +1055,13 @@ async function _initLive2DModelInner(replacement) {
     } catch (error) {
         console.error('Live2D 管理器自动初始化失败:', error);
         console.error('错误堆栈:', error.stack);
+        if (error?.name !== 'LoadSuperseded'
+            && !window.appState?.isSwitchingCatgirl
+            && (window.lanlan_config?.model_type || 'live2d').toLowerCase() === 'live2d'
+            && window.AvatarRuntimeHost?.getLatestRequestedKind?.() === 'live2d'
+            && isDeferredHiddenVrmForLive2D()) {
+            window.AvatarRuntimeHost?.getAdapter?.('vrm')?.retirePendingCommit?.();
+        }
     }
 }
 
@@ -1220,22 +1227,23 @@ function createLive2DAvatarAdapter() {
                 if (!mgr) {
                     return { aborted: true, reason: 'missing-manager' };
                 }
+                const initialLoadToken = mgr._activeLoadToken ?? 0;
                 const isLoadSuperseded = (expectedToken = null) => Boolean(
                     (guard && typeof guard.isStale === 'function' && guard.isStale())
                     || getManager() !== mgr
-                    || (expectedToken !== undefined && expectedToken !== null && mgr._activeLoadToken !== expectedToken)
+                    || (expectedToken !== undefined && expectedToken !== null && (mgr._activeLoadToken ?? 0) !== expectedToken)
                 );
                 if (typeof mgr.ensurePIXIReady === 'function') {
                     try {
                         await mgr.ensurePIXIReady('live2d-canvas', 'live2d-container');
                     } catch (err) {
-                        if (isLoadSuperseded()) {
+                        if (isLoadSuperseded(initialLoadToken)) {
                             return { stale: true };
                         }
                         throw err;
                     }
                 }
-                if (isLoadSuperseded()) {
+                if (isLoadSuperseded(initialLoadToken)) {
                     return { stale: true };
                 }
                 if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
