@@ -1,6 +1,7 @@
 """Local-only checks at the ordinary query handler and messenger candidate."""
 
 import asyncio
+from itertools import product
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -197,8 +198,14 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
     assert not branches(host)
 
 
-@pytest.mark.parametrize("material", ["image", "screen_text", "plain"])
-@pytest.mark.parametrize("switch", ["unchanged", "off", "off_on", "saved_off", "read_error", "takeover"])
+@pytest.mark.parametrize("switch,material", [
+    *product(
+        ("unchanged", "off", "off_on", "saved_off", "read_error", "takeover"),
+        ("image", "screen_text", "plain", "activity"),
+    ),
+    ("unchanged", "activity_only"),
+    ("saved_off", "activity_only"),
+])
 async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, tmp_path, material, switch):
     from types import SimpleNamespace
 
@@ -208,7 +215,8 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     from utils import preferences
 
     manager.state = SimpleNamespace(is_proactive_preempted=lambda _: False)
-    manager._proactive_vision_enabled = True
+    activity = material in ("activity", "activity_only")
+    manager._proactive_vision_enabled = material != "activity_only"
     manager._proactive_vision_revocation_epoch = 0
     host = get_runtime(manager)
     pool = resources.InferenceBudget(max_concurrent=1)
@@ -271,18 +279,25 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
 
     build = generation.build_messenger_turn_payload
     marker = "SYNTHETIC-SCREEN-NOTE"
+    activity_marker = "SYNTHETIC-ACTIVITY-NOTE"
+
+    async def activity_privacy():
+        return await preferences.ais_privacy_mode_enabled(fail_closed=True)
 
     def capture(**kwargs):
         payload = build(**kwargs)
         assert bool(payload["images"]) == (material == "image")
         assert (marker in payload["prompt_text"]) == (material == "screen_text")
+        assert (activity_marker in payload["prompt_text"]) == activity
+        if activity:
+            assert payload["context_tier"] == ("activity" if material == "activity_only" else "screen")
         # Queued after preparation, before the partition's scheduled request.
         asyncio.get_running_loop().call_soon(switch_screen)
         return payload
 
     monkeypatch.setattr(generation, "build_messenger_turn_payload", capture)
     context = generation.Phase2PromptContext(
-        music_playing_hint="", character_prompt="", inner_thoughts="", state_section="",
+        music_playing_hint="", character_prompt="", inner_thoughts="", state_section=activity_marker if activity else "",
         memory_context="", recent_chats_section="", screen_section=marker if material == "screen_text" else "",
         external_section="", music_section="", meme_section="", source_instruction="", output_format_section="",
     )
@@ -295,7 +310,7 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             dynamic_context="", screenshot_b64="data:image/png;base64,VEVTVA==" if material == "image" else None,
             focus_thinking=False, expects_source_tag=True, active_channels=[], selected_music_link=None,
             selected_meme_link=None, music_content=None, meme_content=None, is_playing_music=False,
-            music_cooldown=False, messenger_privacy_mode_check=AsyncMock(return_value=False),
+            music_cooldown=False, messenger_privacy_mode_check=activity_privacy if activity else AsyncMock(return_value=False),
             vision_consent_required=material == "screen_text", prompt_context=context, on_model_reply=reply,
         )
         stopped = switch != "unchanged" and material != "plain"
