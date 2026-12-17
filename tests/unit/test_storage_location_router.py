@@ -713,6 +713,106 @@ def storage_launch_environment(monkeypatch):
         reset_config_manager_cache()
 
 
+@pytest.fixture
+def hobby_launch_roots(tmp_path, monkeypatch, storage_launch_environment):
+    from launcher_core import runtime as launcher
+
+    standard = tmp_path.resolve() / "standard"
+    source = standard / "N.E.K.O"
+    target = tmp_path.resolve() / "target" / "N.E.K.O"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+
+    (source / "config").mkdir(parents=True)
+    (source / "config/characters.json").write_bytes(b"{}")
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    return manager, source, target
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["published", "backed_up"])
+def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
+    tmp_path, monkeypatch, hobby_launch_roots, boundary,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, boundary)
+    transaction = Path(migration.migration_transaction_root(load_storage_migration(manager)))
+
+    def start():
+        result = launcher._resolve_storage_layout_for_launch()
+        assert result["layout"]["selected_root"] == str(source)
+        return result["migration_result"]
+
+    def client():
+        return _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
+
+    selection = {"selected_root": str(source), "selection_source": "recovered"}
+    if boundary == "backed_up":
+        publish = migration._publish_without_overwrite
+
+        def unavailable(staged, destination, **kwargs):
+            if destination.name.startswith("hobbies.neko-kept-"):
+                raise OSError("cannot move the retained copy")
+            return publish(staged, destination, **kwargs)
+
+        with monkeypatch.context() as failure:
+            failure.setattr(migration, "_publish_without_overwrite", unavailable)
+            assert start()["error_code"] == "migration_hobby_keep_failed"
+        with client() as api:
+            status = api.get("/api/storage/location/status").json()
+            assert not status["ready"] and status["blocking_reason"] == "migration_pending"
+            detail = status["migration"]
+            assert not detail["can_accept_target"]
+            assert detail["status"] == "rollback_required"
+            assert detail["error_code"] == "migration_hobby_keep_failed"
+            assert Path(detail["transaction_root"]) == transaction
+            assert not detail["retained_hobby_paths"]
+            assert api.post("/api/storage/location/select", json=selection).status_code == 409
+        assert (transaction / "stage" / _BOOK).read_bytes() == original
+        assert (source / _BOOK).read_bytes() == original
+        assert any(
+            copy.is_file() and copy.read_bytes() == previous
+            for copy in (target / _BOOK, transaction / "backup" / _BOOK)
+        )
+
+    assert start()["error_code"] == "migration_requires_newer_version"
+    with client() as api:
+        before = api.get("/api/storage/location/bootstrap").json()
+        assert before["recovery_required"] and not before["migration_pending"]
+        (location,) = before["migration"]["retained_hobby_paths"]
+    kept = Path(location)
+    assert kept.is_absolute() and kept.is_relative_to(target / "companion")
+    assert not kept.is_relative_to(target / _BOOK.parent)
+    assert not transaction.exists()
+    assert not start()["attempted"]
+    with client() as api:
+        status = api.get("/api/storage/location/status").json()
+        assert not status["ready"] and status["blocking_reason"] == "recovery_required"
+        assert status["migration"]["retained_hobby_paths"] == [location]
+        assert (kept / _BOOK.name).read_bytes() == original
+        if boundary == "backed_up":
+            # The user already archived this copy. Do not advertise a stale path.
+            kept.rename(tmp_path / "archived")
+            assert not api.get("/api/storage/location/bootstrap").json()["migration"]["retained_hobby_paths"]
+        selected = api.post("/api/storage/location/select", json=selection).json()
+        assert selected["result"] == "continue_current_session"
+        assert api.get("/api/storage/location/status").json()["ready"]
+    assert not start()["attempted"]
+    assert (source / _BOOK).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+    retained = tmp_path / "archived" if boundary == "backed_up" else kept
+    assert (retained / _BOOK.name).read_bytes() == original
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("scenario", "selection", "reader_error", "writer_error"),
@@ -726,7 +826,7 @@ def storage_launch_environment(monkeypatch):
     ],
 )
 def test_hobby_recovery_launcher_keeps_the_authoritative_root(
-    tmp_path, monkeypatch, storage_launch_environment, scenario, selection, reader_error, writer_error,
+    hobby_launch_roots, scenario, selection, reader_error, writer_error,
 ):
     from launcher_core import runtime as launcher
     from utils.storage.migration import MIGRATED_RUNTIME_ENTRY_NAMES
@@ -735,22 +835,13 @@ def test_hobby_recovery_launcher_keeps_the_authoritative_root(
     # copy it, or adopt an existing legacy target without replacing its work.
     error = writer_error if "companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES else reader_error
 
-    standard = tmp_path.resolve() / "standard"
-    source = standard / "N.E.K.O"
-    target = tmp_path.resolve() / "target" / "N.E.K.O"
-    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
-    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
-    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    manager, source, target = hobby_launch_roots
 
     def put(root, relative, data):
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
-    put(source, "config/characters.json", b"{}")
-    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
-    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
-    save_storage_policy(manager, selected_root=source, selection_source="current")
     work = "companion/hobbies/role.sqlite"
     if scenario in ("source_hobbies", "committed"):
         put(source, work, b"source-work")
@@ -788,6 +879,7 @@ def test_hobby_recovery_launcher_keeps_the_authoritative_root(
             assert status["blocking_reason"] == "recovery_required"
             assert not status["storage"]["migration_pending"]
             assert status["migration"]["error_code"] == error
+            assert not status["migration"].get("retained_hobby_paths")
             result = client.post("/api/storage/location/select", json={
                 "selected_root": str(source), "selection_source": "recovered",
             }).json()
