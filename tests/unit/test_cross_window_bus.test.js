@@ -3527,6 +3527,127 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
             assert.equal(healedEntry.value, '80', 'healed entry restores persisted 80 and never leaks persist:false preview 55');
             assert.equal(concDisk.get('subtitleOpacity'), '99', 'self-heal must NOT overwrite legacy value key');
         }
+
+        // --- Case E (#1020 P2 + Nit): Legacy shared map leftover on disk must NEVER cause removeItem or racy delete ---
+        // to resurrect deleted per-key entries or roll back non-writing peers to legacy shared-map values;
+        // and self-heal QuotaExceededError (scheduleRetry:false) must log non-retry warning and schedule 0 timers.
+        {
+            const legacyDisk = new Map([
+                ['subtitleOpacity', '25'],
+                ['neko_subtitle_sync_meta_v1', JSON.stringify({
+                    version: 1,
+                    keyWrites: { subtitleOpacity: { writeId: 100, writerId: 'OLD-APP' } },
+                    keyValues: { subtitleOpacity: '25' },
+                })],
+            ]);
+            const legacyWriteLog = [];
+            let throwOnNextPerKeySet = false;
+            const legacyStorage = {
+                getItem: (k) => (legacyDisk.has(k) ? legacyDisk.get(k) : null),
+                setItem: (k, v) => {
+                    if (throwOnNextPerKeySet && k === 'neko_subtitle_sync_meta_v1:subtitleOpacity') {
+                        throwOnNextPerKeySet = false;
+                        const qErr = new Error('QuotaExceededError');
+                        qErr.name = 'QuotaExceededError';
+                        throw qErr;
+                    }
+                    legacyWriteLog.push(String(k));
+                    legacyDisk.set(String(k), String(v));
+                },
+                removeItem: (k) => { legacyDisk.delete(String(k)); },
+            };
+
+            // Writer window A upgrades and persists subtitleOpacity=80 while legacy neko_subtitle_sync_meta_v1 remains on disk.
+            const winLegacyA = makeSharedWin('/subtitle', null, legacyStorage);
+            winLegacyA.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80 });
+            const opMetaA = JSON.parse(legacyDisk.get('neko_subtitle_sync_meta_v1:subtitleOpacity'));
+            assert.equal(opMetaA.value, '80');
+            assert.ok(legacyDisk.has('neko_subtitle_sync_meta_v1'), 'legacy shared map remains on disk after upgrade');
+
+            // Non-writing peer window B booted with opacity=80 and NO memToken, then observes the same storage.
+            let peerBUsesLiveStorage = false;
+            const peerBBootDisk = new Map([['subtitleOpacity', '80']]);
+            const peerBStorage = {
+                getItem: (k) => (peerBUsesLiveStorage
+                    ? legacyStorage.getItem(k)
+                    : (peerBBootDisk.has(k) ? peerBBootDisk.get(k) : null)),
+                setItem: (k, v) => legacyStorage.setItem(k, v),
+                removeItem: (k) => legacyStorage.removeItem(k),
+            };
+            const winLegacyB = makeSharedWin('/chat', null, peerBStorage);
+            assert.equal(winLegacyB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80);
+            peerBUsesLiveStorage = true;
+
+            // E1: External removeItem('neko_subtitle_sync_meta_v1:subtitleOpacity') (newValue: null)
+            // must NOT resurrect the deleted key on writer A and must NOT roll back peer B to legacy '25'.
+            legacyDisk.delete('neko_subtitle_sync_meta_v1:subtitleOpacity');
+            legacyWriteLog.length = 0;
+            winLegacyA.win.dispatchEvent({
+                type: 'storage',
+                key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                newValue: null,
+                storageArea: winLegacyA.win.localStorage,
+            });
+            assert.deepEqual(legacyWriteLog, [], 'E1: removeItem must trigger 0 writes on writer A despite legacy map on disk');
+            assert.equal(legacyDisk.has('neko_subtitle_sync_meta_v1:subtitleOpacity'), false, 'E1: deleted per-key entry must stay deleted');
+
+            winLegacyB.win.dispatchEvent({
+                type: 'storage',
+                key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                newValue: null,
+                storageArea: winLegacyB.win.localStorage,
+            });
+            assert.equal(winLegacyB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'E1: removeItem must NOT roll back peer B to legacy 25');
+            assert.deepEqual(legacyWriteLog, [], 'E1: peer B must trigger 0 writes on removeItem');
+
+            // E2: Racy stale setItem followed by removeItem before async storage event fires (evt.newValue is non-null,
+            // but per-key entry is absent on disk while legacy map 100/'25' still exists) -> 0 resurrection & 0 rollback!
+            const staleRacePayload = JSON.stringify({
+                token: { writeId: opMetaA.token.writeId - 1, writerId: 'STALE-RACE' },
+                value: '20',
+            });
+            winLegacyA.win.dispatchEvent({
+                type: 'storage',
+                key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                newValue: staleRacePayload,
+                storageArea: winLegacyA.win.localStorage,
+            });
+            assert.deepEqual(legacyWriteLog, [], 'E2: racy setItem+removeItem must trigger 0 resurrection writes on writer A');
+            assert.equal(legacyDisk.has('neko_subtitle_sync_meta_v1:subtitleOpacity'), false, 'E2: deleted per-key entry must stay deleted on racy event');
+
+            winLegacyB.win.dispatchEvent({
+                type: 'storage',
+                key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                newValue: staleRacePayload,
+                storageArea: winLegacyB.win.localStorage,
+            });
+            assert.equal(winLegacyB.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80, 'E2: racy setItem+removeItem must NOT roll back peer B to legacy 25');
+
+            // E3: Self-heal QuotaExceededError (scheduleRetry: false) logs accurate non-retry warning and schedules 0 timers.
+            legacyDisk.set('neko_subtitle_sync_meta_v1:subtitleOpacity', staleRacePayload);
+            const warnCalls = [];
+            const origWarn = winLegacyA.sandbox.console.warn;
+            const origSetTimeout = winLegacyA.sandbox.setTimeout;
+            let scheduledTimers = 0;
+            winLegacyA.sandbox.console.warn = (...args) => { warnCalls.push(args.map(String).join(' ')); };
+            winLegacyA.sandbox.setTimeout = (...args) => { scheduledTimers += 1; return origSetTimeout(...args); };
+            throwOnNextPerKeySet = true;
+            try {
+                winLegacyA.win.dispatchEvent({
+                    type: 'storage',
+                    key: 'neko_subtitle_sync_meta_v1:subtitleOpacity',
+                    newValue: staleRacePayload,
+                    storageArea: winLegacyA.win.localStorage,
+                });
+            } finally {
+                winLegacyA.sandbox.console.warn = origWarn;
+                winLegacyA.sandbox.setTimeout = origSetTimeout;
+            }
+            assert.equal(scheduledTimers, 0, 'E3: self-heal failure with scheduleRetry:false must schedule 0 retry timers');
+            assert.equal(warnCalls.length, 1, 'E3: self-heal failure should emit exactly one console.warn');
+            assert.ok(warnCalls[0].includes('跳过重试'), `E3: warning should state 跳过重试, got: ${warnCalls[0]}`);
+            assert.ok(!warnCalls[0].includes('已安排有界重试'), `E3: warning must NOT claim 已安排有界重试, got: ${warnCalls[0]}`);
+        }
     }
 
     // (4) CR R2 Arch #3: accepted first frame + transiently rejected final update still updates Pet's replay entry
