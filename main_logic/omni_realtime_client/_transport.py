@@ -1503,6 +1503,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         and started_item_id not in self._raw_speech_started_scoped_item_ids
                     ):
                         self._cancelled_voice_started_item_id = started_item_id
+                    # Match the raw scoped-item ledger, which treats falsey IDs as absent.
+                    if event.get("item_id") and started_item_id not in self._raw_speech_started_scoped_item_ids:
+                        self._identified_voice_scope = self._tool_scope_generation
                     self._note_raw_speech_started_scope(event.get("item_id"))
                     self._speech_started_total += 1
                     logger.info("Speech detected")
@@ -1577,10 +1580,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     transcript = event.get("transcript", "")
                     transcript_accepted = True
                     if self.on_input_transcript or self.on_input_transcript_with_route:
-                        transcript_accepted = await self._deliver_input_transcript(
-                            transcript,
-                            item_id=event.get("item_id"),
-                        )
+                        # A known speech start has already advanced tool ownership.
+                        # This includes an older, identified transcript arriving late.
+                        # The id-less compatibility marker alone is not evidence.
+                        if already_scoped and event.get("item_id"):
+                            self._scoped_transcript_task = asyncio.current_task()
+                        try:
+                            transcript_accepted = await self._deliver_input_transcript(
+                                transcript,
+                                item_id=event.get("item_id"),
+                            )
+                        finally:
+                            self._scoped_transcript_task = None
                         if await retire_if_replaced():
                             return
                     if (

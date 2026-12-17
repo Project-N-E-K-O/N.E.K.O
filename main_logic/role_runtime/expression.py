@@ -214,7 +214,8 @@ def observe_voice(
     owner = manager._role_runtime
     if not owner.current():
         return
-    interrupt(manager)
+    session = getattr(manager, "session", None)
+    interrupt(manager, scoped_transcript=getattr(session, "delivering_scoped_transcript", False) is True)
     expression = owner.component("expression")
     if expression is not None and expression.sources:
         turn = Turn(owner, text, "voice", owner.input_revision, can_read_advice=on_role_advice is not None)

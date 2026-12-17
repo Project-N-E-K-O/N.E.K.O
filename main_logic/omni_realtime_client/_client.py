@@ -205,6 +205,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # reads as already scoped and a stale tool result can cross into it.
         self._raw_speech_started_scope_pending_transcript = False
         self._raw_speech_started_scoped_item_ids: List[str] = []
+        self._identified_voice_scope: int | None = None
+        self._scoped_transcript_task = None
         self._tool_tasks: set[asyncio.Task] = set()
         # Tool tasks that can no longer produce a usable result, whatever
         # retired them. Recorded rather than re-derived: see

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 
@@ -363,10 +364,27 @@ class _ToolingMixin:
             if registry.get(batch.registry_key) is batch:
                 registry.pop(batch.registry_key, None)
 
+    @property
+    def delivering_scoped_transcript(self) -> bool:
+        """Only the native callback for an already identified utterance."""
+        return self._scoped_transcript_task is not None and self._scoped_transcript_task is asyncio.current_task()
+
+    def capture_voice_tool(self, call: ToolCall) -> Callable[[], bool] | None:
+        """Reuse the owner of a live tool from an identified speech start."""
+        if self._identified_voice_scope != self._tool_scope_generation:
+            return None
+        entry = self._tool_batch_entries_by_task().get(asyncio.current_task())
+        if entry is None or entry.call is not call:
+            return None
+        owner = entry.owner
+        return lambda: self._tool_task_owner_is_current(owner)
+
     def _advance_tool_scope(self) -> tuple[asyncio.Task, ...]:
         """Retire every tool owned by the preceding user/connection scope."""
 
         self._tool_scope_generation = getattr(self, "_tool_scope_generation", 0) + 1
+        self._identified_voice_scope = None
+        self._scoped_transcript_task = None
         getattr(self, "_cancelled_tool_call_ids", set()).clear()
         # Batches are keyed by the scope they were opened in, so the entries
         # below could never be matched again anyway; dropping them keeps the
