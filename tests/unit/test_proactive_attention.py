@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from main_logic.proactive_chat import contracts, generation, service
-from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
+from main_logic.proactive_chat.attention import DispatchSkipped, FirstOutputGuard, Opportunity, ProactiveDispatch
 from main_logic.role_runtime import composition, expression, resources, runtime
 from main_logic.session_state import SessionStateMachine
 
@@ -215,14 +215,42 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error"])
-async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
+@pytest.mark.parametrize(
+    "case",
+    [
+        "busy", "disabled", "success", "session", "fallback", "cancelled", "error", "stale", "work",
+        "install", "partition", "expired", "oversize", "takeover",
+    ],
+)
+async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, caplog, case):
+    from main_logic.role_runtime import execution
+
+    caplog.set_level("INFO", logger=execution.__name__)
     if case == "disabled":
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
-    mgr.state = SimpleNamespace(is_proactive_preempted=lambda sid: False)
+    if case in {"success", "session"}:
+        mgr.session = object()
+
+    def in_partition():
+        return any(session.kind == "messenger" for session in opening.owner.kernel.list_sessions())
+
+    def current():
+        # Work changes only after partition admission, before the actual request.
+        if case == "work" and in_partition():
+            work.revision = 1
+        return opening.current()
+
+    mgr.state = SimpleNamespace(is_proactive_preempted=lambda sid: case == "stale" and in_partition())
+    if case == "work":
+        work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0))
     opening = Opportunity.capture(mgr)
-    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current) if opening else None
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, current) if opening else None
+    if case == "install":
+        monkeypatch.setattr(execution, "get_runtime", Mock(side_effect=RuntimeError("synthetic install")))
+    if case == "expired":
+        clock = Mock(return_value=opening.owner.kernel._clock())
+        monkeypatch.setattr(opening.owner.kernel, "_clock", clock)
 
     async def request(*args, **kwargs):
         assert pool.snapshot()["proactive"]["active"] == (0 if case == "disabled" else 1)
@@ -230,7 +258,20 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
             raise asyncio.CancelledError
         if case == "error":
             raise RuntimeError("synthetic failure")
-        return SimpleNamespace(succeeded=case == "success", text="ok")
+        if case in {"success", "session"}:
+            assert in_partition()
+        if case == "session":
+            # The role remains live. Only its underlying conversation changes.
+            mgr.session = object()
+        if case == "expired":
+            clock.return_value += execution._MESSENGER.ttl + 1
+            return SimpleNamespace(succeeded=True, text="late draft")
+        if case == "oversize":
+            return SimpleNamespace(succeeded=True, text="超" * 3000)
+        if case == "takeover":
+            mgr.last_user_engagement_time = 50.0
+            return SimpleNamespace(succeeded=True, text="discard this")
+        return SimpleNamespace(succeeded=case in {"success", "session"}, text="ok")
 
     async def complete(**kwargs):
         assert pool.snapshot()["proactive"]["active"] == 0
@@ -245,7 +286,9 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
     monkeypatch.setattr(generation, "_generate_phase2_stream", fallback)
     monkeypatch.setattr(generation, "_finalize_messenger_phase2_output", finish)
     monkeypatch.setattr(generation, "_release_proactive_turn", release)
+    model_reply = Mock()
     phase = generation._run_phase2_generation(
+        on_model_reply=model_reply,
         dispatch=dispatch, round_is_current=dispatch.current if dispatch else None, mgr=mgr, proactive_sid="s",
         model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
         lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
@@ -266,12 +309,55 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         elif case in {"cancelled", "error"}:
             with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
                 await phase
+        elif case in {"stale", "takeover"}:
+            body = (await phase).result.body
+            assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert "user takeover" in body["message"]
+            if case == "stale":
+                release.assert_awaited_once_with(mgr, "s")
+            else:
+                release.assert_not_awaited()
+        elif case in {"work", "session"}:
+            body = (await phase).result.body
+            assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert "user" not in body["message"]
+            assert not opening.current() and not mgr.state.is_proactive_preempted("s")
+            release.assert_not_awaited()
+        elif case in {"install", "partition", "expired", "oversize"}:
+            if case == "partition":
+                with execution._MESSENGER.work(opening.owner):
+                    body = (await phase).result.body
+            else:
+                body = (await phase).result.body
+            assert opening.current() and not mgr.state.is_proactive_preempted("s")
+            assert body["reason_code"] == "PASS_MESSENGER_UNAVAILABLE"
+            assert body["stage"] == contracts.PROACTIVE_STAGE_GENERATION
+            assert "user" not in body["message"]
+            diagnostic = {
+                "install": "runtime installation failed",
+                "partition": "partition unavailable",
+                "expired": "partition read ended without a current result",
+                "oversize": "receipt invalid",
+            }[case]
+            assert diagnostic in caplog.text and "user takeover" not in caplog.text
+            release.assert_awaited_once_with(mgr, "s")
         else:
             assert (await phase).result.body == {"done": True}
-        assert messenger.await_count == int(case != "busy")
+        attempted = case not in {"busy", "stale", "work", "install", "partition"}
+        assert messenger.await_count == int(attempted)
+        if case in {"success", "session"}:
+            assert opening.owner.input_revision == opening.turn and not in_partition()
+            guard = FirstOutputGuard.for_turn(dispatch)
+            assert guard() == (case == "success")
+        # An offer counts once the model has replied, even if the draft must not be delivered.
+        assert model_reply.call_count == int(case in {"success", "session", "expired", "oversize", "takeover"})
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
-        assert pool.snapshot()["proactive"]["attempts"] == int(case not in {"busy", "disabled"})
+        if fallback.await_count:
+            assert fallback.await_args.kwargs["on_model_reply"] is model_reply
+        counts = pool.snapshot()["proactive"]
+        assert counts["attempts"] == int(attempted and case != "disabled")
+        assert counts["usage_reports"] == 0
         assert pool.diagnostics()["active"] == 0
     finally:
         await runtime.close_all([mgr])
