@@ -715,6 +715,102 @@ def storage_launch_environment(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
+    ("scenario", "selection", "reader_error", "writer_error"),
+    [
+        ("no_hobbies", "custom", None, None),
+        ("source_hobbies", "custom", "migration_requires_newer_version", None),
+        ("target_hobbies", "custom", "target_confirmation_required", "target_confirmation_required"),
+        ("target_hobbies", "legacy", "target_confirmation_required", None),
+        ("target_hobbies", "recovered", "target_confirmation_required", None),
+        ("committed", "custom", None, None),
+    ],
+)
+def test_hobby_recovery_launcher_keeps_the_authoritative_root(
+    tmp_path, monkeypatch, storage_launch_environment, scenario, selection, reader_error, writer_error,
+):
+    from launcher_core import runtime as launcher
+    from utils.storage.migration import MIGRATED_RUNTIME_ENTRY_NAMES
+
+    # A recovery-only release must not leave newer data behind. A writer can
+    # copy it, or adopt an existing legacy target without replacing its work.
+    error = writer_error if "companion/hobbies" in MIGRATED_RUNTIME_ENTRY_NAMES else reader_error
+
+    standard = tmp_path.resolve() / "standard"
+    source = standard / "N.E.K.O"
+    target = tmp_path.resolve() / "target" / "N.E.K.O"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+
+    def put(root, relative, data):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    put(source, "config/characters.json", b"{}")
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    work = "companion/hobbies/role.sqlite"
+    if scenario in ("source_hobbies", "committed"):
+        put(source, work, b"source-work")
+    if scenario in ("target_hobbies", "committed"):
+        put(target, work, b"target-work")
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source=selection,
+    )
+    if scenario == "committed":
+        # Simulate a newer writer that switched roots just before the process stopped.
+        put(target, "config/characters.json", b'{"active":true}')
+        save_storage_policy(manager, selected_root=target, selection_source="custom")
+        save_storage_migration(manager, {
+            **checkpoint, "status": "committing", "published_entries": ["config", "companion/hobbies"],
+        })
+
+    first = launcher._resolve_storage_layout_for_launch()
+    selected = source if error else target
+    assert first["layout"]["selected_root"] == str(selected)
+    assert first["migration_result"]["attempted"]
+    assert first["migration_result"]["completed"] is (error is None)
+    if error:
+        assert first["migration_result"]["error_code"] == error
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert not restarted["migration_result"]["attempted"]
+    assert restarted["layout"]["selected_root"] == str(selected)
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert Path(manager.app_docs_dir) == selected
+
+    if error:
+        assert not (target / "config/characters.json").exists()
+        assert (source / "config/characters.json").read_bytes() == b"{}"
+        with _build_client(manager) as client:
+            status = client.get("/api/storage/location/status").json()
+            assert status["blocking_reason"] == "recovery_required"
+            assert not status["storage"]["migration_pending"]
+            assert status["migration"]["error_code"] == error
+            result = client.post("/api/storage/location/select", json={
+                "selected_root": str(source), "selection_source": "recovered",
+            }).json()
+            assert result["result"] == "continue_current_session"
+            assert client.get("/api/storage/location/status").json()["ready"]
+        assert load_storage_migration(manager) is None
+        assert load_storage_policy(manager)["selected_root"] == str(source)
+    else:
+        expected = b'{"active":true}' if scenario == "committed" else b"{}"
+        assert (target / "config/characters.json").read_bytes() == expected
+        assert load_storage_migration(manager)["status"] == "completed"
+        if scenario == "source_hobbies":
+            assert (target / work).read_bytes() == b"source-work"
+        if scenario == "no_hobbies":
+            assert not (target / "companion/hobbies").exists()
+    if scenario in ("source_hobbies", "committed"):
+        assert (source / work).read_bytes() == b"source-work"
+    if scenario in ("target_hobbies", "committed"):
+        assert (target / work).read_bytes() == b"target-work"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
     "standard_parts",
     [("AppData", "Local"), ("Library", "Application Support")],
     ids=["windows-path", "macos-path"],
