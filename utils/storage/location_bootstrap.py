@@ -116,6 +116,28 @@ def derive_storage_blocking_reason(
     return ""
 
 
+def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> list[str]:
+    """A missing or unavailable display path cannot block choosing the original root."""
+    paths = checkpoint.get("retained_hobby_paths")
+    if not isinstance(paths, list):
+        return []
+    parent = Path(str(checkpoint.get("target_root") or "")) / "companion"
+    visible = []
+    for value in paths:
+        if not isinstance(value, str):
+            continue
+        path = Path(value)
+        if path.parent != parent or not path.name.startswith("hobbies.neko-kept-"):
+            continue
+        try:
+            if path.is_dir():
+                visible.append(value)
+        except OSError:
+            # Keep the confirmed receipt. The next status poll can try again.
+            continue
+    return visible
+
+
 def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_migration_result: str) -> dict[str, Any]:
     checkpoint = migration_checkpoint if isinstance(migration_checkpoint, dict) else {}
     error_message = str(checkpoint.get("error_message") or "").strip()
@@ -144,13 +166,7 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         # prefix>) that holds the original data after a publish conflict.
         "txid": str(checkpoint.get("txid") or "").strip(),
         "transaction_root": migration_transaction_root(checkpoint),
-        "retained_hobby_paths": [
-            path for path in checkpoint.get("retained_hobby_paths") or []
-            if isinstance(path, str)
-            and Path(path).parent == Path(str(checkpoint.get("target_root") or "")) / "companion"
-            and Path(path).name.startswith("hobbies.neko-kept-")
-            and Path(path).is_dir()
-        ],
+        "retained_hobby_paths": _visible_retained_hobbies(checkpoint),
         "can_accept_target": can_accept_paused_migration_target(checkpoint),
         "error_message": error_message,
         "last_error": error_message or _extract_last_error(last_migration_result),
