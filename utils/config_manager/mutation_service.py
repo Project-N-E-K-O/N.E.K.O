@@ -427,6 +427,7 @@ class ConfigMutationService:
                 if lock is not None:
                     return lock
             except AttributeError:
+                # Bare __new__ instances without _workshop_config_lock fall back to lazy lock creation.
                 pass
         return self._get_or_create_manager_lock("_workshop_config_lock", threading.RLock)
 
