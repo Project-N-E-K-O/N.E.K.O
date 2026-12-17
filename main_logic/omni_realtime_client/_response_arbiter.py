@@ -128,6 +128,12 @@ class ResponseAdmissionRejected(RuntimeError):
     """
 
 
+@dataclass(slots=True)
+class _ServerResponse:
+    created_at: float
+    pending_voice_terminal: bool
+
+
 @dataclass(frozen=True, slots=True)
 class ResponseDispatchResult:
     item_acknowledged: bool
@@ -391,12 +397,11 @@ class RealtimeResponseArbiter:
         # A stop, an implicit proxy reply or a competing create can still
         # produce an announcement even after dispatch reopens.
         self._unmatched_voice_origins = 0
-        self._unowned_voice_response_id: str | None = None
         self._server_vad_pending_handle: asyncio.TimerHandle | None = None
         # Bounded insertion-ordered map of live server-initiated response ids
         # to their creation loop time; see _SERVER_RESPONSE_ID_LIMIT and
         # _server_response_max_age. Created adds, terminal removes.
-        self._server_response_ids: dict[str, float] = {}
+        self._server_response_ids: dict[str, _ServerResponse] = {}
         self._idless_server_response_at: float | None = None
         # An id-less terminal may retire an owner before that response's
         # delayed response.created reaches us. Hold the lane for one bounded
@@ -1243,9 +1248,18 @@ class RealtimeResponseArbiter:
     def _content_event_response_id(event: dict[str, Any] | None) -> str | None:
         return _response_id_text((event or {}).get("response_id"))
 
-    def _remember_server_response_id(self, response_id: str) -> None:
-        self._server_response_ids.pop(response_id, None)
-        self._server_response_ids[response_id] = asyncio.get_running_loop().time()
+    def _remember_server_response_id(self, response_id: str, *, voice_candidate: bool = False) -> None:
+        previous = self._server_response_ids.pop(response_id, None)
+        # A duplicate refreshes the ordinary expiry, never its attribution.
+        # Reserve at most one outstanding origin per distinct live response.
+        if previous is not None:
+            voice_candidate = previous.pending_voice_terminal
+        elif voice_candidate:
+            reserved = sum(reply.pending_voice_terminal for reply in self._server_response_ids.values())
+            voice_candidate = reserved < self._unmatched_voice_origins
+        self._server_response_ids[response_id] = _ServerResponse(
+            asyncio.get_running_loop().time(), voice_candidate
+        )
         while len(self._server_response_ids) > _SERVER_RESPONSE_ID_LIMIT:
             del self._server_response_ids[next(iter(self._server_response_ids))]
         self._arm_stale_release_timer()
@@ -1478,8 +1492,8 @@ class RealtimeResponseArbiter:
 
         loop = asyncio.get_running_loop()
         deadlines = [
-            created_at + self._server_response_max_age
-            for created_at in self._server_response_ids.values()
+            reply.created_at + self._server_response_max_age
+            for reply in self._server_response_ids.values()
         ]
         if self._idless_server_response_at is not None:
             deadlines.append(
@@ -1522,8 +1536,8 @@ class RealtimeResponseArbiter:
         now = asyncio.get_running_loop().time()
         stale = [
             response_id
-            for response_id, created_at in self._server_response_ids.items()
-            if now - created_at >= self._server_response_max_age
+            for response_id, reply in self._server_response_ids.items()
+            if now - reply.created_at >= self._server_response_max_age
         ]
         for response_id in stale:
             del self._server_response_ids[response_id]
@@ -1604,11 +1618,9 @@ class RealtimeResponseArbiter:
         if self._server_vad_response_pending:
             self._cancel_server_vad_pending_timer()
             self._server_vad_response_pending = False
-            if fresh_id:
-                self._unmatched_voice_origins -= 1
             self._remember_seen_response_id(response_id)
             if response_id is not None:
-                self._remember_server_response_id(response_id)
+                self._remember_server_response_id(response_id, voice_candidate=fresh_id)
             else:
                 self._remember_idless_server_response()
             # Deliberately NOT offered for adoption. This branch is the one
@@ -1651,11 +1663,11 @@ class RealtimeResponseArbiter:
         # An extra server response may close a gap left by a missing start.
         # An echo of a local item/create, duplicate or id-less announcement
         # cannot do that. Require an independent terminal for this same ID.
-        if self._unmatched_voice_origins and fresh_id and self._independent_server_response():
-            self._unowned_voice_response_id = response_id
         self._remember_seen_response_id(response_id)
         if response_id is not None:
-            self._remember_server_response_id(response_id)
+            self._remember_server_response_id(
+                response_id, voice_candidate=fresh_id and self._independent_server_response()
+            )
         else:
             self._remember_idless_server_response()
         # Offer it for adoption. On a provider that starts answering as soon
@@ -1777,7 +1789,6 @@ class RealtimeResponseArbiter:
         return (
             self._response_owner is None
             and self._local_request_settled()
-            and not self._server_response_ids
             and self._idless_server_response_at is None
         )
 
@@ -1792,7 +1803,10 @@ class RealtimeResponseArbiter:
             self._unmatched_voice_origins == 1
             and response_id is not None
             and response_id not in self._seen_response_ids
-            and (self._server_vad_response_pending if server_vad else self._independent_server_response())
+            and (
+                self._server_vad_response_pending
+                if server_vad else not self._server_response_ids and self._independent_server_response()
+            )
         )
 
     def notify_server_vad_started(self) -> None:
@@ -2043,10 +2057,11 @@ class RealtimeResponseArbiter:
                     )
                 return False
         elif response_id is not None:
-            if response_id == self._unowned_voice_response_id:
-                self._unowned_voice_response_id = None
-                if self._local_request_settled() and response_id in self._server_response_ids:
-                    self._unmatched_voice_origins -= 1
+            # Both announcements can precede either terminal. Settle by ID
+            # only on actual completion, never by arrival order or eviction.
+            reply = self._server_response_ids.pop(response_id, None)
+            if reply is not None and reply.pending_voice_terminal and self._local_request_settled():
+                self._unmatched_voice_origins -= 1
             # No owner: a server-initiated response reached its terminal
             # state, so its id no longer holds the lane.
             if response_id == self._adoptable_announcement:
@@ -2060,7 +2075,6 @@ class RealtimeResponseArbiter:
                 # the id ends up neither live nor known-finished, adoption
                 # refuses it, and the started timeout tears the socket down.
                 self._adoptable_terminal_status = response_status or "completed"
-            self._server_response_ids.pop(response_id, None)
         if owner is not None:
             if not owner.ticket.started.done():
                 owner.ticket.started.set_exception(
@@ -2367,7 +2381,6 @@ class RealtimeResponseArbiter:
         self._adoptable_terminal_status = None
         self._server_vad_response_pending = False
         self._unmatched_voice_origins = 0
-        self._unowned_voice_response_id = None
         self._cancel_server_vad_pending_timer()
         self._cancel_stale_release_timer()
         self._server_response_active = False

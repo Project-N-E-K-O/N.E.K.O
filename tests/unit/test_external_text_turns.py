@@ -1178,7 +1178,7 @@ async def test_server_response_older_than_30s_within_allowance_holds_lane():
     # live server response must keep the lane closed instead of being
     # presumed dead (which let the follow-up collide with it).
     loop = asyncio.get_running_loop()
-    arbiter._server_response_ids["resp-server"] = loop.time() - 31.0
+    arbiter._server_response_ids["resp-server"].created_at = loop.time() - 31.0
     arbiter.notify_response_terminal(
         {"type": "response.done", "response": {"id": "resp-owner"}}
     )
