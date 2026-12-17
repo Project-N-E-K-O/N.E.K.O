@@ -177,7 +177,7 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
 @pytest.mark.parametrize("entry,outcome", [
     (entry, outcome)
     for entry in ("game", "chat")
-    for outcome in ("failed", "exception", "saved", "language", "during_lookup", "next_chat", "replaced")
+    for outcome in ("failed", "exception", "saved", "language", "ui_language", "during_lookup", "next_chat", "replaced")
 ] + [("game", outcome) for outcome in ("round", "window", "role", "exit")])
 async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, entry, outcome):
     from main_logic import game_hint_preferences
@@ -213,6 +213,9 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     store = Mock(side_effect=write)
     monkeypatch.setattr(game_hint_preferences, "set", store)
     accepted = label("zh-CN", "hintChoice")
+    if outcome == "ui_language":
+        manager._user_language_explicit = True
+        manager._conversation_turn_language = "zh-CN"
     if outcome == "during_lookup":
         def switch_language(language, key, *args, **kwargs):
             if key == "companionSession.gameHandbook.hintNotSaved" and language == "zh-CN":
@@ -232,6 +235,10 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
 
         if outcome == "language":
             manager.user_language = "en"
+        elif outcome == "ui_language":
+            from main_routers.websocket_router import _apply_session_language_message
+
+            _apply_session_language_message(manager, {"action": "language_update", "render_language": "en"})
         elif outcome == "next_chat":
             await asyncio.wait_for(send("你刚才是不是在放水？"), timeout=2)
         elif outcome == "round":
@@ -265,7 +272,12 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         manager.session.stream_text.assert_not_awaited()
     if outcome == "during_lookup":
         assert manager.user_language == "en"
-    if outcome in ("failed", "exception", "language", "during_lookup"):
+    if outcome == "ui_language":
+        assert manager._conversation_render_language == "en"
+        assert manager.user_language == manager._conversation_turn_language == "zh-CN"
+        assert manager._user_language_explicit is True
+        assert notices == [accepted, label("en", "hintNotSaved")]
+    elif outcome in ("failed", "exception", "language", "during_lookup"):
         assert len(notices) == 2
         assert notices[1] and notices[1] == label(manager.user_language, "hintNotSaved")
     else:

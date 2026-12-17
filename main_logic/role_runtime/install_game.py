@@ -252,13 +252,17 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
         def same_choice():
             return same_match() and (not persistent or games.choice is selection)
 
+        def notice_language():
+            # Status toasts can use a different language from the character's dialogue.
+            return getattr(manager, "_conversation_render_language", None) or _language(manager)
+
         async def notice(key):
             path = "companionSession.gameHandbook." + key
-            locale = _language(manager)
+            locale = notice_language()
             label = await asyncio.to_thread(get_locale_text, locale, path, "")
             # Refresh the wording once if the UI changed during lookup. Language
             # does not invalidate a save result. Never replay the write or notice.
-            latest = _language(manager)
+            latest = notice_language()
             if latest != locale and same_choice():
                 label = await asyncio.to_thread(get_locale_text, latest, path, label)
             if label and same_choice():
