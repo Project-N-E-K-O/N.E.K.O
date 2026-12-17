@@ -102,7 +102,12 @@ def _validate_optional_ttl_seconds(
         raise ValueError(
             f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
         )
-    val = float(ttl_seconds)
+    try:
+        val = float(ttl_seconds)
+    except OverflowError as exc:
+        raise ValueError(
+            f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
+        ) from exc
     if not math.isfinite(val) or val < 0.0:
         raise ValueError(
             f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
@@ -408,7 +413,10 @@ class TakeoverLeaseRegistry:
                 return None
             if isinstance(raw, bool) or not isinstance(raw, (int, float)):
                 return ICEBREAKER_IDLE_TTL_SECONDS
-            val = float(raw)
+            try:
+                val = float(raw)
+            except OverflowError:
+                return ICEBREAKER_IDLE_TTL_SECONDS
             if not math.isfinite(val) or val < 0.0:
                 return ICEBREAKER_IDLE_TTL_SECONDS
             return val
@@ -422,7 +430,10 @@ class TakeoverLeaseRegistry:
         if isinstance(state, dict):
             raw_mono = state.get("_last_activity_monotonic")
             if isinstance(raw_mono, (int, float)) and not isinstance(raw_mono, bool):
-                val = float(raw_mono)
+                try:
+                    val = float(raw_mono)
+                except OverflowError:
+                    return default_monotonic
                 if math.isfinite(val):
                     return val
         return default_monotonic
@@ -434,7 +445,10 @@ class TakeoverLeaseRegistry:
         raw_mono = state.get("_last_activity_monotonic")
         if not isinstance(raw_mono, (int, float)) or isinstance(raw_mono, bool):
             return False
-        val = float(raw_mono)
+        try:
+            val = float(raw_mono)
+        except OverflowError:
+            return False
         if not math.isfinite(val):
             return False
         return (current - val) >= ttl
@@ -2789,7 +2803,8 @@ class TakeoverLeaseRegistry:
         """Refresh a live, non-expired THEATER lease handle and update its session scope."""
         if lease.kind is not TakeoverKind.THEATER:
             return False
-        if ttl_seconds is not None and float(ttl_seconds) <= 0:
+        validated_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
+        if validated_ttl is not None and validated_ttl <= 0.0:
             raise ValueError("ttl_seconds must be positive")
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []
@@ -2832,8 +2847,8 @@ class TakeoverLeaseRegistry:
                     refreshed = False
                 else:
                     lease.last_refreshed_at = current
-                    if ttl_seconds is not None:
-                        lease.ttl_seconds = float(ttl_seconds)
+                    if validated_ttl is not None:
+                        lease.ttl_seconds = validated_ttl
                     self._theater_activity_claims.setdefault(lease.lanlan_name, {})[
                         lease.owner_id
                     ] = current
@@ -2862,8 +2877,8 @@ class TakeoverLeaseRegistry:
                     refreshed = False
                 else:
                     lease.last_refreshed_at = current
-                    if ttl_seconds is not None:
-                        lease.ttl_seconds = float(ttl_seconds)
+                    if validated_ttl is not None:
+                        lease.ttl_seconds = validated_ttl
                     self._theater_last_activity[lease.lanlan_name] = current
                     self._drop_legacy_rename_targets_for_locked(lease.lanlan_name)
                     self._theater_legacy_sessions.pop(lease.lanlan_name, None)
@@ -2872,6 +2887,84 @@ class TakeoverLeaseRegistry:
                     refreshed = True
         _run_release_hooks(hooks)
         return refreshed
+
+    def _has_newer_live_theater_lease_locked(
+        self,
+        key: str,
+        claim: str,
+        *,
+        after_generation: int,
+        excluded: set[str],
+        current: float,
+        ttl_seconds: float,
+    ) -> bool:
+        if claim:
+            if key:
+                candidate_chars = [key]
+                for lineage in self._theater_claim_lineages.get((key, claim), ()):
+                    if (
+                        not lineage.origin_expired
+                        and lineage.current_char
+                        and lineage.current_char not in candidate_chars
+                        and (
+                            lineage.source_generation is None
+                            or lineage.source_generation >= after_generation
+                        )
+                    ):
+                        candidate_chars.append(lineage.current_char)
+                pairs = [(char_key, claim) for char_key in candidate_chars]
+            else:
+                pairs = [
+                    (char_key, cid)
+                    for (char_key, cid) in self._theater_claim_leases
+                    if cid == claim
+                ]
+            for char_key, cid in pairs:
+                lease = self._theater_claim_leases.get((char_key, cid))
+                if (
+                    lease is None
+                    or not lease.is_live
+                    or lease.generation <= after_generation
+                    or lease.lease_id in excluded
+                ):
+                    continue
+                claims = self._theater_activity_claims.get(char_key)
+                stamp = (
+                    claims.get(cid, lease.last_refreshed_at)
+                    if claims is not None
+                    else lease.last_refreshed_at
+                )
+                eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
+                if (current - stamp) < eff_ttl:
+                    return True
+            return False
+        if not key:
+            return False
+        candidate_keys = [key]
+        alias = self._theater_legacy_rename_targets.get(key)
+        if (
+            alias is not None
+            and alias[0]
+            and alias[0] not in candidate_keys
+            and self._legacy_rename_target_matches_locked(
+                alias[0], alias[1], alias[2], current, ttl_seconds
+            )
+        ):
+            candidate_keys.append(alias[0])
+        for candidate in candidate_keys:
+            lease = self._theater_legacy_leases.get(candidate)
+            if (
+                lease is None
+                or not lease.is_live
+                or lease.generation <= after_generation
+                or lease.lease_id in excluded
+            ):
+                continue
+            stamp = self._theater_last_activity.get(candidate, lease.last_refreshed_at)
+            eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
+            if (current - stamp) < eff_ttl:
+                return True
+        return False
 
     def has_newer_live_theater_lease(
         self,
@@ -2903,73 +2996,14 @@ class TakeoverLeaseRegistry:
         key = self._theater_key(lanlan_name)
         excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
         with self._lock:
-            if claim:
-                if key:
-                    candidate_chars = [key]
-                    for lineage in self._theater_claim_lineages.get((key, claim), ()):
-                        if (
-                            not lineage.origin_expired
-                            and lineage.current_char
-                            and lineage.current_char not in candidate_chars
-                            and (
-                                lineage.source_generation is None
-                                or lineage.source_generation >= after_generation
-                            )
-                        ):
-                            candidate_chars.append(lineage.current_char)
-                    pairs = [(char_key, claim) for char_key in candidate_chars]
-                else:
-                    pairs = [
-                        (char_key, cid)
-                        for (char_key, cid) in self._theater_claim_leases
-                        if cid == claim
-                    ]
-                for char_key, cid in pairs:
-                    lease = self._theater_claim_leases.get((char_key, cid))
-                    if (
-                        lease is None
-                        or not lease.is_live
-                        or lease.generation <= after_generation
-                        or lease.lease_id in excluded
-                    ):
-                        continue
-                    claims = self._theater_activity_claims.get(char_key)
-                    stamp = (
-                        claims.get(cid, lease.last_refreshed_at)
-                        if claims is not None
-                        else lease.last_refreshed_at
-                    )
-                    eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
-                    if (current - stamp) < eff_ttl:
-                        return True
-                return False
-            if not key:
-                return False
-            candidate_keys = [key]
-            alias = self._theater_legacy_rename_targets.get(key)
-            if (
-                alias is not None
-                and alias[0]
-                and alias[0] not in candidate_keys
-                and self._legacy_rename_target_matches_locked(
-                    alias[0], alias[1], alias[2], current, ttl_seconds
-                )
-            ):
-                candidate_keys.append(alias[0])
-            for candidate in candidate_keys:
-                lease = self._theater_legacy_leases.get(candidate)
-                if (
-                    lease is None
-                    or not lease.is_live
-                    or lease.generation <= after_generation
-                    or lease.lease_id in excluded
-                ):
-                    continue
-                stamp = self._theater_last_activity.get(candidate, lease.last_refreshed_at)
-                eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
-                if (current - stamp) < eff_ttl:
-                    return True
-            return False
+            return self._has_newer_live_theater_lease_locked(
+                key,
+                claim,
+                after_generation=after_generation,
+                excluded=excluded,
+                current=current,
+                ttl_seconds=ttl_seconds,
+            )
 
     def _resolve_migrated_theater_successor_locked(
         self,
@@ -3121,24 +3155,21 @@ class TakeoverLeaseRegistry:
             return False
         if lease._registry is not None and lease._registry is not self:
             return False
+        current = time.monotonic() if now is None else now
+        excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
         with self._lock:
             if lease.generation <= self._reset_min_generation:
                 return False
-        if lease.phase is LeasePhase.REVOKED:
-            return self.has_newer_live_theater_lease(
-                lease.lanlan_name,
-                owner_id=lease.owner_id,
-                after_generation=lease.generation,
-                exclude_lease_ids=exclude_lease_ids,
-                now=now,
-                ttl_seconds=ttl_seconds,
-            )
-        if lease.phase is LeasePhase.RELEASED and lease.owner_id:
-            current = time.monotonic() if now is None else now
-            excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
-            with self._lock:
-                if lease.generation <= self._reset_min_generation:
-                    return False
+            if lease.phase is LeasePhase.REVOKED:
+                return self._has_newer_live_theater_lease_locked(
+                    self._theater_key(lease.lanlan_name),
+                    str(lease.owner_id or ""),
+                    after_generation=lease.generation,
+                    excluded=excluded,
+                    current=current,
+                    ttl_seconds=ttl_seconds,
+                )
+            if lease.phase is LeasePhase.RELEASED and lease.owner_id:
                 entries = self._theater_claim_lineages.get((lease.lanlan_name, lease.owner_id))
                 if not entries:
                     return False

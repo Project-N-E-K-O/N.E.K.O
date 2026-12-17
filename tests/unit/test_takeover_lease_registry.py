@@ -4608,7 +4608,17 @@ def test_acquire_and_icebreaker_reject_invalid_ttl_upfront_without_revoking_live
         time=lambda: 1_700_000_000.0 + clock[0],
     )
 
-    bad_ttls = (float("nan"), float("inf"), float("-inf"), -1.0, -0.001, True, False, "60")
+    bad_ttls = (
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        -1.0,
+        -0.001,
+        True,
+        False,
+        "60",
+        10**400,
+    )
 
     for kind in (TakeoverKind.ICEBREAKER, TakeoverKind.GAME, TakeoverKind.THEATER):
         hooks_fired: list[str] = []
@@ -4633,7 +4643,24 @@ def test_acquire_and_icebreaker_reject_invalid_ttl_upfront_without_revoking_live
             assert hooks_fired == []
         live.release()
 
-    # activate_icebreaker_route rejects invalid ttl_seconds (including bool & inf) without disturbing active state.
+    # refresh_theater_lease also rejects NaN/inf/bool/str/huge-int/<=0 without mutating ttl_seconds.
+    for owner_id in ("win-refresh-bad", ""):
+        t_lease = clean_global_registry.acquire(
+            f"RefreshChar-{owner_id or 'legacy'}",
+            TakeoverKind.THEATER,
+            owner_id=owner_id,
+            ttl_seconds=30.0,
+            now=100.0,
+        )
+        for bad in (*bad_ttls, 0.0):
+            with pytest.raises(ValueError):
+                clean_global_registry.refresh_theater_lease(t_lease, ttl_seconds=bad, now=105.0)
+            assert t_lease.ttl_seconds == 30.0
+            assert t_lease.phase is LeasePhase.ACTIVE
+        assert clean_global_registry.sweep_expired(now=135.0) >= 1
+        assert t_lease.phase is LeasePhase.EXPIRED
+
+    # activate_icebreaker_route rejects invalid ttl_seconds (including bool, inf & huge int) without disturbing active state.
     live_state = icebreaker_route_state.activate_icebreaker_route("Lan", "ice-good")
     for bad in bad_ttls:
         with pytest.raises(ValueError):
@@ -4641,9 +4668,11 @@ def test_acquire_and_icebreaker_reject_invalid_ttl_upfront_without_revoking_live
     assert icebreaker_route_state._get_active_icebreaker_route_state("Lan") is live_state
     icebreaker_route_state.finalize_icebreaker_route("Lan")
 
-    # Malformed _idle_ttl_seconds in a raw legacy compat dict falls back safely to ICEBREAKER_IDLE_TTL_SECONDS
-    # instead of producing an immortal zombie lease.
-    for idx, malformed in enumerate((float("nan"), float("inf"), float("-inf"), -5.0, True, "bad")):
+    # Malformed _idle_ttl_seconds (including huge int) in a raw legacy compat dict falls back safely to
+    # ICEBREAKER_IDLE_TTL_SECONDS instead of raising OverflowError or producing an immortal zombie lease.
+    for idx, malformed in enumerate(
+        (float("nan"), float("inf"), float("-inf"), -5.0, True, "bad", 10**400)
+    ):
         name = f"Malformed-{idx}"
         clock[0] = 500.0
         icebreaker_route_state._icebreaker_route_states[name] = {
@@ -4659,6 +4688,17 @@ def test_acquire_and_icebreaker_reject_invalid_ttl_upfront_without_revoking_live
         clock[0] = 500.0 + ICEBREAKER_IDLE_TTL_SECONDS
         assert icebreaker_route_state.is_icebreaker_route_active(name) is False
         assert lease.phase is LeasePhase.EXPIRED
+
+    # Malformed huge-int _last_activity_monotonic also falls back without OverflowError.
+    clock[0] = 550.0
+    icebreaker_route_state._icebreaker_route_states["MalformedMono"] = {
+        "icebreaker_active": True,
+        "lanlan_name": "MalformedMono",
+        "session_id": "s-mono",
+        "_last_activity_monotonic": 10**400,
+    }
+    assert icebreaker_route_state.is_icebreaker_route_active("MalformedMono") is True
+    icebreaker_route_state.finalize_icebreaker_route("MalformedMono")
 
     # ttl_seconds=0.0 remains valid and expires immediately per existing contract.
     zero_hooks: list[str] = []
