@@ -23,7 +23,6 @@ from launcher_core.frontend_bundles import (
     bundle_outputs_missing,
     find_unrefreshed_stale_bundles,
     format_bundle_issues,
-    rebuild_command_hint,
     validate_frontend_bundles,
 )
 from scripts.maintain_local import BUILD_OUTPUTS

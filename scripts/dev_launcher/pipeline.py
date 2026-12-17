@@ -7,6 +7,8 @@ import os
 import threading
 from collections.abc import Callable, Sequence
 
+from launcher_core.frontend_bundles import rebuild_command_hint
+
 from . import backend as backend_mod
 from . import frontend as frontend_mod
 from . import gitops
@@ -314,7 +316,7 @@ class Pipeline:
             if line not in combined_issues:
                 combined_issues.append(line)
         report.frontend_issues = tuple(combined_issues)
-        hint = frontend_mod.rebuild_command_hint()
+        hint = rebuild_command_hint()
         unserved_label = ", ".join(unserved)
         self.bus.write(
             f"{reason_prefix}（未由 Vite 热服：{unserved_label}），且对应静态产物未通过校验："
@@ -433,7 +435,7 @@ class Pipeline:
         issue_lines = frontend_mod.format_bundle_issues(post_validation)
         report.frontend_degraded = True
         report.frontend_issues = issue_lines
-        hint = frontend_mod.rebuild_command_hint()
+        hint = rebuild_command_hint()
         self.bus.write("前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
         for line in issue_lines:
             self.bus.write(f"  - {line}")
@@ -697,7 +699,7 @@ class Pipeline:
             issue_lines = frontend_mod.format_bundle_issues(validation)
             report.frontend_degraded = True
             report.frontend_issues = issue_lines
-            hint = frontend_mod.rebuild_command_hint()
+            hint = rebuild_command_hint()
             self.bus.write("存储迁移重启前前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
             for line in issue_lines:
                 self.bus.write(f"  - {line}")

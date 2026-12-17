@@ -229,6 +229,34 @@ BUNDLE_SPECS_BY_NAME: dict[str, FrontendBundleSpec] = {
 
 BUNDLE_NAMES: tuple[str, ...] = tuple(spec.name for spec in FRONTEND_BUNDLE_SPECS)
 
+__all__ = (
+    "APP_SHELL_REQUIRED_FILES",
+    "REACT_CHAT_REQUIRED_FILES",
+    "PLUGIN_MANAGER_REQUIRED_FILES",
+    "MISSING_ISSUE_CODES",
+    "STALE_ISSUE_CODES",
+    "CONTRACT_ISSUE_CODES",
+    "SKIP_CHECK_ENV",
+    "STRICT_CHECK_ENV",
+    "DEV_BUNDLES_ENV",
+    "FrontendBundleSpec",
+    "FRONTEND_BUNDLE_SPECS",
+    "BUNDLE_SPECS_BY_NAME",
+    "BUNDLE_NAMES",
+    "BundleIssue",
+    "BundleValidationReport",
+    "rebuild_command_hint",
+    "bundle_names_for_projects",
+    "parse_dev_bundles_env",
+    "has_source_frontend_layout",
+    "bundle_outputs_missing",
+    "validate_frontend_bundles",
+    "bundle_output_mtimes",
+    "find_unrefreshed_stale_bundles",
+    "format_bundle_issues",
+    "format_launcher_warning_banner",
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class BundleIssue:
@@ -624,10 +652,10 @@ def bundle_outputs_missing(
     return False
 
 
-def _oldest_required_output_mtime_ns(root: Path, spec: FrontendBundleSpec) -> tuple[int, str] | None:
-    """Return ``(oldest_mtime_ns, rel_path)`` across existing required outputs for ``spec``."""
+def _required_output_mtimes_ns(root: Path, spec: FrontendBundleSpec) -> dict[str, int]:
+    """Return ``{rel_path: mtime_ns}`` for each existing non-empty required output of ``spec``."""
     output_dir = root / spec.output_dir
-    oldest: tuple[int, str] | None = None
+    mtimes: dict[str, int] = {}
     for filename in spec.required_files:
         target = output_dir / filename
         try:
@@ -636,10 +664,47 @@ def _oldest_required_output_mtime_ns(root: Path, spec: FrontendBundleSpec) -> tu
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
             continue
-        candidate = (st.st_mtime_ns, f"{spec.output_dir}/{filename}")
-        if oldest is None or candidate[0] < oldest[0]:
-            oldest = candidate
-    return oldest
+        mtimes[f"{spec.output_dir}/{filename}"] = st.st_mtime_ns
+    return mtimes
+
+
+def _oldest_required_output_mtime_ns(root: Path, spec: FrontendBundleSpec) -> tuple[int, str] | None:
+    """Return ``(oldest_mtime_ns, rel_path)`` across existing required outputs for ``spec``."""
+    mtimes = _required_output_mtimes_ns(root, spec)
+    if not mtimes:
+        return None
+    rel_path, mtime_ns = min(mtimes.items(), key=lambda item: item[1])
+    return (mtime_ns, rel_path)
+
+
+def _source_mtime_bounds_ns(
+    root: Path,
+    spec: FrontendBundleSpec,
+    *,
+    clock_now_ns: int,
+    extra_manifest_sources: Sequence[str] = (),
+) -> tuple[tuple[int, str] | None, tuple[int, str] | None]:
+    """Return ``(newest_non_future, newest_future)`` ``(mtime_ns, rel_path)`` pairs.
+
+    Splitting non-future sources (``mtime_ns <= clock_now_ns``) from future-clock
+    sources (``mtime_ns > clock_now_ns``) prevents a single future-timestamped
+    file from masking a normal non-future source modification whose dist outputs
+    were left unrefreshed.
+    """
+    newest_non_future: tuple[int, str] | None = None
+    newest_future: tuple[int, str] | None = None
+    for path in _iter_bundle_source_files(root, spec, extra_manifest_sources=extra_manifest_sources):
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        if mtime_ns > clock_now_ns:
+            if newest_future is None or mtime_ns > newest_future[0]:
+                newest_future = (mtime_ns, _rel_posix(root, path))
+        else:
+            if newest_non_future is None or mtime_ns > newest_non_future[0]:
+                newest_non_future = (mtime_ns, _rel_posix(root, path))
+    return newest_non_future, newest_future
 
 
 def _newest_source_mtime_ns(
@@ -1188,7 +1253,7 @@ def validate_frontend_bundles(
 
     excluded = set(exclude_bundles)
     excluded_freshness = excluded | set(exclude_freshness_bundles)
-    checked = tuple(spec.name for spec in FRONTEND_BUNDLE_SPECS if spec.name not in excluded)
+    checked = tuple(name for name in BUNDLE_NAMES if name not in excluded)
 
     issues: list[BundleIssue] = []
     bundle_text_cache: dict[Path, str] = {}
@@ -1248,10 +1313,10 @@ def validate_frontend_bundles(
     )
 
 
-def bundle_output_mtimes(root: Path) -> dict[str, int | None]:
-    """Snapshot the oldest required dist output ``mtime_ns`` for each frontend bundle."""
+def bundle_output_mtimes(root: Path) -> dict[str, dict[str, int]]:
+    """Snapshot per-file ``{rel_path: mtime_ns}`` for each bundle's existing required dist outputs."""
     return {
-        spec.name: (oldest[0] if (oldest := _oldest_required_output_mtime_ns(root, spec)) is not None else None)
+        spec.name: _required_output_mtimes_ns(root, spec)
         for spec in FRONTEND_BUNDLE_SPECS
     }
 
@@ -1285,61 +1350,81 @@ def _manifest_extra_source_paths(root: Path, spec: FrontendBundleSpec) -> list[s
 def find_unrefreshed_stale_bundles(
     root: Path,
     *,
-    before_output_mtimes: Mapping[str, int | None],
+    before_output_mtimes: Mapping[str, Mapping[str, int]],
     now_ns: int | None = None,
 ) -> tuple[list[BundleIssue], list[str]]:
     """Distinguish silent-exit-0 unrefreshed bundles from future-mtime/mid-build staleness.
 
     Returns ``(blocking_issues, warnings)`` across all frontend bundles.
-    A bundle whose source mtime is in the future (``newest_source_ns > clock_now_ns``)
-    or whose dist output timestamp actually advanced during the build
-    (``pre_oldest is None or post_oldest > pre_oldest``) emits a warning instead of
-    a blocking failure so clock skew cannot trap the launcher in an infinite rebuild loop.
-    Conversely, a bundle with a normal non-future source edit whose dist output was
-    never updated by the build script returns a blocking ``stale_bundle`` issue.
+    Checks each required dist output file individually against the newest
+    non-future source (``mtime_ns <= clock_now_ns``): if any required output
+    that already existed before the build lags behind a non-future source and
+    its own timestamp did not advance (``post_mtime <= pre_mtime``), emits a
+    blocking ``stale_bundle`` issue for that output—even when sibling outputs
+    in the same bundle were refreshed or another source file carries a future
+    timestamp. Only when every required output lagging behind non-future
+    sources genuinely advanced (or was newly created during the build) or when
+    only future-clock sources are ahead of dist does this helper emit a
+    warning and accept the exit-0 build result.
     """
     clock_now_ns = time.time_ns() if now_ns is None else now_ns
     issues: list[BundleIssue] = []
     warnings: list[str] = []
 
     for spec in FRONTEND_BUNDLE_SPECS:
-        oldest_output = _oldest_required_output_mtime_ns(root, spec)
-        if oldest_output is None:
+        post_outputs = _required_output_mtimes_ns(root, spec)
+        if not post_outputs:
             continue
         extra_sources = _manifest_extra_source_paths(root, spec) if spec.name == "app-shell" else ()
-        newest_source = _newest_source_mtime_ns(root, spec, extra_manifest_sources=extra_sources)
-        if newest_source is None or newest_source[0] <= oldest_output[0]:
-            continue
+        newest_non_future, newest_future = _source_mtime_bounds_ns(
+            root,
+            spec,
+            clock_now_ns=clock_now_ns,
+            extra_manifest_sources=extra_sources,
+        )
+        pre_outputs = before_output_mtimes.get(spec.name, {})
 
-        pre_oldest = before_output_mtimes.get(spec.name)
-        is_future_source = newest_source[0] > clock_now_ns
-        output_refreshed = pre_oldest is None or oldest_output[0] > pre_oldest
-        if is_future_source:
+        if newest_non_future is not None:
+            unrefreshed_stale: list[str] = []
+            refreshed_stale: list[tuple[str, int]] = []
+            for rel_path, post_mtime in post_outputs.items():
+                if post_mtime >= newest_non_future[0]:
+                    continue
+                pre_mtime = pre_outputs.get(rel_path)
+                if pre_mtime is not None and post_mtime <= pre_mtime:
+                    unrefreshed_stale.append(rel_path)
+                else:
+                    refreshed_stale.append((rel_path, post_mtime))
+
+            if unrefreshed_stale:
+                for rel_path in unrefreshed_stale:
+                    issues.append(
+                        BundleIssue(
+                            bundle=spec.name,
+                            code="stale_bundle",
+                            path=rel_path,
+                            summary=(
+                                f"{spec.name} dist bundle was not refreshed by build script: "
+                                f"source {newest_non_future[1]} is newer than dist {rel_path}"
+                            ),
+                            detail=f"Rebuild frontend dist with {rebuild_command_hint()}.",
+                        )
+                    )
+                continue
+
+            if refreshed_stale:
+                oldest_refreshed_rel, _ = min(refreshed_stale, key=lambda item: item[1])
+                warnings.append(
+                    f"{spec.name} dist {oldest_refreshed_rel} was updated during build, "
+                    f"but source {newest_non_future[1]} is still newer (mid-build edit or clock skew); "
+                    "accepting exit-0 build result"
+                )
+
+        if newest_future is not None and min(post_outputs.values()) < newest_future[0]:
             warnings.append(
-                f"{spec.name} source {newest_source[1]} has a future mtime ahead of the system clock; "
+                f"{spec.name} source {newest_future[1]} has a future mtime ahead of the system clock; "
                 "accepting exit-0 build result without blocking"
             )
-            continue
-        if output_refreshed:
-            warnings.append(
-                f"{spec.name} dist {oldest_output[1]} was updated during build, "
-                f"but source {newest_source[1]} is still newer (mid-build edit or clock skew); "
-                "accepting exit-0 build result"
-            )
-            continue
-
-        issues.append(
-            BundleIssue(
-                bundle=spec.name,
-                code="stale_bundle",
-                path=oldest_output[1],
-                summary=(
-                    f"{spec.name} dist bundle was not refreshed by build script: "
-                    f"source {newest_source[1]} is newer than dist {oldest_output[1]}"
-                ),
-                detail=f"Rebuild frontend dist with {rebuild_command_hint()}.",
-            )
-        )
 
     return issues, warnings
 

@@ -26,7 +26,6 @@ from scripts import check_nuitka_dist, maintain_local
 from scripts.dev_launcher import __main__ as cli
 from scripts.dev_launcher import backend as backend_mod
 from scripts.dev_launcher import frontend as dev_frontend
-from scripts.dev_launcher import gitops
 from scripts.dev_launcher.config import (
     ConfigError,
     FastGithubConfig,
@@ -1761,3 +1760,131 @@ def test_relaunch_backend_enforces_bundle_admission_policy(
     assert warn_res.report.frontend_degraded is True
     assert any("app-shell:stale_bundle" in item for item in warn_res.report.frontend_issues)
     assert spawned == [True]
+
+
+def test_partial_build_staggered_mtime_blocks_unrefreshed_sibling_outputs(
+    tmp_path: Path,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    # Give sibling required outputs realistic staggered build timestamps:
+    # file_0 = _DIST_NS, sibling = _DIST_NS + 10ms, source edit = _NEW_NS <= now.
+    stagger_ns = _DIST_NS + 10_000_000
+    app_sibling = tmp_path / "static/dist/app-shell/neko-chat-shell.iife.js"
+    chat_sibling = tmp_path / "static/react/neko-chat/neko-chat-window.css"
+    os.utime(app_sibling, ns=(stagger_ns, stagger_ns))
+    os.utime(chat_sibling, ns=(stagger_ns, stagger_ns))
+
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
+    os.utime(tmp_path / "frontend/react-neko-chat/src/App.tsx", ns=(_NEW_NS, _NEW_NS))
+
+    before = fb.bundle_output_mtimes(tmp_path)
+    assert before["app-shell"]["static/dist/app-shell/neko-pet-shell.iife.js"] == _DIST_NS
+    assert before["app-shell"]["static/dist/app-shell/neko-chat-shell.iife.js"] == stagger_ns
+    assert before["react-neko-chat"]["static/react/neko-chat/neko-chat-window.iife.js"] == _DIST_NS
+    assert before["react-neko-chat"]["static/react/neko-chat/neko-chat-window.css"] == stagger_ns
+
+    # Simulate a broken partial build exiting 0 after refreshing ONLY the earliest
+    # output file in each bundle while leaving staggered sibling outputs untouched.
+    rebuilt_ns = _NEW_NS + 5_000_000_000
+    os.utime(tmp_path / "static/dist/app-shell/neko-pet-shell.iife.js", ns=(rebuilt_ns, rebuilt_ns))
+    os.utime(tmp_path / "static/react/neko-chat/neko-chat-window.iife.js", ns=(rebuilt_ns, rebuilt_ns))
+
+    issues, warnings = fb.find_unrefreshed_stale_bundles(
+        tmp_path,
+        before_output_mtimes=before,
+        now_ns=rebuilt_ns + 5_000_000_000,
+    )
+    issue_paths = {(issue.bundle, issue.code, issue.path) for issue in issues}
+    assert ("app-shell", "stale_bundle", "static/dist/app-shell/neko-chat-shell.iife.js") in issue_paths
+    assert ("react-neko-chat", "stale_bundle", "static/react/neko-chat/neko-chat-window.css") in issue_paths
+    assert ("app-shell", "stale_bundle", "static/dist/app-shell/neko-pet-shell.iife.js") not in issue_paths
+    assert ("react-neko-chat", "stale_bundle", "static/react/neko-chat/neko-chat-window.iife.js") not in issue_paths
+    assert warnings == []
+
+    # End-to-end build_frontend: a partial script touching only one output must fail.
+    app_pet_path = tmp_path / "static/dist/app-shell/neko-pet-shell.iife.js"
+    chat_js_path = tmp_path / "static/react/neko-chat/neko-chat-window.iife.js"
+    os.utime(app_pet_path, ns=(_DIST_NS, _DIST_NS))
+    os.utime(chat_js_path, ns=(_DIST_NS, _DIST_NS))
+    script = tmp_path / ("build_frontend.bat" if sys.platform == "win32" else "build_frontend.sh")
+    if sys.platform == "win32":
+        script.write_text(
+            "@echo off\n"
+            f'"{sys.executable}" -c "import os; os.utime(r\'{app_pet_path}\'); os.utime(r\'{chat_js_path}\')"\n'
+            "exit /b 0\n",
+            encoding="utf-8",
+        )
+    else:
+        script.write_text(
+            "#!/bin/sh\n"
+            f'"{sys.executable}" -c "import os; os.utime({str(app_pet_path)!r}); os.utime({str(chat_js_path)!r})"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+    cfg = _dev_launcher_config(tmp_path, frontend=FrontendConfig(mode="build", on_build_failure="fail"))
+    bus = LogBus()
+    assert dev_frontend.build_frontend(cfg, bus, dry_run=False) is False
+    tail = "\n".join(bus.tail(60))
+    assert "neko-chat-shell.iife.js" in tail
+    assert "neko-chat-window.css" in tail
+
+    # Positive control: when EVERY lagging required output genuinely advanced during the
+    # build (mid-build source edit), accept exit-0 with a warning instead of blocking.
+    mid_build_output_ns = _DIST_NS + 50_000_000
+    for filename in fb.APP_SHELL_REQUIRED_FILES:
+        os.utime(tmp_path / "static/dist/app-shell" / filename, ns=(mid_build_output_ns, mid_build_output_ns))
+    for filename in fb.REACT_CHAT_REQUIRED_FILES:
+        os.utime(tmp_path / "static/react/neko-chat" / filename, ns=(mid_build_output_ns, mid_build_output_ns))
+    mid_issues, mid_warnings = fb.find_unrefreshed_stale_bundles(
+        tmp_path,
+        before_output_mtimes=before,
+        now_ns=_NEW_NS + 5_000_000_000,
+    )
+    assert mid_issues == []
+    assert any("app-shell dist" in w and "updated during build" in w for w in mid_warnings)
+    assert any("react-neko-chat dist" in w and "updated during build" in w for w in mid_warnings)
+
+
+def test_future_source_mtime_does_not_mask_normal_unrefreshed_source_edit(
+    tmp_path: Path,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    now_ns = time.time_ns()
+    normal_src_ns = now_ns - 5_000_000_000
+    future_src_ns = now_ns + 3600 * 1_000_000_000
+
+    # Put BOTH a normal non-future source edit and a future-mtime source file in app-shell.
+    normal_src = tmp_path / "frontend/app-shell/src/entries/pet-shell.ts"
+    future_src = tmp_path / "frontend/app-shell/src/future-clock.ts"
+    os.utime(normal_src, ns=(normal_src_ns, normal_src_ns))
+    _write_timed(future_src, "export const skew = true;\n", future_src_ns)
+
+    before = fb.bundle_output_mtimes(tmp_path)
+
+    # 1. Build exits 0 without refreshing dist -> MUST block on normal_src, not bypass via future_src.
+    issues, warnings = fb.find_unrefreshed_stale_bundles(
+        tmp_path,
+        before_output_mtimes=before,
+        now_ns=now_ns,
+    )
+    assert any(
+        issue.bundle == "app-shell"
+        and issue.code == "stale_bundle"
+        and "pet-shell.ts" in issue.summary
+        for issue in issues
+    )
+    assert not any("future mtime" in w for w in warnings)
+
+    # 2. Once all required app-shell outputs are rebuilt past normal_src (still behind future_src),
+    #    must accept exit-0 with only a future-mtime warning.
+    rebuilt_ns = now_ns - 1_000_000_000
+    for filename in fb.APP_SHELL_REQUIRED_FILES:
+        os.utime(tmp_path / "static/dist/app-shell" / filename, ns=(rebuilt_ns, rebuilt_ns))
+    ok_issues, ok_warnings = fb.find_unrefreshed_stale_bundles(
+        tmp_path,
+        before_output_mtimes=before,
+        now_ns=now_ns,
+    )
+    assert ok_issues == []
+    assert any("future-clock.ts" in w and "future mtime" in w for w in ok_warnings)
