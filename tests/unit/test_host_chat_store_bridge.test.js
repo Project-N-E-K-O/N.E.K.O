@@ -3081,7 +3081,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   });
 
   // WebSocket drops during the 2000ms inter-bubble wait
-  runDisconnect(wsState1, 'socket_close');
+  runDisconnect(wsState1);
   await flushMicrotasks();
   await drainWait;
 
@@ -3141,7 +3141,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   assert.equal(h.host.getState().messages[0].status, 'streaming', 'precondition: bubble 1 is streaming before turn_end');
 
   turnStartSpuriousCalls = 0;
-  runDisconnect(wsState2, 'socket_close');
+  runDisconnect(wsState2);
   await flushMicrotasks();
 
   const midTexts = Array.from(h.host.getState().messages, (m) => m.blocks[0].text);
@@ -3187,7 +3187,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   h.window.appState = wsState3;
   h.window._realisticGeminiQueue.push({ text: '无轮次标识的队列句。', turnId: null });
   turnStartSpuriousCalls = 0;
-  runDisconnect(wsState3, 'socket_close');
+  runDisconnect(wsState3);
   await flushMicrotasks();
   assert.equal(turnStartSpuriousCalls, 0, 'anonymous disconnect flush must never call ensureAssistantTurnStarted');
   assert.deepEqual(
