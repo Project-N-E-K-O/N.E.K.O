@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from decimal import Decimal, InvalidOperation
 
 from . import settings
-from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, message_token_bound
+from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, PreparedReasoner, message_token_bound
 
 _FOLLOW_UP = frozenset({
     "刚才的建议呢", "剛才的建議呢", "what was your suggestion", "さっきの提案は", "아까 제안은",
@@ -74,6 +75,8 @@ def configured_reasoner(owner):
         return callback if callable(callback.invoke) else None
     if callback is not None or settings.has_reasoner_factory():
         return callback if callable(callback) else None
+    if os.environ.get("NEKO_DELIBERATION_MODEL"):
+        return _dedicated_reasoner(owner)
     return _session_reasoner(owner)
 
 
@@ -95,6 +98,86 @@ def _record_receipt(pool, role_id, response):
             return
 
 
+async def _invoke_model(llm, instruction, data, pool, role_id):
+    if message_token_bound(instruction, data) > DELIBERATION_INPUT_MAX_TOKENS:
+        raise ValueError("Judgment input exceeds token budget")
+    from utils.llm_client import HumanMessage, SystemMessage
+    from utils.token_tracker.call_context import llm_call_context
+
+    with llm_call_context("role_deliberation"):
+        response = await llm.ainvoke([SystemMessage(content=instruction), HumanMessage(content=data)])
+    # Still inside the original admission. Accounting cannot veto a valid answer.
+    with suppress(Exception):
+        _record_receipt(pool, role_id, response)
+    if getattr(response, "tool_calls", None):
+        raise RuntimeError("Unavailable judgment")
+    return response
+
+
+def _dedicated_config():
+    """The old dedicated options never borrow a chat instance, endpoint or key."""
+    if not settings.deliberation_enabled() or os.environ.get("NEKO_OFFLINE_REVIEW") == "1":
+        return None
+    model = os.environ.get("NEKO_DELIBERATION_MODEL", "").strip()
+    if not model or os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip():
+        return None
+    provider = os.environ.get("NEKO_DELIBERATION_PROVIDER", "").strip().lower() or None
+    url = os.environ.get("NEKO_DELIBERATION_BASE_URL", "").strip() or None
+    key = os.environ.get("NEKO_DELIBERATION_API_KEY", "").strip() or None
+    if provider == "chatgpt":
+        if os.environ.get("NEKO_DELIBERATION_HARD_LIMIT") == "1":
+            return None
+    elif not url or not key:
+        return None
+    return dict(model=model, base_url=url, api_key=key, provider_type=provider,
+                api_protocol=os.environ.get("NEKO_DELIBERATION_PROTOCOL", "").strip() or None)
+
+
+def _dedicated_reasoner(owner):
+    from .resources import inference_budget
+
+    config = _dedicated_config()
+    if config is None:
+        return None
+    role_id = owner.kernel.role_id
+
+    @asynccontextmanager
+    async def open_client():
+        from utils.llm_client import create_chat_llm_async
+
+        if _dedicated_config() != config:
+            raise RuntimeError("Judgment configuration changed")
+        # The SDK factory starts a worker. Retain its setup permit until it really
+        # finishes, even when the proposal or its role is cancelled in the meantime.
+        setup = asyncio.create_task(create_chat_llm_async(
+            **config, max_completion_tokens=512, timeout=10.0, max_retries=0,
+            use_shared_http_pool=False, enable_cache_control=False,
+            explicit_cache=False, cache_conversation=False,
+        ), name="role-deliberation-setup")
+        cancelled = False
+        while not setup.done():
+            try:
+                await asyncio.shield(setup)
+            except asyncio.CancelledError:
+                cancelled = True
+        async with setup.result() as client:
+            if cancelled:
+                raise asyncio.CancelledError
+            if _dedicated_config() != config:
+                raise RuntimeError("Judgment configuration changed")
+
+            async def review(instruction, data):
+                response = await _invoke_model(client, instruction, data, inference_budget, role_id)
+                if (_dedicated_config() != config
+                        or getattr(response, "response_metadata", {}).get("finish_reason") not in (None, "stop")):
+                    raise RuntimeError("Unavailable judgment")
+                return response.content
+
+            yield MessageReasoner(review)
+
+    return PreparedReasoner(open_client)
+
+
 def _session_reasoner(owner):
     """Default role factory, available only with a separately selected text model."""
     model = os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip()
@@ -113,18 +196,10 @@ def _session_reasoner(owner):
                 or os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip() != model
                 or os.environ.get("NEKO_DELIBERATION_MODEL") or getattr(session, "model", None) != model):
             raise RuntimeError("No selected judgment instance")
-        # The adapter can also be invoked directly, outside the queued service.
-        if message_token_bound(instruction, data) > DELIBERATION_INPUT_MAX_TOKENS:
-            raise ValueError("Judgment input exceeds token budget")
-        from utils.llm_client import HumanMessage, SystemMessage
-
         llm = session.llm
-        response = await llm.ainvoke([SystemMessage(content=instruction), HumanMessage(content=data)])
-        # Still inside the original admission. Accounting cannot veto a valid answer.
-        with suppress(Exception):
-            _record_receipt(inference_budget, role_id, response)
+        response = await _invoke_model(llm, instruction, data, inference_budget, role_id)
         if (session is not getattr(owner.manager, "session", None) or llm is not getattr(session, "llm", None)
-                or getattr(session, "model", None) != model or getattr(response, "tool_calls", None)):
+                or getattr(session, "model", None) != model):
             raise RuntimeError("Unavailable judgment")
         return response.content
 
