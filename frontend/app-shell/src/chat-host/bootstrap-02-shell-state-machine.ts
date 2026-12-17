@@ -1215,6 +1215,8 @@ export function createChatShellStateMachine(config?: ChatShellStateMachineConfig
     };
 }
 
+const installedStateMachines = new WeakMap<object, any>();
+
 export function initBootstrapShellStateMachine(targetWindow?: any): any {
     const w = targetWindow || getDefaultWindow();
     w.reactChatWindowHost = w.reactChatWindowHost || {};
@@ -1230,7 +1232,17 @@ export function initBootstrapShellStateMachine(targetWindow?: any): any {
 
     I.SHELL_LEASE_PRIORITIES = LEASE_PRIORITIES;
     I.createChatShellStateMachine = boundCreate;
-    I.shellStateMachine = boundCreate();
+    const existing =
+        (I.shellStateMachine && typeof I.shellStateMachine.attachAuthoritativeSnapshotBridge === 'function'
+            ? I.shellStateMachine
+            : null)
+        || (w && typeof w === 'object' ? installedStateMachines.get(w) : null)
+        || null;
+    const machine = existing || boundCreate();
+    if (w && typeof w === 'object') {
+        installedStateMachines.set(w, machine);
+    }
+    I.shellStateMachine = machine;
     I.shellStateMachine.installMinimizedShim(I);
     // B3 eager startup hook: attach snapshot listener and hydrate any cached snapshot
     // immediately on init so pre-openWindow pushes are never missed.

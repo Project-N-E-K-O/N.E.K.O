@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
 import {
+  CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT,
   VALID_COMPACT_CHAT_STATES,
   VALID_HOST_KINDS,
   VALID_MINIMIZED_IMPLEMENTATIONS,
@@ -21,6 +22,10 @@ import {
   CHAT_SURFACE_MODE_SEQUENCE,
   ELECTRON_COLLAPSED_MAX_SIZE,
   LAUNCH_SOURCE_PRIORITY,
+  createChatShellStateMachine,
+  createChatSurfaceProtocol,
+  initBootstrapShellStateMachine,
+  initBootstrapSurfaceProtocol,
   registerChatHostCoreDomain,
 } from './index';
 
@@ -499,9 +504,12 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     expect(env.getMountedProps()).toBeTruthy();
   });
 
-  it('rejects protocolVersion !== 1 snapshots and prevents Electron Pet host from activating standalone-window-adapter', () => {
-    const env = createChatHostSandbox({ isElectronPet: true });
-    vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
+  it('rejects protocolVersion !== 1 snapshots on non-Pet hosts without advancing lastSeenSeq', () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    vm.runInContext(chatBundleCode, env.context, { filename: 'neko-chat-shell.iife.js' });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
     registry.initDomain(CHAT_HOST_CORE_DOMAIN);
 
@@ -518,9 +526,50 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
       renderActive: true,
       surfaceMode: 'compact',
       minimizedImplementation: 'same-window-page-ball',
-      hostKind: 'pet',
+      hostKind: 'standalone',
     });
     expect(badResult.applied).toBe(false);
+    expect(badResult.reason).toBe('invalid-snapshot');
+    expect(protocol.getStatus().lastSeenSeq).toBe(-1);
+
+    const goodResult = protocol.ingestSnapshot({
+      protocolVersion: 1,
+      seq: 11,
+      epoch: 1,
+      hostSession: 's1',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'standalone',
+    });
+    expect(goodResult.applied).toBe(true);
+    expect(protocol.getStatus().lastSeenSeq).toBe(11);
+  });
+
+  it('ignores snapshots and prevents Electron Pet host from activating standalone-window-adapter', () => {
+    const env = createChatHostSandbox({ isElectronPet: true });
+    vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    registry.initDomain(CHAT_HOST_CORE_DOMAIN);
+
+    const protocol = env.win.nekoChatSurfaceProtocol as {
+      ingestSnapshot: (snap: Record<string, unknown>) => { applied: boolean; reason?: string };
+      getStatus: () => { lastSeenSeq: number };
+    };
+    const petResult = protocol.ingestSnapshot({
+      protocolVersion: 1,
+      seq: 10,
+      epoch: 1,
+      hostSession: 's1',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'pet',
+    });
+    expect(petResult.applied).toBe(false);
+    expect(petResult.reason).toBe('pet-host-ignored');
     expect(protocol.getStatus().lastSeenSeq).toBe(-1);
 
     const adapter = env.win.nekoStandaloneWindowAdapter as { init: () => boolean };
@@ -534,5 +583,207 @@ describe('chat-host-core domain (Track 1B-C3a)', () => {
     expect(registry.hasDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
     expect(registry.isDomainInitialized(CHAT_HOST_CORE_DOMAIN)).toBe(false);
     expect(registry.listRegisteredDomains()).toEqual([CHAT_HOST_CORE_DOMAIN]);
+  });
+
+  it('normalizes numeric-string seq to number across ingest, machine events, and machine readback', () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    const parts: Record<string, unknown> = {};
+    const machine = createChatShellStateMachine({ window: env.win, parts });
+    const protocol = createChatSurfaceProtocol({
+      window: env.win,
+      parts,
+      shellStateMachine: machine,
+    });
+
+    const ingestRes = protocol.ingestSnapshot({
+      protocolVersion: 1,
+      seq: '2' as unknown as number,
+      epoch: 1,
+      hostSession: 's-norm',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'standalone',
+    });
+    expect(ingestRes.applied).toBe(true);
+    expect(typeof ingestRes.snapshot?.seq).toBe('number');
+    expect(ingestRes.snapshot?.seq).toBe(2);
+    expect(typeof protocol.getLatestSnapshot()?.seq).toBe('number');
+    expect(protocol.getLatestSnapshot()?.seq).toBe(2);
+
+    // State-machine event path (direct machine apply -> protocol subscriber).
+    machine.applyAuthoritativeSnapshot({
+      protocolVersion: 1,
+      seq: '3',
+      epoch: 1,
+      hostSession: 's-norm',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'standalone',
+    });
+    expect(typeof protocol.getLatestSnapshot()?.seq).toBe('number');
+    expect(protocol.getLatestSnapshot()?.seq).toBe(3);
+
+    // State-machine readback path (fresh protocol syncing from an existing machine).
+    const readbackMachine = createChatShellStateMachine({ window: env.win, parts: {} });
+    readbackMachine.applyAuthoritativeSnapshot({
+      protocolVersion: 1,
+      seq: '7',
+      epoch: 2,
+      hostSession: 's-norm-2',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'standalone',
+    });
+    const readbackProtocol = createChatSurfaceProtocol({
+      window: env.win,
+      parts: {},
+      shellStateMachine: readbackMachine,
+    });
+    readbackProtocol.connect();
+    expect(typeof readbackProtocol.getLatestSnapshot()?.seq).toBe('number');
+    expect(readbackProtocol.getLatestSnapshot()?.seq).toBe(7);
+    protocol.destroy();
+    readbackProtocol.destroy();
+  });
+
+  it('normalizes empty and boolean command replies at dispatchCommand and requestInitialSnapshotIfMissing boundary', async () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    let nextReply: unknown = undefined;
+    const protocol = createChatSurfaceProtocol({
+      window: env.win,
+      parts: {},
+      getDesktopChatSurface: () => ({
+        protocolVersion: 1,
+        supportsSurfaceSnapshot: true,
+        getCapabilities: () => ({ protocolVersion: 1, supportsSurfaceSnapshot: true }),
+        dispatchCommand: () => nextReply,
+      }),
+    });
+
+    // undefined -> non-null ChatSurfaceCommandResult with accepted: false
+    nextReply = undefined;
+    const emptyReply = await protocol.dispatchCommand({ kind: 'ping' });
+    expect(emptyReply).toEqual({
+      accepted: false,
+      reason: 'empty-command-reply',
+      snapshot: null,
+    });
+
+    // requestInitialSnapshotIfMissing remote branch inherits non-null boundary
+    const initialEmpty = await protocol.requestInitialSnapshotIfMissing();
+    expect(initialEmpty.accepted).toBe(false);
+    expect(initialEmpty.reason).toBe('empty-command-reply');
+
+    // legacy boolean true -> { accepted: true, snapshot }
+    nextReply = true;
+    const legacyTrue = await protocol.dispatchCommand({ kind: 'report-viewport-committed' });
+    expect(legacyTrue.accepted).toBe(true);
+
+    // boolean false -> { accepted: false, reason: 'command-rejected', snapshot }
+    nextReply = false;
+    const legacyFalse = await protocol.dispatchCommand({ kind: 'report-viewport-committed' });
+    expect(legacyFalse.accepted).toBe(false);
+    expect(legacyFalse.reason).toBe('command-rejected');
+
+    // object replies keep all existing fields verbatim
+    nextReply = { accepted: true, customToken: 'keep-me' };
+    const objectReply = await protocol.dispatchCommand({ kind: 'custom' });
+    expect(objectReply).toEqual({ accepted: true, customToken: 'keep-me' });
+    protocol.destroy();
+  });
+
+  it('reuses the per-window protocol instance on repeated initBootstrapSurfaceProtocol calls and leaves zero listeners after destroy', () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    const first = initBootstrapSurfaceProtocol(env.win);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    // Even if the transitional __appReactChatWindowParts bag was cleared by finalize,
+    // repeated direct init must reuse the live per-window protocol instance.
+    delete env.win.__appReactChatWindowParts;
+    const second = initBootstrapSurfaceProtocol(env.win);
+    expect(second).toBe(first);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    second.destroy();
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(0);
+
+    // Subsequent snapshot DOM events must NOT be processed by any orphaned listener.
+    const CustomEventCtor = env.win.CustomEvent as new (
+      type: string,
+      init?: { detail?: unknown },
+    ) => { type: string; detail?: unknown };
+    (env.win.dispatchEvent as (evt: { type: string; detail?: unknown }) => void)(
+      new CustomEventCtor(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT, {
+        detail: {
+          protocolVersion: 1,
+          seq: 99,
+          epoch: 1,
+          hostSession: 's-after-destroy',
+          visible: true,
+          renderActive: true,
+          surfaceMode: 'compact',
+          minimizedImplementation: 'same-window-page-ball',
+          hostKind: 'standalone',
+        },
+      }),
+    );
+    expect(first.getStatus().lastSeenSeq).toBe(-1);
+  });
+
+  it('reuses the per-window state machine on repeated initBootstrapShellStateMachine calls without duplicating DOM snapshot bridges', () => {
+    const env = createChatHostSandbox({
+      bodyClasses: ['electron-chat-window'],
+      isElectronPet: false,
+    });
+    const first = initBootstrapShellStateMachine(env.win);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    let notifications = 0;
+    first.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Clear transitional bag and call direct init again; must reuse first instance.
+    delete env.win.__appReactChatWindowParts;
+    const second = initBootstrapShellStateMachine(env.win);
+    expect(second).toBe(first);
+    expect(env.listenerCount(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT)).toBe(1);
+
+    const CustomEventCtor = env.win.CustomEvent as new (
+      type: string,
+      init?: { detail?: unknown },
+    ) => { type: string; detail?: unknown };
+    (env.win.dispatchEvent as (evt: { type: string; detail?: unknown }) => void)(
+      new CustomEventCtor(CHAT_SURFACE_STATE_SNAPSHOT_DOM_EVENT, {
+        detail: {
+          protocolVersion: 1,
+          seq: 5,
+          epoch: 1,
+          hostSession: 's-sm',
+          visible: true,
+          renderActive: true,
+          surfaceMode: 'compact',
+          minimizedImplementation: 'same-window-page-ball',
+          hostKind: 'standalone',
+        },
+      }),
+    );
+    expect(notifications).toBe(1);
+    expect(first.getState().lastSnapshotSeq).toBe(5);
   });
 });

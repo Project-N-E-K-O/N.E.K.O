@@ -1071,9 +1071,28 @@ def test_compact_position_restores_legacy_top_and_current_bottom():
     if not node_path:
         pytest.skip("Node.js is required")
 
-    utils_path = json.dumps(
-        str(Path(__file__).resolve().parents[2] / "static" / "app-part-test-utils.cjs")
+    repo_root = Path(__file__).resolve().parents[2]
+    utils_path = json.dumps(str(repo_root / "static" / "app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node_path,
+        (
+            f"const {{ resolveEsbuild }} = require({utils_path});\n"
+            "let hasEsbuild = false;\n"
+            "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+            "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+            "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    if probe.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+
     script = f"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -2370,10 +2389,12 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
     assert re.search(r"\b(?:var|const) screenSnapshot = serializeCompactSurfaceRectSnapshot\(layout\.surfaceScreenRect\);", script)
     assert "if (screenSnapshot) return 'screen:' + screenSnapshot;" in script
 
-    handler_block = script.split("function handleDesktopCompactLayoutChange(layout)", 1)[1].split(
-        "I.getElectronCompactLayoutOverride",
-        1,
-    )[0]
+    after_handler = script.split("function handleDesktopCompactLayoutChange(layout)", 1)[1]
+    end_marker = "getElectronCompactLayoutOverride = function"
+    assert end_marker in after_handler, (
+        f"Expected end marker {end_marker!r} after handleDesktopCompactLayoutChange"
+    )
+    handler_block = after_handler.split(end_marker, 1)[0]
     resize_drag_script = (
         Path(__file__).resolve().parents[2]
         / "static"

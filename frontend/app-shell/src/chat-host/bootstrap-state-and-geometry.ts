@@ -1306,30 +1306,29 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
         });
     }
 
-    function showIdleCat1CompactMirror(detail: any) {
+    function showIdleCat1CompactMirror(detail: Record<string, any>) {
         const element = getIdleCat1CompactMirrorElement();
         const rect = getIdleCat1CompactMirrorPageRect(detail);
         if (!element || !rect) {
             I.hideIdleCat1CompactMirror!('invalid');
             return;
         }
-        idleCat1CompactMirrorLastDetail = Object.assign({}, detail || {});
+        idleCat1CompactMirrorLastDetail = Object.assign({}, detail);
         const image = element.querySelector('.neko-idle-cat1-compact-mirror-art');
         if (image) {
-            const src = detail && detail.assetUrl ? String(detail.assetUrl) : getIdleCat1CompactMirrorDefaultSrc();
+            const src = detail.assetUrl ? String(detail.assetUrl) : getIdleCat1CompactMirrorDefaultSrc();
             if (!src) {
                 // 没有可用的猫图时不显示镜像，避免沿用上一次的图片。
                 I.hideIdleCat1CompactMirror!('missing_asset');
                 return;
             }
             if (image.getAttribute('src') !== src) image.setAttribute('src', src);
-            if ((detail && detail.wideArt === true) || isIdleCat1CompactMirrorWideArt(src)) {
+            if (detail.wideArt === true || isIdleCat1CompactMirrorWideArt(src)) {
                 element.setAttribute('data-neko-cat1-wide-art', 'true');
             } else {
                 element.removeAttribute('data-neko-cat1-wide-art');
             }
-            const artLayout = detail
-                && (detail.artLayout === 'wide-centered' || detail.artLayout === 'tall-bottom')
+            const artLayout = (detail.artLayout === 'wide-centered' || detail.artLayout === 'tall-bottom')
                 ? detail.artLayout
                 : '';
             if (artLayout) {
@@ -1337,7 +1336,7 @@ export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
             } else {
                 element.removeAttribute('data-neko-cat1-art-layout');
             }
-            image.style.transform = detail && detail.facingRight ? 'scaleX(-1)' : 'scaleX(1)';
+            image.style.transform = detail.facingRight ? 'scaleX(-1)' : 'scaleX(1)';
         }
         element.style.left = rect.left + 'px';
         element.style.top = rect.top + 'px';

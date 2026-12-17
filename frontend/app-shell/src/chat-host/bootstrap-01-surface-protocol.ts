@@ -91,9 +91,17 @@ export function normalizeRect(raw: any): ChatSurfaceBounds | null {
     };
 }
 
+const destroyedProtocols = new WeakSet<object>();
+
 function cloneSnapshot(snapshot: any): any {
     if (!snapshot || typeof snapshot !== 'object') return null;
     const copy = Object.assign({}, snapshot);
+    if (snapshot.seq !== undefined) {
+        const numericSeq = Number(snapshot.seq);
+        if (Number.isFinite(numericSeq)) {
+            copy.seq = numericSeq;
+        }
+    }
     if (Array.isArray(snapshot.suppressions)) {
         copy.suppressions = snapshot.suppressions.slice();
     }
@@ -609,11 +617,21 @@ export function createChatSurfaceProtocol(
         } catch (error) {
             return Promise.resolve({ accepted: false, error, snapshot: latestSnapshot });
         }
-        return promise.then(function (reply: any) {
+        return promise.then(function (reply: any): ChatSurfaceCommandResult {
             if (!destroyed && genAtDispatch === connectionGeneration) {
                 consumeCommandReplySnapshot(reply);
             }
-            return reply;
+            if (reply && typeof reply === 'object' && !Array.isArray(reply)) {
+                return reply;
+            }
+            if (reply === true) {
+                return { accepted: true, snapshot: latestSnapshot };
+            }
+            return {
+                accepted: false,
+                reason: reply === false ? 'command-rejected' : 'empty-command-reply',
+                snapshot: latestSnapshot,
+            };
         }).catch(function (error: unknown) {
             return { accepted: false, error, snapshot: latestSnapshot };
         });
@@ -686,8 +704,11 @@ export function createChatSurfaceProtocol(
      * 4) when `supportsSurfaceSnapshot === true`, fetches `get-snapshot` if
      *    still empty (closing B3) and reports `client-capabilities`.
      */
+    let apiRef: ChatSurfaceProtocolApi | null = null;
+
     function connect(): Promise<unknown[]> {
         destroyed = false;
+        if (apiRef) destroyedProtocols.delete(apiRef);
         const genAtEntry = connectionGeneration;
         if (isElectronPetHost()) {
             // Electron Pet (`index.html`) hosts the avatar and authoritative
@@ -885,6 +906,7 @@ export function createChatSurfaceProtocol(
 
     function destroy(): void {
         destroyed = true;
+        if (apiRef) destroyedProtocols.add(apiRef);
         connectionGeneration = (connectionGeneration + 1) >>> 0;
         capabilitiesReportInFlight = null;
         if (typeof machineUnsubscribe === 'function') {
@@ -911,7 +933,7 @@ export function createChatSurfaceProtocol(
         }
     }
 
-    return {
+    const api: ChatSurfaceProtocolApi = {
         PROTOCOL_VERSION,
         STATE_SNAPSHOT_DOM_EVENT,
         VALID_MINIMIZED_IMPLEMENTATIONS,
@@ -953,6 +975,8 @@ export function createChatSurfaceProtocol(
             };
         },
     };
+    apiRef = api;
+    return api;
 }
 
 export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfaceProtocolApi {
@@ -981,7 +1005,17 @@ export function initBootstrapSurfaceProtocol(targetWindow?: any): ChatSurfacePro
     };
     I.isSameWindowHostKind = isSameWindowHostKind;
     I.createChatSurfaceProtocol = boundCreate;
-    I.surfaceProtocol = boundCreate();
-    w.nekoChatSurfaceProtocol = I.surfaceProtocol;
-    return I.surfaceProtocol;
+    const candidate =
+        (I.surfaceProtocol && typeof I.surfaceProtocol.destroy === 'function'
+            ? I.surfaceProtocol
+            : null)
+        || (w.nekoChatSurfaceProtocol && typeof w.nekoChatSurfaceProtocol.destroy === 'function'
+            ? w.nekoChatSurfaceProtocol
+            : null);
+    const protocol = candidate && !destroyedProtocols.has(candidate)
+        ? candidate
+        : boundCreate();
+    I.surfaceProtocol = protocol;
+    w.nekoChatSurfaceProtocol = protocol;
+    return protocol;
 }

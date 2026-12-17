@@ -484,12 +484,23 @@ def _builder_copies(dockerfile: str) -> list[tuple[str, PurePosixPath]]:
             continue
         if not in_stage or not re.match(r"COPY\s", stripped, re.IGNORECASE):
             continue
-        flags = [a for a in stripped.split()[1:] if a.startswith("--")]
+        tokens = stripped.split()[1:]
+        flags = [a for a in tokens if a.startswith("--")]
         if any(f.lower().startswith("--from") for f in flags):
             continue  # copies from another stage / image, not the build context
-        args = [a for a in stripped.split()[1:] if not a.startswith("--")]
-        if len(args) == 2:
-            copies.append((args[0].rstrip("/"), PurePosixPath(args[1])))
+        args = [a for a in tokens if not a.startswith("--")]
+        if (
+            not args
+            or args[0].startswith("[")
+            or any(a.startswith("<<") for a in args)
+            or len(args) < 2
+        ):
+            raise AssertionError(
+                f"{dockerfile}: unsupported or malformed COPY syntax in frontend-builder: {stripped!r}"
+            )
+        dst = PurePosixPath(args[-1])
+        for src in args[:-1]:
+            copies.append((src.rstrip("/"), dst))
     assert copies, f"{dockerfile}: 没解析出 frontend-builder 阶段的 COPY，解析规则已失效"
     return copies
 
@@ -633,6 +644,31 @@ def test_frontend_builder_copies_every_cross_project_import(dockerfile, frontend
         f"要到合并进 main 才会暴露）：{missing}。"
         "在两个 Dockerfile 的 frontend-builder 阶段补 COPY <目录> /src/<目录>。"
     )
+
+
+def test_builder_copies_handles_multi_source_and_rejects_unsupported_syntax(tmp_path, monkeypatch):
+    """Multi-source local COPY checks every source; unsupported JSON-form COPY fails explicitly."""
+    docker = tmp_path / "docker"
+    docker.mkdir()
+    (docker / "Dockerfile").write_text(
+        "FROM node:24-slim AS frontend-builder\n"
+        "COPY --from=other [\"/src/a\", \"/src/b\"]\n"
+        "COPY frontend/app-shell missing-extra-dir /src/staging/\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert _builder_copies("Dockerfile") == [
+        ("frontend/app-shell", PurePosixPath("/src/staging")),
+        ("missing-extra-dir", PurePosixPath("/src/staging")),
+    ]
+
+    (docker / "Dockerfile").write_text(
+        "FROM node:24-slim AS frontend-builder\n"
+        "COPY [\"frontend/app-shell\", \"/src/frontend/app-shell\"]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="unsupported or malformed COPY"):
+        _builder_copies("Dockerfile")
 
 
 @pytest.mark.parametrize("dockerfile", DOCKERFILES)
