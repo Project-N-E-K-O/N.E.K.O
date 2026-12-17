@@ -5278,7 +5278,7 @@ def test_a_leftover_catch_up_trash_that_is_a_link_is_left_alone(tmp_path):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("interrupted", ["before", "empty", "complete", "partial"])
-def test_unrecorded_hobby_stage_survives_only_when_its_contents_are_uncertain(
+def test_unrecorded_hobby_stage_keeps_nonempty_copies_outside_the_transaction(
     tmp_path, monkeypatch, interrupted,
 ):
     from utils import storage_migration as migration
@@ -5313,14 +5313,16 @@ def test_unrecorded_hobby_stage_survives_only_when_its_contents_are_uncertain(
     assert name not in checkpoint["staged_source_manifests"]
     transaction = Path(migration.migration_transaction_root(checkpoint))
     result = run_pending_storage_migration(manager)
-    if interrupted == "partial":
-        assert result["error_code"] == "migration_hobby_stage_review"
-        assert result["payload"]["status"] == "rollback_required"
-        assert not migration.can_accept_paused_migration_target(result["payload"])
-        assert (transaction / "stage" / name / original.name).read_bytes() == b"part"
+    assert result["error_code"] == "migration_requires_newer_version"
+    assert not transaction.exists()
+    paths = result["payload"].get("retained_hobby_paths", [])
+    if interrupted in {"complete", "partial"}:
+        kept, = paths
+        assert Path(kept).parent == target / "companion"
+        expected = b"part" if interrupted == "partial" else b"complete work"
+        assert (Path(kept) / original.name).read_bytes() == expected
     else:
-        assert result["error_code"] == "migration_requires_newer_version"
-        assert not transaction.exists()
+        assert not paths
     assert original.read_bytes() == b"complete work"
     assert not (target / name).exists()
 

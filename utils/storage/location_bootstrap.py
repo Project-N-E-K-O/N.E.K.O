@@ -144,6 +144,13 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         # prefix>) that holds the original data after a publish conflict.
         "txid": str(checkpoint.get("txid") or "").strip(),
         "transaction_root": migration_transaction_root(checkpoint),
+        "retained_hobby_paths": [
+            path for path in checkpoint.get("retained_hobby_paths") or []
+            if isinstance(path, str)
+            and Path(path).parent == Path(str(checkpoint.get("target_root") or "")) / "companion"
+            and Path(path).name.startswith("hobbies.neko-kept-")
+            and Path(path).is_dir()
+        ],
         "can_accept_target": can_accept_paused_migration_target(checkpoint),
         "error_message": error_message,
         "last_error": error_message or _extract_last_error(last_migration_result),
