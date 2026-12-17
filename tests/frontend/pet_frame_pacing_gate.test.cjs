@@ -263,25 +263,30 @@ test('frame-pacing：非 Pet 页面 currentTimerTickFps 恒为 null', () => {
     assert.equal(sb.window.nekoFramePacing.currentTimerTickFps(), null);
 });
 
-test('契约：VRM / MMD 浮动按钮循环在定时器模式下到点直接 update，不再转一次性 rAF 多等一个 vsync', () => {
-    for (const [file, fpsExpr] of [
-        ['static/vrm/vrm-ui-buttons.js', 'this\\._idleTickFps'],
-        ['static/mmd/mmd-ui-buttons.js', 'this\\.core\\._idleTickFps'],
+test('契约：VRM / MMD 共享脏标锚定循环走 requestPacedFrame，定时器模式下到点直接 runTick，不再转一次性 rAF 多等一个 vsync', () => {
+    const anchorSrc = read('static/avatar/avatar-3d-ui-anchor.js');
+    const start = anchorSrc.indexOf('function scheduleNextFrame() {');
+    const end = anchorSrc.indexOf('function scheduleMouseStaleWake() {', start);
+    assert.ok(start > 0 && end > start, 'avatar-3d-ui-anchor.js scheduleNextFrame 定位失败');
+    const body = anchorSrc.slice(start, end);
+    assert.match(body, /pacing\.requestPacedFrame\(onFrame\)/, '优先走 nekoFramePacing.requestPacedFrame 排帧');
+    assert.match(body, /const tickFps = Number\(tickSource\._idleTickFps\) > 0 \? Number\(tickSource\._idleTickFps\) : 30;/, '无总闸时周期跟随渲染 tick');
+    const timerStart = body.indexOf('if (isBackendTimerMode) {');
+    const timerEnd = body.indexOf('const rafId = requestAnimationFrame(onFrame);', timerStart);
+    assert.ok(timerStart >= 0 && timerEnd > timerStart, '定时器分支定位失败');
+    const timerBranch = body.slice(timerStart, timerEnd);
+    assert.match(timerBranch, /setTimeout\(onFrame, Math\.max\(4, Math\.round\(1000 \/ tickFps\)\)\)/, '定时器到点直接执行 onFrame/runTick');
+    assert.doesNotMatch(timerBranch, /requestAnimationFrame/, '定时器分支里不允许再排任何 rAF');
+    const outsideTimer = body.slice(0, timerStart) + body.slice(timerEnd);
+    assert.equal((outsideTimer.match(/requestAnimationFrame\(/g) || []).length, 1, '只有 rAF 回退那一处排 rAF');
+
+    for (const [file, tickSourcePattern] of [
+        ['static/vrm/vrm-ui-buttons.js', /getTickSource:\s*\(\)\s*=>\s*this/],
+        ['static/mmd/mmd-ui-buttons.js', /getTickSource:\s*\(\)\s*=>\s*this\.core\s*\|\|\s*this/],
     ]) {
         const src = read(file);
-        const start = src.indexOf('const scheduleNext = () => {');
-        const end = src.indexOf('const update = () => {', start);
-        assert.ok(start > 0 && end > start, file + ' scheduleNext 定位失败');
-        const body = src.slice(start, end);
-        assert.match(body, new RegExp('const tickFps = Number\\(' + fpsExpr + '\\) > 0 \\? Number\\(' + fpsExpr + '\\) : 30;'), file + ' 周期跟随渲染 tick');
-        const cbStart = body.indexOf('this._uiLoopIdleTimeout = setTimeout(() => {');
-        const cbEnd = body.indexOf('}, Math.max(4, Math.round(1000 / tickFps)));', cbStart);
-        assert.ok(cbStart >= 0 && cbEnd > cbStart, file + ' 定时器回调定位失败');
-        const timerCallback = body.slice(cbStart, cbEnd);
-        assert.match(timerCallback, /update\(\);\s*$/, file + ' 定时器到点直接 update');
-        assert.doesNotMatch(timerCallback, /requestAnimationFrame/, file + ' 定时器回调里不允许再排任何 rAF');
-        const outsideTimer = body.slice(0, cbStart) + body.slice(cbEnd);
-        assert.equal((outsideTimer.match(/requestAnimationFrame\(/g) || []).length, 1, file + ' 只有 rAF 模式那一处排 rAF');
+        assert.match(src, /window\.NekoAvatar3DUIAnchor\.createController\(/, file + ' 必须接入共享 NekoAvatar3DUIAnchor');
+        assert.match(src, tickSourcePattern, file + ' 必须传递对偶的 getTickSource');
     }
 });
 

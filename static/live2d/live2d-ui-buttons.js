@@ -68,6 +68,27 @@ function isYuiGuideFloatingToolbarSuppressed() {
     );
 }
 
+function setLive2DControlPointerBlocked(element, reason, blocked, options) {
+    if (!element) return;
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+        window.NekoPointerGate.setElementBlocked(element, reason, blocked, options);
+        return;
+    }
+    if (blocked) {
+        if (typeof element.setAttribute === 'function') element.setAttribute('data-neko-pe-blocked', 'true');
+        if (element.style && typeof element.style.setProperty === 'function') {
+            element.style.setProperty('pointer-events', 'none', 'important');
+        }
+    } else {
+        if (typeof element.removeAttribute === 'function') element.removeAttribute('data-neko-pe-blocked');
+        if (element.style && typeof element.style.getPropertyValue === 'function' &&
+            typeof element.style.removeProperty === 'function' &&
+            element.style.getPropertyValue('pointer-events') === 'none') {
+            element.style.removeProperty('pointer-events');
+        }
+    }
+}
+
 function hideYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     if (!buttonsContainer || !buttonsContainer.style || typeof buttonsContainer.style.removeProperty !== 'function') {
         return;
@@ -76,7 +97,7 @@ function hideYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     buttonsContainer.style.setProperty('display', 'none', 'important');
     buttonsContainer.style.setProperty('visibility', 'hidden', 'important');
     buttonsContainer.style.setProperty('opacity', '0', 'important');
-    buttonsContainer.style.setProperty('pointer-events', 'none', 'important');
+    setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', true);
 }
 
 function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
@@ -87,10 +108,11 @@ function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     if (!forcedHidden) {
         return;
     }
-    const forcedProperties = ['display', 'visibility', 'opacity', 'pointer-events'];
+    const forcedProperties = ['display', 'visibility', 'opacity'];
     forcedProperties.forEach((property) => {
         buttonsContainer.style.removeProperty(property);
     });
+    setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
     delete buttonsContainer.dataset.yuiGuideForcedHidden;
 }
 
@@ -150,7 +172,6 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         height: '32px',
         cursor: 'pointer',
         userSelect: 'none',
-        pointerEvents: 'auto',
         transition: 'opacity 0.3s ease',
         display: 'none'
     });
@@ -201,7 +222,7 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
     this._lockIconLastTop = undefined;
     this._lockIconLastTransform = undefined;
     this._lockIconLastOpacity = undefined;
-    this._lockIconLastPointerEvents = undefined;
+    this._lockIconLastOverlapBlocked = undefined;
     this._lockIconLastOverlapScanAt = 0;
     this._lockIconElement = lockIcon;
     this._lockIconImages = {
@@ -318,10 +339,9 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
                 this._lockIconLastOpacity = nextOpacity;
                 lockIcon.style.opacity = nextOpacity;
             }
-            const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';
-            if (nextPointerEvents !== this._lockIconLastPointerEvents) {
-                this._lockIconLastPointerEvents = nextPointerEvents;
-                lockIcon.style.pointerEvents = nextPointerEvents;
+            if (isPointerOverlapped !== this._lockIconLastOverlapBlocked) {
+                this._lockIconLastOverlapBlocked = isPointerOverlapped;
+                setLive2DControlPointerBlocked(lockIcon, 'overlap', isPointerOverlapped, { clearLegacyInlineNone: true });
             }
         } catch (_) {}
     };
@@ -566,7 +586,6 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                     userSelect: 'none',
                     boxShadow: 'var(--neko-btn-shadow)',
                     transition: 'all 0.1s ease',
-                    pointerEvents: 'auto',
                     marginLeft: '-10px'
                 });
 

@@ -139,6 +139,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/tutorial/core/universal-manager.js",
     _PROJECT_ROOT / "static/avatar/avatar-performance-stage.js",
     _PROJECT_ROOT / "static/avatar/avatar-runtime-host.js",
+    _PROJECT_ROOT / "static/avatar/avatar-3d-ui-anchor.js",
     _PROJECT_ROOT / "static/live2d/live2d-interaction.js",
     _PROJECT_ROOT / "static/live2d/live2d-init.js",
     _PROJECT_ROOT / "static/live2d/live2d-ui-buttons.js",

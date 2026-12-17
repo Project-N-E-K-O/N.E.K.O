@@ -4697,6 +4697,12 @@
                 } else {
                     window.DragHelpers.restoreButtonPointerEvents();
                 }
+            } else if (window.NekoPointerGate && typeof window.NekoPointerGate.acquireScope === 'function') {
+                if (dragging) {
+                    window.NekoPointerGate.acquireScope('neko-model-dragging', 'pngtuber-drag');
+                } else {
+                    window.NekoPointerGate.releaseScope('neko-model-dragging', 'pngtuber-drag');
+                }
             } else {
                 document.body?.classList.toggle('neko-model-dragging', dragging);
             }
@@ -5554,7 +5560,6 @@
                 height: '32px',
                 cursor: 'pointer',
                 userSelect: 'none',
-                pointerEvents: 'auto',
                 transition: 'opacity 0.3s ease',
                 display: 'none'
             });
@@ -5654,6 +5659,25 @@
             };
         }
 
+        _setLockIconPointerBlocked(lockIcon, reason, blocked, options) {
+            if (!lockIcon) return;
+            if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+                window.NekoPointerGate.setElementBlocked(lockIcon, reason, blocked, options);
+                return;
+            }
+            if (blocked) {
+                if (typeof lockIcon.setAttribute === 'function') lockIcon.setAttribute('data-neko-pe-blocked', 'true');
+                if (lockIcon.style) lockIcon.style.pointerEvents = 'none';
+            } else {
+                if (typeof lockIcon.removeAttribute === 'function') lockIcon.removeAttribute('data-neko-pe-blocked');
+                if (lockIcon.style && typeof lockIcon.style.getPropertyValue === 'function' &&
+                    typeof lockIcon.style.removeProperty === 'function' &&
+                    lockIcon.style.getPropertyValue('pointer-events') === 'none') {
+                    lockIcon.style.removeProperty('pointer-events');
+                }
+            }
+        }
+
         updateLockIconPosition() {
             const lockIcon = this._lockIconElement || document.getElementById('pngtuber-lock-icon');
             if (!lockIcon) return;
@@ -5667,12 +5691,16 @@
                 lockIcon.style.setProperty('display', 'none', 'important');
                 lockIcon.style.setProperty('visibility', 'hidden', 'important');
                 lockIcon.style.setProperty('opacity', '0', 'important');
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             if (isYuiGuideFloatingToolbarSuppressed()) {
                 lockIcon.style.display = 'none';
                 lockIcon.style.visibility = 'hidden';
                 lockIcon.style.opacity = '0';
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             // 用固定锚点定位，锁图标不随模型呼吸/弹跳上下漂移
@@ -5680,13 +5708,19 @@
                 ? this.getStableAnchorRect()
                 : (this.image ? this.image.getBoundingClientRect() : null);
             if (!rect || rect.width <= 0 || rect.height <= 0) {
-                if (!window.isInTutorial) lockIcon.style.display = 'none';
+                if (!window.isInTutorial) {
+                    lockIcon.style.display = 'none';
+                    this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                    this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
+                }
                 return;
             }
             if (this._pngtuberFloatingControlsVisible === false) {
                 lockIcon.style.display = 'none';
                 lockIcon.style.visibility = 'hidden';
                 lockIcon.style.opacity = '0';
+                this._setLockIconPointerBlocked(lockIcon, 'overlap', false);
+                this._setLockIconPointerBlocked(lockIcon, 'hidden', true);
                 return;
             }
             const lockGap = 28;
@@ -5723,7 +5757,8 @@
                 });
             const shouldFade = this.container && this.container.classList.contains('locked-hover-fade');
             lockIcon.style.opacity = shouldFade ? '0.12' : (isOverlapped ? '0.3' : '');
-            lockIcon.style.pointerEvents = isOverlapped ? 'none' : 'auto';
+            this._setLockIconPointerBlocked(lockIcon, 'hidden', false, { clearLegacyInlineNone: true });
+            this._setLockIconPointerBlocked(lockIcon, 'overlap', isOverlapped, { clearLegacyInlineNone: true });
         }
 
         resolveDirectLanlanName() {
@@ -7623,7 +7658,7 @@
                         border: 'var(--neko-btn-border, 1px solid rgba(255,255,255,0.18))',
                         display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
                         userSelect: 'none', boxShadow: 'var(--neko-btn-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 4px 8px rgba(0,0,0,0.08))',
-                        transition: 'all 0.1s ease', pointerEvents: 'auto', marginLeft: '-10px'
+                        transition: 'all 0.1s ease', marginLeft: '-10px'
                     });
                     triggerBtn.appendChild(triggerImg);
                     triggerBtn.addEventListener('click', async (e) => {

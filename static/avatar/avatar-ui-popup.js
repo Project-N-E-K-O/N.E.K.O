@@ -554,7 +554,7 @@ function injectPopupStyles(prefix) {
             min-width: 180px;
             max-height: 200px;
             overflow-y: auto;
-            pointer-events: auto !important; /* 【维护注意】此 !important 会与拖动屏蔽机制冲突。拖动期间由 body.neko-model-dragging 选择器覆盖（见下方及 avatar-ui-drag.js），其 body.class .popup 特异性更高。修改此处特异性时需同步检查拖动屏蔽规则。 */
+            pointer-events: auto; /* Declarative baseline: body.neko-model-dragging and [data-neko-pe-blocked="true"] override via !important */
             opacity: 0;
             transform: translateX(-10px);
             transition: opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1);
@@ -734,7 +734,7 @@ function injectPopupStyles(prefix) {
             font-size: 13px;
             white-space: nowrap;
             color: var(--neko-popup-text, #333);
-            pointer-events: auto !important;
+            pointer-events: auto;
             position: relative;
             z-index: 100002;
             -webkit-user-select: none;
@@ -1095,12 +1095,33 @@ function dispatchAvatarPopupLifecycleEvent(eventName, buttonId, popup, prefix) {
     dispatchAvatarOverlayVisibilityChanged(prefix);
 }
 
+function setAvatarPopupPointerBlocked(element, reason, blocked, options) {
+    if (!element) return;
+    if (window.NekoPointerGate && typeof window.NekoPointerGate.setElementBlocked === 'function') {
+        window.NekoPointerGate.setElementBlocked(element, reason, blocked, options);
+        return;
+    }
+    if (blocked) {
+        if (typeof element.setAttribute === 'function') element.setAttribute('data-neko-pe-blocked', 'true');
+        if (element.style) element.style.pointerEvents = 'none';
+    } else {
+        if (typeof element.removeAttribute === 'function') element.removeAttribute('data-neko-pe-blocked');
+        if (element.style && typeof element.style.getPropertyValue === 'function' &&
+            typeof element.style.removeProperty === 'function' &&
+            element.style.getPropertyValue('pointer-events') === 'none') {
+            element.style.removeProperty('pointer-events');
+        }
+    }
+}
+
 function dispatchAvatarOverlayVisibilityChanged(prefix) {
     if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    const detail = { prefix: prefix || '' };
     try {
-        window.dispatchEvent(new CustomEvent('neko-avatar-overlay-visibility-changed', {
-            detail: { prefix: prefix || '' }
-        }));
+        window.dispatchEvent(new CustomEvent('neko-avatar-overlay-visibility-changed', { detail }));
+    } catch (_) {}
+    try {
+        window.dispatchEvent(new CustomEvent('neko:popup-visibility-changed', { detail }));
     } catch (_) {}
 }
 
@@ -2531,12 +2552,12 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         boxShadow: 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))',
         transition: 'opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1)',
         transform: 'translateX(-6px)',
-        pointerEvents: 'auto',
         cursor: 'pointer',
         flexWrap: options.flexWrap || 'wrap',
         width: options.width || 'auto',
         maxWidth: '300px'
     });
+    setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
 
     const stopEventPropagation = (e) => {
         if (document.body.classList.contains('neko-model-dragging')) return;
@@ -2630,7 +2651,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
 
         container.style.display = 'flex';
-        container.style.pointerEvents = alreadyVisible ? 'auto' : 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', !alreadyVisible, alreadyVisible ? { clearLegacyInlineNone: true } : undefined);
         if (!alreadyVisible) {
             const savedTransition = container.style.transition;
             container.style.transition = 'none';
@@ -2646,7 +2668,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (!positioned) {
             container.style.opacity = '0';
             container.style.display = 'none';
-            container.style.pointerEvents = 'none';
+            setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+            setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
             container._visibilityRevision = visibilityRevision + 1;
             dispatchAvatarSidePanelVisibilityChanged(container);
             return false;
@@ -2662,17 +2685,17 @@ function createSidePanelContainer(manager, prefix, options = {}) {
             dispatchAvatarSidePanelVisibilityChanged(container);
             scheduleAvatarSidePanelVisibilitySettled(container, visibilityRevision);
             if (alreadyVisible) {
-                container.style.pointerEvents = 'auto';
+                setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
                 return;
             }
             const interactionGuardDelay = getInteractionGuardDelay();
             if (interactionGuardDelay > 0) {
                 container._interactionGuardTimer = setTimeout(() => {
-                    container.style.pointerEvents = 'auto';
+                    setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
                     container._interactionGuardTimer = null;
                 }, interactionGuardDelay);
             } else {
-                container.style.pointerEvents = 'auto';
+                setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
             }
         });
         return true;
@@ -2689,7 +2712,8 @@ function createSidePanelContainer(manager, prefix, options = {}) {
         if (container._collapseTimeout) { clearTimeout(container._collapseTimeout); container._collapseTimeout = null; }
         if (container._interactionGuardTimer) { clearTimeout(container._interactionGuardTimer); container._interactionGuardTimer = null; }
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
         container.style.opacity = '0';
         applyAvatarSidePanelTransform(container, getAvatarSidePanelExitMotion(container));
         dispatchAvatarSidePanelVisibilityChanged(container);
@@ -2926,12 +2950,12 @@ function createIntervalControl(manager, prefix, toggle) {
         boxShadow: 'var(--neko-popup-shadow, 0 2px 4px rgba(0,0,0,0.04), 0 8px 16px rgba(0,0,0,0.08), 0 16px 32px rgba(0,0,0,0.04))',
         transition: 'opacity 0.2s cubic-bezier(0.1, 0.9, 0.2, 1), transform 0.2s cubic-bezier(0.1, 0.9, 0.2, 1)',
         transform: 'translateX(-6px)',
-        pointerEvents: 'auto',
         cursor: 'pointer',
         flexWrap: 'nowrap',
         width: 'max-content',
         maxWidth: 'min(320px, calc(100vw - 24px))'
     });
+    setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
 
     const stopEventPropagation = (e) => {
         if (document.body.classList.contains('neko-model-dragging')) return;
@@ -3105,7 +3129,8 @@ function createIntervalControl(manager, prefix, toggle) {
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
 
         container.style.display = 'flex';
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', true);
         const savedTransition = container.style.transition;
         container.style.transition = 'none';
         container.style.opacity = '0';
@@ -3126,7 +3151,7 @@ function createIntervalControl(manager, prefix, toggle) {
             if (container._visibilityRevision !== visibilityRevision || container.style.display === 'none') {
                 return;
             }
-            container.style.pointerEvents = 'auto';
+            setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false, { clearLegacyInlineNone: true });
             container.style.opacity = '1';
             applyAvatarSidePanelTransform(container, 'none');
             dispatchAvatarSidePanelVisibilityChanged(container);
@@ -3144,7 +3169,8 @@ function createIntervalControl(manager, prefix, toggle) {
         }
         if (container._collapseTimeout) { clearTimeout(container._collapseTimeout); container._collapseTimeout = null; }
         if (container._visibilitySettledTimer) { clearTimeout(container._visibilitySettledTimer); container._visibilitySettledTimer = null; }
-        container.style.pointerEvents = 'none';
+        setAvatarPopupPointerBlocked(container, 'sidepanel-guard', false);
+        setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);
         container.style.opacity = '0';
         applyAvatarSidePanelTransform(container, getAvatarSidePanelExitMotion(container));
         dispatchAvatarSidePanelVisibilityChanged(container);
@@ -4157,9 +4183,9 @@ const AvatarPopupMixin = {
 
                 this.closeAllPopupsExcept(buttonId);
                 if (buttonId === 'settings') syncSettingsPopupLayout(this, prefix, popup);
-                // goodbye 隐藏路径（app-ui）会给弹窗 inline pointer-events:none!important，
-                // 返回路径负责成对清除；此处自愈兜底，与 display/opacity/visibility 的覆盖行为对齐
-                popup.style.removeProperty('pointer-events');
+                // Self-heal goodbye block token and any legacy inline pointer-events: none
+                // without clearing unrelated NekoPointerGate reasons or writing inline auto.
+                setAvatarPopupPointerBlocked(popup, 'goodbye', false, { clearLegacyInlineNone: true });
                 popup.style.display = 'flex';
                 popup.style.opacity = '0';
                 popup.style.visibility = 'visible';

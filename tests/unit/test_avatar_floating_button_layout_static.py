@@ -272,19 +272,23 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     renderer_contracts = [
         (
             "static/live2d/live2d-ui-buttons.js",
-            "lockIcon.style.pointerEvents = nextPointerEvents;",
+            "setLive2DControlPointerBlocked(lockIcon, 'overlap', isPointerOverlapped, { clearLegacyInlineNone: true });",
+        ),
+        (
+            "static/avatar/avatar-3d-ui-anchor.js",
+            "setLockPointerBlocked(lockIcon, 'overlap', cachedLockOverlapped, { clearLegacyInlineNone: true });",
         ),
         (
             "static/vrm/vrm-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "window.NekoAvatar3DUIAnchor.createController({",
         ),
         (
             "static/mmd/mmd-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "window.NekoAvatar3DUIAnchor.createController({",
         ),
         (
             "static/pngtuber-core.js",
-            "lockIcon.style.pointerEvents = isOverlapped ? 'none' : 'auto';",
+            "this._setLockIconPointerBlocked(lockIcon, 'overlap', isOverlapped, { clearLegacyInlineNone: true });",
         ),
     ]
 
@@ -293,8 +297,7 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
         assert pointer_guard in source
 
     live2d_source = (PROJECT_ROOT / renderer_contracts[0][0]).read_text(encoding="utf-8")
-    assert "const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';" in live2d_source
-    assert "this._lockIconLastPointerEvents = undefined;" in live2d_source
+    assert "this._lockIconLastOverlapBlocked = undefined;" in live2d_source
     assert live2d_source.index("const isPointerOverlapped =") < live2d_source.index(
         "if (!this._lockIconLastOverlapScanAt"
     )
@@ -306,24 +309,32 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     assert '`[id^="${ownerPrefix}-popup-"]`' in popup_common_source
     assert '`[data-neko-sidepanel-owner^="${ownerPrefix}-popup-"]`' in popup_common_source
 
+    anchor_source = (
+        PROJECT_ROOT / "static/avatar/avatar-3d-ui-anchor.js"
+    ).read_text(encoding="utf-8")
+    layout_start = anchor_source.index("const visibleCount = getVisibleButtonCount();")
+    mobile_branch = anchor_source.index("if (sig.isMobile) {", layout_start)
+    common_visibility_guard = anchor_source.index(
+        "const isLockVisible = !manager._isInReturnState", mobile_branch
+    )
+    shared_guard = anchor_source.index(
+        "cachedLockOverlapped = computeLockOverlapped(activeLockRect);",
+        common_visibility_guard,
+    )
+    assert common_visibility_guard > anchor_source.index("} else {", mobile_branch)
+    assert shared_guard < anchor_source.index(
+        "setStyleIfChanged(buttonsContainer, 'transform', `scale(${scale})`);",
+        shared_guard,
+    )
+    assert "popupUi.isRectOverlappedByVisibleOverlay(lockRect, prefix)" in anchor_source
+    assert '`[id^="${prefix}-popup-"], [data-neko-sidepanel-owner^="${prefix}-popup-"]`' in anchor_source
+
     for renderer, prefix in (("vrm", "vrm"), ("mmd", "mmd")):
         source = (
             PROJECT_ROOT / f"static/{renderer}/{renderer}-ui-buttons.js"
         ).read_text(encoding="utf-8")
-        layout_start = source.index("const visibleCount = getVisibleButtonCount();")
-        mobile_branch = source.index("if (isMobile) {", layout_start)
-        common_visibility_guard = source.index(
-            "const isLockVisible = !this._isInReturnState", mobile_branch
-        )
-        shared_guard = source.index(
-            f"popupUi.isRectOverlappedByVisibleOverlay(lockRect, '{prefix}')",
-            common_visibility_guard,
-        )
-        assert common_visibility_guard > source.index("} else {", mobile_branch)
-        assert shared_guard < source.index(
-            "buttonsContainer.style.transform = `scale(${scale})`;", shared_guard
-        )
-        assert f'[data-neko-sidepanel-owner^="{prefix}-popup-"]' in source
+        assert f"prefix: '{prefix}'" in source
+        assert "window.NekoAvatar3DUIAnchor.createController({" in source
 
     pngtuber_source = (PROJECT_ROOT / "static/pngtuber-core.js").read_text(
         encoding="utf-8"
@@ -346,7 +357,7 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     assert "if (panel._visibilitySettledTimer)" in popup_source
     interval_control = popup_source[popup_source.index("function createIntervalControl") :]
     interval_collapse = interval_control[interval_control.index("container._collapse = () => {") :]
-    assert interval_collapse.index("container.style.pointerEvents = 'none';") < (
+    assert interval_collapse.index("setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);") < (
         interval_collapse.index("container.style.opacity = '0';")
     )
 
