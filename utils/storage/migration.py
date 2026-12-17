@@ -762,8 +762,8 @@ def _holds_only_own_publish_reservation(
     return target_stat.st_size == 0 and is_own_reservation
 
 
-def _move_entry_keeping_mode(source: Path, destination: Path) -> None:
-    """``os.replace`` an entry to another parent directory, keeping its mode.
+def _move_entry_keeping_mode(source: Path, destination: Path, *, overwrite: bool = True) -> None:
+    """Move an entry to another parent directory, keeping its mode.
 
     On POSIX, moving a directory to a different parent needs write access to
     the directory itself (to update ``..``). A read-only directory -- one a
@@ -776,7 +776,10 @@ def _move_entry_keeping_mode(source: Path, destination: Path) -> None:
     if borrowed:
         os.chmod(source, mode | stat.S_IWUSR)
     try:
-        os.replace(source, destination)
+        if overwrite:
+            os.replace(source, destination)
+        else:
+            _publish_without_overwrite(source, destination)
     except BaseException:
         if borrowed:
             with suppress(OSError):
@@ -1391,12 +1394,12 @@ def _keep_hobby_copy(
     entry = "companion/hobbies"
     parent = target_root / "companion"
 
-    def identity(path: Path) -> tuple[int, int]:
+    def directory_info(path: Path) -> os.stat_result:
         _require_recovery_directory(path)
         info = path.lstat()
-        if not info.st_ino:
+        if not info.st_ino or not stat.S_ISDIR(info.st_mode):
             raise OSError("Cannot identify the work directory")
-        return info.st_dev, info.st_ino
+        return info
 
     def confirm(path: Path) -> None:
         kept = list(payload.get("retained_hobby_paths") or [])
@@ -1415,11 +1418,27 @@ def _keep_hobby_copy(
             previous = transaction_root / slot / entry
             destination = parent / f"hobbies.neko-kept-{token}"
             expected = (pending["dev"], pending["ino"])
-            if not _path_is_absent(previous) and identity(previous) == expected:
+
+            def matches_pending(path: Path) -> bool:
+                info = directory_info(path)
+                if (info.st_dev, info.st_ino) != expected:
+                    return False
+                # An interruption can land on either side of the rename.
+                # Undo only this move's temporary owner-write bit.
+                mode = pending.get("mode")
+                if (
+                    isinstance(mode, int)
+                    and not mode & stat.S_IWUSR
+                    and stat.S_IMODE(info.st_mode) == (mode | stat.S_IWUSR)
+                ):
+                    os.chmod(path, mode)
+                return True
+
+            if not _path_is_absent(previous) and matches_pending(previous):
                 # The old name still holds our directory. Retry with a fresh
                 # destination at the normal retention point, not on startup.
                 checkpoint(retaining_hobby={})
-            elif identity(destination) == expected:
+            elif matches_pending(destination):
                 confirm(destination)
             else:
                 raise OSError("Cannot identify the retained work directory")
@@ -1427,7 +1446,7 @@ def _keep_hobby_copy(
 
         original = transaction_root / slot / entry
         _require_recovery_parents(entry, transaction_root / slot, target_root)
-        dev, ino = identity(original)
+        info = directory_info(original)
         if slot == "stage" and payload.get("publishing_entry") != entry and not any(original.iterdir()):
             return
         ensure_entry_parents(target_root, entry)
@@ -1441,12 +1460,15 @@ def _keep_hobby_copy(
             destination = parent / f"hobbies.neko-kept-{token}"
             if not _path_is_absent(destination):
                 continue
-            checkpoint(retaining_hobby={"token": token, "slot": slot, "dev": dev, "ino": ino}, **updates)
+            receipt = {"token": token, "slot": slot, "dev": info.st_dev, "ino": info.st_ino}
+            if not info.st_mode & stat.S_IWUSR:
+                receipt["mode"] = stat.S_IMODE(info.st_mode)
+            checkpoint(retaining_hobby=receipt, **updates)
             try:
-                _publish_without_overwrite(original, destination)
+                _move_entry_keeping_mode(original, destination, overwrite=False)
             except FileExistsError:
                 continue
-            if identity(destination) != (dev, ino):
+            if not os.path.samestat(info, directory_info(destination)):
                 raise OSError("Could not confirm retained work directory")
             confirm(destination)
             return
