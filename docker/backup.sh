@@ -129,6 +129,7 @@ workshop
 theater
 jukebox
 watch_together
+companion/hobbies
 theme_studio
 self_settings_ledger.db
 self_settings_ledger.db-wal
