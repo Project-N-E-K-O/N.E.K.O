@@ -781,3 +781,78 @@ def test_hobby_restore_preserves_an_empty_directory_created_just_before_the_move
     assert os.path.samestat(newcomer, separate.stat()) and not any(separate.iterdir())
     assert not transaction.exists() and (target / _BOOK).read_bytes() == b
     assert _kept_book(manager, target).read_bytes() == a
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("event", ["interrupted", "failed", "unrecorded", "zero", "replaced", "written"])
+def test_hobby_restore_retries_only_its_confirmed_empty_reservation(tmp_path, monkeypatch, event):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    backup = transaction / "backup"
+    destination = target / _ENTRY
+    lstat = Path.lstat
+    reservation = None
+
+    def read_number(path):
+        info = lstat(path)
+        if event == "zero" and path == destination and reservation is not None:
+            return os.stat_result((info.st_mode, 0, *info[2:]))
+        return info
+
+    def reserve(path, *args, **kwargs):
+        nonlocal reservation
+        os.mkdir(path, *args, **kwargs)
+        if path == destination:
+            reservation = path.stat()
+            if event == "unrecorded":
+                raise _PowerLoss
+
+    def stop_before_move(entry, path):
+        assert entry == backup / _ENTRY and path == destination
+        if event == "failed":
+            raise OSError("temporary failure before rename")
+        raise _PowerLoss
+
+    # Exercise the real mkdir fallback, even on hosts with a native no-replace rename.
+    monkeypatch.setattr(Path, "lstat", read_number)
+    with monkeypatch.context() as stop:
+        fake_os = SimpleNamespace(**{**vars(os), "name": "posix", "mkdir": reserve, "rename": stop_before_move})
+        stop.setattr(migration, "os", fake_os)
+        stop.setattr(migration, "_rename_no_replace", lambda src, dst: False)
+        if event == "failed":
+            failure = migration.run_pending_storage_migration(manager)
+            assert migration.is_storage_migration_pending(failure["payload"])
+        else:
+            with pytest.raises(_PowerLoss):
+                migration.run_pending_storage_migration(manager)
+
+    assert reservation is not None and os.path.samestat(reservation, destination.stat())
+    assert not any(destination.iterdir())
+    if event == "replaced":
+        destination.rename(tmp_path / "first-reservation")
+        destination.mkdir()
+        assert not os.path.samestat(reservation, destination.stat())
+    elif event == "written":
+        (destination / "new-work").write_bytes(b"new")
+    occupant = destination.stat()
+    retry = migration.run_pending_storage_migration(manager)
+    assert (source / _BOOK).read_bytes() == a
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    if event in ("interrupted", "failed"):
+        assert retry["error_code"] == "migration_requires_newer_version"
+        assert not transaction.exists() and (target / _BOOK).read_bytes() == b
+        assert _kept_book(manager, target).read_bytes() == a
+    else:
+        assert retry["error_code"] == "migration_publish_conflict"
+        assert migration.is_storage_migration_pending(retry["payload"])
+        assert os.path.samestat(occupant, destination.stat())
+        assert (backup / _BOOK).read_bytes() == b and (transaction / "trash" / _BOOK).read_bytes() == a
+        if event == "written":
+            assert (destination / "new-work").read_bytes() == b"new"
+        else:
+            assert not any(destination.iterdir())
