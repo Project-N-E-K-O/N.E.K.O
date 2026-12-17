@@ -1363,7 +1363,7 @@ async def test_icebreaker_router_endpoints_refresh_last_activity_and_lazily_expi
     assert lease.last_refreshed_at == 2100.0
 
     # 3. /free-text/interpret refreshes last_activity.
-    monkeypatch.setattr(icebreaker_router, "get_config_manager", lambda: _FakeConfigManager())
+    monkeypatch.setattr(icebreaker_router, "get_config_manager", _FakeConfigManager)
     monkeypatch.setattr(
         icebreaker_router,
         "create_chat_llm_async",
@@ -1414,6 +1414,138 @@ async def test_icebreaker_router_endpoints_refresh_last_activity_and_lazily_expi
     assert lease.phase is LeasePhase.EXPIRED
     assert released_tokens == [token]
     assert external_route_registry.is_external_route_locked("Lan") is False
+
+
+@pytest.mark.asyncio
+async def test_icebreaker_router_refreshes_before_await_and_fails_closed_when_touch_rejected(
+    monkeypatch,
+):
+    """Turn endpoints extend TTL before downstream awaits and fail closed if touch_icebreaker_route returns False."""
+    from utils import takeover_lease
+    from utils.takeover_lease import (
+        ICEBREAKER_IDLE_TTL_SECONDS,
+        TakeoverKind,
+        get_takeover_lease_registry,
+    )
+
+    clock = [100.0]
+    patch_module_clock(monkeypatch, takeover_lease, monotonic=lambda: clock[0])
+    patch_module_clock(
+        monkeypatch,
+        icebreaker_route_state,
+        monotonic=lambda: clock[0],
+        time=lambda: 1_700_000_000.0 + clock[0],
+    )
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+
+    downstream_calls: list[str] = []
+
+    class _SlowMgr(_FakeAppendContextManager):
+        async def append_context(self, **kwargs):
+            downstream_calls.append("context")
+            clock[0] += 5.0
+            return await super().append_context(**kwargs)
+
+    class _SlowLlm(_FakeLlm):
+        async def ainvoke(self, messages):
+            downstream_calls.append("interpret")
+            clock[0] += 5.0
+            return await super().ainvoke(messages)
+
+    async def _slow_speak(mgr, line, **kwargs):
+        downstream_calls.append("speak")
+        clock[0] += 5.0
+        return {"ok": True, "audio_sent": True}
+
+    def _slow_record_choice(payload):
+        downstream_calls.append("choice")
+        clock[0] += 5.0
+        return {"ok": True, "recorded": True}
+
+    mgr = _SlowMgr()
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(
+        icebreaker_router,
+        "_cache_icebreaker_context_memory",
+        lambda **kwargs: _async_return((True, "")),
+    )
+    monkeypatch.setattr(icebreaker_router, "record_tutorial_choice", _slow_record_choice)
+    monkeypatch.setattr(icebreaker_router, "get_config_manager", _FakeConfigManager)
+    monkeypatch.setattr(
+        icebreaker_router,
+        "create_chat_llm_async",
+        lambda *args, **kwargs: _async_return(_SlowLlm('{"action":"choose","choice":"A","reply":""}')),
+        raising=False,
+    )
+    monkeypatch.setattr(icebreaker_router, "_speak_icebreaker_line_via_project_tts", _slow_speak)
+
+    registry = get_takeover_lease_registry()
+    start_res = await icebreaker_router.icebreaker_route_start(
+        _FakeRequest({"lanlan_name": "Lan", "session_id": "ice-pre-await"})
+    )
+    assert start_res["ok"] is True
+    lease = registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert lease is not None
+
+    # 1. Each endpoint arrives 1s before expiry and crosses the original deadline inside downstream await;
+    # pre-await refresh keeps the route alive throughout.
+    endpoints = [
+        (
+            "context",
+            icebreaker_router.icebreaker_context,
+            {"lanlan_name": "Lan", "session_id": "ice-pre-await", "role": "user", "text": "hi"},
+            "/api/icebreaker/context",
+        ),
+        (
+            "interpret",
+            icebreaker_router.icebreaker_free_text_interpret,
+            {
+                "lanlan_name": "Lan",
+                "session_id": "ice-pre-await",
+                "day": "1",
+                "node_id": "1",
+                "i18n_language": "zh-CN",
+                "assistant_line": "Hi",
+                "options": [{"choice": "A", "label": "Opt A"}],
+                "user_text": "Opt A",
+            },
+            "/api/icebreaker/free-text/interpret",
+        ),
+        (
+            "choice",
+            icebreaker_router.icebreaker_choice,
+            {
+                "lanlan_name": "Lan",
+                "session_id": "ice-pre-await",
+                "day": "day1",
+                "node_id": "n1",
+                "choice": "A",
+            },
+            "/api/icebreaker/choice",
+        ),
+        (
+            "speak",
+            icebreaker_router.icebreaker_speak,
+            {"lanlan_name": "Lan", "session_id": "ice-pre-await", "line": "hello"},
+            "/api/icebreaker/speak",
+        ),
+    ]
+    for name, handler, payload, path in endpoints:
+        near_deadline = lease.last_refreshed_at + ICEBREAKER_IDLE_TTL_SECONDS - 1.0
+        clock[0] = near_deadline
+        res = await handler(_FakeRequest(payload, path=path))
+        assert res["ok"] is True, f"{name} failed: {res}"
+        assert lease.last_refreshed_at == near_deadline
+        assert icebreaker_route_state.is_icebreaker_route_active("Lan") is True
+    assert downstream_calls == ["context", "interpret", "choice", "speak"]
+
+    # 2. If touch_icebreaker_route returns False, all 4 endpoints fail closed without calling downstream work.
+    downstream_calls.clear()
+    monkeypatch.setattr(icebreaker_router, "touch_icebreaker_route", lambda *_args, **_kwargs: False)
+    for name, handler, payload, path in endpoints:
+        res = await handler(_FakeRequest(payload, path=path))
+        assert res["ok"] is False and res["reason"] == "route_not_active", f"{name}: {res}"
+    assert downstream_calls == []
 
 
 async def _async_return(value):

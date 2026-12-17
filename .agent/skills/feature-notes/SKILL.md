@@ -43,7 +43,7 @@ description: 各功能域里读代码不容易看出来的既定规则和踩过�
 - `character_config_mutation_lock` 只保护 `characters.json` 的「读、改、存」事务。等客户端、等 connector、等 Steam 的 `await` 都不能放在锁里。
 - 会话的 `user_language` 是 `None` 表示「没有证据」，不能当成「语言变了」。
 - memory server 对语言偏好写入返回 409 是设计信号（因果序落败），不是故障。
-- 破冰教程的选项池是有意只写不读的；破冰 `ICEBREAKER` 独占租约默认带基于 `last_activity` 单调时钟的空闲 TTL（`ICEBREAKER_IDLE_TTL_SECONDS = 1800.0` 秒），各交互轮次接口续期，超时后惰性驱逐并在锁外释放绑定 `TakeoverToken`。
+- 破冰教程的选项池是有意只写不读的；破冰 `ICEBREAKER` 独占租约默认带基于 `_last_activity_monotonic`（单调时钟）的空闲 TTL（`ICEBREAKER_IDLE_TTL_SECONDS = 1800.0` 秒，公开的墙钟 `last_activity` 仅用于展示、单改 `last_activity` 不会续期），各交互轮次接口在进入下游 `await` 前经 `touch_icebreaker_route()` 续期并校验续期结果，超时后惰性驱逐并在锁外释放绑定 `TakeoverToken`。
 - 详见 `references/config-and-characters.md`。
 
 ### 小游戏
