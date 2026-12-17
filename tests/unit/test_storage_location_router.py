@@ -3821,9 +3821,9 @@ def test_hobby_handoff_unreadable_checkpoint_is_not_discarded(tmp_path, monkeypa
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("with_handoff", [False, True])
+@pytest.mark.parametrize("checkpoint", ["absent", "with_copy", "broken", "non_object"])
 def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(
-    tmp_path, monkeypatch, with_handoff,
+    tmp_path, monkeypatch, checkpoint,
 ):
     config_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root = tmp_path / "offline-selected" / "N.E.K.O"
@@ -3836,7 +3836,12 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     )
     reloaded_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root.mkdir(parents=True, exist_ok=True)
-    if with_handoff:
+    migration_path = get_storage_migration_path(reloaded_manager)
+    if checkpoint in {"broken", "non_object"}:
+        original = b'{"broken"' if checkpoint == "broken" else b'["old"]'
+        migration_path.parent.mkdir(parents=True, exist_ok=True)
+        migration_path.write_bytes(original)
+    if checkpoint == "with_copy":
         target = tmp_path / "other" / "N.E.K.O"
         kept = target / "companion" / "hobbies.neko-kept-123456789abc"
         kept.mkdir(parents=True)
@@ -3881,9 +3886,13 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     assert restart_payload["result"] == "restart_initiated"
     assert restart_payload["restart_mode"] == "rebind_only"
     assert shutdown_calls["count"] == 1
-    assert not get_storage_migration_path(reloaded_manager).exists()
+    if checkpoint in {"broken", "non_object"}:
+        assert migration_path.read_bytes() == original
+        assert not reloaded_manager.load_raw_root_state().get("last_hobby_handoff")
+    else:
+        assert not migration_path.exists()
     assert reloaded_manager.load_root_state()["last_migration_result"].startswith("restart_rebind:")
-    if with_handoff:
+    if checkpoint == "with_copy":
         assert reloaded_manager.load_raw_root_state()["last_hobby_handoff"]["retained_hobby_paths"] == [str(kept)]
         with _build_client(reloaded_manager) as api:
             detail = api.get("/api/storage/location/status").json()["migration"]

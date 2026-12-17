@@ -436,6 +436,83 @@ def test_rollback_keeps_the_whole_copy_outside_transaction_cleanup(tmp_path, mon
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("substitute", [False, True])
+def test_hobby_handoff_resumes_a_reverted_rename_only_for_the_original(tmp_path, monkeypatch, substitute):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    slot = tx / "trash" / _ENTRY
+    marker = tx / "hobby-handoff.pending"
+    sync = migration._fsync_directory
+
+    def before_sync(path):
+        if path == target / "companion":
+            assert migration.load_storage_migration(manager)["retaining_hobby"]["verified"]
+            raise _PowerLoss
+        sync(path)
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", before_sync)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    # Recreate the layout left by a volume that rolled back a rename.
+    kept, = (target / "companion").glob("hobbies.neko-kept-*")
+    kept.rename(slot)
+    if substitute:
+        held = tmp_path / "original"
+        slot.rename(held)
+        slot.mkdir()
+        (slot / _BOOK.name).write_bytes(a)
+        paused = migration.run_pending_storage_migration(manager)
+        assert paused["error_code"] == "migration_hobby_keep_failed" and marker.is_dir()
+        assert (slot / _BOOK.name).read_bytes() == (held / _BOOK.name).read_bytes() == a
+        slot.rename(tmp_path / "unrelated")
+        held.rename(slot)
+    for _ in range(2):
+        result = migration.run_pending_storage_migration(manager)
+        assert result["payload"]["error_code"] == "migration_requires_newer_version"
+        assert _kept_book(manager, target).read_bytes() == a
+        assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+        assert not tx.exists()
+
+
+@pytest.mark.unit
+def test_hobby_handoff_second_slot_does_not_need_an_archived_first_copy(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source, target = manager.app_docs_dir, tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    tx = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    stage = tx / "stage"
+    c = _original(stage, "another copy")
+    sync = migration._fsync_directory
+
+    def before_second_move(path):
+        if path == tx and migration.load_storage_migration(manager).get("retained_hobby_paths"):
+            raise _PowerLoss
+        sync(path)
+
+    with monkeypatch.context() as stop:
+        stop.setattr(migration, "_fsync_directory", before_second_move)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+    assert (stage / _BOOK).read_bytes() == c
+    archive = tmp_path / "archived"
+    _kept_book(manager, target).parent.rename(archive)
+    result = migration.run_pending_storage_migration(manager)
+    assert result["payload"]["error_code"] == "migration_requires_newer_version"
+    second, = (target / "companion").glob("hobbies.neko-kept-*")
+    assert (second / _BOOK.name).read_bytes() == c and (archive / _BOOK.name).read_bytes() == a
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+    assert not tx.exists()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("boundary", ["directory", "receipt"])
 @pytest.mark.parametrize("new_number", ["changed", "zero"])
 def test_hobby_handoff_resumes_a_verified_rename_on_sync_error(tmp_path, monkeypatch, boundary, new_number):

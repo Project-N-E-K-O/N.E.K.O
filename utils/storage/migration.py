@@ -1576,10 +1576,13 @@ def _keep_hobby_copy(
         receipts = dict(payload.get("retained_hobby_receipts") or {})
         receipts[str(path)] = receipt
         _fsync_directory(parent)
+        # Keep the active slot and token until the receipt has actually
+        # synced. A restart must never infer the active copy from history.
         checkpoint(
-            retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])),
+            retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])),
             retained_hobby_receipts=receipts,
         )
+        checkpoint(retaining_hobby={})
         # A busy marker after the checkpoint write is a cleanup concern.
         # Transaction cleanup will retry it. Never report a second failed move.
         with suppress(OSError):
@@ -1589,18 +1592,12 @@ def _keep_hobby_copy(
         pending = payload.get("retaining_hobby")
         if slot is None:
             if not pending:
-                # A replace can be visible before its directory sync returns.
-                # A leftover marker must not be cleared by recursive cleanup
-                # until the receipt on the anchor has been synced successfully.
+                # Older checkpoints may have cleared the token as part of
+                # publishing the receipt. Sync those records, not a guessed
+                # location: a completed copy may already have been archived.
                 receipts = payload.get("retained_hobby_receipts")
                 if receipts and not _path_is_absent(barrier):
-                    kept = payload.get("retained_hobby_paths") or []
-                    if not kept:
-                        raise OSError("Missing work handoff location")
-                    last = Path(kept[-1])
-                    if last.parent != parent or not re.fullmatch(r"hobbies\.neko-kept-[0-9a-f]{12}", last.name):
-                        raise OSError("Invalid work handoff location")
-                    confirm(last, receipts[str(last)])
+                    checkpoint(retained_hobby_receipts=receipts)
                 return
             slot = pending["slot"]
             if slot == "withdraw":
@@ -1614,9 +1611,9 @@ def _keep_hobby_copy(
                 _require_recovery_parents(entry, transaction_root / slot, target_root)
                 previous = transaction_root / slot / entry
                 destination = parent / f"hobbies.neko-kept-{token}"
-                if "verified" in pending:
-                    # A successful rename already provided an identity. Do not
-                    # compare its destination with the *pre*-rename inode.
+                if "verified" in pending and not _path_is_absent(destination):
+                    # If the rename was rolled back, only a matching original
+                    # at the old slot can restart it via matches_pending below.
                     confirm(destination, pending["verified"])
                     return
 
@@ -4830,6 +4827,7 @@ def delete_storage_migration(
     config_manager,
     *,
     anchor_root: Path | str | None = None,
+    keep_malformed_on_rebind: bool = False,
 ) -> None:
     from utils.root_state_lock import root_state_transaction
 
@@ -4839,10 +4837,16 @@ def delete_storage_migration(
         migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
         try:
             payload = read_json(migration_path)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid migration checkpoint")
         except FileNotFoundError:
             return
-        if not isinstance(payload, dict):
-            raise ValueError("Invalid migration checkpoint")
+        except ValueError:
+            # A verified original root is usable independently of a malformed
+            # historical record. Leave the exact bytes and transaction in place.
+            if keep_malformed_on_rebind:
+                return
+            raise
         if payload.get("retained_hobby_paths"):
             state = config_manager.load_raw_root_state()
             state["last_hobby_handoff"] = {
