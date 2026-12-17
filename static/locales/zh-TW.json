@@ -1903,6 +1903,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "atlara": "Atlara",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -1994,6 +1995,7 @@
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
             "nodecode": "Nodecode",
+            "atlara": "Atlara",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "免費版無需API Key",

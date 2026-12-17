@@ -228,7 +228,7 @@ def test_target_inventory_is_complete():
         assert url in urls, url
     keys = {key for key, _, _ in BUILTIN_TARGETS}
     assert {'qwen', 'qwen_intl', 'deepseek', 'glm', 'silicon', 'kimi', 'kimi_code', 'claude', 'opper',
-            'atlascloud', 'martllm', 'orcarouter', 'requesty', 'bailian_token_plan', 'bailian_coding_plan',
+            'atlascloud', 'martllm', 'atlara', 'orcarouter', 'requesty', 'bailian_token_plan', 'bailian_coding_plan',
             'glm_coding_plan', 'opencode_go', 'ollama_cloud', 'tencent_token_plan', 'chatgpt'} <= keys
     assert len(MODEL_IDS) > len(MODELS_EXTRA_BODY_MAP)
 
@@ -300,7 +300,7 @@ def test_router_table_rows_are_the_shared_configs():
     for dialect, host in (
         ('requesty', 'router.requesty.ai'), ('opper', 'api.opper.ai'),
         ('orcarouter', 'api.orcarouter.ai'), ('atlascloud', 'api.atlascloud.ai'),
-        ('martllm', 'api.martllm.com'), ('tencent_token_plan', 'tokenhub.tencentmaas.com'),
+        ('martllm', 'api.martllm.com'), ('atlara', 'api.atlara.ai'), ('tencent_token_plan', 'tokenhub.tencentmaas.com'),
         ('ollama_cloud', 'ollama.com'), ('opencode_go', 'opencode.ai'),
     ):
         assert P.ROUTER_REASONING[dialect] is L.LEGACY_ROUTER_REASONING_BY_HOST[host], dialect

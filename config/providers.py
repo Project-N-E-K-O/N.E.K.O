@@ -653,6 +653,25 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )
+# Atlara (api.atlara.ai/v1). Observed (2026-12-12; Atlara reports no reasoning_tokens and returns no
+# reasoning text, so completion tokens for a one-word answer are the measure):
+#   - DeepSeek (DeepSeek-V4.1-Flash, deepseek/deepseek-v4-flash) does not think by default (2-5
+#     completion tokens for a one-word answer). Only a top-level reasoning_effort turns thinking
+#     on: low -> 49-245 completion tokens for the same one-word answer; none matches the default.
+#     thinking:{type}, enable_thinking, chat_template_kwargs and reasoning:{effort} are accepted
+#     (200) and ignored, so the registered native forms would leave Focus turns without
+#     thinking; the effort table replaces them.
+#   - google/gemini-4-hydrogen (the Agent default) accepts the registered reasoning:{effort:low}
+#     (200; tool calls come back with Gemini's thought_signature), so it is sent unchanged.
+ATLARA_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "DeepSeek-V4.1-Flash": ("none", "low"),
+    "deepseek/deepseek-v4-flash": ("none", "low"),
+}
+_ATLARA_REASONING = RouterReasoningConfig(
+    strip_prefixes=("deepseek/", ""),
+    model_aliases={"DeepSeek-V4.1-Flash": "deepseek-v4.1-flash"},
+    efforts=ATLARA_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -683,6 +702,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "atlascloud": _ATLASCLOUD_REASONING,
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
+    "atlara": _ATLARA_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,
@@ -1349,6 +1369,22 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         header_name="x-opencode-session",
         header_value=f"ses_{uuid.uuid4().hex}",
     ),
+    # Atlara (api.atlara.ai/v1): its DeepSeek ids do not think unless a top-level
+    # reasoning_effort is sent (see ATLARA_REASONING_EFFORT), so memory calls that keep
+    # thinking on send the same low effort as DeepSeek's own API; None would leave them
+    # without thinking. Atlara's API accepts max_completion_tokens, so the default
+    # token_limit_field caps output there. Caching fields stay at the defaults: the
+    # upstream provider decides caching and Atlara reports the cached count in
+    # prompt_tokens_details.cached_tokens.
+    "atlara": CacheProviderConfig(
+        provider_id="atlara",
+        memory_thinking_extra_body=EXTRA_BODY_DEEPSEEK_MEMORY_THINKING,
+        name="Atlara",
+        base_url="https://api.atlara.ai/v1",
+        base_url_pattern="api.atlara.ai",
+        cache_mode="upstream",
+        requires_header=False,
+    ),
     "anthropic": CacheProviderConfig(
         provider_id="anthropic",
         name="Anthropic Claude",
@@ -1393,6 +1429,7 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
     "doubao": "doubao",
     "ark_coding_plan": "doubao",
     "opencode_go": "opencode_go",
+    "atlara": "atlara",
     "claude": "anthropic",
     API_PROTOCOL_ANTHROPIC: "anthropic",
 }

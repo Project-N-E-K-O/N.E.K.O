@@ -128,6 +128,8 @@ def test_omni_streams_thinking_outside_content():
     ("silicon", "EXTRA_BODY_SILICON_MEMORY_THINKING"),
     # K3 defaults to max effort; low bounds the memory call's thinking.
     ("kimi", "EXTRA_BODY_KIMI_MEMORY_THINKING"),
+    # Atlara's DeepSeek ids do not think unless a top-level reasoning_effort is sent.
+    ("atlara", "EXTRA_BODY_DEEPSEEK_MEMORY_THINKING"),
     ("glm", None),
     ("", None),
     (None, None),
@@ -167,6 +169,28 @@ def test_thinking_budget_leaves_half_of_a_smaller_cap_for_the_answer():
     assert silicon == {"enable_thinking": True, "thinking_budget": LLM_OUTPUT_GUARD_MAX_TOKENS // 2}
     # Forms without a budget are untouched.
     assert P.memory_thinking_extra_body("deepseek", 100) == {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize("model", ["deepseek/deepseek-v4-flash", "DeepSeek-V4.1-Flash"])
+def test_atlara_memory_call_sends_top_level_low_reasoning_effort(model):
+    """Atlara's DeepSeek ids do not think by default, so a thinking-on memory
+    call must carry a top-level reasoning_effort (the SDK merges extra_body
+    into the top level of the request body)."""
+    from config.providers import memory_thinking_extra_body
+    from utils.llm_client import ChatOpenAI
+
+    assert memory_thinking_extra_body("atlara", 8192) == {"reasoning_effort": "low"}
+    client = ChatOpenAI(
+        model=model, base_url="https://api.atlara.ai/v1", api_key="sk-test",
+        max_completion_tokens=8192, api_protocol="atlara",
+        extra_body=memory_thinking_extra_body("atlara", 8192),
+    )
+    params = client._params([{"role": "user", "content": "hi"}])
+    wire = {k: v for k, v in params.items() if k != "extra_body"}
+    wire.update(params.get("extra_body") or {})
+
+    assert wire["reasoning_effort"] == "low"
+    assert wire["max_completion_tokens"] == 8192
 
 
 # ── memory.thinking_llm ───────────────────────────────────────────

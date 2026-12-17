@@ -38,6 +38,7 @@ from config.providers import (
     CACHE_PROVIDERS,
     CacheProviderConfig,
     RouterReasoningConfig,
+    _ATLARA_REASONING,
     _ATLASCLOUD_REASONING,
     _LOWERCASE_MINIMAX_REASONING,
     _MARTLLM_REASONING,
@@ -123,6 +124,7 @@ LEGACY_ROUTER_REASONING_BY_HOST: dict[str, RouterReasoningConfig] = {
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
     "api.martllm.com": _MARTLLM_REASONING,
     "inference-api.worldrouter.ai": _WORLDROUTER_REASONING,
+    "api.atlara.ai": _ATLARA_REASONING,
     "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama.com": _LOWERCASE_MINIMAX_REASONING,
     "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
@@ -244,7 +246,7 @@ _LEGACY_ROUTER_HOST_PROVIDER: dict[str, str] = {
     "router.requesty.ai": "requesty", "router.eu.requesty.ai": "requesty", "api.opper.ai": "opper",
     "api.orcarouter.ai": "orcarouter", "api.atlascloud.ai": "atlascloud", "api.martllm.com": "martllm",
     "tokenhub.tencentmaas.com": "tencent_token_plan", "ollama.com": "ollama_cloud", "opencode.ai": "opencode_go",
-    "inference-api.worldrouter.ai": "worldrouter",
+    "inference-api.worldrouter.ai": "worldrouter", "api.atlara.ai": "atlara",
 }
 _DASHSCOPE_ROWS: frozenset[str] = frozenset({
     "qwen", "qwen_intl", "qwen_us", "qwen_coding_intl", "qwen_token_plan", "qwen_token_plan_intl",

@@ -191,6 +191,7 @@ def test_layer1_ignores_subscription_only_and_free_providers():
     ('https://api.orcarouter.ai/v1', '', 'orcarouter'),
     ('https://api.atlascloud.ai/v1', '', 'atlascloud'),
     ('https://api.martllm.com/v1', '', 'martllm'),
+    ('https://api.atlara.ai/v1', '', 'atlara'),
     ('https://tokenhub.tencentmaas.com/plan/v3', '', 'tencent_token_plan'),
     ('https://ollama.com/v1', '', 'ollama_cloud'),
     ('https://openrouter.ai/api/v1', '', 'openrouter'),
@@ -569,7 +570,7 @@ def _dialect_tests():
 
 
 @pytest.mark.parametrize('provider', ['deepseek', 'glm', 'silicon', 'kimi', 'qwen', 'opper', 'atlascloud',
-                                      'orcarouter', 'requesty', 'martllm', 'openai', 'doubao', 'step'])
+                                      'orcarouter', 'requesty', 'martllm', 'atlara', 'openai', 'doubao', 'step'])
 def test_layer1_requests_equal_the_old_address_requests(config_manager, provider):
     from utils.api_config_loader import get_assist_api_profiles, get_config
 
