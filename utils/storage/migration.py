@@ -240,6 +240,15 @@ def _is_migrated_runtime_entry(name: str) -> bool:
     return name in MIGRATED_RUNTIME_ENTRY_NAMES or _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
 
 
+# A rollback build must understand what a newer writer may already have
+# published, without taking ownership of new copies or retained-root cleanup.
+_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES = ("companion/hobbies",)
+
+
+def _is_recoverable_runtime_entry(name: str) -> bool:
+    return _is_migrated_runtime_entry(name) or name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES
+
+
 def _is_host_state_entry(name: str) -> bool:
     return name == _PLUGIN_HOST_STATE_ENTRY or (
         name.startswith("plugin_host_state.")
@@ -1293,14 +1302,15 @@ def rewrite_migrated_config_paths(*, source_root: Path, target_root: Path, confi
     )
 
 
-def copy_evidence_entries(copied_entries: Any) -> dict[str, dict[str, Any]]:
+def copy_evidence_entries(copied_entries: Any, *, recovery: bool = False) -> dict[str, dict[str, Any]]:
     """The per-entry copy evidence a checkpoint's ``copied_entries`` carries."""
     if not isinstance(copied_entries, dict):
         return {}
+    known = _is_recoverable_runtime_entry if recovery else _is_migrated_runtime_entry
     return {
         str(entry_name): proof
         for entry_name, proof in copied_entries.items()
-        if _is_migrated_runtime_entry(str(entry_name)) and isinstance(proof, dict)
+        if known(str(entry_name)) and isinstance(proof, dict)
     }
 
 
@@ -1390,21 +1400,21 @@ def _rollback_interrupted_publish(
     published_entries = [
         str(entry)
         for entry in payload.get("published_entries") or []
-        if _is_migrated_runtime_entry(str(entry))
+        if _is_recoverable_runtime_entry(str(entry))
     ]
     publishing_entry = str(payload.get("publishing_entry") or "").strip()
-    if not _is_migrated_runtime_entry(publishing_entry):
+    if not _is_recoverable_runtime_entry(publishing_entry):
         publishing_entry = ""
     original_entries = {
         str(entry)
         for entry in payload.get("original_target_entries") or []
-        if _is_migrated_runtime_entry(str(entry))
+        if _is_recoverable_runtime_entry(str(entry))
     }
     raw_modes = payload.get("original_target_modes")
     original_modes = {
         str(entry): mode
         for entry, mode in (raw_modes.items() if isinstance(raw_modes, dict) else [])
-        if _is_migrated_runtime_entry(str(entry)) and isinstance(mode, int)
+        if _is_recoverable_runtime_entry(str(entry)) and isinstance(mode, int)
     }
 
     def _restore_original_mode(entry_name: str, target_entry: Path) -> None:
@@ -1414,7 +1424,7 @@ def _rollback_interrupted_publish(
 
     published_manifests = {
         entry_name: proof.get("target_manifest")
-        for entry_name, proof in copy_evidence_entries(payload.get("copied_entries")).items()
+        for entry_name, proof in copy_evidence_entries(payload.get("copied_entries"), recovery=True).items()
     }
     raw_staged_targets = payload.get("staged_target_manifests")
     staged_target_manifests = raw_staged_targets if isinstance(raw_staged_targets, dict) else {}
@@ -1729,7 +1739,7 @@ def _transaction_entries_diverged_from_source(
         try:
             listed = {child.name for child in stage_root.iterdir()}
             entries.extend(listed)
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
+            for entry_name in (*MIGRATED_RUNTIME_ENTRY_NAMES, *_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES):
                 if "/" in entry_name and entry_name.split("/")[0] in listed and not _path_is_absent(
                     stage_root / entry_name
                 ):
@@ -1740,12 +1750,12 @@ def _transaction_entries_diverged_from_source(
                 "migration_stage_unreadable",
                 f"迁移事务的暂存目录无法读取，迁移未完成，已保留目标与事务目录，可以读取后会继续处理: {stage_root}",
             ) from exc
-    for entry_name, proof in copy_evidence_entries(payload.get("copied_entries")).items():
+    for entry_name, proof in copy_evidence_entries(payload.get("copied_entries"), recovery=True).items():
         if isinstance(proof.get("source_manifest"), dict):
             recorded[entry_name] = proof["source_manifest"]
     diverged: list[str] = []
     for entry_name in dict.fromkeys(entries):
-        if not _is_migrated_runtime_entry(entry_name):
+        if not _is_recoverable_runtime_entry(entry_name):
             continue
         source_entry = source_root / entry_name
         if not os.path.lexists(source_entry):
@@ -2117,6 +2127,17 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
     return False
 
 
+def _has_recovery_only_content(root: Path) -> bool:
+    for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        if _is_migrated_runtime_entry(name):
+            continue
+        if _has_linked_parent(root, name) or (
+            _entry_exists(root / name) and root_has_migrated_entry_content(root, (name,))
+        ):
+            return True
+    return False
+
+
 def root_has_user_content(root: Path, *, config_manager) -> bool:
     """Whether ``root`` already holds runtime data a migration would replace."""
     return _root_has_user_content(root, config_manager=config_manager)
@@ -2126,7 +2147,7 @@ def _root_has_user_content(root: Path, *, config_manager) -> bool:
     try:
         from utils.cloudsave_runtime import LEGACY_RUNTIME_DIR_NAMES, runtime_root_has_user_content
 
-        if runtime_root_has_user_content(root, config_manager=config_manager):
+        if runtime_root_has_user_content(root, config_manager=config_manager) or _has_recovery_only_content(root):
             return True
         # Only the entries the probe above does not know: it has its own
         # rules for config and theater defaults that must stay in force.
@@ -3541,6 +3562,15 @@ def run_pending_storage_migration(
             error_message="",
         )
 
+        # Never switch roots while leaving the only copy of newer data behind.
+        # This point follows a complete rollback. Conflicts, uncertain commits
+        # and missing sources retain their original recovery paths above.
+        if _has_recovery_only_content(source_root):
+            return _finish_failure(
+                "migration_requires_newer_version",
+                "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
+            )
+
         target_has_user_content = _root_has_user_content(target_root, config_manager=config_manager)
         use_existing_target = (
             not resuming_v1_copy
@@ -3551,7 +3581,9 @@ def run_pending_storage_migration(
             payload.get("confirmed_existing_target_content")
         )
 
-        if target_has_user_content and not use_existing_target and not confirmed_existing_target_content:
+        if target_has_user_content and not confirmed_existing_target_content and (
+            not use_existing_target or _has_recovery_only_content(target_root)
+        ):
             raise StorageMigrationError(
                 "target_confirmation_required",
                 "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
