@@ -161,5 +161,14 @@ class Handbook:
                 sent = await owner.manager.render_chat_blocks(
                     parts, request_id="handbook:" + uuid4().hex, source="system", source_name=title,
                 )
+                if sent is False and current():
+                    # The local command is consumed. A failed card is neither a
+                    # save target nor a reason to repeat the operation.
+                    notice = await asyncio.to_thread(
+                        get_locale_text, language, "companionSession.gameHandbook.unavailable", "",
+                    )
+                    if notice and current():
+                        await owner.manager.send_status(notice)
+                    return
                 if sent and status == "open" and current():
                     self.shown = revision, scope, mark, ref(owner.manager.session)

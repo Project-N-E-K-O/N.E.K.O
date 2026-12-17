@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -150,6 +150,37 @@ async def test_save_requires_the_shown_page_of_this_round(chat, match, monkeypat
                         "new rules" if key == "badminton.startTutorial.charge" else old(lang, key, fallback))
     assert await card(chat, "看看你的游戏笔记") == label("zh-CN", "missing")
     manager.session.stream_text.assert_not_awaited()
+    await chat.aclose()
+
+
+@pytest.mark.parametrize("outcome", ["failed", "new_input", "new_round", "sent", "unspecified"])
+async def test_handbook_reports_only_current_explicit_send_failures(chat, match, outcome):
+    match()
+    manager = chat.manager
+    manager.send_status = AsyncMock(return_value=True)
+
+    async def render(*args, **kwargs):
+        if outcome == "new_input":
+            runtime.interrupt(manager)
+        elif outcome == "new_round":
+            match(activation="next")
+        elif outcome == "unspecified":
+            return None
+        return outcome == "sent"
+
+    manager.render_chat_blocks.side_effect = render
+    marker = Mock()
+    await manager._process_stream_input(_input(data="打开游戏手册"), on_dispatch_attempted=marker)
+    marker.assert_called_once_with()
+    manager.render_chat_blocks.assert_awaited_once()
+    manager.session.stream_text.assert_not_awaited()
+    manager._start_turn_context.assert_not_called()
+    if outcome == "failed":
+        manager._send_turn_end_to_frontend.assert_awaited_once()
+        assert manager.sync_message_queue.messages == [manager._send_turn_end_to_frontend.await_args.args[0]]
+        manager.send_status.assert_awaited_once_with(label("zh-CN", "unavailable"))
+    else:
+        manager.send_status.assert_not_awaited()
     await chat.aclose()
 
 
