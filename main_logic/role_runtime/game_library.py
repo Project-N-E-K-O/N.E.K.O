@@ -124,7 +124,7 @@ class Handbook:
         self.lock = asyncio.Lock()
 
     async def show(self, owner, state, op, language, current, *, on_dispatch_attempted=None) -> bool:
-        """Return False only when interrupted before attempting to display the result."""
+        """Return False if a scene change prevents the card and its fallback notice."""
         revision = owner.input_revision
         async with self.lock:
             if self.last == revision:
@@ -167,7 +167,7 @@ class Handbook:
                 sent = await owner.manager.render_chat_blocks(
                     parts, request_id="handbook:" + uuid4().hex, source="system", source_name=title,
                 )
-                if sent is False and current():
+                if sent is False:
                     # Report a committed change without replaying it. A failed
                     # display still cannot become a new bookmark target.
                     if status in ("saved", "forgotten"):
@@ -176,7 +176,10 @@ class Handbook:
                         notice = await asyncio.to_thread(
                             get_locale_text, language, "companionSession.gameHandbook.unavailable", "",
                         )
-                    if notice and current():
+                    if not current():
+                        # The card failed. Only the original chat can still report the interruption.
+                        return False
+                    if notice:
                         await owner.manager.send_status(notice)
                     return True
                 if sent and status == "open" and current():

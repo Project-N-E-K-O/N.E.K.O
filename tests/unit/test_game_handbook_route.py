@@ -267,7 +267,40 @@ async def test_interrupted_save_finishes_only_its_own_live_chat_turn(playing, ma
         manager.send_status.assert_awaited_once_with(notice)
 
 
-@pytest.mark.parametrize("stage", ["load", "render"])
+async def test_dropped_save_card_after_language_change_reports_once_without_replay(playing, chat, monkeypatch):
+    from starlette.websockets import WebSocketState
+
+    from main_logic.core.turn import TurnMixin
+    from main_logic.role_runtime import game_library
+
+    send, model = playing
+    manager = chat.manager
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED)
+    page = await send("打开游戏手册")
+    write = Mock(wraps=game_library._bookmark)
+    monkeypatch.setattr(game_library, "_bookmark", write)
+
+    async def drop_card(payload):
+        if payload.get("type") == "chat_blocks":
+            manager.user_language = "en"
+            raise OSError("card not sent")
+
+    manager.websocket.send_json = AsyncMock(side_effect=drop_card)
+    manager.render_chat_blocks.side_effect = TurnMixin.render_chat_blocks.__get__(manager)
+    assert await send("收藏这条游戏教程") == label("zh-CN", "saved")
+    manager.send_status.assert_awaited_once_with(label("en", "interrupted"))
+    write.assert_called_once()
+    assert write.call_args.args[2] == "save"
+    manager.user_language = "zh-CN"
+    manager.render_chat_blocks.side_effect = None
+    assert await send("看看你的游戏笔记") == page.splitlines()[0]
+    assert [c.args[0]["request_id"] for c in manager._send_turn_end_to_frontend.await_args_list] == [
+        "req-0", "req-1", "req-2",
+    ]
+    model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["load", "rejected", "sent", "unknown"])
 async def test_streaming_handbook_changes_round_before_or_during_card_delivery(chat, match, monkeypatch, stage):
     from main_logic.role_runtime import game_library
     from tests.unit.test_life_text_ingress import _input
@@ -284,7 +317,7 @@ async def test_streaming_handbook_changes_round_before_or_during_card_delivery(c
 
     async def render(*args, **kwargs):
         match(activation="later")
-        return False
+        return {"rejected": False, "sent": True, "unknown": None}[stage]
 
     if stage == "load":
         monkeypatch.setattr(game_library, "_page", load)
@@ -298,9 +331,11 @@ async def test_streaming_handbook_changes_round_before_or_during_card_delivery(c
         assert manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "local-book"
         if stage == "load":
             manager.render_chat_blocks.assert_not_awaited()
-            manager.send_status.assert_awaited_once_with(label("zh-CN", "interrupted"))
         else:
             manager.render_chat_blocks.assert_awaited_once()
+        if stage in ("load", "rejected"):
+            manager.send_status.assert_awaited_once_with(label("zh-CN", "interrupted"))
+        else:
             manager.send_status.assert_not_awaited()
     finally:
         await chat.aclose()

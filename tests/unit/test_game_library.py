@@ -179,6 +179,8 @@ async def test_handbook_reports_only_current_explicit_send_failures(chat, match,
         manager._send_turn_end_to_frontend.assert_awaited_once()
         assert manager.sync_message_queue.messages == [manager._send_turn_end_to_frontend.await_args.args[0]]
         manager.send_status.assert_awaited_once_with(label("zh-CN", "unavailable"))
+    elif outcome == "new_round":
+        manager.send_status.assert_awaited_once_with(label("zh-CN", "interrupted"))
     else:
         manager.send_status.assert_not_awaited()
     await chat.aclose()
