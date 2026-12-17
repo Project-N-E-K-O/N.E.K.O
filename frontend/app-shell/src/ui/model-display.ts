@@ -14,6 +14,68 @@ export function initModelDisplay(rt: UiRuntime): void {
     if (!rt.mod) {
         rt.mod = window.appUi;
     }
+    const AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'] as const;
+    const LEGACY_AVATAR_MANAGER_KEYS: Record<string, string> = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager',
+    };
+
+    function getAvatarHost(): any {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    function getAvatarAdapter(kind: string): any {
+        const host = getAvatarHost();
+        if (!host || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(kind) || null;
+    }
+
+    function getAvatarManager(kind: string): any {
+        const normalized = String(kind || '').trim().toLowerCase();
+        const adapter = getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            const manager = adapter.getManager();
+            if (manager) return manager;
+        }
+        const legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+        return legacyKey ? (window as Record<string, any>)[legacyKey] || null : null;
+    }
+
+    function forEachAvatarManager(callback: (kind: string, manager: any, adapter: any) => void): void {
+        const seenKinds = new Set<string>();
+        const host = getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter((adapter: any, mgr: any) => {
+                const kind = String(adapter?.kind || '').trim().toLowerCase();
+                if (!kind) return;
+                seenKinds.add(kind);
+                const resolved = mgr || (typeof adapter?.getManager === 'function' ? adapter.getManager() : null);
+                if (resolved) {
+                    callback(kind, resolved, adapter);
+                }
+            });
+        }
+        AVATAR_HOST_KINDS.forEach((kind) => {
+            if (seenKinds.has(kind)) return;
+            const manager = getAvatarManager(kind);
+            if (manager) {
+                callback(kind, manager, getAvatarAdapter(kind));
+            }
+        });
+    }
+
+    function isRuntimeMountedAndVisible(kind: string, containerId: string): boolean {
+        const adapter = getAvatarAdapter(kind);
+        const manager = getAvatarManager(kind);
+        const hasModel = adapter && typeof adapter.isMounted === 'function'
+            ? !!adapter.isMounted()
+            : !!(manager && manager.currentModel);
+        const el = document.getElementById(containerId);
+        return !!(hasModel && el && el.style.display !== 'none' && !el.classList.contains('hidden'));
+    }
+
     rt.hideLive2d = function hideLive2d() {
         console.log('[App] hideLive2d函数被调用');
         const container = document.getElementById('live2d-container') as HTMLElement;
@@ -31,8 +93,9 @@ export function initModelDisplay(rt: UiRuntime): void {
             window._returnFadeTimer = null;
         }
         // 重置 PIXI model alpha 到 1（确保退出动画时模型不透明）
-        if (window.live2dManager) {
-            const fadeModel = window.live2dManager.getCurrentModel();
+        const live2dManager = getAvatarManager('live2d');
+        if (live2dManager) {
+            const fadeModel = live2dManager.getCurrentModel();
             if (fadeModel && !fadeModel.destroyed) {
                 fadeModel.alpha = 1;
             }
@@ -111,18 +174,13 @@ export function initModelDisplay(rt: UiRuntime): void {
 
     rt.ensureActiveModelOverlayControls = function ensureActiveModelOverlayControls(prefix) {
         const normalizedPrefix = String(prefix || '').trim().toLowerCase();
-        const managers: Record<string, any> = {
-            live2d: window.live2dManager,
-            vrm: window.vrmManager,
-            mmd: window.mmdManager,
-            pngtuber: window.pngtuberManager
-        };
-        const manager = managers[normalizedPrefix];
+        const isKnownKind = Object.prototype.hasOwnProperty.call(LEGACY_AVATAR_MANAGER_KEYS, normalizedPrefix);
+        const manager = isKnownKind ? getAvatarManager(normalizedPrefix) : null;
         const controls = () => ({
             floatingButtons: document.getElementById(`${normalizedPrefix}-floating-buttons`),
             lockIcon: document.getElementById(`${normalizedPrefix}-lock-icon`)
         });
-        if (!manager || !Object.prototype.hasOwnProperty.call(managers, normalizedPrefix)) {
+        if (!manager || !isKnownKind) {
             return controls();
         }
 
@@ -230,7 +288,7 @@ export function initModelDisplay(rt: UiRuntime): void {
 
     function activateLive2DRenderForDisplay(reason?: any) {
         const preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
-        const manager = window.live2dManager || null;
+        const manager = getAvatarManager('live2d');
         const app = manager && manager.pixi_app;
         const ticker = app && app.ticker;
         const model = manager && (typeof manager.getCurrentModel === 'function'
@@ -303,13 +361,15 @@ export function initModelDisplay(rt: UiRuntime): void {
         }
 
         // 检查是否处于"请她离开"状态
-        if (window.live2dManager && window.live2dManager._goodbyeClicked) {
+        const live2dManager = getAvatarManager('live2d');
+        if (live2dManager && live2dManager._goodbyeClicked) {
             console.log('[App] showLive2d: 当前处于"请她离开"状态，跳过显示逻辑');
             return;
         }
 
-        if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-            window.pngtuberManager.hide();
+        const pngtuberManager = getAvatarManager('pngtuber');
+        if (pngtuberManager && typeof pngtuberManager.hide === 'function') {
+            pngtuberManager.hide();
         }
         if (window.cleanupPNGTuberOverlayUI && typeof window.cleanupPNGTuberOverlayUI === 'function') {
             window.cleanupPNGTuberOverlayUI();
@@ -338,7 +398,7 @@ export function initModelDisplay(rt: UiRuntime): void {
         // 按当前模型分别校验并自愈，避免从猫咪形态回来后永久缺少锁开关。
         const overlayControls = rt.ensureActiveModelOverlayControls('live2d');
         const floatingButtons = overlayControls.floatingButtons;
-        console.log('[showLive2d] 检查浮动按钮 - 存在:', !!floatingButtons, 'live2dManager:', !!window.live2dManager);
+        console.log('[showLive2d] 检查浮动按钮 - 存在:', !!floatingButtons, 'live2dManager:', !!live2dManager);
 
         // 确保浮动按钮显示
         if (!preserveYuiGuidePreparing && !preserveYuiGuideAvatarMotion && floatingButtons) {
@@ -421,12 +481,12 @@ export function initModelDisplay(rt: UiRuntime): void {
         // 如果模型已经可见，跳过淡入动画
         if (isAlreadyVisible) {
             console.log('[App] showLive2d: 模型已可见，跳过淡入动画');
-            const fadeModel = window.live2dManager ? window.live2dManager.getCurrentModel() : null;
+            const fadeModel = live2dManager ? live2dManager.getCurrentModel() : null;
             if (fadeModel && !fadeModel.destroyed) {
                 fadeModel.alpha = 1;
             }
             restoreLive2DDisplaySurface('show-live2d-fast-path');
-            const pixiApp = window.live2dManager ? window.live2dManager.pixi_app : null;
+            const pixiApp = live2dManager ? live2dManager.pixi_app : null;
             if (pixiApp && pixiApp.ticker && !pixiApp.ticker.started) {
                 pixiApp.ticker.start();
             }
@@ -436,7 +496,7 @@ export function initModelDisplay(rt: UiRuntime): void {
         }
 
         // 渐入动画 - 复刻 _configureLoadedModel 的 CSS 揭示机制
-        const fadeModel = window.live2dManager ? window.live2dManager.getCurrentModel() : null;
+        const fadeModel = live2dManager ? live2dManager.getCurrentModel() : null;
         if (fadeModel && !fadeModel.destroyed) {
             fadeModel.alpha = 1;
         }
@@ -466,7 +526,7 @@ export function initModelDisplay(rt: UiRuntime): void {
         }
 
         // 确保 PIXI ticker 在运行
-        const pixiApp = window.live2dManager ? window.live2dManager.pixi_app : null;
+        const pixiApp = live2dManager ? live2dManager.pixi_app : null;
         if (pixiApp && pixiApp.ticker && !pixiApp.ticker.started) {
             pixiApp.ticker.start();
         }
@@ -597,6 +657,11 @@ export function initModelDisplay(rt: UiRuntime): void {
 
     function recoverLive2DRendererFromReturnBallViewport(reason?: any) {
         try {
+            const hostManager = getAvatarAdapter('live2d')?.getManager?.();
+            if (hostManager && hostManager !== window.live2dManager &&
+                typeof hostManager.recoverRendererFromReturnBallViewport === 'function') {
+                return !!hostManager.recoverRendererFromReturnBallViewport(reason);
+            }
             if (!window.live2dManager ||
                 typeof window.live2dManager.recoverRendererFromReturnBallViewport !== 'function') {
                 return false;
@@ -686,25 +751,15 @@ export function initModelDisplay(rt: UiRuntime): void {
     rt.showCurrentModel = async function showCurrentModel(options = {}) {
         const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
         if (!isCurrent()) return false;
-        // 检查"请她离开"状态
-        if (window.live2dManager && window.live2dManager._goodbyeClicked) {
-            console.log('[showCurrentModel] 当前处于"请她离开"状态，跳过显示逻辑');
-            return;
-        }
-        if (window.vrmManager && window.vrmManager._goodbyeClicked) {
-            console.log('[showCurrentModel] 当前处于"请她离开"状态（VRM），跳过显示逻辑');
-            return;
-        }
-        if (window.mmdManager && window.mmdManager._goodbyeClicked) {
-            console.log('[showCurrentModel] 当前处于"请她离开"状态（MMD），跳过显示逻辑');
-            return;
-        }
-        // pngtuber 的标志如今是真实状态载体（Electron 输入桥按模型类型读它），
-        // 守卫必须自查而不能依赖 live2dManager 标志恒被同时设置的巧合——
-        // 例如切到 live2d 角色的分支只清 live2d/vrm 标志的窗口期内，
-        // 会话启动/WS 重连路径会穿透守卫，把告别态静默解除。
-        if (window.pngtuberManager && window.pngtuberManager._goodbyeClicked) {
-            console.log('[showCurrentModel] 当前处于"请她离开"状态（PNGTuber），跳过显示逻辑');
+        // 检查"请她离开"状态（统一经由 AvatarRuntimeHost 与兜底扫描全部四类运行时）
+        let goodbyeKind = '';
+        forEachAvatarManager((kind, manager) => {
+            if (!goodbyeKind && manager._goodbyeClicked) {
+                goodbyeKind = kind;
+            }
+        });
+        if (goodbyeKind) {
+            console.log(`[showCurrentModel] 当前处于"请她离开"状态（${goodbyeKind}），跳过显示逻辑`);
             return;
         }
 
@@ -715,18 +770,9 @@ export function initModelDisplay(rt: UiRuntime): void {
         }
 
         // 重置 goodbye 标志
-        if (window.live2dManager) {
-            window.live2dManager._goodbyeClicked = false;
-        }
-        if (window.vrmManager) {
-            window.vrmManager._goodbyeClicked = false;
-        }
-        if (window.mmdManager) {
-            window.mmdManager._goodbyeClicked = false;
-        }
-        if (window.pngtuberManager) {
-            window.pngtuberManager._goodbyeClicked = false;
-        }
+        forEachAvatarManager((_kind, manager) => {
+            manager._goodbyeClicked = false;
+        });
         if (typeof rt.clearGoodbyePointerBlocks === 'function') {
             rt.clearGoodbyePointerBlocks();
         }
@@ -734,12 +780,8 @@ export function initModelDisplay(rt: UiRuntime): void {
         try {
             // 运行时检测当前已加载且可见的模型，用于 API 失败时的回退
             // 需同时检查模型引用和容器可见性（goodbye 流程中模型引用存在但容器已隐藏）
-            const _vrmEl = document.getElementById('vrm-container');
-            const _mmdEl = document.getElementById('mmd-container');
-            const isVrmCurrentlyActive = window.vrmManager && window.vrmManager.currentModel
-                && _vrmEl && _vrmEl.style.display !== 'none' && !_vrmEl.classList.contains('hidden');
-            const isMmdCurrentlyActive = window.mmdManager && window.mmdManager.currentModel
-                && _mmdEl && _mmdEl.style.display !== 'none' && !_mmdEl.classList.contains('hidden');
+            const isVrmCurrentlyActive = isRuntimeMountedAndVisible('vrm', 'vrm-container');
+            const isMmdCurrentlyActive = isRuntimeMountedAndVisible('mmd', 'mmd-container');
 
             const charResponse = await fetch('/api/characters');
             if (!isCurrent()) return false;
@@ -901,9 +943,10 @@ export function initModelDisplay(rt: UiRuntime): void {
                 }
 
                 // 已显示的工具栏保留悬停状态，避免开麦时先隐藏再重现。
+                const vrmManager = getAvatarManager('vrm');
                 const vrmOverlayControls = rt.ensureActiveModelOverlayControls('vrm');
                 const vrmFloatingButtons = vrmOverlayControls.floatingButtons;
-                console.log('[showCurrentModel] VRM浮动按钮存在:', !!vrmFloatingButtons, 'vrmManager存在:', !!window.vrmManager);
+                console.log('[showCurrentModel] VRM浮动按钮存在:', !!vrmFloatingButtons, 'vrmManager存在:', !!vrmManager);
 
                 if (vrmFloatingButtons && !isVrmAlreadyVisible) {
                     if (isMobileViewport()) {
@@ -930,8 +973,13 @@ export function initModelDisplay(rt: UiRuntime): void {
                     }
                 }
 
-                if (!isVrmAlreadyVisible && window.vrmManager && window.vrmManager.core && typeof window.vrmManager.core.setLocked === 'function') {
-                    window.vrmManager.core.setLocked(false);
+                if (!isVrmAlreadyVisible) {
+                    const vrmAdapter = getAvatarAdapter('vrm');
+                    if (vrmAdapter && typeof vrmAdapter.setLocked === 'function') {
+                        vrmAdapter.setLocked(false);
+                    } else if (vrmManager && vrmManager.core && typeof vrmManager.core.setLocked === 'function') {
+                        vrmManager.core.setLocked(false);
+                    }
                 }
 
                 // 隐藏Live2D浮动按钮和锁图标
@@ -1082,7 +1130,8 @@ export function initModelDisplay(rt: UiRuntime): void {
 
             } else if (effectiveModelType === 'pngtuber') {
                 const pngtuberContainer = document.getElementById('pngtuber-container');
-                const isPngtuberAlreadyVisible = !!(window.pngtuberManager && window.pngtuberManager.image
+                const pngtuberManager = getAvatarManager('pngtuber');
+                const isPngtuberAlreadyVisible = !!(pngtuberManager && pngtuberManager.image
                     && isModelContainerVisible(pngtuberContainer));
                 // 复用已显示的模型和工具栏；返回时暂存的摆放配置仍需加载。
                 const shouldLoadPngtuber = !isPngtuberAlreadyVisible || !!rt.pendingPngtuberReturnConfig;
@@ -1096,8 +1145,9 @@ export function initModelDisplay(rt: UiRuntime): void {
                     await (window.loadPNGTuberAvatar as any)(pngtuberConfig, { isCurrent });
                     if (!isCurrent()) return false;
                 }
-                if (window.pngtuberManager && typeof window.pngtuberManager.show === 'function') {
-                    window.pngtuberManager.show();
+                const activePngtuberManager = getAvatarManager('pngtuber');
+                if (activePngtuberManager && typeof activePngtuberManager.show === 'function') {
+                    activePngtuberManager.show();
                 } else if (pngtuberContainer) {
                     pngtuberContainer.classList.remove('hidden');
                     pngtuberContainer.style.removeProperty('display');
@@ -1186,12 +1236,8 @@ export function initModelDisplay(rt: UiRuntime): void {
             if (!isCurrent()) return false;
             console.error('[showCurrentModel] 失败:', error);
             // 出错时检查是否有 VRM/MMD 正在运行且可见，如果有则保持当前状态
-            const vrmEl = document.getElementById('vrm-container');
-            const mmdEl = document.getElementById('mmd-container');
-            const isVrmRunning = window.vrmManager && window.vrmManager.currentModel
-                && vrmEl && vrmEl.style.display !== 'none' && !vrmEl.classList.contains('hidden');
-            const isMmdRunning = window.mmdManager && window.mmdManager.currentModel
-                && mmdEl && mmdEl.style.display !== 'none' && !mmdEl.classList.contains('hidden');
+            const isVrmRunning = isRuntimeMountedAndVisible('vrm', 'vrm-container');
+            const isMmdRunning = isRuntimeMountedAndVisible('mmd', 'mmd-container');
             if (isVrmRunning || isMmdRunning) {
                 console.log('[showCurrentModel] 保持当前已加载的模型');
                 return;

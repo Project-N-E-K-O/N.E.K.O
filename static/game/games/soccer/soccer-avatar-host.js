@@ -298,14 +298,50 @@
       }
     }
 
+    const SOCCER_LEGACY_MANAGER_KEYS = Object.freeze({
+      live2d: 'live2dManager',
+      vrmPlayer: 'vrmManager',
+      vrmAi: 'aiVrmManager',
+    });
+
+    function getSoccerAvatarManager(type, slot = 'ai') {
+      const host = window.AvatarRuntimeHost;
+      if (type === 'live2d') {
+        const hostManager = host?.getAdapter?.('live2d')?.getManager?.();
+        return hostManager || window[SOCCER_LEGACY_MANAGER_KEYS.live2d] || null;
+      }
+      if (type === 'vrm') {
+        if (slot === 'player') {
+          const hostManager = host?.getAdapter?.('vrm')?.getManager?.();
+          return hostManager || window[SOCCER_LEGACY_MANAGER_KEYS.vrmPlayer] || null;
+        }
+        return window[SOCCER_LEGACY_MANAGER_KEYS.vrmAi] || null;
+      }
+      return null;
+    }
+
+    function setSoccerAvatarManager(type, slot, manager) {
+      if (type === 'vrm') {
+        const key = slot === 'player'
+          ? SOCCER_LEGACY_MANAGER_KEYS.vrmPlayer
+          : SOCCER_LEGACY_MANAGER_KEYS.vrmAi;
+        window[key] = manager;
+      }
+    }
+
     function markAiAvatar(type, path, ready = true) {
       window.__SoccerAiAvatar = { type, path: path || '', ready: !!ready };
     }
 
     function pauseAiRenderer(type) {
       try {
-        if (type === 'live2d') window.live2dManager?.pauseRendering?.();
-        else if (type === 'vrm') window.aiVrmManager?.pauseRendering?.();
+        if (type === 'live2d') {
+          const adapter = window.AvatarRuntimeHost?.getAdapter?.('live2d');
+          if (adapter?.pauseRendering) adapter.pauseRendering();
+          else getSoccerAvatarManager('live2d', 'ai')?.pauseRendering?.();
+        } else if (type === 'vrm') {
+          getSoccerAvatarManager('vrm', 'ai')?.pauseRendering?.();
+        }
       } catch (error) {
         console.warn(`[soccer-avatar-host] pause AI ${type} failed:`, error);
       }
@@ -313,15 +349,20 @@
 
     function resumeAiRenderer(type) {
       try {
-        if (type === 'live2d') window.live2dManager?.resumeRendering?.();
-        else if (type === 'vrm') window.aiVrmManager?.resumeRendering?.();
+        if (type === 'live2d') {
+          const adapter = window.AvatarRuntimeHost?.getAdapter?.('live2d');
+          if (adapter?.resumeRendering) adapter.resumeRendering();
+          else getSoccerAvatarManager('live2d', 'ai')?.resumeRendering?.();
+        } else if (type === 'vrm') {
+          getSoccerAvatarManager('vrm', 'ai')?.resumeRendering?.();
+        }
       } catch (error) {
         console.warn(`[soccer-avatar-host] resume AI ${type} failed:`, error);
       }
     }
 
     async function ensureLive2DReady(viewport) {
-      const manager = window.live2dManager;
+      const manager = getSoccerAvatarManager('live2d', 'ai');
       if (!manager) throw new Error('live2dManager missing');
       await manager.initPIXI('ai-l2d-canvas', 'ai-l2d-container', {
         width: viewport.width,
@@ -334,7 +375,7 @@
     }
 
     function focusAiVrm(point) {
-      const follow = window.aiVrmManager?._cursorFollow;
+      const follow = getSoccerAvatarManager('vrm', 'ai')?._cursorFollow;
       if (!follow) return false;
       follow._rawMouseX = point.x;
       follow._rawMouseY = point.y;
@@ -345,7 +386,7 @@
     }
 
     function focusAiLive2D(point) {
-      const focusController = window.live2dManager?.currentModel?.internalModel?.focusController;
+      const focusController = getSoccerAvatarManager('live2d', 'ai')?.currentModel?.internalModel?.focusController;
       const canvas = document.getElementById('ai-l2d-canvas');
       if (!focusController || !canvas) return false;
       const rect = canvas.getBoundingClientRect();
@@ -361,8 +402,8 @@
 
     function setAiEmotion(type, emotion) {
       try {
-        if (type === 'vrm') window.aiVrmManager?.expression?.setMood?.(emotion);
-        else window.live2dManager?.setEmotion?.(emotion);
+        if (type === 'vrm') getSoccerAvatarManager('vrm', 'ai')?.expression?.setMood?.(emotion);
+        else getSoccerAvatarManager('live2d', 'ai')?.setEmotion?.(emotion);
         return true;
       } catch (_) {
         return false;
@@ -439,13 +480,13 @@
         if (state.speaking) return true;
         try {
           if (state.model.type === 'vrm') {
-            const manager = slot === 'player' ? window.vrmManager : window.aiVrmManager;
+            const manager = getSoccerAvatarManager('vrm', slot);
             if (typeof manager?.animation?.startLipSync !== 'function') return false;
             state.speechTarget = manager.animation;
             state.speaking = true;
             state.speechTarget.startLipSync(speechAnalyser);
           } else {
-            const core = window.live2dManager?.currentModel?.internalModel?.coreModel;
+            const core = getSoccerAvatarManager('live2d', 'ai')?.currentModel?.internalModel?.coreModel;
             if (typeof core?.setParameterValueById !== 'function'
                 || typeof window.requestAnimationFrame !== 'function') return false;
             const parameter = ['ParamMouthOpenY', 'ParamMouthOpen', 'ParamA', 'ParamO'].find(id => (
@@ -599,8 +640,8 @@
           if (slot === 'player') {
             if (model.type !== 'vrm') throw new Error('player avatar: only vrm supported');
             if (typeof window.VRMManager !== 'function') throw new Error('VRMManager class not found');
-            const manager = window.vrmManager || new window.VRMManager();
-            window.vrmManager = manager;
+            const manager = getSoccerAvatarManager('vrm', 'player') || new window.VRMManager();
+            setSoccerAvatarManager('vrm', 'player', manager);
             state.managers.add(manager);
             await loadVrmIntoManager(manager, model.path, {
               canvasId: 'player-vrm-canvas',
@@ -635,8 +676,8 @@
           }
           if (model.type === 'vrm') {
             if (typeof window.VRMManager !== 'function') throw new Error('VRMManager class not found');
-            const manager = window.aiVrmManager || new window.VRMManager();
-            window.aiVrmManager = manager;
+            const manager = getSoccerAvatarManager('vrm', 'ai') || new window.VRMManager();
+            setSoccerAvatarManager('vrm', 'ai', manager);
             state.managers.add(manager);
             pauseAiRenderer('live2d');
             try {
@@ -658,7 +699,7 @@
             assertLive();
             resumeAiRenderer('vrm');
           } else if (model.type === 'live2d') {
-            const manager = window.live2dManager;
+            const manager = getSoccerAvatarManager('live2d', 'ai');
             if (!manager) throw new Error('live2dManager missing');
             state.managers.add(manager);
             pauseAiRenderer('vrm');
@@ -701,8 +742,9 @@
           // Failed Live2D loads restore the old VRM. Keep its standing fit
           // reference until replacement commits; disposal also releases it.
           if (previousType === 'vrm' && model.type !== 'vrm') {
+            const prevAiVrm = getSoccerAvatarManager('vrm', 'ai');
             window.NekoMiniGameAvatarHost.releasePerspectiveReference(
-              window.aiVrmManager?.currentModel?.vrm?.scene, window.aiVrmManager?.camera,
+              prevAiVrm?.currentModel?.vrm?.scene, prevAiVrm?.camera,
             );
           }
           state.model = model;
@@ -720,7 +762,7 @@
           if (state.disposed) return false;
           if (extendedController) return extendedController.setEmotion(name);
           if (slot === 'ai') return setAiEmotion(state.model?.type, name);
-          window.vrmManager?.expression?.setMood?.(name);
+          getSoccerAvatarManager('vrm', 'player')?.expression?.setMood?.(name);
           return true;
         },
         pause() {
@@ -728,16 +770,26 @@
           state.paused = true;
           stopSpeaking();
           extendedController?.pause();
-          if (slot === 'ai') pauseAiRenderer(state.model?.type);
-          else window.vrmManager?.pauseRendering?.();
+          if (slot === 'ai') {
+            pauseAiRenderer(state.model?.type);
+          } else {
+            const playerVrmAdapter = window.AvatarRuntimeHost?.getAdapter?.('vrm');
+            if (playerVrmAdapter?.pauseRendering) playerVrmAdapter.pauseRendering();
+            else getSoccerAvatarManager('vrm', 'player')?.pauseRendering?.();
+          }
           return true;
         },
         resume() {
           if (state.disposed) return false;
           state.paused = false;
           extendedController?.resume();
-          if (slot === 'ai') resumeAiRenderer(state.model?.type);
-          else window.vrmManager?.resumeRendering?.();
+          if (slot === 'ai') {
+            resumeAiRenderer(state.model?.type);
+          } else {
+            const playerVrmAdapter = window.AvatarRuntimeHost?.getAdapter?.('vrm');
+            if (playerVrmAdapter?.resumeRendering) playerVrmAdapter.resumeRendering();
+            else getSoccerAvatarManager('vrm', 'player')?.resumeRendering?.();
+          }
           return true;
         },
         getState() {
@@ -756,7 +808,7 @@
           state.fit = fit;
           if (extendedController) return extendedController.resize(nextViewport, fit);
           if (state.model?.type === 'live2d') {
-            const manager = window.live2dManager;
+            const manager = getSoccerAvatarManager('live2d', 'ai');
             const renderer = manager?.pixi_app?.renderer;
             if (renderer?.screen
                 && (renderer.screen.width !== nextViewport.width
@@ -773,7 +825,7 @@
           }
           if (state.model?.type === 'vrm') {
             state.layout = fitVrmManagerCamera(
-              slot === 'player' ? window.vrmManager : window.aiVrmManager,
+              getSoccerAvatarManager('vrm', slot),
               slot === 'player' ? 'player-vrm-container' : 'ai-l2d-container',
               slot === 'player' ? 'Player' : 'AI VRM',
               nextViewport,
@@ -793,8 +845,9 @@
             waitState.cancel?.('disposed', `soccer avatar slot is disposed: ${slot}`);
           }
           state.pendingWaits.clear();
+          const currentLive2dManager = getSoccerAvatarManager('live2d', 'ai');
           for (const manager of state.managers) {
-            if (manager === window.live2dManager) {
+            if (manager === currentLive2dManager) {
               try { manager.destroy?.(); }
               catch (error) { console.warn('[soccer-avatar-host] Live2D dispose failed:', error); }
             } else {
@@ -804,8 +857,12 @@
               try { observeAsyncDisposal(manager.dispose?.(), slot); }
               catch (error) { console.warn(`[soccer-avatar-host] ${slot} VRM dispose failed:`, error); }
             }
-            if (slot === 'player' && window.vrmManager === manager) window.vrmManager = null;
-            if (slot === 'ai' && window.aiVrmManager === manager) window.aiVrmManager = null;
+            if (slot === 'player' && getSoccerAvatarManager('vrm', 'player') === manager) {
+              setSoccerAvatarManager('vrm', 'player', null);
+            }
+            if (slot === 'ai' && getSoccerAvatarManager('vrm', 'ai') === manager) {
+              setSoccerAvatarManager('vrm', 'ai', null);
+            }
           }
           state.managers.clear();
           if (slot === 'ai') markAiAvatar('none', '', false);

@@ -1,6 +1,13 @@
 (function () {
     'use strict';
 
+    const LEGACY_AVATAR_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
     function safeInvoke(callback, args, fallbackValue) {
         if (typeof callback !== 'function') {
             return fallbackValue;
@@ -45,16 +52,32 @@
             }
         }
 
+        getAvatarManager(kind) {
+            const normalized = String(kind || '').trim().toLowerCase();
+            const host = this.window && this.window.AvatarRuntimeHost ? this.window.AvatarRuntimeHost : null;
+            if (host && typeof host.getAdapter === 'function') {
+                const adapter = host.getAdapter(normalized);
+                if (adapter && typeof adapter.getManager === 'function') {
+                    const manager = adapter.getManager();
+                    if (manager) {
+                        return manager;
+                    }
+                }
+            }
+            const legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+            return legacyKey && this.window ? (this.window[legacyKey] || null) : null;
+        }
+
         enableFaceForwardLock() {
             if (this.tutorialFaceForwardLockSnapshot) {
                 this.applyFaceForwardLock();
                 return;
             }
 
-            const live2dManager = this.window.live2dManager || null;
-            const vrmManager = this.window.vrmManager || null;
-            const pngtuberManager = this.window.pngtuberManager || null;
-            const mmdManager = this.window.mmdManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
+            const vrmManager = this.getAvatarManager('vrm');
+            const pngtuberManager = this.getAvatarManager('pngtuber');
+            const mmdManager = this.getAvatarManager('mmd');
             this.tutorialFaceForwardLockSnapshot = {
                 hadWindowMouseTrackingEnabled: typeof this.window.mouseTrackingEnabled !== 'undefined',
                 windowMouseTrackingEnabled: this.window.mouseTrackingEnabled,
@@ -81,7 +104,7 @@
             this.window.nekoYuiGuideFaceForwardSuppressParamWrite = true;
             this.window.mouseTrackingEnabled = false;
 
-            const live2dManager = this.window.live2dManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
             if (live2dManager && typeof live2dManager.setMouseTrackingEnabled === 'function') {
                 try {
                     live2dManager.setMouseTrackingEnabled(false);
@@ -90,7 +113,7 @@
                 }
             }
 
-            const vrmManager = this.window.vrmManager || null;
+            const vrmManager = this.getAvatarManager('vrm');
             if (vrmManager && typeof vrmManager.setMouseTrackingEnabled === 'function') {
                 try {
                     vrmManager.setMouseTrackingEnabled(false);
@@ -102,7 +125,7 @@
                 }
             }
 
-            const pngtuberManager = this.window.pngtuberManager || null;
+            const pngtuberManager = this.getAvatarManager('pngtuber');
             if (pngtuberManager && typeof pngtuberManager.setMouseTrackingEnabled === 'function') {
                 try {
                     pngtuberManager.setMouseTrackingEnabled(false);
@@ -111,8 +134,9 @@
                 }
             }
 
-            const mmdCursorFollow = this.window.mmdManager && this.window.mmdManager.cursorFollow
-                ? this.window.mmdManager.cursorFollow
+            const mmdManager = this.getAvatarManager('mmd');
+            const mmdCursorFollow = mmdManager && mmdManager.cursorFollow
+                ? mmdManager.cursorFollow
                 : null;
             if (mmdCursorFollow && typeof mmdCursorFollow.setEnabled === 'function') {
                 try {
@@ -143,7 +167,7 @@
             }
             const restoredMouseTrackingEnabled = this.window.mouseTrackingEnabled !== false;
 
-            const live2dManager = this.window.live2dManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
             if (live2dManager && typeof live2dManager.setMouseTrackingEnabled === 'function') {
                 try {
                     live2dManager.setMouseTrackingEnabled(
@@ -156,7 +180,7 @@
                 }
             }
 
-            const vrmManager = this.window.vrmManager || null;
+            const vrmManager = this.getAvatarManager('vrm');
             if (vrmManager && typeof vrmManager.setMouseTrackingEnabled === 'function') {
                 try {
                     vrmManager.setMouseTrackingEnabled(
@@ -169,7 +193,7 @@
                 }
             }
 
-            const pngtuberManager = this.window.pngtuberManager || null;
+            const pngtuberManager = this.getAvatarManager('pngtuber');
             if (pngtuberManager && typeof pngtuberManager.setMouseTrackingEnabled === 'function') {
                 try {
                     pngtuberManager.setMouseTrackingEnabled(
@@ -182,8 +206,9 @@
                 }
             }
 
-            const mmdCursorFollow = this.window.mmdManager && this.window.mmdManager.cursorFollow
-                ? this.window.mmdManager.cursorFollow
+            const mmdManager = this.getAvatarManager('mmd');
+            const mmdCursorFollow = mmdManager && mmdManager.cursorFollow
+                ? mmdManager.cursorFollow
                 : null;
             if (mmdCursorFollow && typeof mmdCursorFollow.setEnabled === 'function') {
                 try {

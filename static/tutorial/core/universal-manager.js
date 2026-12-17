@@ -1853,6 +1853,53 @@ class UniversalTutorialManager {
         }
     }
 
+    static getAvatarHost() {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    static getAvatarAdapter(kind) {
+        const host = UniversalTutorialManager.getAvatarHost();
+        if (!host || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(kind) || null;
+    }
+
+    static getAvatarManager(kind) {
+        const normalized = String(kind || '').trim().toLowerCase();
+        const adapter = UniversalTutorialManager.getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            const manager = adapter.getManager();
+            if (manager) return manager;
+        }
+        const legacyKeys = {
+            live2d: 'live2dManager',
+            vrm: 'vrmManager',
+            mmd: 'mmdManager',
+            pngtuber: 'pngtuberManager'
+        };
+        const legacyKey = legacyKeys[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    static forEachAvatarManager(callback) {
+        if (typeof callback !== 'function') return;
+        const kinds = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+        const seen = new Set();
+        const host = UniversalTutorialManager.getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter((adapter, mgr) => {
+                const kind = String((adapter && adapter.kind) || '').trim().toLowerCase();
+                if (!kind) return;
+                seen.add(kind);
+                const resolved = mgr || (adapter && typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+                callback(kind, resolved || null, adapter || null);
+            });
+        }
+        kinds.forEach((kind) => {
+            if (seen.has(kind)) return;
+            callback(kind, UniversalTutorialManager.getAvatarManager(kind), UniversalTutorialManager.getAvatarAdapter(kind));
+        });
+    }
+
     /**
      * 检测当前激活的模型类型前缀（live2d / vrm / mmd）
      * 浮动按钮等 UI 元素的 ID 以此前缀命名，如 vrm-floating-buttons、mmd-btn-mic。
@@ -1864,17 +1911,24 @@ class UniversalTutorialManager {
         if (document.getElementById('pngtuber-floating-buttons')) return 'pngtuber';
         if (document.getElementById('live2d-floating-buttons')) return 'live2d';
 
-        // 2. 回退到配置
+        // 2. 回退到配置与 AvatarRuntimeHost
         const cfg = window.lanlan_config && window.lanlan_config.model_type;
         if (cfg === 'vrm') return 'vrm';
         if (cfg === 'mmd') return 'mmd';
         if (cfg === 'pngtuber') return 'pngtuber';
         if (cfg === 'live3d') {
-            if (window.mmdManager && window.mmdManager.currentModel) return 'mmd';
-            if (window.vrmManager && window.vrmManager.currentModel) return 'vrm';
+            const host = UniversalTutorialManager.getAvatarHost();
+            const hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+            if (hostKind === 'mmd' || hostKind === 'vrm') return hostKind;
+            const mmdManager = UniversalTutorialManager.getAvatarManager('mmd');
+            if (mmdManager && mmdManager.currentModel) return 'mmd';
+            const vrmManager = UniversalTutorialManager.getAvatarManager('vrm');
+            if (vrmManager && vrmManager.currentModel) return 'vrm';
         }
 
-        return 'live2d';
+        const host = UniversalTutorialManager.getAvatarHost();
+        const activeKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+        return activeKind || 'live2d';
     }
 
     tutorialNonEmptyString(value) {
@@ -2081,15 +2135,17 @@ class UniversalTutorialManager {
             model_type: 'live2d'
         });
 
-        if (!window.live2dManager && typeof window.Live2DManager === 'function') {
-            window.live2dManager = new window.Live2DManager();
+        let live2dManager = UniversalTutorialManager.getAvatarManager('live2d');
+        if (!live2dManager && typeof window.Live2DManager === 'function') {
+            live2dManager = new window.Live2DManager();
+            window.live2dManager = live2dManager;
         }
-        if (!window.live2dManager) {
+        if (!live2dManager) {
             throw new Error('Live2DManager unavailable');
         }
 
-        if (!window.live2dManager.pixi_app || !window.live2dManager.pixi_app.renderer) {
-            await window.live2dManager.initPIXI('live2d-canvas', 'live2d-container');
+        if (!live2dManager.pixi_app || !live2dManager.pixi_app.renderer) {
+            await live2dManager.initPIXI('live2d-canvas', 'live2d-container');
         }
 
         const vrmContainer = document.getElementById('vrm-container');
@@ -2102,12 +2158,14 @@ class UniversalTutorialManager {
             mmdContainer.style.display = 'none';
             mmdContainer.classList.add('hidden');
         }
-        if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
-            window.vrmManager.pauseRendering();
-        }
-        if (window.mmdManager && typeof window.mmdManager.pauseRendering === 'function') {
-            window.mmdManager.pauseRendering();
-        }
+        UniversalTutorialManager.forEachAvatarManager((kind, manager, adapter) => {
+            if (kind !== 'vrm' && kind !== 'mmd') return;
+            if (adapter && typeof adapter.pauseRendering === 'function') {
+                adapter.pauseRendering();
+            } else if (manager && typeof manager.pauseRendering === 'function') {
+                manager.pauseRendering();
+            }
+        });
 
         const live2dContainer = document.getElementById('live2d-container');
         if (live2dContainer) {
@@ -2129,13 +2187,13 @@ class UniversalTutorialManager {
             live2dCanvas.style.pointerEvents = 'auto';
         }
 
-        await window.live2dManager.loadModel(modelPath, {
+        await live2dManager.loadModel(modelPath, {
             isMobile: window.innerWidth <= 768,
             suppressInitialIdle: true,
             suppressPersistentExpressions: true
         });
-        const loadedModel = this.getTutorialLive2dCurrentModel(window.live2dManager);
-        if (!loadedModel || !this.hasTutorialYuiLive2dRenderableModel(window.live2dManager)) {
+        const loadedModel = this.getTutorialLive2dCurrentModel(live2dManager);
+        if (!loadedModel || !this.hasTutorialYuiLive2dRenderableModel(live2dManager)) {
             throw new Error('tutorial_yui_live2d_model_missing_after_load');
         }
         await this.applyTutorialLive2dViewportPlacement();
@@ -2146,8 +2204,11 @@ class UniversalTutorialManager {
         if (!deferRevealPrepared && typeof window.showLive2d === 'function') {
             window.showLive2d();
         }
-        if (window.live2dManager && typeof window.live2dManager.resumeRendering === 'function') {
-            window.live2dManager.resumeRendering();
+        const live2dAdapter = UniversalTutorialManager.getAvatarAdapter('live2d');
+        if (live2dAdapter && typeof live2dAdapter.resumeRendering === 'function') {
+            live2dAdapter.resumeRendering();
+        } else if (typeof live2dManager.resumeRendering === 'function') {
+            live2dManager.resumeRendering();
         }
         this.ensureTutorialLive2dRenderActive('load-temporary-tutorial-model', {
             deferRevealPrepared
@@ -2155,7 +2216,7 @@ class UniversalTutorialManager {
     }
 
     isTutorialYuiLive2dActive() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager) {
             return false;
         }
@@ -2268,7 +2329,7 @@ class UniversalTutorialManager {
     }
 
     isLive2dModelLoadBusy() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager) {
             return false;
         }
@@ -2279,7 +2340,7 @@ class UniversalTutorialManager {
     }
 
     isTutorialYuiLive2dVisualReady() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!this.isTutorialYuiLive2dActive() || !this.hasTutorialYuiLive2dRenderableModel(manager)) {
             return false;
         }
@@ -2629,7 +2690,7 @@ class UniversalTutorialManager {
         const activationToken = scheduleDelayed
             ? ++this._tutorialLive2dRenderActivationToken
             : this._tutorialLive2dRenderActivationToken;
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         const app = manager && manager.pixi_app;
         const ticker = app && app.ticker;
         const model = manager && (typeof manager.getCurrentModel === 'function'
@@ -2760,7 +2821,7 @@ class UniversalTutorialManager {
     }
 
     async applyTutorialLive2dViewportPlacement() {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!this.hasTutorialYuiLive2dRenderableModel(manager)) {
             return false;
         }
@@ -3001,7 +3062,7 @@ class UniversalTutorialManager {
     }
 
     async clearTutorialYuiLive2dRuntimeResidue(reason = '') {
-        const manager = window.live2dManager || null;
+        const manager = UniversalTutorialManager.getAvatarManager('live2d');
         if (!manager || !this.isTutorialYuiLive2dActive() || this.isCurrentRuntimeModelLive2d()) {
             return false;
         }
@@ -3065,14 +3126,28 @@ class UniversalTutorialManager {
             const element = document.getElementById(elementId);
             return element ? element.style.pointerEvents : '';
         };
+        const readKindLocked = (kind) => {
+            const adapter = UniversalTutorialManager.getAvatarAdapter(kind);
+            if (adapter && typeof adapter.isLocked === 'function') {
+                return !!adapter.isLocked();
+            }
+            const manager = UniversalTutorialManager.getAvatarManager(kind);
+            return readLocked(manager, manager && manager.interaction);
+        };
+        let anyManagerGoodbye = false;
+        UniversalTutorialManager.forEachAvatarManager((_kind, manager) => {
+            if (manager && manager._goodbyeClicked) {
+                anyManagerGoodbye = true;
+            }
+        });
         const startupDefaultCatPending = !!(
             autoGoodbyeState && autoGoodbyeState.startupDefaultCatRequested === true
         );
         this._avatarFloatingModelLockSnapshot = {
-            live2d: readLocked(window.live2dManager),
-            vrm: readLocked(window.vrmManager, window.vrmManager && window.vrmManager.interaction),
-            mmd: readLocked(window.mmdManager, window.mmdManager && window.mmdManager.interaction),
-            pngtuber: readLocked(window.pngtuberManager),
+            live2d: readKindLocked('live2d'),
+            vrm: readKindLocked('vrm'),
+            mmd: readKindLocked('mmd'),
+            pngtuber: readKindLocked('pngtuber'),
             pointerEvents: {
                 live2dCanvas: readPointerEvents('live2d-canvas'),
                 live2dContainer: readPointerEvents('live2d-container'),
@@ -3085,9 +3160,7 @@ class UniversalTutorialManager {
             },
             // 猫咪/告别态是业务形态，不能只靠 pointer-events 快照推断；模型重载会清掉 manager 标志。
             goodbyeActive: !!(
-                (window.live2dManager && window.live2dManager._goodbyeClicked)
-                || (window.vrmManager && window.vrmManager._goodbyeClicked)
-                || (window.mmdManager && window.mmdManager._goodbyeClicked)
+                anyManagerGoodbye
                 // 冷启动直进教程时 manager 标志可能尚未建立，auto-goodbye 的视觉层级仍是可靠业务状态。
                 || (autoGoodbyeState && autoGoodbyeState.visualTier && autoGoodbyeState.visualTier !== 'none')
                 // PC 冷启动直进教程会跳过用户模型；此时“默认猫咪”只有待执行请求，还没有可见猫咪态。
@@ -3137,41 +3210,33 @@ class UniversalTutorialManager {
             // 不能提前把 pointer-events:none 套到仍在退场的教程模型上。
             return;
         }
-        try {
-            if (window.live2dManager && typeof window.live2dManager.setLocked === 'function') {
-                window.live2dManager.setLocked(!!snapshot.live2d, { updateFloatingButtons: false });
+        const restoreKindLock = (kind, locked, label) => {
+            try {
+                const adapter = UniversalTutorialManager.getAvatarAdapter(kind);
+                const manager = UniversalTutorialManager.getAvatarManager(kind);
+                if (kind === 'live2d' || kind === 'pngtuber') {
+                    if (manager && typeof manager.setLocked === 'function') {
+                        manager.setLocked(!!locked, { updateFloatingButtons: false });
+                    } else if (adapter && typeof adapter.setLocked === 'function') {
+                        adapter.setLocked(!!locked, { updateFloatingButtons: false });
+                    }
+                    return;
+                }
+                if (adapter && typeof adapter.setLocked === 'function') {
+                    adapter.setLocked(!!locked);
+                } else if (manager && manager.core && typeof manager.core.setLocked === 'function') {
+                    manager.core.setLocked(!!locked);
+                } else if (manager && manager.interaction && typeof manager.interaction.setLocked === 'function') {
+                    manager.interaction.setLocked(!!locked);
+                }
+            } catch (error) {
+                console.warn(`[Tutorial] 恢复 ${label} 模型交互锁失败:`, error);
             }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 Live2D 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.vrmManager && window.vrmManager.core && typeof window.vrmManager.core.setLocked === 'function') {
-                window.vrmManager.core.setLocked(!!snapshot.vrm);
-            } else if (window.vrmManager && window.vrmManager.interaction && typeof window.vrmManager.interaction.setLocked === 'function') {
-                window.vrmManager.interaction.setLocked(!!snapshot.vrm);
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 VRM 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.mmdManager && window.mmdManager.core && typeof window.mmdManager.core.setLocked === 'function') {
-                window.mmdManager.core.setLocked(!!snapshot.mmd);
-            } else if (window.mmdManager && window.mmdManager.interaction && typeof window.mmdManager.interaction.setLocked === 'function') {
-                window.mmdManager.interaction.setLocked(!!snapshot.mmd);
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 MMD 模型交互锁失败:', error);
-        }
-
-        try {
-            if (window.pngtuberManager && typeof window.pngtuberManager.setLocked === 'function') {
-                window.pngtuberManager.setLocked(!!snapshot.pngtuber, { updateFloatingButtons: false });
-            }
-        } catch (error) {
-            console.warn('[Tutorial] 恢复 PNGTuber 模型交互锁失败:', error);
-        }
+        };
+        restoreKindLock('live2d', snapshot.live2d, 'Live2D');
+        restoreKindLock('vrm', snapshot.vrm, 'VRM');
+        restoreKindLock('mmd', snapshot.mmd, 'MMD');
+        restoreKindLock('pngtuber', snapshot.pngtuber, 'PNGTuber');
 
         const activePrefix = this.getActiveAvatarFloatingModelPrefix();
         const activeLocked = snapshot[activePrefix] === true;

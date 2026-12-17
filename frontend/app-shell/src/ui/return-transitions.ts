@@ -165,8 +165,58 @@ export function initReturnTransitions(rt: UiRuntime): void {
         return Math.max(-5000, Math.min(5000, Number(value) || 0));
     }
 
+    const AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'] as const;
+    const LEGACY_AVATAR_MANAGER_KEYS: Record<string, string> = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager',
+    };
+
+    function getAvatarHost(): any {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    function getAvatarAdapter(kind: string): any {
+        const host = getAvatarHost();
+        if (!host || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(kind) || null;
+    }
+
+    function getAvatarManager(kind: string): any {
+        const normalized = String(kind || '').trim().toLowerCase();
+        const adapter = getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            const manager = adapter.getManager();
+            if (manager) return manager;
+        }
+        const legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+        return legacyKey ? (window as Record<string, any>)[legacyKey] || null : null;
+    }
+
+    function isAnyAvatarGoodbyeClicked(): boolean {
+        let clicked = false;
+        const seenKinds = new Set<string>();
+        const host = getAvatarHost();
+        if (host && typeof host.forEachAdapter === 'function') {
+            host.forEachAdapter((adapter: any, mgr: any) => {
+                const kind = String(adapter?.kind || '').trim().toLowerCase();
+                if (kind) seenKinds.add(kind);
+                const resolved = mgr || (typeof adapter?.getManager === 'function' ? adapter.getManager() : null);
+                if (resolved && resolved._goodbyeClicked) {
+                    clicked = true;
+                }
+            });
+        }
+        if (clicked) return true;
+        return AVATAR_HOST_KINDS.some((kind) => {
+            if (seenKinds.has(kind)) return false;
+            return !!getAvatarManager(kind)?._goodbyeClicked;
+        });
+    }
+
     function getPngtuberManager() {
-        return window.pngtuberManager || null;
+        return getAvatarManager('pngtuber');
     }
 
     function syncPngtuberReturnConfig(config: any) {
@@ -272,14 +322,16 @@ export function initReturnTransitions(rt: UiRuntime): void {
         if (!isCurrentSettlement()) return;
         try {
             if (modelType === 'mmd') {
-                const interaction = window.mmdManager && window.mmdManager.interaction;
+                const mmdManager = getAvatarManager('mmd');
+                const interaction = mmdManager && mmdManager.interaction;
                 if (interaction && typeof interaction._savePositionAfterInteraction === 'function') {
                     await interaction._savePositionAfterInteraction({ isCurrentSettlement });
                 }
                 return;
             }
             if (modelType === 'vrm') {
-                const interaction = window.vrmManager && window.vrmManager.interaction;
+                const vrmManager = getAvatarManager('vrm');
+                const interaction = vrmManager && vrmManager.interaction;
                 if (interaction && typeof interaction._savePositionAfterInteraction === 'function') {
                     await interaction._savePositionAfterInteraction();
                 }
@@ -292,8 +344,9 @@ export function initReturnTransitions(rt: UiRuntime): void {
                 }
                 return;
             }
-            if (window.live2dManager && typeof window.live2dManager._savePositionAfterInteraction === 'function') {
-                await window.live2dManager._savePositionAfterInteraction({ isCurrentSettlement });
+            const live2dManager = getAvatarManager('live2d');
+            if (live2dManager && typeof live2dManager._savePositionAfterInteraction === 'function') {
+                await live2dManager._savePositionAfterInteraction({ isCurrentSettlement });
             }
         } catch (error) {
             console.warn('[App] 保存回来后的模型位置失败:', error);
@@ -303,7 +356,7 @@ export function initReturnTransitions(rt: UiRuntime): void {
     rt.settleReturnedModelBounds = async function settleReturnedModelBounds(shouldSaveWhenUnchanged, options = {}) {
         const isCurrentSettlement = () => {
             if (typeof options.isCurrentSettlement === 'function' && !options.isCurrentSettlement()) return false;
-            if (['live2d', 'vrm', 'mmd', 'pngtuber'].some(type => (window as Record<string, any>)[`${type}Manager`]?._goodbyeClicked)) return false;
+            if (isAnyAvatarGoodbyeClicked()) return false;
             if (rt.multiWindowReturnBallDragState?.isDragging) return false;
             if (rt.isNativeReturnBallViewportSize?.(window.innerWidth, window.innerHeight)) return false;
             const restoreBounds = rt.getPendingModelViewportRestoreBounds?.();
@@ -318,9 +371,10 @@ export function initReturnTransitions(rt: UiRuntime): void {
 
         let activeModelType = null;
         try {
-            if (window.mmdManager && window.mmdManager.currentModel && isModelContainerVisible('mmd-container')) {
+            const mmdManager = getAvatarManager('mmd');
+            if (mmdManager && mmdManager.currentModel && isModelContainerVisible('mmd-container')) {
                 activeModelType = 'mmd';
-                const interaction = window.mmdManager.interaction;
+                const interaction = mmdManager.interaction;
                 if (interaction && typeof interaction._snapModelIntoScreen === 'function') {
                     const snapped = await interaction._snapModelIntoScreen({ animate: true, isCurrentSettlement });
                     if (!snapped && shouldSaveWhenUnchanged) {
@@ -332,9 +386,10 @@ export function initReturnTransitions(rt: UiRuntime): void {
                 return;
             }
 
-            if (window.vrmManager && window.vrmManager.currentModel && isModelContainerVisible('vrm-container')) {
+            const vrmManager = getAvatarManager('vrm');
+            if (vrmManager && vrmManager.currentModel && isModelContainerVisible('vrm-container')) {
                 activeModelType = 'vrm';
-                const interaction = window.vrmManager.interaction;
+                const interaction = vrmManager.interaction;
                 if (interaction && typeof interaction._snapModelIntoScreen === 'function') {
                     const snapped = await interaction._snapModelIntoScreen({ animate: true, isCurrentSettlement });
                     if (snapped) {
@@ -360,12 +415,13 @@ export function initReturnTransitions(rt: UiRuntime): void {
                 return;
             }
 
-            if (window.live2dManager && isModelContainerVisible('live2d-container')) {
+            const live2dManager = getAvatarManager('live2d');
+            if (live2dManager && isModelContainerVisible('live2d-container')) {
                 activeModelType = 'live2d';
-                const liveModel = typeof window.live2dManager.getCurrentModel === 'function'
-                    ? window.live2dManager.getCurrentModel() : null;
-                if (liveModel && !liveModel.destroyed && typeof window.live2dManager._checkAndPerformSnap === 'function') {
-                    const snapped = await window.live2dManager._checkAndPerformSnap(liveModel, { allowWhenNotReady: true, isCurrentSettlement });
+                const liveModel = typeof live2dManager.getCurrentModel === 'function'
+                    ? live2dManager.getCurrentModel() : null;
+                if (liveModel && !liveModel.destroyed && typeof live2dManager._checkAndPerformSnap === 'function') {
+                    const snapped = await live2dManager._checkAndPerformSnap(liveModel, { allowWhenNotReady: true, isCurrentSettlement });
                     if (!snapped && shouldSaveWhenUnchanged) {
                         await saveReturnModelPosition('live2d', isCurrentSettlement);
                     }
@@ -615,25 +671,25 @@ export function initReturnTransitions(rt: UiRuntime): void {
         const candidates = [
             {
                 active: isPngtuberModelActive,
-                manager: window.pngtuberManager,
+                manager: getAvatarManager('pngtuber'),
                 screenBoundsSpace: 'client',
                 modelBoundsSpace: 'client'
             },
             {
                 active: isModelContainerActive('mmd-container'),
-                manager: window.mmdManager,
+                manager: getAvatarManager('mmd'),
                 screenBoundsSpace: 'client',
                 modelBoundsSpace: 'client'
             },
             {
                 active: isModelContainerActive('vrm-container'),
-                manager: window.vrmManager,
+                manager: getAvatarManager('vrm'),
                 screenBoundsSpace: 'client',
                 modelBoundsSpace: 'client'
             },
             {
                 active: true,
-                manager: window.live2dManager,
+                manager: getAvatarManager('live2d'),
                 // PIXI getBounds/getModelScreenBounds are measured in the
                 // virtual renderer canvas. Converting them as DOM client rects
                 // applies the Niri crop offset twice.

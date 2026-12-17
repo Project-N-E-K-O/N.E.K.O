@@ -614,6 +614,46 @@
         } catch (_) { /* noop — best-effort signal */ }
     }
 
+    var AVATAR_LEGACY_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
+    function getAvatarHost() {
+        return window.AvatarRuntimeHost || null;
+    }
+
+    function getAvatarAdapter(kind) {
+        var host = getAvatarHost();
+        if (!host || typeof host.getAdapter !== 'function') return null;
+        return host.getAdapter(kind) || null;
+    }
+
+    function getAvatarManager(kind) {
+        var normalized = String(kind || '').trim().toLowerCase();
+        var adapter = getAvatarAdapter(normalized);
+        if (adapter && typeof adapter.getManager === 'function') {
+            var manager = adapter.getManager();
+            if (manager) return manager;
+        }
+        var legacyKey = AVATAR_LEGACY_MANAGER_KEYS[normalized];
+        return legacyKey ? (window[legacyKey] || null) : null;
+    }
+
+    function resolveLipSyncRuntime(kind) {
+        var host = getAvatarHost();
+        if (host && typeof host.forActive === 'function') {
+            var activeManager = host.forActive(function (adapter, mgr) {
+                if (!adapter || adapter.kind !== kind) return null;
+                return mgr || (typeof adapter.getManager === 'function' ? adapter.getManager() : null);
+            });
+            if (activeManager) return activeManager;
+        }
+        return getAvatarManager(kind);
+    }
+
     function getActiveAvatarModelType() {
         // 优先按当前可见容器判断，避免 Live2D 全局引用残留时抢走 VRM/MMD 的口型同步。
         var vrmContainer = document.getElementById('vrm-container');
@@ -631,6 +671,12 @@
             return 'pngtuber';
         }
 
+        var host = getAvatarHost();
+        var hostKind = host && typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+        if (hostKind === 'vrm' || hostKind === 'mmd' || hostKind === 'pngtuber') {
+            return hostKind;
+        }
+
         var cfg = window.lanlan_config || {};
         var modelType = String(cfg.model_type || '').toLowerCase();
         if (modelType === 'pngtuber') {
@@ -645,7 +691,7 @@
         if (modelType === 'vrm' || modelType === 'mmd') {
             return modelType;
         }
-        return 'live2d';
+        return hostKind || 'live2d';
     }
 
     function clearPendingAudioMetaStallTimer() {
@@ -1295,20 +1341,21 @@
             return;
         }
         var activeModelType = getActiveAvatarModelType();
-        if (activeModelType === 'vrm' && window.vrmManager && window.vrmManager.currentModel && window.vrmManager.animation) {
-            if (typeof window.vrmManager.animation.stopLipSync === 'function') {
-                window.vrmManager.animation.stopLipSync();
+        var activeManager = activeModelType !== 'live2d' ? resolveLipSyncRuntime(activeModelType) : null;
+        if (activeModelType === 'vrm' && activeManager && activeManager.currentModel && activeManager.animation) {
+            if (typeof activeManager.animation.stopLipSync === 'function') {
+                activeManager.animation.stopLipSync();
             }
             S.lipSyncActive = false;
-        } else if (activeModelType === 'mmd' && window.mmdManager && window.mmdManager.currentModel && window.mmdManager.animationModule) {
-            if (typeof window.mmdManager.animationModule.stopLipSync === 'function') {
-                window.mmdManager.animationModule.stopLipSync();
+        } else if (activeModelType === 'mmd' && activeManager && activeManager.currentModel && activeManager.animationModule) {
+            if (typeof activeManager.animationModule.stopLipSync === 'function') {
+                activeManager.animationModule.stopLipSync();
                 console.log('[Audio] MMD 口型同步已停止');
             }
             S.lipSyncActive = false;
-        } else if (activeModelType === 'pngtuber' && window.pngtuberManager) {
-            if (typeof window.pngtuberManager.stopLipSync === 'function') {
-                window.pngtuberManager.stopLipSync();
+        } else if (activeModelType === 'pngtuber' && activeManager) {
+            if (typeof activeManager.stopLipSync === 'function') {
+                activeManager.stopLipSync();
             }
             S.lipSyncActive = false;
         } else if (window.LanLan1 && window.LanLan1.live2dModel) {
@@ -1901,32 +1948,38 @@
                     var lipSyncTurnChanged = _live2dLipSyncSession && _live2dLipSyncSession.turnId &&
                         source._nekoAssistantTurnId && _live2dLipSyncSession.turnId !== source._nekoAssistantTurnId;
                     if (hasAnalyser && (!S.lipSyncActive || lipSyncTurnChanged)) {
+                        var activeLipSyncManager = activeModelType && activeModelType !== 'live2d'
+                            ? resolveLipSyncRuntime(activeModelType)
+                            : null;
                         if (window.DEBUG_AUDIO) {
+                            var debugVrmManager = getAvatarManager('vrm');
+                            var debugMmdManager = getAvatarManager('mmd');
                             console.log('[Audio] 尝试启动口型同步:', {
+                                activeModelType: activeModelType,
                                 hasLanLan1: !!window.LanLan1,
                                 hasLive2dModel: !!(window.LanLan1 && window.LanLan1.live2dModel),
-                                hasVrmManager: !!window.vrmManager,
-                                hasVrmModel: !!(window.vrmManager && window.vrmManager.currentModel),
-                                hasMmdManager: !!window.mmdManager,
-                                hasMmdCurrentModel: !!(window.mmdManager && window.mmdManager.currentModel),
-                                hasMmdAnimationModule: !!(window.mmdManager && window.mmdManager.animationModule),
+                                hasVrmManager: !!debugVrmManager,
+                                hasVrmModel: !!(debugVrmManager && debugVrmManager.currentModel),
+                                hasMmdManager: !!debugMmdManager,
+                                hasMmdCurrentModel: !!(debugMmdManager && debugMmdManager.currentModel),
+                                hasMmdAnimationModule: !!(debugMmdManager && debugMmdManager.animationModule),
                                 hasAnalyser: hasAnalyser
                             });
                         }
-                        if (activeModelType === 'vrm' && window.vrmManager && window.vrmManager.currentModel && window.vrmManager.animation) {
-                            if (typeof window.vrmManager.animation.startLipSync === 'function') {
-                                window.vrmManager.animation.startLipSync(S.globalAnalyser);
+                        if (activeModelType === 'vrm' && activeLipSyncManager && activeLipSyncManager.currentModel && activeLipSyncManager.animation) {
+                            if (typeof activeLipSyncManager.animation.startLipSync === 'function') {
+                                activeLipSyncManager.animation.startLipSync(S.globalAnalyser);
                                 S.lipSyncActive = true;
                             }
-                        } else if (activeModelType === 'mmd' && window.mmdManager && window.mmdManager.currentModel && window.mmdManager.animationModule) {
-                            if (typeof window.mmdManager.animationModule.startLipSync === 'function') {
-                                window.mmdManager.animationModule.startLipSync(S.globalAnalyser);
+                        } else if (activeModelType === 'mmd' && activeLipSyncManager && activeLipSyncManager.currentModel && activeLipSyncManager.animationModule) {
+                            if (typeof activeLipSyncManager.animationModule.startLipSync === 'function') {
+                                activeLipSyncManager.animationModule.startLipSync(S.globalAnalyser);
                                 S.lipSyncActive = true;
                                 console.log('[Audio] MMD 口型同步已启动');
                             }
-                        } else if (activeModelType === 'pngtuber' && window.pngtuberManager) {
-                            if (typeof window.pngtuberManager.startLipSync === 'function') {
-                                window.pngtuberManager.startLipSync(S.globalAnalyser);
+                        } else if (activeModelType === 'pngtuber' && activeLipSyncManager) {
+                            if (typeof activeLipSyncManager.startLipSync === 'function') {
+                                activeLipSyncManager.startLipSync(S.globalAnalyser);
                                 S.lipSyncActive = true;
                                 console.log('[Audio] PNGTuber lip sync started');
                             }

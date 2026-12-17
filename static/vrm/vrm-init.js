@@ -1059,14 +1059,22 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        const modelType = catgirlConfig.model_type || 'live2d';
-        if (modelType !== 'vrm') {
+        const rawModelType = String(catgirlConfig.model_type || 'live2d').trim().toLowerCase();
+        const rawLive3dSubType = String(
+            catgirlConfig._reserved?.avatar?.live3d_sub_type
+            || catgirlConfig.live3d_sub_type
+            || ''
+        ).trim().toLowerCase();
+        const newModelPath = catgirlConfig.vrm || catgirlConfig._reserved?.avatar?.vrm?.model_path || '';
+        const isServerVrm = rawModelType === 'vrm'
+            || (rawModelType === 'live3d' && rawLive3dSubType !== 'mmd'
+                && (rawLive3dSubType === 'vrm' || Boolean(newModelPath)));
+        if (!isServerVrm) {
             console.debug('[VRM Check] 当前角色不是 VRM 模式，跳过检查');
             return;
         }
 
         // 3. 获取VRM路径
-        const newModelPath = catgirlConfig.vrm || '';
         if (!newModelPath) {
             console.debug('[VRM Check] VRM 路径为空，跳过检查');
             return;
@@ -1075,24 +1083,43 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        // 4. 显示VRM容器，智能视觉切换
-        const vrmContainer = document.getElementById('vrm-container');
-        if (vrmContainer) {
-            vrmContainer.style.display = 'block';
-        }
-
-        // 隐藏Live2D容器，避免UI重叠
-        const live2dContainer = document.getElementById('live2d-container');
-        if (live2dContainer) {
-            live2dContainer.style.display = 'none';
-        }
-
-        // 删除Live2D的浮动按钮和锁图标，而不是只隐藏
-        cleanupLive2DUIElements();
-
-        // 5. 检查VRM管理器
+        // 4. 先确认 VRM 管理器就绪，避免卸载其他形象后因缺管理器留下空白
         if (!window.vrmManager) {
             return;
+        }
+
+        // 5. 跨类型兜底清理：优先经 AvatarRuntimeHost 卸载 Live2D / MMD / PNGTuber 等其他形象
+        const hostForCheck = window.AvatarRuntimeHost;
+        if (hostForCheck && typeof hostForCheck.unmountOthers === 'function') {
+            const unmountRes = hostForCheck.unmountOthers('vrm', 'switch', {
+                isStale: () => !isStillCurrentVrmCheck(),
+                forceAllOthers: true
+            });
+            const settledUnmount = (unmountRes && typeof unmountRes.then === 'function')
+                ? await unmountRes
+                : unmountRes;
+            if (settledUnmount?.stale || !isStillCurrentVrmCheck() || !window.vrmManager) {
+                return;
+            }
+        } else {
+            // 兼容兜底：无 AvatarRuntimeHost 时隐藏其他容器并清理 Live2D UI
+            ['live2d-container', 'mmd-container', 'pngtuber-container'].forEach((containerId) => {
+                const containerEl = document.getElementById(containerId);
+                if (containerEl) {
+                    containerEl.style.display = 'none';
+                }
+            });
+            if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
+                window.pngtuberManager.hide();
+            }
+            cleanupLive2DUIElements();
+        }
+
+        // 显示VRM容器
+        const vrmContainer = document.getElementById('vrm-container');
+        if (vrmContainer) {
+            vrmContainer.classList.remove('hidden');
+            vrmContainer.style.display = 'block';
         }
 
         // 6. 使用统一的路径转换工具函数
@@ -1169,6 +1196,24 @@ window.checkAndLoadVRM = async function () {
             return;
         }
         if (checkVrmManager.currentModel?.vrm) {
+            // 同步本地 lanlan_config.model_type 与服务端 VRM 配置保持一致
+            if (window.lanlan_config && window.lanlan_config.lanlan_name === currentLanlanName) {
+                if (rawModelType === 'live3d') {
+                    window.lanlan_config.model_type = 'live3d';
+                    window.lanlan_config.live3d_sub_type = 'vrm';
+                } else {
+                    window.lanlan_config.model_type = 'vrm';
+                    window.lanlan_config.live3d_sub_type = '';
+                }
+            }
+            if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
+                checkVrmManager.renderer.domElement.style.display = 'block';
+            }
+            if (!checkVrmManager._goodbyeClicked && !checkVrmManager._isInReturnState
+                && !checkVrmManager._animationFrameId
+                && typeof checkVrmManager.resumeRendering === 'function') {
+                checkVrmManager.resumeRendering();
+            }
             window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
         const lighting = catgirlConfig.lighting;
