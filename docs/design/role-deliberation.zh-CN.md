@@ -9,21 +9,28 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 | 设置 | 生效条件 |
 | --- | --- |
 | `NEKO_ROLE_RUNTIME=1` | 启用角色运行时 |
-| `NEKO_DELIBERATION=1` | 允许独立判断，仍须有可用的异步回调或明确选择的文字实例 |
+| `NEKO_DELIBERATION=1` | 允许独立判断。还需明确选用专用模型、当前文字实例或宿主提供的异步回调 |
 | `NEKO_DELIBERATION_PROPOSALS=1` | 额外允许普通文字回复在本轮结束时提议比较已采纳的作品阶段工时。关闭后仍能直接提问或接收业务观察 |
 | `NEKO_DELIBERATION_LIMIT` | 默认 12。按单个主服务进程使用 PR03 共享滚动小时额度。0、无效值或不在 0–3600 内均停用。该额度只用于独立判断 |
+| `NEKO_DELIBERATION_MODEL` | 专用模型的准确名称。普通服务还需设置 `NEKO_DELIBERATION_BASE_URL` 和 `NEKO_DELIBERATION_API_KEY` |
+| `NEKO_DELIBERATION_PROVIDER` 与 `NEKO_DELIBERATION_PROTOCOL` | 可选。按专用服务指定提供方和协议，沿用现有聊天客户端适配。例如 `anthropic` 使用 Messages 协议 |
 | `NEKO_DELIBERATION_SESSION_MODEL` | 可选。填写当前文字会话的准确模型名，明确选择复用该实例。不默认回落到主聊 |
 | `NEKO_OFFLINE_REVIEW=1` | 关闭默认模型选择。离线测试只注入合成回调 |
 
-正常启动时，首次取得角色会话会由 `composition.install(owner)` 装配独立判断。只选用当前文字实例时，请把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名，并开启运行时和独立判断。仅配置模型名不会开启功能。没有可用判断时普通对话照常进行。
+请在启动主服务的进程环境中设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_DELIBERATION=1`，然后从以下两种方式中选择一种。修改配置后重启服务。独立模型会收到这一题的约束、问题和相关事实，可能产生额外费用。请只在本机配置密钥。
+
+- **独立于主聊的实例**。设置专用模型名、服务地址和密钥，清除 `NEKO_DELIBERATION_SESSION_MODEL`。如果明确设置 `NEKO_DELIBERATION_PROVIDER=chatgpt`，沿用已有订阅适配器，无需另填服务地址和密钥。它无法保证硬性输出上限，要求 `NEKO_DELIBERATION_HARD_LIMIT=1` 时禁用该适配器。
+- **复用当前文字实例**。清除 `NEKO_DELIBERATION_MODEL`，把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名。文字会话变更时，尚未完成的这次调用不能把建议带到新会话。
+
+专用配置缺失必要字段或同时选了两种模型时，普通聊天照常工作，独立判断停用。关闭 `NEKO_DELIBERATION` 并重启即可停用两种方式。
 
 宿主也可先调用 `settings.configure_reasoner_factory(factory)`。工厂可以返回 `MessageReasoner(invoke)`，其中 `await invoke(system, payload)` 接收两段已经按业务约束序列化的文字。也可返回异步函数，签名为 `async callback(question: str, facts: dict[str, str]) -> str`，在后台任务中返回建议 JSON。工厂本身必须只做本地装配，不随角色创建发起请求。传入 `None` 可以清除工厂。已注册工厂优先。工厂返回 `None` 会让本次角色没有判断服务，即使同时选了文字模型也不会回退。
 
-要使用独立于主聊的模型实例，宿主需要在创建首个角色前提供上述工厂。普通启动尚无按配置名取得专用模型实例的公开工厂。旧 `NEKO_DELIBERATION_MODEL` 单独设置时不会启动模型，也不会借同名的文字实例发起判断。
+首次取得角色会话时，`composition.install(owner)` 只读取选择。专用客户端在后台按次创建，准备阶段有独立并发上限。发送前复核角色、问题、时限和共享额度，准备失败或期间被撤销不会扣一次判断。调用完成后关闭客户端。上限为 4096 字节输入、请求输出最多 512 个 token，判断超时 10 秒。主聊重连后，可通过仍然有效的同一问题取回结果，不能用一句泛泛的“刚才的建议呢”继承旧会话的话题。停用角色后未完成的判断作废。
 
 主动选择文字实例后，只有当前会话模型名与选择一致时才使用它的 `llm.ainvoke`。该调用单独发送约束与问题事实，不附带旧聊天、工具或角色档案。共用实例仍可能按供应商规则产生实际用量。本地测试用合成对象核对调用参数，没有向模型服务提交内容。
 
-调用次数与完整用量回执数分别统计。显式选择的文字实例按发起判断时的角色和资源池记账。每次调用先看 `response_metadata.token_usage`，再看 `usage_metadata`，只计入首份同时包含输入和输出数字的回执。两项都明确为零也算一份。仅有总数、单侧数字或缺少回执时，不增加 `usage_reports`。注入工厂只返回建议文本时，系统不会据此推算用量。
+调用次数与完整用量回执数分别统计。两种模型都按发起判断时的角色和资源池记账。每次调用先看 `response_metadata.token_usage`，再看 `usage_metadata`，只计入首份同时包含输入和输出数字的回执。两项都明确为零也算一份。仅有总数、单侧数字或缺少回执时，不增加 `usage_reports`。注入工厂只返回建议文本时，系统不会据此推算用量。
 
 原生语音只观察到转写、没有本轮答复读取方时，用户开口仍使过时的判断失效，但不会为该观察启动新的答复推理。语音链路无需等待独立判断，也不会为迟到结果补一轮语音。
 
@@ -63,6 +70,7 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 
 ## 定向验收
 
+- `uv run --offline --no-sync python -m pytest -q tests/unit/test_dedicated_judgment.py` 在正常角色装配路径中用临时客户端替身验证三路复用、主聊重连、角色替换、配置变更、额度不足和故障回退。没有连接实际服务或验证真实费用。
 - `uv run --offline --no-sync python -m pytest -q tests/unit/test_domain_proposal.py` 用合成的歌单选择验证三路合并、追问、改口、角色隔离，以及注销规则时保留独立判断。此用例没有接入歌单应用。
 
 - `uv run --offline --no-sync python -m pytest -q tests/unit/test_role_deliberation.py tests/unit/test_role_supervisor.py` 使用本地合成输入检查三路合并、角色隔离、原话改口、过期和实例选择，并核对无读取方的语音观察、显式文字实例的完整与不完整回执。

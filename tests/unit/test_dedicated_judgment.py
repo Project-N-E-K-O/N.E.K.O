@@ -206,6 +206,59 @@ async def test_setup_rechecks_role_evidence_and_budget_before_sending(dedicated,
         await owner.aclose()
 
 
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_normal_text_turn_does_not_wait_for_judgment(dedicated, monkeypatch, provider):
+    from main_logic import core, turn_context
+    from main_logic.omni_offline_client import _genai_support
+    from tests.unit.test_core_game_route_memory_contract import (
+        _make_callback_media_manager, _make_offline_session_for_callback_media,
+    )
+    from tests.unit.test_role_expression import _owner
+    from tests.unit.test_turn_context_request_view import _client, _handler, _saved, _text_step, _view
+
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    monkeypatch.setattr(turn_context, "_post_json", AsyncMock(return_value={"result": "miss"}))
+    client = _client(provider, handler=_handler())
+    client.script = [_text_step(provider, answer) for answer in ("听到了", "等等吧", "好")]
+    session = _make_offline_session_for_callback_media()
+    session.stream_text = AsyncMock(side_effect=client.stream_text)
+    host = _make_callback_media_manager(session)
+    host.memory_server_port = 1
+    host.session_start_time = None
+    owner = _owner(monkeypatch, host)
+    _, judgment = dedicated
+    answer = judgment.ainvoke.side_effect
+    release = asyncio.Event()
+
+    async def delayed(messages):
+        await release.wait()
+        return await answer(messages)
+
+    judgment.ainvoke.side_effect = delayed
+
+    async def ask(text):
+        await core.LLMSessionManager._process_stream_data_internal(host, {"input_type": "text", "data": text})
+        return "\n".join(body for _, body, _ in _view(client.requests[-1], provider))
+
+    try:
+        initial = await asyncio.wait_for(ask(QUESTION), timeout=3)
+        assert "estimated_overrun_s" in initial and "Wait" not in initial
+        assert "听到了" in _saved(client)
+        release.set()
+        await collect(owner.component("reviews"))
+        assert "Wait" in await ask(FOLLOW)
+        assert "Wait" not in await ask("不玩了")
+        assert "Wait" not in _saved(client)
+        assert len(client.requests) == 3
+        judgment.ainvoke.assert_awaited_once()
+    finally:
+        release.set()
+        await owner.aclose()
+
+
 @pytest.mark.parametrize("phase", ["limit", "setup", "invoke", "truncated", "tools"])
 async def test_model_failures_keep_local_facts_and_release_slots(dedicated, phase):
     factory, client = dedicated

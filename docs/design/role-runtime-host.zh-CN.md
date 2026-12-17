@@ -13,7 +13,7 @@
 
 `composition.install(owner)` 是显式装配入口，基础版本为空。组件可用 `owner.attach(key, component)` 注册并通过 `owner.component(key)` 获取。注册期间 `owner.current()` 已可用。键和对象不可重复。业务组件按需实现同步的 `interrupt()`、`revoke()` 和异步的 `aclose()`。安装出错会撤销已注册组件并向上报告异常。
 
-`NEKO_DELIBERATION=1` 与 `NEKO_DELIBERATION_PROPOSALS=1` 依次受父开关约束。独立判断通过 `settings.configure_reasoner_factory` 按需提供工厂。此层不设置模型、不创建外部连接。默认只做进程内角色隔离和退出清理。
+`NEKO_DELIBERATION=1` 与 `NEKO_DELIBERATION_PROPOSALS=1` 依次受父开关约束。可在[独立判断设置](role-deliberation.zh-CN.md#开关与模型)中选择专用模型或当前文字实例。宿主通过 `settings.configure_reasoner_factory` 提供的工厂优先。装配阶段不创建外部连接，默认只做进程内角色隔离和退出清理。
 
 `tests/unit/test_character_role_runtime.py` 使用合成角色，覆盖开关、角色编号、两角色独立输入、重开、装配失败回退、逆序释放与管理器退役。
 
