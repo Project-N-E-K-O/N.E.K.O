@@ -71,11 +71,12 @@ class WorkSession:
         if (state is None or revision is None or state.phase not in ("focus", "rest") or state.paused
                 or state.deadline is None or state.remaining_s is None):
             return None
-        left = state.deadline - self._clock()
-        # _save changes the slot revision even if pause/resume or a fresh
-        # start happens to produce exactly the same deadline.
-        if not 0 < left <= state.remaining_s:
+        now = self._clock()
+        # Match start/resume's forward addition. Subtracting the same start
+        # from a rounded deadline can exceed the duration by one ulp.
+        if not math.isfinite(state.deadline) or not now < state.deadline <= now + state.remaining_s:
             return None
+        left = min(state.remaining_s, state.deadline - now)
         return Interval(revision, left, state.phase, state.deadline)
 
     def _save(self, state: WorkState) -> WorkState:
