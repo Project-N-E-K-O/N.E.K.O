@@ -17,7 +17,6 @@ const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 

@@ -1,7 +1,6 @@
 'use strict';
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // static/app/app-terminal-control.js: the controller's pre-handover check
 // (unsaved child windows are asked about one by one, and a window that is busy
 // with a memory import is never closed) and the model check on promotion.

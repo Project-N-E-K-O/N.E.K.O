@@ -5,7 +5,6 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // keep-the-stream decision must go through that one function.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');

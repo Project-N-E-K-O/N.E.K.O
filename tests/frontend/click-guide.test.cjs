@@ -2094,10 +2094,14 @@ test('memory reactivation offers both flows and starts only an explicitly chosen
     }
 });
 
+function memoryBrowserTutorial(root) {
+    const { createMemoryBrowserTutorialSettings } = require('../../static/js/memory_browser/tutorial-settings.js');
+    return createMemoryBrowserTutorialSettings({
+        window: root, translate: root.translate, showTutorialResetNotice: root.showTutorialResetNotice,
+    });
+}
+
 test('memory browser reactivation saves the choice and resets only the selected progress', async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetTutorial(selection)', start);
     for (const choice of ['click', 'seven-day', null]) {
         const ctx = startup({ choice: 'seven-day', pending: false });
         const root = ctx.dom.window;
@@ -2105,12 +2109,11 @@ test('memory browser reactivation saves the choice and resets only the selected 
         const calls = [];
         root.translate = key => key;
         root.showTutorialResetNotice = async message => { calls.push(message); };
-        root.getTutorialHomeAllResetSuccessMessage = () => 'seven-day-reset';
+        root.t = (key, fallback) => key === 'memory.tutorialHomeAllResetSuccess' ? 'seven-day-reset' : fallback;
         root.AvatarFloatingGuideReset = {
             resetAllAvatarFloatingGuideDays: async () => { calls.push('reset-seven-day'); }
         };
-        root.eval(source.slice(start, end) + '\nwindow.resetClickGuide = resetClickGuide;');
-        const pending = root.resetClickGuide();
+        const pending = memoryBrowserTutorial(root).resetClickGuide();
         const buttons = ctx.doc.querySelectorAll('.click-guide-choice button');
         buttons[choice === 'click' ? 0 : choice === 'seven-day' ? 1 : 2].click();
         await pending;
@@ -2170,16 +2173,12 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
     const ctx = startup(state);
     const root = ctx.dom.window;
     root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/reactivation.js'), 'utf8'));
-    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    const start = source.indexOf('    async function resetClickGuide()');
-    const end = source.indexOf('    async function resetTutorial(selection)', start);
     root.translate = key => key;
     root.showTutorialResetNotice = async () => {};
     root.AvatarFloatingGuideReset = {
         resetAllAvatarFloatingGuideDays: async () => { throw new Error('reset failed'); }
     };
-    root.eval(source.slice(start, end) + '\nwindow.resetClickGuide = resetClickGuide;');
-    const result = root.resetClickGuide();
+    const result = memoryBrowserTutorial(root).resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await delay(20);
     assert.deepEqual(state, { choice: 'click', pending: true, revision: 7 });
@@ -2191,9 +2190,11 @@ test('failed seven-day replay reset then cancel preserves the pending click choi
 });
 
 test('seven-day reset continues after either click API failure but retains its own errors', async () => {
-    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    const start = source.indexOf('    async function performTutorialReset(selection)');
-    const end = source.indexOf('    async function resetClickGuide()', start);
+    // This inner helper deliberately lets the original reset error reach its UI caller.
+    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser/tutorial-settings.js'), 'utf8');
+    const start = source.indexOf('async function performTutorialReset(selection)');
+    const end = source.indexOf('async function resetClickGuide()', start);
+    assert.ok(start >= 0 && end > start);
     for (const failure of ['refresh', 'update', 'reset']) {
         const ctx = startup({ choice: 'click', pending: true });
         const root = ctx.dom.window;
@@ -2258,12 +2259,9 @@ test('committed seven-day replay remains successful when auxiliary choice save f
     } };
     const notices = [];
     root.translate = key => key;
-    root.getTutorialHomeAllResetSuccessMessage = () => 'seven-day-reset-success';
+    root.t = (key, fallback) => key === 'memory.tutorialHomeAllResetSuccess' ? 'seven-day-reset-success' : fallback;
     root.showTutorialResetNotice = async message => { notices.push(message); };
-    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
-    const result = root.resetClickGuide();
+    const result = memoryBrowserTutorial(root).resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;
     assert.equal(ctx.doc.querySelector('.click-guide-choice'), null);
@@ -2283,12 +2281,9 @@ test('seven-day reactivation commits even when click refresh fails', async () =>
     root.AvatarFloatingGuideReset = { resetAllAvatarFloatingGuideDays: async () => { reset = true; } };
     const notices = [];
     root.translate = key => key;
-    root.getTutorialHomeAllResetSuccessMessage = () => 'seven-day-success';
+    root.t = (key, fallback) => key === 'memory.tutorialHomeAllResetSuccess' ? 'seven-day-success' : fallback;
     root.showTutorialResetNotice = async message => notices.push(message);
-    const source = fs.readFileSync(path.join(__dirname, '../../static/js/memory_browser.js'), 'utf8');
-    root.eval(source.slice(source.indexOf('    async function resetClickGuide()'),
-        source.indexOf('    async function resetTutorial(selection)')) + '\nwindow.resetClickGuide = resetClickGuide;');
-    const result = root.resetClickGuide();
+    const result = memoryBrowserTutorial(root).resetClickGuide();
     ctx.doc.querySelectorAll('.click-guide-choice button')[1].click();
     await result;
     assert.equal(reset, true);

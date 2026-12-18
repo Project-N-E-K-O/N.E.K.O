@@ -1,7 +1,6 @@
 const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');

@@ -3,7 +3,6 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const vm = require('node:vm');
 const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
