@@ -6,14 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The task HUD with the question of a task that waits for the user drawn under its row: the scripts as
 // the page loads them. static/common-ui-hud.js (AgentHUD) hands the tasks to the HUD's view
 // (static/agent-hud/agent-hud-view.js), which draws them with the style library's controls
-// (static/neko-ui.js); what a task asks is drawn and answered by frontend/app-shell/src/features/app-nekopower-ask.js.
+// (static/neko-ui.js); what a task asks is drawn and answered by frontend/app-shell/src/features/app-nekopower-ask.ts.
 // The system asks for reduced motion here, so the view puts everything in place at once (no Web Animations in jsdom).
 const read = (file) => readFileSync(resolve(process.cwd(), '../../' + file), 'utf8');
 const iconsSource = read('static/avatar/avatar-ui-icons.js');
 const uiSource = read('static/neko-ui.js');
 const viewSource = read('static/agent-hud/agent-hud-view.js');
 const hudSource = read('static/common-ui-hud.js');
-import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask.js';
+import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask';
 // The page's own check of the tasks against the server (in `app-websocket.js`), cut out of its file:
 // from where its state is declared to the next function after it.
 const socketSource = read('static/app/app-websocket.js');

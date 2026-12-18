@@ -340,7 +340,7 @@
     "static/app/app-cat-mind.js": "frontend/app-shell/src/features/app-cat-mind.js",
     "static/app/app-context-prompt.js": "frontend/app-shell/src/features/app-context-prompt.ts",
     "static/app/app-music-dispatch.js": "frontend/app-shell/src/features/app-music-dispatch.ts",
-    "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.js",
+    "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.ts",
     "static/app/app-plugin-views.js": "frontend/app-shell/src/features/app-plugin-views.ts",
     "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.js",
     "static/app/app-prompt-shared.js": "frontend/app-shell/src/features/app-prompt-shared.ts",
