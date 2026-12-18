@@ -3260,7 +3260,7 @@ test('CodeRabbit Minor pc=4960427582: failed local user bubble during switch rol
 });
 
 test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so Phase 2 rollback restores live/completed turn-2 while still blocking dropped Phase 2 terminals', async () => {
-  const APP_CHAR_SRC = flatDomainScript('static/app/app-character.js');
+  const APP_CHAR_SRC = flatDomainScript('static/app/app-character.js', { preserveSource: true });
   const MINIMIZE_SRC = readMigratedPartSource(
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },

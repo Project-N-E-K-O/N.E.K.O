@@ -18,7 +18,7 @@ const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 's
 
 const APP_MUSIC_DISPATCH_SOURCE = flatDomainScript(APP_MUSIC_DISPATCH_PATH);
 const APP_BUTTONS_SOURCE = flatDomainScript(APP_BUTTONS_PATH);
-const APP_CHARACTER_SOURCE = flatDomainScript(APP_CHARACTER_PATH);
+const APP_CHARACTER_SOURCE = flatDomainScript(APP_CHARACTER_PATH, { preserveSource: true });
 const APP_WEBSOCKET_SOURCE = readWebSocketSource();
 const TEXT_UTILS_SOURCE = flatDomainScript(TEXT_UTILS_PATH);
 const ADAPTER_SOURCE = flatDomainScript(ADAPTER_PATH);

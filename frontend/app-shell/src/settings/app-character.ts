@@ -1,15 +1,21 @@
 /**
- * app-character.js — Character (猫娘) switching module
+ * Character (猫娘) switching module
  *
  * Handles VRM <-> Live2D model hot-switching, resource cleanup,
  * container visibility toggling, and achievement unlocking.
  *
- * Depends on: app-state.js (window.appState / window.appConst)
+ * The host initializes window.appState before activating this domain.
  */
-export function init() {
+import type * as Character from './character-contracts';
+
+declare const window: Character.CharacterWindow;
+declare const MMDAnimation: new (manager: Character.MmdManager) => Character.MmdAnimation;
+declare function applyVRMOutlineWidth(scale: number, manager: Character.VrmManager): void;
+declare function initMMDModel(): Promise<Character.MmdManager | null>;
+
+export function init(): void {
     'use strict';
 
-    const mod = {};
     const S = window.appState;
 
     const notifySettledSwitch = () => {
@@ -21,8 +27,8 @@ export function init() {
     };
     function waitForSwitchSettlement() {
         if (!S.isSwitchingCatgirl) return Promise.resolve(true);
-        return new Promise(resolve => {
-            const finish = result => {
+        return new Promise<boolean>(resolve => {
+            const finish = (result: boolean) => {
                 window.removeEventListener('neko-character-switch-settled', onSettled);
                 window.removeEventListener('pagehide', onPageHide);
                 resolve(result);
@@ -30,7 +36,7 @@ export function init() {
             const onSettled = () => {
                 if (!S.isSwitchingCatgirl) finish(true);
             };
-            const onPageHide = event => {
+            const onPageHide = (event: PageTransitionEvent) => {
                 if (!event.persisted) finish(false);
             };
             window.addEventListener('neko-character-switch-settled', onSettled);
@@ -51,7 +57,7 @@ export function init() {
     // ======================================================================
 
     /** Show a status toast (exported by app.js as window.showStatusToast) */
-    function showStatusToast(message, duration) {
+    function showStatusToast(message: string, duration?: number) {
         if (typeof window.showStatusToast === 'function') {
             window.showStatusToast(message, duration);
         }
@@ -65,14 +71,14 @@ export function init() {
     }
 
     /** Sync floating mic button visual state */
-    function syncFloatingMicButtonState(isActive) {
+    function syncFloatingMicButtonState(isActive: boolean) {
         if (typeof window.syncFloatingMicButtonState === 'function') {
             window.syncFloatingMicButtonState(isActive);
         }
     }
 
     /** Sync floating screen button visual state */
-    function syncFloatingScreenButtonState(isActive) {
+    function syncFloatingScreenButtonState(isActive: boolean) {
         if (typeof window.syncFloatingScreenButtonState === 'function') {
             window.syncFloatingScreenButtonState(isActive);
         }
@@ -106,7 +112,7 @@ export function init() {
         return window.__NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER === true;
     }
 
-    function rehideMainUIIfModelManagerOwnsVisibility(reason) {
+    function rehideMainUIIfModelManagerOwnsVisibility(reason: string) {
         if (!isMainUIHiddenByModelManager()) return false;
         if (typeof window.handleHideMainUI === 'function') {
             window.handleHideMainUI({ preserveHiddenState: true, reason: reason || 'character-switch' });
@@ -121,20 +127,20 @@ export function init() {
         }
     }
 
-    const AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'];
+    const AVATAR_HOST_KINDS = ['live2d', 'vrm', 'mmd', 'pngtuber'] as const;
     const LEGACY_AVATAR_MANAGER_KEYS = {
         live2d: 'live2dManager',
         vrm: 'vrmManager',
         mmd: 'mmdManager',
         pngtuber: 'pngtuberManager'
-    };
+    } as const;
 
     function getAvatarHost() {
         const host = window.AvatarRuntimeHost;
         return host && typeof host === 'object' ? host : null;
     }
 
-    function normalizeAvatarKind(rawType, rawSubType) {
+    function normalizeAvatarKind(rawType: unknown, rawSubType?: unknown): Character.AvatarKind | null {
         const host = getAvatarHost();
         if (host && typeof host.normalizeAvatarKind === 'function') {
             const normalized = host.normalizeAvatarKind(rawType, rawSubType);
@@ -151,14 +157,16 @@ export function init() {
         return null;
     }
 
-    function getAvatarAdapter(kind) {
+    function getAvatarAdapter(kind: string) {
         const host = getAvatarHost();
         const normalized = normalizeAvatarKind(kind);
         if (!host || !normalized || typeof host.getAdapter !== 'function') return null;
         return host.getAdapter(normalized) || null;
     }
 
-    function getAvatarManager(kind) {
+    function getAvatarManager<K extends Character.AvatarKind>(kind: K): Character.Managers[K] | null;
+    function getAvatarManager(kind: string): Character.AvatarManager | null;
+    function getAvatarManager(kind: string): Character.AvatarManager | null {
         const normalized = normalizeAvatarKind(kind);
         if (!normalized) return null;
         const adapter = getAvatarAdapter(normalized);
@@ -170,11 +178,11 @@ export function init() {
         return legacyKey ? (window[legacyKey] || null) : null;
     }
 
-    function forEachAvatarManager(fn) {
+    function forEachAvatarManager(fn: Character.ManagerVisitor) {
         if (typeof fn !== 'function') return;
         const host = getAvatarHost();
         if (host && typeof host.forEachAdapter === 'function') {
-            const seenKinds = new Set();
+            const seenKinds = new Set<Character.AvatarKind>();
             host.forEachAdapter((adapter, mgr) => {
                 const kind = adapter?.kind || '';
                 if (kind) seenKinds.add(kind);
@@ -222,7 +230,7 @@ export function init() {
         });
     }
 
-    function resumePausedAvatarRuntimeOnRollback(hostOverride) {
+    function resumePausedAvatarRuntimeOnRollback(hostOverride?: Character.AvatarHost | null) {
         try {
             const rollbackHost = hostOverride || window.AvatarRuntimeHost;
             let rollbackRenderer = configuredRenderer(window.lanlan_config);
@@ -289,7 +297,7 @@ export function init() {
         } catch (_e) { /* ignore */ }
     }
 
-    function resetAvatarLockForCharacterSwitch(modelType) {
+    function resetAvatarLockForCharacterSwitch(modelType: Character.AvatarKind) {
         const hiddenByModelManager = isMainUIHiddenByModelManager();
         const normalizedKind = normalizeAvatarKind(modelType) || 'live2d';
         const adapter = getAvatarAdapter(normalizedKind);
@@ -304,7 +312,7 @@ export function init() {
                         pngMgr.setLocked(false, { updateFloatingButtons: !hiddenByModelManager });
                     } else {
                         adapter.setLocked(false);
-                        if (pngMgr && pngMgr.image) {
+                        if (pngMgr && 'image' in pngMgr && pngMgr.image) {
                             pngMgr.image.style.pointerEvents = 'auto';
                             pngMgr.image.classList.remove('is-locked');
                         }
@@ -384,7 +392,7 @@ export function init() {
             }
         };
 
-        const hideReturnButtonContainer = (container) => {
+        const hideReturnButtonContainer = (container: HTMLElement) => {
             if (!container) return;
             if (typeof window.hideNekoReturnBallContainer === 'function') {
                 window.hideNekoReturnBallContainer(container, reason);
@@ -403,7 +411,7 @@ export function init() {
                 window.hideAllNekoReturnBallContainers(reason);
                 return;
             }
-            const containers = [];
+            const containers: HTMLElement[] = [];
             forEachAvatarManager((_kind, manager) => {
                 if (manager && manager._returnButtonContainer) {
                     containers.push(manager._returnButtonContainer);
@@ -420,7 +428,7 @@ export function init() {
             containers.forEach(hideReturnButtonContainer);
         };
 
-        const clearManagerReturnState = (manager) => {
+        const clearManagerReturnState = (manager: Character.AvatarManager | null) => {
             if (!manager) return;
             manager._goodbyeClicked = false;
             if (Object.prototype.hasOwnProperty.call(manager, '_isInReturnState')) {
@@ -491,26 +499,26 @@ export function init() {
 
     // Rollback restores config, not necessarily its renderer. Keep weak evidence of the
     // original mounted object: a timed-out attempt may have already mounted a different mesh.
-    let rolledBackRenderer = null;
-    const abandonedColdRenderers = new WeakSet();
-    const retiredColdVrmLoads = new WeakMap();
-    let rolledBackPngtuberName = null;
-    let committedRenderer = null;
+    let rolledBackRenderer: Character.RollbackRenderer | null = null;
+    const abandonedColdRenderers: Character.RendererSet = new WeakSet<Character.MountedObject>();
+    const retiredColdVrmLoads = new WeakMap<Character.VrmManager, Character.LoadToken | null | undefined>();
+    let rolledBackPngtuberName: string | null = null;
+    let committedRenderer: Character.CommittedRenderer | null = null;
     // Post-connection model failure keeps the new character active (roll-forward)
     // and records that its local model still needs recovery across all 4 renderers.
     const MODEL_RECOVERY_SOURCE_ID = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    let failedModelRecovery = null;
-    let _recoveryBroadcastChannel = null;
+    let failedModelRecovery: Character.FailedRecovery | null = null;
+    let _recoveryBroadcastChannel: BroadcastChannel | null = null;
     let _pagehideRecoveryListenerBound = false;
 
-    function _onPageHideClearRecovery(event) {
+    function _onPageHideClearRecovery(event: PageTransitionEvent) {
         if (event?.persisted || !failedModelRecovery) return;
         const closing = failedModelRecovery;
         _setFailedModelRecovery(null);
         publishModelRecoveryState(closing.name, false, closing.switchRevision || 0, 'pagehide');
     }
 
-    function _setFailedModelRecovery(next) {
+    function _setFailedModelRecovery(next: Character.FailedRecovery | null) {
         failedModelRecovery = next;
         if (typeof window.addEventListener !== 'function' || typeof window.removeEventListener !== 'function') return;
         if (next && !_pagehideRecoveryListenerBound) {
@@ -522,13 +530,13 @@ export function init() {
         }
     }
 
-    function publishModelRecoveryState(name, needsRecovery, revision = 0, reason = '', retryId = '') {
+    function publishModelRecoveryState(name: string, needsRecovery: boolean, revision = 0, reason = '', retryId = '') {
         if (!name || typeof BroadcastChannel === 'undefined') return;
         try {
             const channel = window.appInterpage?.nekoBroadcastChannel
                 || (_recoveryBroadcastChannel || (_recoveryBroadcastChannel = new BroadcastChannel('neko_page_channel')));
             if (!channel || typeof channel.postMessage !== 'function') return;
-            const payload = {
+            const payload: Record<string, string | number | boolean> = {
                 action: 'catgirl_switch_recovery_state',
                 source_id: MODEL_RECOVERY_SOURCE_ID,
                 catgirl_name: name,
@@ -546,7 +554,7 @@ export function init() {
         }
     }
 
-    function publishModelRecoveryRetrySuperseded(name, latestRevision, retryId) {
+    function publishModelRecoveryRetrySuperseded(name: string, latestRevision: number, retryId: string) {
         if (!name || !retryId || typeof BroadcastChannel === 'undefined') return;
         try {
             const channel = window.appInterpage?.nekoBroadcastChannel
@@ -575,11 +583,11 @@ export function init() {
         publishModelRecoveryState(
             currentName,
             needsRecovery,
-            needsRecovery ? (failedModelRecovery.switchRevision || 0) : (window.lanlan_config?.switch_revision || 0),
+            needsRecovery ? (failedModelRecovery?.switchRevision || 0) : (window.lanlan_config?.switch_revision || 0),
             'snapshot'
         );
     }
-    function getMountedRenderer(type) {
+    function getMountedRenderer(type: string): Character.MountedObject | null | undefined {
         if (type === 'vrm') return getAvatarManager('vrm')?.currentModel?.vrm;
         if (type === 'mmd') return getAvatarManager('mmd')?.currentModel?.mesh;
         if (type === 'live2d') {
@@ -589,12 +597,15 @@ export function init() {
         return null;
     }
 
-    function recordCommittedRendererRefresh(name, type, { attempt, manager, token, previous, mounted }) {
+    function recordCommittedRendererRefresh(
+        name: string, type: Character.AvatarKind,
+        { attempt, manager, token, previous, mounted }: Character.RendererRefresh,
+    ) {
         const owner = committedRenderer;
         const config = window.lanlan_config;
         if (!owner || owner.attemptId !== attempt || owner.name !== name || owner.type !== type
             || !owner.objects.has(previous)
-            || !manager || window[type + 'Manager'] !== manager || manager._isDisposed
+            || !manager || window[LEGACY_AVATAR_MANAGER_KEYS[type]] !== manager || manager._isDisposed
             || token == null || manager._activeLoadToken !== token
             || !mounted || mounted === previous || mounted.destroyed || getMountedRenderer(type) !== mounted) return;
         if (S.isSwitchingCatgirl) {
@@ -610,21 +621,21 @@ export function init() {
         owner.objects.add(mounted);
     }
 
-    function configuredRenderer(config) {
+    function configuredRenderer(config: Character.PageConfig | undefined) {
         const type = String(config?.model_type || '').trim().toLowerCase();
-        return type === 'live3d' ? String(config.live3d_sub_type || '').trim().toLowerCase() : type;
+        return type === 'live3d' ? String(config?.live3d_sub_type || '').trim().toLowerCase() : type;
     }
     function ownsLocalRenderer() {
         return supportsLocalModelRuntime() && !window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.();
     }
 
-    function rolledBackRendererNeedsRecovery(name) {
+    function rolledBackRendererNeedsRecovery(name: string) {
         const mounted = getMountedRenderer(configuredRenderer(window.lanlan_config));
         if (abandonedColdRenderers.has(mounted)) return true;
         return rolledBackRenderer?.name === name ? !rolledBackRenderer.original.has(mounted) : null;
     }
 
-    function confirmRestoredRenderer(name, type, mounted) {
+    function confirmRestoredRenderer(name: string, type: string, mounted: Character.MountedObject) {
         const config = window.lanlan_config;
         if (!S.isSwitchingCatgirl && config?.lanlan_name === name
             && configuredRenderer(config) === type && mounted && getMountedRenderer(type) === mounted) {
@@ -639,7 +650,7 @@ export function init() {
         }
     }
 
-    function needsCurrentCharacterRecovery(name, { fromSnapshot = false, switchRevision = 0 } = {}) {
+    function needsCurrentCharacterRecovery(name: string, { fromSnapshot = false, switchRevision = 0 } = {}) {
         const config = window.lanlan_config;
         if (!name || config?.lanlan_name !== name) return false;
         // connectWebSocket owns /ws/<encoded character>. A failed late model load can roll
@@ -679,14 +690,14 @@ export function init() {
             && !currentVrmMgr?._isLoadingModel && !window.isVRMStartupFor?.(name);
     }
 
-    function hasOtherCommittedPageModel(name) {
+    function hasOtherCommittedPageModel(name: string) {
         const owner = committedRenderer;
         if (!owner || owner.name === name || !ownsLocalRenderer()) return false;
         const mounted = getMountedRenderer(owner.type);
         return !!mounted && !mounted.destroyed && owner.objects.has(mounted);
     }
 
-    function hasCommittedPageModel(name, revision, {
+    function hasCommittedPageModel(name: string, revision: number, {
         olderThan = false, pinnedPreview = false, allowPositivePreviewOwner = false,
     } = {}) {
         const config = window.lanlan_config;
@@ -710,11 +721,11 @@ export function init() {
             && !needsCurrentCharacterRecovery(name, { fromSnapshot: true });
     }
 
-    function weakRendererSet(model) {
+    function weakRendererSet(model: Character.MountedObject | null | undefined): Character.RendererSet {
         return new WeakSet(model && typeof model === 'object' ? [model] : []);
     }
 
-    function emitAssistantSpeechCancel(source) {
+    function emitAssistantSpeechCancel(source: string) {
         // 文本可能已进入下一回合；角色切换先取消实际仍在播放的语音。
         var turnId = S.assistantSpeechActiveTurnId || S.assistantTurnId || null;
         S.assistantTurnId = null;
@@ -732,7 +743,7 @@ export function init() {
         }));
     }
 
-    function markMMDCanvasLoadingSession(canvas, loadingSessionId) {
+    function markMMDCanvasLoadingSession(canvas: HTMLElement | null, loadingSessionId: string) {
         if (!canvas) return;
         canvas.dataset.mmdLoadingSessionId = String(loadingSessionId);
         canvas.style.display = 'block';
@@ -740,7 +751,7 @@ export function init() {
         canvas.style.pointerEvents = 'none';
     }
 
-    function restoreMMDCanvasForLoadingSession(canvas, loadingSessionId) {
+    function restoreMMDCanvasForLoadingSession(canvas: HTMLElement | null, loadingSessionId: string) {
         if (!canvas) return false;
         if (canvas.dataset.mmdLoadingSessionId !== String(loadingSessionId)) {
             return false;
@@ -752,7 +763,7 @@ export function init() {
         return true;
     }
 
-    function clearMMDCanvasLoadingSession(canvas) {
+    function clearMMDCanvasLoadingSession(canvas: HTMLElement | null) {
         if (!canvas) return;
         delete canvas.dataset.mmdLoadingSessionId;
         canvas.style.visibility = 'hidden';
@@ -765,7 +776,7 @@ export function init() {
 
     // The avatar temporarily clears its identity while loading. Keep only the
     // verified target of this attempt; successors use the existing switch queue.
-    let activeRename = null;
+    let activeRename: Character.Rename | null = null;
 
     /**
      * Handle character (猫娘) switching triggered via WebSocket push.
@@ -775,7 +786,7 @@ export function init() {
      * @param {string} oldCatgirl - Name of the previous character
      * @returns {Promise<boolean>} Whether this target was applied (not merely queued).
      */
-    async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
+    async function handleCatgirlSwitch(newCatgirl: string, oldCatgirl: string, options: Character.SwitchOptions = {}): Promise<boolean> {
         // Filter another window's target before recording its revision or replacing the chat.
         const role = window.nekoWindowRole;
         const predecessor = S._pendingCatgirlSwitch?.rename || activeRename;
@@ -785,7 +796,7 @@ export function init() {
         const forceReload = !!options.forceReload;
         const recoveryRetry = !!options.recoveryRetry;
         const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';
-        const switchRevision = Number.isSafeInteger(options.switchRevision) && options.switchRevision > 0
+        const switchRevision = typeof options.switchRevision === 'number' && Number.isSafeInteger(options.switchRevision) && options.switchRevision > 0
             ? options.switchRevision
             : 0;
         if (recoveryRetry && !ownsLocalRenderer()) {
@@ -796,13 +807,13 @@ export function init() {
         console.log('[猫娘切换] isSwitchingCatgirl:', S.isSwitchingCatgirl);
         let mmdLoadingSessionId = '';
         // 保存旧连接引用，finally 中确保关闭（防止 try 中途 throw 导致永久泄露）
-        let _switchOldSocket = null;
-        let _switchOldHeartbeat = null;
+        let _switchOldSocket: Character.Socket | null = null;
+        let _switchOldHeartbeat: typeof S.heartbeatInterval = null;
         // MMD→非 MMD 切换时延后 dispose 旧 mmdManager 用的引用：
         // 清理阶段无条件 dispose 会把旧 MMD 实例销毁，但失败回滚仅重启 Live2D ticker /
         // VRM animation——MMD 没有恢复路径，从 MMD 切出去时任一步失败都留下空白模型区。
         // 暂存到 commit 之后 dispose；rollback 时跳过 dispose + 重显容器/按钮。
-        let _mmdDeferredDispose = null;
+        let _mmdDeferredDispose: Character.MmdManager | null = null;
         // 恢复延后保留的旧 MMD 实例可见性 + UI（catch rollback / watchdog 超时两条路径
         // 都要走这套逻辑）。canvas 显式 display/visibility/pointerEvents 而非用 helper：
         // clearMMDCanvasLoadingSession 实际是"退役 canvas"，会再次设 visibility:hidden +
@@ -846,7 +857,7 @@ export function init() {
         };
         // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
         // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
-        const _restoreDeferredVrmUi = (options = {}) => {
+        const _restoreDeferredVrmUi = (options: { skipResume?: boolean } = {}) => {
             if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
             const mgr = window.AvatarRuntimeHost?.getAdapter?.('vrm')?.getManager?.() || window.vrmManager || null;
             if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
@@ -905,9 +916,10 @@ export function init() {
         let advancedPageRevision = false;
         // forceReload bypasses same-name dedupe, never backend commit order.
         if (switchRevision) {
-            const observed = window.getPageSwitchRevision?.() ?? window.lanlan_config?.switch_revision;
+            const observed = window.getPageSwitchRevision?.() ?? window.lanlan_config?.switch_revision ?? 0;
             const pageRevision = Number.isSafeInteger(observed) && observed > 0 ? observed : 0;
-            const stateRevision = Number.isSafeInteger(S._latestCatgirlSwitchRevision)
+            const stateRevision = typeof S._latestCatgirlSwitchRevision === 'number'
+                && Number.isSafeInteger(S._latestCatgirlSwitchRevision)
                 ? S._latestCatgirlSwitchRevision
                 : 0;
             if (pageRevision > stateRevision) {
@@ -948,7 +960,7 @@ export function init() {
                 return false;
             }
             if (newCatgirl) {
-                if (!switchRevision && queuedSwitch?.switchRevision > 0) {
+                if (!switchRevision && (queuedSwitch?.switchRevision ?? 0) > 0) {
                     console.log('[猫娘切换] 保留已排队的带版本目标，忽略无版本回执:', newCatgirl);
                     return false;
                 }
@@ -996,7 +1008,7 @@ export function init() {
                 // Only replay recovery can re-enter the full switch. An idle
                 // follower has no renderer to reload when revalidating its avatar.
                 const attemptAtRequest = S._switchAttemptCounter;
-                const reloadOnTypeChange = queuedModelRecovery ? (currentRevision) => {
+                const reloadOnTypeChange = queuedModelRecovery ? (currentRevision: number) => {
                     // Even an unstamped switch to another role can have taken over.
                     if (S._switchAttemptCounter !== attemptAtRequest) return;
                     return handleCatgirlSwitch(newCatgirl, oldCatgirl, {
@@ -1063,8 +1075,8 @@ export function init() {
         };
         const renderer = configuredRenderer(previousLanlanConfig);
         const localModelPage = ownsLocalRenderer();
-        let coldTarget = null;
-        let coldVrmLoad = null;
+        let coldTarget: { type: string; before: Character.RendererSet } | null = null;
+        let coldVrmLoad: Character.ColdLoad | null = null;
         let pngtuberHiddenByAttempt = false;
         let previousRenderer = rolledBackRenderer?.name === currentConfig?.lanlan_name ? rolledBackRenderer : null;
         // The backend's old and new names can match even if our last attempt rolled back.
@@ -1143,7 +1155,9 @@ export function init() {
             && !!(window.lanlan_config && window.lanlan_config.lanlan_name === newCatgirl);
         console.log('[猫娘切换] 设置 isSwitchingCatgirl = true');
 
-        const drainPendingCatgirlSwitch = (pending, didCommit, queuedReason) => {
+        const drainPendingCatgirlSwitch = (
+            pending: Character.PendingSwitch | null | undefined, didCommit: boolean, queuedReason: string,
+        ) => {
             activeRename = null;
             if (!pending?.newCatgirl) return;
             const sameCommittedTarget = didCommit && pending.newCatgirl === newCatgirl
@@ -1201,11 +1215,11 @@ export function init() {
         );
         let targetCharacterUid = '';
         let chatUiClearedForSwitch = false;
-        let previousReactMessages = null;
-        let previousReactSwitchSnapshot = null;
+        let previousReactMessages: Character.ChatMessage[] | null = null;
+        let previousReactSwitchSnapshot: object | null = null;
         let previousDocumentTitle = document.title;
-        let previousChatTurnState = null;
-        let previousAssistantTurnLifecycle = null;
+        let previousChatTurnState: Character.TurnSnapshot | null = null;
+        let previousAssistantTurnLifecycle: Character.TurnLifecycle | null = null;
 
         const restorePreviousChatUi = () => {
             if (switchHasCommitted) return;
@@ -1351,7 +1365,7 @@ export function init() {
                         window.reactChatWindowHost.setMessages(mergedReactMessages);
                     } else if (typeof window.reactChatWindowHost.appendMessage === 'function') {
                         mergedReactMessages.forEach(msg => {
-                            try { window.reactChatWindowHost.appendMessage(msg); } catch (_e) { /* ignore */ }
+                            try { window.reactChatWindowHost?.appendMessage?.(msg); } catch (_e) { /* ignore */ }
                         });
                     }
                 }
@@ -1364,9 +1378,9 @@ export function init() {
                 if (droppedClosedGameSessionIds.length > 0
                         && pipeline
                         && typeof pipeline.markClosedGameSession === 'function') {
-                    droppedClosedGameSessionIds.forEach(sessionId => {
+                    for (const sessionId of droppedClosedGameSessionIds) {
                         pipeline.markClosedGameSession(sessionId);
-                    });
+                    }
                 }
                 const hasCompletedCaptionSnapshot = !!(
                     previousChatTurnState
@@ -1397,13 +1411,13 @@ export function init() {
         // attempt 苏醒第一时间被赶进 catch 走 finally，attempt id 校验决定不动门闩。
         const throwIfStale = () => {
             if (S._currentSwitchAttemptId !== myAttemptId) {
-                const err = new Error('[猫娘切换] attempt ' + myAttemptId + ' superseded（已被新一轮切换取代或 watchdog 超时），中止后续 mutation');
+                const err: Error & Character.SwitchFailure = new Error('[猫娘切换] attempt ' + myAttemptId + ' superseded（已被新一轮切换取代或 watchdog 超时），中止后续 mutation');
                 err.isStaleSwitchAttempt = true;
                 throw err;
             }
         };
-        let settleSwitchResult = () => {};
-        const switchOutcomePromise = new Promise((resolveSwitch) => {
+        let settleSwitchResult: (value: boolean) => void = () => {};
+        const switchOutcomePromise = new Promise<boolean>((resolveSwitch) => {
             let outerSettled = false;
             settleSwitchResult = (value) => {
                 if (outerSettled) return;
@@ -1540,7 +1554,7 @@ export function init() {
             if (!charResponse.ok) {
                 throw new Error('无法获取角色配置');
             }
-            const charactersData = await charResponse.json();
+            const charactersData: Character.CharactersResponse = await charResponse.json();
             throwIfStale();
             const catgirlConfig = charactersData['猫娘']?.[newCatgirl];
 
@@ -1554,7 +1568,7 @@ export function init() {
             const modelType = catgirlConfig.model_type || (catgirlConfig.vrm ? 'vrm' : 'live2d');
 
             // 检测 live3d 子类型：优先使用 live3d_sub_type（后端权威来源）
-            const _sanitize = (v) => {
+            const _sanitize = (v: unknown) => {
                 if (v === undefined || v === null) return '';
                 const s = String(v).trim();
                 const lower = s.toLowerCase();
@@ -1682,7 +1696,7 @@ export function init() {
                     // 注意：vrm.scene 已经在上面（步骤3）从场景中移除了
                     // 这里只需要清理可能残留的其他模型对象
                     if (vrmMgr.scene) {
-                        const childrenToRemove = [];
+                        const childrenToRemove: Character.SceneNode[] = [];
                         vrmMgr.scene.children.forEach((child) => {
                             // 只移除模型相关的对象，保留光照、相机和控制器
                             if (!child.isLight && !child.isCamera) {
@@ -1702,7 +1716,7 @@ export function init() {
                         });
                         // 移除模型对象
                         childrenToRemove.forEach(child => {
-                            vrmMgr.scene.remove(child);
+                            vrmMgr.scene?.remove(child);
                         });
                     }
 
@@ -1783,7 +1797,7 @@ export function init() {
                 }
 
             } catch (e) {
-                if (e?.isStaleSwitchAttempt) throw e;
+                if ((e as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw e;
                 console.warn('[猫娘切换] Live2D 清理出错:', e);
             }
             // 内层 try 之外做 stale 检查：line 413 await live2dManager.removeModel 是这一段唯一的
@@ -1969,7 +1983,7 @@ export function init() {
 
             window.lanlan_config.lanlan_name = newCatgirl;
 
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise<void>(resolve => setTimeout(resolve, 100));
             throwIfStale();
             S._pendingGreetingSwitch = true;  // 标记为切换连接，onopen 时发送 greeting_check
             connectWebSocket();
@@ -2007,10 +2021,10 @@ export function init() {
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                let pngtuberSwitchResult = {};
+                let pngtuberSwitchResult: Character.PngTuberResult = {};
                 const runPngtuberSwitchLoad = async () => {
                     pngtuberSwitchResult = {};
-                    await window.loadPNGTuberAvatar(pngtuberConfig, {
+                    await window.loadPNGTuberAvatar!(pngtuberConfig, {
                         isCurrent: () => S._currentSwitchAttemptId === myAttemptId,
                         skipMarkActive: Boolean(getAvatarHost()?.hasAdapter?.('pngtuber')),
                         resultTarget: pngtuberSwitchResult
@@ -2117,14 +2131,14 @@ export function init() {
                                 });
                                 throwIfStale();
                                 if (fixResponse.ok) {
-                                    const fixResult = await fixResponse.json();
+                                    const fixResult: { success: boolean } = await fixResponse.json();
                                     throwIfStale();
                                     if (fixResult.success) {
                                         console.log(`[猫娘切换] 已自动修复角色 ${newCatgirl} 的 VRM 模型路径配置（从 "undefined" 修复为默认模型）`);
                                     }
                                 }
                             } catch (fixError) {
-                                if (fixError?.isStaleSwitchAttempt) throw fixError;
+                                if ((fixError as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw fixError;
                                 console.warn('[猫娘切换] 自动修复配置时出错:', fixError);
                             }
                         }
@@ -2145,7 +2159,7 @@ export function init() {
                     typeof window.VRMCore !== 'undefined';
 
                 if (!isVRMRuntimeReady()) {
-                    await new Promise((resolve, reject) => {
+                    await new Promise<void>((resolve, reject) => {
                         // 先检查是否已经就绪（事件可能已经发出）
                         if (isVRMRuntimeReady()) {
                             return resolve();
@@ -2283,7 +2297,7 @@ export function init() {
                 }
                 // 加载 VRM 模型（vrm-core.js 内部已实现备用路径机制，会自动尝试 /user_vrm/ 和 /static/vrm/）
                 console.log('[猫娘切换] 开始加载VRM模型:', modelUrl);
-                const manager = getAvatarManager('vrm');
+                const manager = getAvatarManager('vrm')!;
                 const cold = coldTarget?.type === 'vrm' && !manager.currentModel?.vrm;
                 const loading = manager.loadModel(modelUrl);
                 if (cold) coldVrmLoad = { manager, token: manager._activeLoadToken };
@@ -2315,7 +2329,7 @@ export function init() {
                     // 确保光照已初始化，如果没有则等待（添加最大重试次数和切换取消条件）
                     let applyLightingRetryCount = 0;
                     const MAX_RETRY_COUNT = 50; // 最多重试50次（5秒）
-                    let applyLightingTimerId = null;
+                    let applyLightingTimerId: ReturnType<typeof setTimeout> | null = null;
 
                     const applyLighting = () => {
                         // 检查是否切换已被取消（新的切换已开始）
@@ -2610,7 +2624,7 @@ export function init() {
                     window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'settings' });
                     const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(newCatgirl) + '/mmd_settings');
                     throwIfStale();
-                    const settingsData = await settingsRes.json();
+                    const settingsData: { success: boolean; settings?: Character.MmdSettings } = await settingsRes.json();
                     throwIfStale();
                     if (settingsData.success && settingsData.settings) {
                         savedSettings = settingsData.settings;
@@ -2624,7 +2638,7 @@ export function init() {
                         }
                     }
                 } catch (e) {
-                    if (e?.isStaleSwitchAttempt) throw e;
+                    if ((e as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw e;
                     /* ignore - will use current enablePhysics */
                 }
                 // settings 段的 catch 故意 swallow 用户态错误，但要把 stale rethrow 出去；
@@ -2632,6 +2646,7 @@ export function init() {
                 // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
                 throwIfStale();
                 window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
+                if (!window.mmdManager) throw new Error('MMD 管理器初始化失败');
                 await window.mmdManager.loadModel(mmdModelUrl, {
                     loadingSessionId: mmdLoadingSessionId,
                     // Texture callbacks may finish after a successful switch has released its attempt.
@@ -2659,7 +2674,7 @@ export function init() {
                         activeMmdMgr.playAnimation();
                         console.log('[猫娘切换] 已播放待机动作:', mmdIdleAnimation);
                     } catch (idleErr) {
-                        if (idleErr?.isStaleSwitchAttempt) throw idleErr;
+                        if ((idleErr as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw idleErr;
                         console.warn('[猫娘切换] 播放待机动作失败:', idleErr);
                     }
                     throwIfStale();
@@ -2721,7 +2736,7 @@ export function init() {
                     // 重试同名被拦死。明确抛错让外层 catch 走完整失败路径。
                     throw new Error(`无法获取 Live2D 模型配置 (HTTP ${modelResponse.status})`);
                 }
-                const modelData = await modelResponse.json();
+                const modelData: Character.ModelInfo = await modelResponse.json();
                 throwIfStale();
                 if (!modelData.success || !modelData.model_info?.path) {
                     throw new Error(modelData.error || 'Live2D 模型配置无效（缺 success 或 model_info.path）');
@@ -2750,7 +2765,7 @@ export function init() {
                     const modelConfigRes = await fetch(modelData.model_info.path);
                     throwIfStale();
                     if (modelConfigRes.ok) {
-                        const modelConfig = await modelConfigRes.json();
+                        const modelConfig: Character.Live2dConfig = await modelConfigRes.json();
                         throwIfStale();
                         modelConfig.url = modelData.model_info.path;
 
@@ -2758,6 +2773,7 @@ export function init() {
                         throwIfStale();
                         const modelPreferences = preferences ? preferences.find(p => p.model_path === modelConfig.url) : null;
 
+                        if (!window.live2dManager) throw new Error('Live2DManager unavailable');
                         await window.live2dManager.loadModel(modelConfig, {
                             preferences: modelPreferences,
                             isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768)
@@ -2808,9 +2824,10 @@ export function init() {
                             const defaultRes = await fetch(defaultPath);
                             throwIfStale();
                             if (defaultRes.ok) {
-                                const defaultConfig = await defaultRes.json();
+                                const defaultConfig: Character.Live2dConfig = await defaultRes.json();
                                 throwIfStale();
                                 defaultConfig.url = defaultPath;
+                                if (!window.live2dManager) throw new Error('Live2DManager unavailable');
                                 await window.live2dManager.loadModel(defaultConfig, {
                                     isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768)
                                 });
@@ -2839,7 +2856,7 @@ export function init() {
                                 throw new Error(`默认 Live2D 模型加载失败 (HTTP ${defaultRes.status})`);
                             }
                         } catch (fallbackErr) {
-                            if (fallbackErr?.isStaleSwitchAttempt) throw fallbackErr;
+                            if ((fallbackErr as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw fallbackErr;
                             console.error('[猫娘切换] 默认模型加载失败:', fallbackErr);
                             // rethrow 让外层 catch 走完整失败路径（toast + lanlan_config 回滚）。
                             // 不 rethrow 的话同问题：UI 当成功但模型没载起来。
@@ -2971,7 +2988,7 @@ export function init() {
                         await unmountRes;
                     }
                 } catch (hostUnmountErr) {
-                    if (hostUnmountErr?.isStaleSwitchAttempt) throw hostUnmountErr;
+                    if ((hostUnmountErr as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw hostUnmountErr;
                     console.warn('[猫娘切换] AvatarRuntimeHost.unmountOthers 失败:', hostUnmountErr);
                 }
                 throwIfStale();
@@ -3092,7 +3109,7 @@ export function init() {
                 try {
                     await window.unlockAchievement('ACH_CHANGE_SKIN');
                 } catch (err) {
-                    if (err?.isStaleSwitchAttempt) throw err;
+                    if ((err as Character.SwitchFailure | null)?.isStaleSwitchAttempt) throw err;
                     console.error('解锁换肤成就失败:', err);
                 }
                 // unlockAchievement 是 try 体内最后一个 await。watchdog 在它期间触发会清门闩
@@ -3119,10 +3136,11 @@ export function init() {
             // 若是新角色切换接管，S._currentSwitchAttemptId !== myAttemptId 已自然命中 stale；
             // 若是直接调用（非切换）抢占了加载令牌，当前切换仍是唯一活跃 attempt，必须进入 else 回滚
             // lanlan_config / 延迟保留的旧 VRM / socket，绝不能静默跳过回滚留下半切换态。
-            const isStaleAttempt = !!error?.isStaleSwitchAttempt
+            const failure = error as Character.SwitchFailure | null;
+            const isStaleAttempt = !!failure?.isStaleSwitchAttempt
                 || S._currentSwitchAttemptId !== myAttemptId;
             if (isStaleAttempt) {
-                console.log('[猫娘切换] attempt', myAttemptId, '已 stale，主动退出（不影响新一轮切换状态）；error:', error?.message || error);
+                console.log('[猫娘切换] attempt', myAttemptId, '已 stale，主动退出（不影响新一轮切换状态）；error:', failure?.message || error);
                 if (mmdLoadingSessionId) {
                     // 跟 watchdog 分支一样用 try/catch 包：overlay.fail 自己抛错会让后续
                     // toast / lanlan_config 回滚 / S.socket 恢复全跳过，用户卡半切换状态。
@@ -3134,10 +3152,10 @@ export function init() {
                 console.error('[猫娘切换] 失败:', error);
                 if (mmdLoadingSessionId) {
                     try {
-                        window.MMDLoadingOverlay?.fail(mmdLoadingSessionId, { detail: error?.message || String(error) });
+                        window.MMDLoadingOverlay?.fail(mmdLoadingSessionId, { detail: failure?.message || String(error) });
                     } catch (overlayErr) { console.warn('[猫娘切换] MMDLoadingOverlay.fail 报错:', overlayErr); }
                 }
-                const errorMessage = error?.message || String(error);
+                const errorMessage = failure?.message || String(error);
                 showStatusToast((window.t && window.t('app.switchCatgirlError', { error: errorMessage })) || `切换失败: ${errorMessage}`, 4000);
                 // 失败时整套回滚 lanlan_config（lanlan_name + model_type + live3d_sub_type）：
                 // 三个字段都在 fallible await 之前被乐观写入，不回滚的话——name 让重试被入口
@@ -3292,7 +3310,7 @@ export function init() {
             }, 3000);
         }
 
-        function rollForwardAfterConnectionSwitch(reason) {
+        function rollForwardAfterConnectionSwitch(reason: string) {
             console.warn('[猫娘切换] 已切换到新连接但后续加载未完成，保持新角色并标记待恢复:', newCatgirl, 'reason:', reason);
             if (window.lanlan_config) {
                 window.lanlan_config.lanlan_name = newCatgirl;
@@ -3388,24 +3406,26 @@ export function init() {
     // ======================================================================
     // Public API
     // ======================================================================
-    mod.handleCatgirlSwitch = handleCatgirlSwitch;
-    mod.needsCurrentCharacterRecovery = needsCurrentCharacterRecovery;
-    mod.rolledBackRendererNeedsRecovery = rolledBackRendererNeedsRecovery;
-    mod.waitForSwitchSettlement = waitForSwitchSettlement;
-    mod.confirmRestoredRenderer = confirmRestoredRenderer;
-    mod.needsRolledBackPageModelRecovery = name => !!name && name === window.lanlan_config?.lanlan_name
-        && ownsLocalRenderer() && rolledBackRendererNeedsRecovery(name) === true;
-    mod.isRetiredColdVrmLoad = (manager, token) => token != null && window.vrmManager === manager
-        && manager?._activeLoadToken === token && retiredColdVrmLoads.get(manager) === token;
-    mod.hasCommittedPageModel = hasCommittedPageModel;
-    mod.recordCommittedRendererRefresh = recordCommittedRendererRefresh;
-    mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
-    mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
-    mod.needsModelRecovery = name => !!name && ownsLocalRenderer()
-        && failedModelRecovery?.name === name && window.lanlan_config?.lanlan_name === name;
-    mod.getModelRecoverySourceId = () => MODEL_RECOVERY_SOURCE_ID;
-    mod.publishCurrentModelRecoveryState = publishCurrentModelRecoveryState;
-    mod.getActiveAvatarKind = getActiveAvatarKind;
+    const mod: Character.CharacterApi = {
+        handleCatgirlSwitch,
+        needsCurrentCharacterRecovery,
+        rolledBackRendererNeedsRecovery,
+        waitForSwitchSettlement,
+        confirmRestoredRenderer,
+        needsRolledBackPageModelRecovery: name => !!name && name === window.lanlan_config?.lanlan_name
+            && ownsLocalRenderer() && rolledBackRendererNeedsRecovery(name) === true,
+        isRetiredColdVrmLoad: (manager, token) => token != null && window.vrmManager === manager
+            && manager?._activeLoadToken === token && retiredColdVrmLoads.get(manager) === token,
+        hasCommittedPageModel,
+        recordCommittedRendererRefresh,
+        committedPageModelAttempt: () => committedRenderer?.attemptId ?? null,
+        hasOtherCommittedPageModel,
+        needsModelRecovery: name => !!name && ownsLocalRenderer()
+            && failedModelRecovery?.name === name && window.lanlan_config?.lanlan_name === name,
+        getModelRecoverySourceId: () => MODEL_RECOVERY_SOURCE_ID,
+        publishCurrentModelRecoveryState,
+        getActiveAvatarKind,
+    };
 
     // Backward-compatible window global so app.js call-sites work unchanged
     window.handleCatgirlSwitch = handleCatgirlSwitch;
@@ -3416,7 +3436,7 @@ export function init() {
     // Cloudsave force-terminate: clear chat UI after character reloaded
     // ======================================================================
     window.addEventListener('neko-cloudsave-character-reloaded', function (event) {
-        var character_name = (event.detail || {}).character_name || '';
+        var character_name = ((event as CustomEvent<{ character_name?: string }>).detail || {}).character_name || '';
 
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
             window.reactChatWindowHost.clearMessages();
