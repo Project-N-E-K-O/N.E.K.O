@@ -750,3 +750,152 @@ async def test_unbound_local_delete_clears_saved_role_intents_without_spurious_w
         assert head_after == head_before
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_null_character_entry_is_rejected_and_does_not_tombstone_or_delete(tmp_path, config):
+    """A corrupted null/non-dict character entry fails closed in orphan scans and cloud deletion."""
+    runtime, service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        # Corrupt Synthetic's entry to null while keeping the top-level dict structure.
+        config.data["猫娘"]["Synthetic"] = None
+        assert await runtime.migrate_orphan_bindings() == 0
+        assert runtime._orphan_migration_done is False
+        await runtime.reconcile_deleted_characters()
+        binding = runtime.state.binding(UID)
+        assert binding["enabled"] == 1
+        assert binding["local_deleted_at"] is None
+        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+            await runtime.profiles.delete_cloud_role("9" * 32)
+        assert service.delete_calls == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_delete_cloud_role_blocks_send_if_session_changes_during_before_send_reads(tmp_path, config):
+    """Account switch occurring during before_send's local checks must abort before HTTP DELETE."""
+    service = CloudDeleteService()
+    runtime, _, session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        target_uid = "7" * 32
+        real_has_local = runtime.profiles.adapter.has_local_character
+        calls = {"count": 0}
+
+        async def switch_session_on_second_check(uid):
+            calls["count"] += 1
+            result = await real_has_local(uid)
+            if calls["count"] == 2:
+                # Simulate account switch right after before_send reads local config.
+                session["snapshot"]["access_token"] = "switched-account-token"
+                session["snapshot"]["local_user_id"] = "other-user"
+            return result
+
+        runtime.profiles.adapter.has_local_character = switch_session_on_second_check
+        with pytest.raises(ValueError, match="chat_sync_session_changed"):
+            await runtime.profiles.delete_cloud_role(target_uid)
+        assert service.delete_calls == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_choice_waits_for_character_mutation_lock_and_rejects_after_delete(tmp_path, config):
+    """In-flight sync choice cannot recreate sync_new_roles/sync_choices after a concurrent local delete."""
+    from utils.character_memory import character_config_mutation_lock
+
+    runtime, _service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        async with character_config_mutation_lock:
+            choice_task = asyncio.create_task(runtime.save_character_sync_choice(UID, "Synthetic", True))
+            await asyncio.sleep(0)
+            assert not choice_task.done()
+            # Local deletion commits and clears intents before releasing the lock.
+            config.data["猫娘"].pop("Synthetic")
+            await runtime.on_character_deleted(UID)
+        with pytest.raises(ValueError, match="chat_sync_character_not_found"):
+            await choice_task
+        assert runtime.state.new_role(UID) is None
+        assert UID not in runtime.state.choices()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_mismatched_account_does_not_consume_tombstone_six_hour_budget(tmp_path, config):
+    """Logging into account B does not block account A's first tombstone retirement check."""
+    service = CloudDeleteService()
+    runtime, _, session = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        service.profile_requests.clear()
+
+        # Account B is logged in: owner mismatch skips GET and must NOT consume A's 6-hour due_at.
+        service.requests.clear()
+        service.owner = OTHER_OWNER
+        session["snapshot"]["access_token"] = "other-owner-token"
+        await runtime.reconcile_deleted_characters()
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(profile_gets) == 0
+
+        # Switching back to account A within 6 hours runs A's first check immediately.
+        service.owner = OWNER
+        session["snapshot"]["access_token"] = "owner-a-token"
+        await runtime.reconcile_deleted_characters()
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(profile_gets) == 1
+
+        # Subsequent check within 6 hours under A is suppressed by persisted due_at.
+        runtime.test_clock[0] += 60_000
+        await runtime.reconcile_deleted_characters()
+        profile_gets = [req for req in service.requests if req.url.path.endswith(f"/{UID}/profile")]
+        assert len(profile_gets) == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_local_tombstone_cleanup_error_does_not_block_independent_410_retirement(tmp_path, config, monkeypatch):
+    """A transient queue-DB error during local orphan tombstoning still lets cloud 410 purge proceed."""
+    from main_routers.characters_router import crud
+    from services.chat_sync import host as chat_sync_host
+    from services.chat_sync import runtime as runtime_mod
+
+    runtime, _service, _session = await retiring_runtime(tmp_path, config)
+    try:
+        config.data["猫娘"].pop("Synthetic")
+        real_store_connection = runtime_mod.store_connection
+        failed_once = {"flag": False}
+
+        def fail_first_originals(path):
+            if str(path).endswith("originals.sqlite3") and not failed_once["flag"]:
+                failed_once["flag"] = True
+                raise sqlite3.OperationalError("synthetic queue open error")
+            return real_store_connection(path)
+
+        monkeypatch.setattr(runtime_mod, "store_connection", fail_first_originals)
+        monkeypatch.setattr(crud, "get_config_manager", lambda: config)
+        monkeypatch.setattr(crud, "character_config_mutation_lock", asyncio.Lock())
+        monkeypatch.setattr(
+            chat_sync_host,
+            "_delete_character",
+            lambda uid, before_delete: crud._delete_synced_character(uid, before_delete),
+        )
+        await runtime.reconcile_deleted_characters()
+        assert failed_once["flag"] is True
+        # Despite the failed local tombstone queue cleanup, remote 410 still purged the binding.
+        assert runtime.state.binding(UID) is None
+    finally:
+        await runtime.close()

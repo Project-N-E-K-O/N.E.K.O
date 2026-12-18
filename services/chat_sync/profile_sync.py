@@ -71,6 +71,8 @@ async def aload_authoritative_characters(config) -> dict:
         raise
     if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
         raise ValueError("character_config_not_authoritative")
+    if any(not isinstance(raw, dict) for raw in characters["猫娘"].values()):
+        raise ValueError("character_config_not_authoritative")
     return characters
 
 
@@ -940,6 +942,8 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_delete_bound_forbidden")
                 if await asyncio.to_thread(self.store.unfinished_import, domain) is not None:
                     raise ValueError("chat_sync_delete_bound_forbidden")
+                await self.runtime._same_session(fingerprint)
+                await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
 
             from utils.character_memory import character_config_mutation_lock
 

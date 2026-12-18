@@ -1238,11 +1238,19 @@ class DesktopChatSyncRuntime:
                                     skip_if_unfinished_import=True,
                                 )
                             except (ValueError, OSError, sqlite3.Error):
-                                continue
-                            if updated is None:
-                                continue
-                            binding = updated
-                        orphan_tombstone = True
+                                # Do not let a local orphan queue cleanup failure block
+                                # independent remote 410 retirement reconciliation.
+                                refreshed = await asyncio.to_thread(self.state.binding, uid)
+                                if refreshed is None:
+                                    continue
+                                binding = refreshed
+                            else:
+                                if updated is None:
+                                    continue
+                                binding = updated
+                                orphan_tombstone = True
+                        else:
+                            orphan_tombstone = True
                 elif local_uids is None and binding.get("local_deleted_at") is not None:
                     orphan_tombstone = True
                 reconciled_bindings.append((binding, orphan_tombstone))
@@ -1253,10 +1261,9 @@ class DesktopChatSyncRuntime:
             presence = await self.session_presence_provider()
             try:
                 epoch = await asyncio.to_thread(self.writer.epoch)
-                due_interval_ms = ORPHAN_RETIREMENT_INTERVAL_MS if orphan_tombstone else None
                 if not await asyncio.to_thread(
                     self.scheduler.claim, domain, "retirement", binding["generation"], presence,
-                    due_interval_ms=due_interval_ms,
+                    check_due=orphan_tombstone,
                 ):
                     continue
                 token, fingerprint = await self._session()
@@ -1266,7 +1273,10 @@ class DesktopChatSyncRuntime:
                 await self._same_session(fingerprint)
                 try:
                     await self._request("GET", f"/prototype/chat-sync/characters/{uid}/profile?metadataOnly=true", token)
-                    await asyncio.to_thread(self.scheduler.success, domain, "retirement")
+                    await asyncio.to_thread(
+                        self.scheduler.success, domain, "retirement",
+                        due_interval_ms=ORPHAN_RETIREMENT_INTERVAL_MS if orphan_tombstone else None,
+                    )
                     continue
                 except ChatSyncServiceError as error:
                     if not error.character_deleted:
@@ -1683,15 +1693,15 @@ class DesktopChatSyncRuntime:
                  [row['id'] for row in self.recent_memory.adapter.read(name)['entries']]))
         self.state.queue_new_role(uid, request)
 
-    async def request_new_role_sync(self, character_uid, display_name, *, include_history=True):
-        """Persist card consent locally; login and network never block saving a card."""
+    async def _request_new_role_sync_locked(self, character_uid, display_name, *, include_history=True):
+        """Persist card consent while holding character_config_mutation_lock."""
         binding = await asyncio.to_thread(self.state.binding, character_uid)
         if self.profiles.adapter is None:
             raise ValueError("character_profile_unavailable")
         epoch = await asyncio.to_thread(self.writer.epoch)
         profile = await self.profiles.adapter.read(character_uid)
         def commit():
-            with self.writer.locked():
+            with self._commit_lock, self.writer.locked():
                 self.writer.require_epoch(epoch)
                 if self.state.binding(character_uid) != binding:
                     raise ValueError("chat_sync_binding_changed")
@@ -1702,37 +1712,50 @@ class DesktopChatSyncRuntime:
         self.wake_scheduler()
         return {"pending": True, "enabled": False}
 
+    async def request_new_role_sync(self, character_uid, display_name, *, include_history=True):
+        """Persist card consent locally; login and network never block saving a card."""
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            return await self._request_new_role_sync_locked(
+                character_uid, display_name, include_history=include_history,
+            )
+
     async def save_character_sync_choice(self, uid, name, enabled, *, include_history=True):
         """A card save is explicit consent; no login or cloud request blocks local saving."""
-        epoch = await asyncio.to_thread(self.writer.epoch)
-        binding = await asyncio.to_thread(self.state.binding, uid)
-        if enabled and (not binding or not binding["binding_id"] or not binding["enabled"]):
-            return await self.request_new_role_sync(uid, name, include_history=include_history)
-        candidate = await self.profiles.local(uid) if enabled and binding and binding["binding_id"] else None
-        def commit():
-            with self._commit_lock, self.writer.locked():
-                self.writer.require_epoch(epoch)
-                if self.state.binding(uid) != binding:
-                    raise ValueError("chat_sync_binding_changed")
-                if enabled and include_history:
-                    # Queue first: a crash/failure during profile approval must retain the combined consent.
-                    self._queue_sync_choice(uid, name, candidate["local"], binding, epoch, include_history=True)
-                if enabled and candidate and candidate["dirty"]:
-                    self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"])
-                self.state.save_choice(uid, enabled)
-                if not enabled:
-                    if binding:
-                        self.state.pause(uid)
-                    self.state.finish_new_role(uid)
-                elif not include_history and (pending := self.state.new_role(uid)) and tuple(pending["epoch"]) == epoch:
-                    # Keep the original chat cutoff while explicitly approving the newer saved definition.
-                    pending.update(requestId=uuid4().hex, displayName=name)
-                    pending.pop("error", None)
-                    pending.pop("lastError", None)
-                    from services.chat_sync.profile_protocol import encode_character_profile
-                    pending["canonical"] = encode_character_profile(candidate["local"]).decode("utf-8")
-                    self.state.queue_new_role(uid, pending)
-        await asyncio.to_thread(commit)
+        from utils.character_memory import character_config_mutation_lock
+        async with character_config_mutation_lock:
+            epoch = await asyncio.to_thread(self.writer.epoch)
+            binding = await asyncio.to_thread(self.state.binding, uid)
+            if enabled and (not binding or not binding["binding_id"] or not binding["enabled"]):
+                return await self._request_new_role_sync_locked(uid, name, include_history=include_history)
+            if self.profiles.adapter is not None and hasattr(self.profiles.adapter, "has_local_character"):
+                if not await self.profiles.adapter.has_local_character(uid):
+                    raise ValueError("chat_sync_character_not_found")
+            candidate = await self.profiles.local(uid) if enabled and binding and binding["binding_id"] else None
+            def commit():
+                with self._commit_lock, self.writer.locked():
+                    self.writer.require_epoch(epoch)
+                    if self.state.binding(uid) != binding:
+                        raise ValueError("chat_sync_binding_changed")
+                    if enabled and include_history:
+                        # Queue first: a crash/failure during profile approval must retain the combined consent.
+                        self._queue_sync_choice(uid, name, candidate["local"], binding, epoch, include_history=True)
+                    if enabled and candidate and candidate["dirty"]:
+                        self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"])
+                    self.state.save_choice(uid, enabled)
+                    if not enabled:
+                        if binding:
+                            self.state.pause(uid)
+                        self.state.finish_new_role(uid)
+                    elif not include_history and (pending := self.state.new_role(uid)) and tuple(pending["epoch"]) == epoch:
+                        # Keep the original chat cutoff while explicitly approving the newer saved definition.
+                        pending.update(requestId=uuid4().hex, displayName=name)
+                        pending.pop("error", None)
+                        pending.pop("lastError", None)
+                        from services.chat_sync.profile_protocol import encode_character_profile
+                        pending["canonical"] = encode_character_profile(candidate["local"]).decode("utf-8")
+                        self.state.queue_new_role(uid, pending)
+            await asyncio.to_thread(commit)
         self.wake_scheduler()
         return {"pending": enabled, "enabled": enabled}
 

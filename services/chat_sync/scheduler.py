@@ -140,11 +140,15 @@ class ChatSyncScheduler:
         with closing(self._connect()) as conn:
             return self._ready(conn, domain, channel, generation, session, manual, check_due=check_due)
 
-    def claim(self, domain, channel, generation, session, *, manual=False, due_interval_ms: int | None = None) -> bool:
+    def claim(
+        self, domain, channel, generation, session, *,
+        manual=False, check_due: bool = False, due_interval_ms: int | None = None,
+    ) -> bool:
         """Atomically admit an attempt across roles before any outgoing operation."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            if not self._ready(conn, domain, channel, generation, session, manual, check_due=due_interval_ms is not None):
+            enforce_due = check_due or (due_interval_ms is not None)
+            if not self._ready(conn, domain, channel, generation, session, manual, check_due=enforce_due):
                 return False
             now = self.clock()
             conn.execute("INSERT OR IGNORE INTO scheduler_tasks(domain,channel) VALUES (?,?)", (domain, channel))
@@ -163,18 +167,27 @@ class ChatSyncScheduler:
                 conn.execute("UPDATE scheduler_tasks SET due_at=MAX(due_at,?) WHERE domain=? AND channel=?", (
                     now + PULL_INTERVAL_MS, domain, channel,
                 ))
-            elif channel == "retirement":
+            elif channel == "retirement" and not check_due:
                 # Live roles do not inherit a stale orphan interval after re-import.
                 conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))
             return True
 
-    def success(self, domain, channel, *, pending=False) -> None:
+    def success(self, domain, channel, *, pending=False, due_interval_ms: int | None = None) -> None:
         """Clear accepted transport errors while deferred work remains waiting."""
+        now = self.clock()
         with closing(self._connect()) as conn, conn:
             # Profile success must not erase a selector fault that still needs a valid receipt.
-            conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
-                         "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
-                         (None if pending else self.clock(), domain, channel))
+            if due_interval_ms is not None:
+                conn.execute(
+                    "UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
+                    "blocked_session=NULL,last_error=NULL,last_success=?,due_at=MAX(due_at,?) "
+                    "WHERE domain=? AND channel=?",
+                    (None if pending else now, now + due_interval_ms, domain, channel),
+                )
+            else:
+                conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
+                             "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
+                             (None if pending else now, domain, channel))
 
     def selector_received(self, domain, *, selector_only):
         """A selector receipt repairs its own error without certifying the profile body."""
