@@ -203,10 +203,17 @@ test('templates/model_manager.html loads extracted submodules in strict dependen
         'lighting-mmd-controls.js',
         'page-controller.js',
     ];
+    const scriptRegex = /<script\s+[^>]*src=(?:"([^"]+)"|'([^']+)')/g;
+    let match;
+    const loadedScripts = [];
+    while ((match = scriptRegex.exec(html)) !== null) {
+        loadedScripts.push(match[1] || match[2]);
+    }
+
     const positions = expectedOrder.map((name) => {
         const needle = `/static/js/model_manager/${name}?v={{ static_asset_version | default('0') }}`;
-        const idx = html.indexOf(needle);
-        assert.ok(idx >= 0, `Expected versioned script tag for ${name} in templates/model_manager.html`);
+        const idx = loadedScripts.findIndex(src => src === needle);
+        assert.ok(idx >= 0, `Expected versioned script src for ${name} in templates/model_manager.html`);
         return idx;
     });
     for (let i = 1; i < positions.length; i += 1) {

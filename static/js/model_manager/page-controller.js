@@ -621,7 +621,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     const {
         loadVRMExpressions,
-        updateVRMExpressionDropdown,
+        
         updateVRMExpressionSelectButtonText,
         updateVRMExpressionPlayButtonIcon,
     } = vrmExpressionControls;
