@@ -5,7 +5,7 @@ import { init as initSpatialAudio } from './app-spatial-audio';
 import { init as initVoiceReadiness } from './app-voice-readiness';
 import { init as initAudioCapture } from './app-audio-capture.js';
 import { init as initCaptureMask } from './app-capture-mask';
-import { init as initScreen } from './app-screen.js';
+import { init as initScreen } from './app-screen';
 import { init as initCrop } from './app-crop';
 import { init as initButtons } from './app-buttons.js';
 import { init as initMutedLipsync } from './app-muted-lipsync';

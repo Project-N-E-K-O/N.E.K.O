@@ -1956,6 +1956,8 @@ test('voice heartbeat: a superseded getDisplayMedia stream is not queried before
 });
 
 test('every getDisplayMedia call in the app goes through the numbered request (text guard only)', () => {
+    const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
+    const screenSource = readMigratedPartSource('static/app/app-screen.js');
     const websocketSource = fs.readFileSync(path.join(repo, 'static/app/app-websocket.js'), 'utf8');
     for (const [name, src] of [['app-screen.js', screenSource], ['app-proactive.js', proactiveSource], ['app-websocket.js', websocketSource]]) {
         // Only the fallback branch of each wrapper may call it directly.
