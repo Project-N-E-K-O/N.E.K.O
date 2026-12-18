@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.static_app_parts import read_path_or_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
@@ -360,7 +361,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 
 
 def _helper_script(*, source_id: str, stream: str, native: str = _NATIVE_OK) -> str:
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
     return (
         _HELPER_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -412,7 +413,7 @@ def test_proactive_chat_discards_frames_when_remembered_identity_changes(mode: s
     ``fail-switched``: capture failed after the remembered window changed; the
     old Phase 1 image belongs to an unconfirmed window, so this is a decline.
     """
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
     script = """
 const mode = '__MODE__';
 const isHomeTutorialFeatureSuppressed = () => false;
@@ -1295,7 +1296,7 @@ captureProactiveChatScreenshotWithSource().then((shot) => {
 def _proactive_remembered_script(
     *, source_id: str, provider: str, native: str, prepare: str
 ) -> str:
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
     return (
         _PROACTIVE_REMEMBERED_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1450,7 +1451,7 @@ def _frame_script(
     ),
 ) -> str:
     screen_src = _screen_src()
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
     return (
         _FRAME_TMPL
         .replace("__SOURCE_ID__", source_id)
@@ -1525,7 +1526,7 @@ def test_speech_time_frame_does_not_widen_remembered_window_to_backend_desktop()
 
 @pytest.mark.unit
 def test_proactive_vision_enable_does_not_accept_backend_for_remembered_window():
-    proactive_src = APP_PROACTIVE_PATH.read_text(encoding="utf-8")
+    proactive_src = read_path_or_parts(APP_PROACTIVE_PATH)
     script = """
 const results = { backendCalls: 0, streamCalls: 0 };
 const isHomeTutorialFeatureSuppressed = () => false;

@@ -13,15 +13,15 @@ test('main app hosts theater runtime while selector remains a child page', () =>
   const index = source('templates/index.html');
   const chat = source('templates/chat.html');
   const selector = source('templates/theater.html');
-  const runtime = source('static/app/app-theater-runtime.js');
+  const runtime = source('frontend/app-shell/src/features/app-theater-runtime.js');
 
   // 三个页面都先加载共享协议，但只有聊天宿主加载胶囊运行时。
   assert.match(index, /\/static\/js\/theater_transport\.js/);
   assert.match(chat, /\/static\/js\/theater_transport\.js/);
   assert.match(selector, /\/static\/js\/theater_transport\.js/);
-  assert.match(index, /\/static\/app\/app-theater-runtime\.js/);
-  assert.match(chat, /\/static\/app\/app-theater-runtime\.js/);
-  assert.doesNotMatch(selector, /app-theater-runtime\.js/);
+  assert.match(index, /data-init-domain="app-theater-runtime"/);
+  assert.match(chat, /data-init-domain="app-theater-runtime"/);
+  assert.doesNotMatch(selector, /data-init-domain="app-theater-runtime"/);
   assert.match(selector, /data-theater-selector-app/);
   assert.match(selector, /\/static\/js\/theater_selector\.js/);
   assert.match(runtime, /new BroadcastChannel\('neko_page_channel'\)/);
@@ -46,5 +46,5 @@ test('removed free theater runtime cannot leak into main app', () => {
   });
 
   assert.doesNotMatch(source('app/main_server/web_app.py'), /from main_routers\.theater_router/);
-  assert.doesNotMatch(source('static/app/app-theater-runtime.js'), /\/api\/theater\/free/);
+  assert.doesNotMatch(source('frontend/app-shell/src/features/app-theater-runtime.js'), /\/api\/theater\/free/);
 });

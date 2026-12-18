@@ -261,6 +261,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       'neko-chat-sync.iife.js',
       'neko-drawing-guess.iife.js',
       'neko-visit-persona.iife.js',
+      'neko-prompt-shared.iife.js',
+      'neko-agent-hud.iife.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -278,6 +280,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-chat-sync.iife.js',
     'neko-drawing-guess.iife.js',
     'neko-visit-persona.iife.js',
+    'neko-prompt-shared.iife.js',
+    'neko-agent-hud.iife.js',
   ])(
     '%s evaluates in a bare window={} with 0 DOM/network/timer/global side effects',
     (fileName) => {
@@ -443,6 +447,48 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     expect(env.backing[exposed]).toBeDefined();
     expect(registry.listInitializedDomains()).toEqual([domain]);
     expect(env.forbiddenHits).toEqual([]);
+  });
+
+  const promptSlots = ['app-prompt-shared'];
+  const hudSlots = ['app-nekopower-ask', ...promptSlots, 'app-plugin-views'];
+  const chatSlots = [
+    'app-recommendations', ...promptSlots, 'app-cat-mind', 'app-cat-mind-debug',
+    'app-music-dispatch', 'app-proactive', 'app-nekopower-ask', 'app-plugin-views',
+    'app-agent', 'app-theater-runtime',
+  ];
+  const petSlots = [
+    'app-nekopower-ask', 'app-recommendations', 'app-cat-mind', 'app-cat-mind-debug',
+    'app-music-dispatch', 'app-proactive', 'app-plugin-views', 'app-agent', ...promptSlots,
+    'app-autostart-provider', 'app-context-prompt', 'app-autostart-prompt',
+    'app-theater-runtime', 'app-auto-goodbye',
+  ];
+  it.each([
+    { page: 'index', entry: 'pet-shell', slots: petSlots },
+    { page: 'chat', entry: 'chat-shell', slots: chatSlots },
+    { page: 'agenthud', entry: 'agent-hud', slots: hudSlots },
+    ...['avatar_tool_editor', 'memory_browser', 'theater', 'visit_persona'].map(
+      page => ({ page, entry: 'prompt-shared', slots: promptSlots }),
+    ),
+  ])('$page registers its feature domains before their original script slots', ({ page, entry, slots }) => {
+    const fileName = `neko-${entry}.iife.js`;
+    const env = createStrictBareWindowSandbox();
+    vm.runInContext(fs.readFileSync(path.join(tempOutDir, fileName), 'utf8'), env.context);
+    const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    const isFeature = (name: string) => petSlots.includes(name);
+    expect(registry.listInitializedDomains()).toEqual([]);
+    expect(registry.listRegisteredDomains().filter(isFeature).sort()).toEqual([...slots].sort());
+
+    const template = fileURLToPath(new URL(`../../../templates/${page}.html`, import.meta.url));
+    const html = fs.readFileSync(template, 'utf8');
+    const activated: string[] = [];
+    for (const script of html.matchAll(/<script\b[^>]*\bdata-init-domain="([^"]+)"[^>]*>/g)) {
+      const features = script[1].split(',').map(name => name.trim()).filter(isFeature);
+      if (!features.length) continue;
+      expect(script[0]).toContain('/static/dist/app-shell/init.js');
+      expect(html.slice(0, script.index)).toContain('/static/dist/app-shell/' + fileName);
+      activated.push(...features);
+    }
+    expect(activated).toEqual(slots);
   });
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {

@@ -1,4 +1,39 @@
-(function () {
+import type { TutorialGate } from './prompt-types';
+
+type CatTier = 'none' | 'cat1' | 'cat2' | 'cat3';
+interface CatGreeting {
+    durationSeconds: number;
+    tier: CatTier;
+    wasAuto: boolean;
+    catMemorySummary?: object;
+}
+type ReturnSnapshot = CatGreeting & { hadCatCycle: boolean };
+type CatEvent = Event & {
+    detail?: {
+        source?: string;
+        kind?: string;
+        form?: string;
+        visitCatEntry?: boolean;
+        startupDefaultForm?: string;
+        autoGoodbye?: boolean;
+        hadCatCycle?: boolean;
+        reason?: string;
+        dragCancelled?: boolean;
+    };
+};
+
+declare const window: Window & TutorialGate & {
+    nekoSessionControl?: { isReady(): boolean; isScreenSharing(): boolean };
+    nekoTerminalControl?: { isReadonly(): boolean };
+    __nekoGoodbyeSilentState?: {
+        active: boolean;
+        pending: boolean;
+        reason: string;
+        updatedAt: number;
+    };
+};
+
+export function init(): void {
     'use strict';
 
     const AUTO_GOODBYE_MS = 10 * 60 * 1000;
@@ -51,24 +86,24 @@
         infrastructurePrimed: false,
         lastInteractionAt: Date.now(),
         autoGoodbyeTriggered: false,
-        visualTier: TIER_NONE,
+        visualTier: TIER_NONE as CatTier,
         timerId: 0,
         lastReason: '',
         lastInteractionSource: '',
         lastTierSource: '',
         lastTierChangedAt: 0,
         idleSuppressed: false,
-        idleSuppressionReasons: [],
+        idleSuppressionReasons: [] as string[],
         lastSuppressionChangedAt: 0,
         conversationGraceUntil: 0,
         lastConversationSource: '',
         cat3DragReleaseCount: 0,
-        dragDemotionTier: TIER_NONE,
+        dragDemotionTier: TIER_NONE as CatTier,
         dragDemotionStartedAt: 0,
         // goodbye 进入时刻 + 入口；只有本次确有猫形态周期时才用于猫咪专属问候
         goodbyeEnteredAt: 0,
         goodbyeWasAuto: false,
-        pendingReturnSnapshot: null,
+        pendingReturnSnapshot: null as ReturnSnapshot | null,
         // 用户「自动变猫」开关：true=启用自动变猫（默认）。禁用时 getIdleBlockReasons 持续上报
         // 'user-disabled'，从而挡掉自动 idle 变猫；不影响已处猫态或手动请离开。init 时从 localStorage 读取。
         autoCatEnabled: true,
@@ -90,7 +125,7 @@
         }
     }
 
-    function isNamedCharacterPath(pathname) {
+    function isNamedCharacterPath(pathname: string) {
         const pathParts = String(pathname || '').split('/').filter(Boolean);
         if (pathParts.length !== 1) {
             return false;
@@ -157,7 +192,7 @@
         }
 
         let blocked = false;
-        taskMap.forEach((task) => {
+        taskMap.forEach((task: { status?: string }) => {
             if (blocked || !task) {
                 return;
             }
@@ -201,7 +236,7 @@
         return !!(socket && socket.readyState === WebSocket.OPEN);
     }
 
-    function rememberGoodbyeSilentState(active, reason, pending) {
+    function rememberGoodbyeSilentState(active: boolean, reason: string, pending: boolean) {
         window.__nekoGoodbyeSilentState = {
             active: !!active,
             reason: reason || (active ? 'goodbye' : 'return'),
@@ -210,7 +245,7 @@
         };
     }
 
-    function syncGoodbyeSilentState(active, reason) {
+    function syncGoodbyeSilentState(active: boolean, reason: string) {
         const resolvedReason = reason || (active ? 'goodbye' : 'return');
         rememberGoodbyeSilentState(active, resolvedReason, true);
         const socket = window.appState && window.appState.socket;
@@ -248,12 +283,12 @@
         syncGoodbyeSilentState(false, 'fresh-connect-reconcile');
     }
 
-    function markIdleBaseline(source) {
+    function markIdleBaseline(source: string) {
         state.lastInteractionAt = nowMs();
         state.lastInteractionSource = typeof source === 'string' ? source : 'baseline-reset';
     }
 
-    function extendConversationGrace(source) {
+    function extendConversationGrace(source: string) {
         state.conversationGraceUntil = nowMs() + CONVERSATION_GRACE_MS;
         state.lastConversationSource = typeof source === 'string' ? source : '';
     }
@@ -267,7 +302,7 @@
         return state.conversationGraceUntil > nowMs();
     }
 
-    function isElementVisible(element) {
+    function isElementVisible(element: Element & { hidden?: boolean }) {
         if (!element || element.hidden) {
             return false;
         }
@@ -298,7 +333,7 @@
         return true;
     }
 
-    function hasVisibleElements(selectors) {
+    function hasVisibleElements(selectors: readonly string[]) {
         if (!document || typeof document.querySelectorAll !== 'function' || !Array.isArray(selectors)) {
             return false;
         }
@@ -309,7 +344,7 @@
                 continue;
             }
 
-            let nodes = [];
+            let nodes: ArrayLike<Element> = [];
             try {
                 nodes = document.querySelectorAll(selector);
             } catch (_) {
@@ -410,7 +445,7 @@
         return state.autoCatEnabled !== false;
     }
 
-    function setAutoCatEnabled(enabled) {
+    function setAutoCatEnabled(enabled: boolean) {
         const next = enabled !== false;
         state.autoCatEnabled = next;
         try {
@@ -453,7 +488,7 @@
         return reasons;
     }
 
-    function syncIdleSuppressionState(source) {
+    function syncIdleSuppressionState(source: string) {
         const reasons = getIdleBlockReasons();
         const blocked = reasons.length > 0;
         const previousSignature = state.idleSuppressionReasons.join('|');
@@ -543,14 +578,14 @@
         return Math.max(0, nowMs() - state.lastInteractionAt);
     }
 
-    function getTargetTierForElapsed(elapsedMs) {
+    function getTargetTierForElapsed(elapsedMs: number): CatTier {
         if (elapsedMs >= CAT3_MS) return TIER_CAT3;
         if (elapsedMs >= CAT2_MS) return TIER_CAT2;
         if (elapsedMs >= AUTO_GOODBYE_MS) return TIER_CAT1;
         return TIER_NONE;
     }
 
-    function getDragDemotionElapsedStartMs(tier) {
+    function getDragDemotionElapsedStartMs(tier: CatTier) {
         if (tier === TIER_CAT2) return CAT2_MS;
         if (tier === TIER_CAT1) return AUTO_GOODBYE_MS;
         return 0;
@@ -574,7 +609,7 @@
         return getElapsedSinceLastInteraction();
     }
 
-    function emitStateChange(type, detail) {
+    function emitStateChange(type: string, detail: Record<string, unknown>) {
         try {
             window.dispatchEvent(new CustomEvent('neko:auto-goodbye:state-change', {
                 detail: Object.assign({
@@ -586,7 +621,7 @@
         } catch (_) {}
     }
 
-    function setVisualTier(tier, meta) {
+    function setVisualTier(tier: CatTier, meta?: { source?: string; reason?: string }) {
         const normalizedTier = VALID_TIERS.has(tier) ? tier : TIER_NONE;
         if (state.visualTier === normalizedTier) {
             return false;
@@ -606,7 +641,7 @@
         return true;
     }
 
-    function syncVisualTierFromCurrentState(source) {
+    function syncVisualTierFromCurrentState(source: string) {
         if (!isGoodbyeActive()) {
             setVisualTier(TIER_NONE, {
                 source: source || 'goodbye-cleared',
@@ -625,7 +660,7 @@
         }
     }
 
-    function restartVisualTierCountdown(targetTier, source, reason) {
+    function restartVisualTierCountdown(targetTier: CatTier, source: string, reason: string) {
         state.dragDemotionTier = targetTier;
         state.dragDemotionStartedAt = nowMs();
         setVisualTier(targetTier, {
@@ -634,7 +669,7 @@
         });
     }
 
-    function demoteVisualTierToCat1(source, reason) {
+    function demoteVisualTierToCat1(source?: string, reason?: string) {
         if (!isGoodbyeActive() ||
             (state.visualTier !== TIER_CAT2 && state.visualTier !== TIER_CAT3)) {
             return false;
@@ -669,7 +704,7 @@
         }
     }
 
-    function noteUserInteraction(source) {
+    function noteUserInteraction(source: string) {
         const normalizedSource = typeof source === 'string' ? source : 'interaction';
 
         if (isGoodbyeActive() && normalizedSource !== 'return-click') {
@@ -695,7 +730,7 @@
         }
     }
 
-    function tryAutoGoodbye(reason) {
+    function tryAutoGoodbye(reason?: string) {
         if (!state.started) {
             return false;
         }
@@ -759,7 +794,7 @@
         );
     }
 
-    function cancelStartupDefaultCatRequest(markApplied) {
+    function cancelStartupDefaultCatRequest(markApplied: boolean) {
         if (state.startupDefaultCatTimerId) {
             window.clearTimeout(state.startupDefaultCatTimerId);
             state.startupDefaultCatTimerId = 0;
@@ -834,7 +869,7 @@
         applyStartupDefaultCat();
     }
 
-    function clearTimers(reason) {
+    function clearTimers(reason?: string) {
         if (state.timerId) {
             window.clearInterval(state.timerId);
             state.timerId = 0;
@@ -916,7 +951,7 @@
             extendConversationGrace('user-content-sent');
             noteUserInteraction('user-content-sent');
         });
-        window.addEventListener('neko:cross-window-user-activity', (event) => {
+        window.addEventListener('neko:cross-window-user-activity', (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             const source = detail.source ? `cross-window:${detail.source}` : 'cross-window';
             if (detail.kind === 'conversation') {
@@ -924,12 +959,12 @@
             }
             noteUserInteraction(source);
         });
-        window.addEventListener('neko:startup-default-form', (event) => {
+        window.addEventListener('neko:startup-default-form', (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             if (detail.form === 'cat') requestStartupDefaultCat();
         });
 
-        window.addEventListener('live2d-goodbye-click', (event) => {
+        window.addEventListener('live2d-goodbye-click', (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             const isVisitCatEntry = detail.visitCatEntry === true;
             if (detail.startupDefaultForm !== 'cat' && state.startupDefaultCatRequested) {
@@ -972,12 +1007,12 @@
             if (!isVisitCatEntry) syncGoodbyeSilentState(true, state.lastReason);
         });
 
-        const isGreetingReturnSource = (source) => source === 'live2d-return-click'
+        const isGreetingReturnSource = (source?: string) => source === 'live2d-return-click'
             || source === 'vrm-return-click'
             || source === 'mmd-return-click'
             || source === 'pngtuber-return-click';
 
-        const handleReturnCommit = (event) => {
+        const handleReturnCommit = (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             if (!isGreetingReturnSource(detail.source)) return;
             // Returning is an explicit user override of any startup request still waiting for avatar readiness.
@@ -999,7 +1034,7 @@
             }
         };
 
-        const handleReturnComplete = (event) => {
+        const handleReturnComplete = (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             if (!isGreetingReturnSource(detail.source)) return;
             const returnSnapshot = state.pendingReturnSnapshot;
@@ -1015,7 +1050,7 @@
                     }
                 } catch (_) {}
                 try {
-                    const greetingDetail = {
+                    const greetingDetail: CatGreeting = {
                         durationSeconds: returnSnapshot.durationSeconds,
                         tier: returnSnapshot.tier,
                         wasAuto: returnSnapshot.wasAuto,
@@ -1043,7 +1078,7 @@
         window.addEventListener('neko:goodbye-state-cleared', () => {
             state.pendingReturnSnapshot = null;
         });
-        window.addEventListener('neko:return-ball-manual-move', (event) => {
+        window.addEventListener('neko:return-ball-manual-move', (event: CatEvent) => {
             const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             if (detail.reason === 'return-ball-drag-end' && detail.dragCancelled !== true) {
                 handleReturnBallDragEnd();
@@ -1104,4 +1139,4 @@
     } else {
         init();
     }
-})();
+}

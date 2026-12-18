@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -730,7 +731,7 @@ function attachRealCatMind(r, tier) {
     if (interval) r.window.clearTimeout(interval.timer);
     intervals.delete(id);
   };
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-cat-mind.js'), 'utf8'),
+  vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'),
     r.context, { filename: 'app-cat-mind.js' });
   r.window.dispatchEvent({ type: 'neko:cat-local-active-change', detail: {
     active: true, tier, source: 'manual-goodbye', timestamp: r.now(),

@@ -556,8 +556,8 @@ def _find_forbidden_set_interval_polls(source: str) -> list[str]:
 def test_app_chat_js_is_split_and_physically_removed() -> None:
     """Verify static/app/app-chat.js is deleted and replaced by app-music-dispatch.js."""
     assert not (STATIC_APP_DIR / "app-chat.js").exists(), "static/app/app-chat.js must be deleted"
-    music_dispatch = STATIC_APP_DIR / "app-music-dispatch.js"
-    assert music_dispatch.exists(), "static/app/app-music-dispatch.js must exist"
+    music_dispatch = resolve_migrated_part_path(STATIC_APP_DIR / "app-music-dispatch.js")
+    assert music_dispatch.is_file(), "missing app-music-dispatch implementation"
     music_source = music_dispatch.read_text(encoding="utf-8")
     assert "window.dispatchMusicPlayDetailed" in music_source
     assert "window.cancelQueuedMusicDispatch" in music_source
@@ -566,7 +566,7 @@ def test_app_chat_js_is_split_and_physically_removed() -> None:
     for tpl_name in ("index.html", "chat.html"):
         tpl_source = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
         assert "/static/app/app-chat.js" not in tpl_source, f"{tpl_name} must not load app-chat.js"
-        assert "/static/app/app-music-dispatch.js" in tpl_source, (
+        assert 'data-init-domain="app-music-dispatch"' in tpl_source, (
             f"{tpl_name} must load app-music-dispatch.js"
         )
 

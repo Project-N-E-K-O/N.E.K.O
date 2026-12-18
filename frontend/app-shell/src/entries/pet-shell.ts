@@ -1,3 +1,4 @@
+import { registerPetFeatures } from '../features';
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { registerFoundationDomains } from '../foundation';
 import { initAppWidgetMode } from '../foundation/app-widget-mode';
@@ -31,3 +32,4 @@ registerChatHostInteractionDomains(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
 registerWebSocketDomain(registry);
+registerPetFeatures(registry);

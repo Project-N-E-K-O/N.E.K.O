@@ -1678,7 +1678,7 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     entry.requestApi,
   ]).join('|'));
   for (const relative of [
-    'static/app/app-cat-mind.js',
+    'frontend/app-shell/src/features/app-cat-mind.js',
     'static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js',
   ]) {
     const source = relative.startsWith('static/avatar/avatar-ui-buttons/')
@@ -1689,11 +1689,11 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
   }
   assert.doesNotMatch(visualSource(), /_NEKO_CAT_MIND_ACTION_IDS|_notifyNekoCatMindRunner|catMindRunId/);
   assert.match(
-    fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-cat-mind.js'), 'utf8'),
     /CAT1_IDLE_RANDOM:\s*'cat1_idle_random'/,
   );
   assert.doesNotMatch(
-    fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
+    fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-cat-mind.js'), 'utf8'),
     /CAT1_INACTIVE_SAD:\s*'cat1_inactive_sad'/,
   );
   assert.match(

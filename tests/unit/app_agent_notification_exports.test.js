@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -68,7 +69,7 @@ function loadAppAgent() {
   windowObj.window = windowObj;
   windowObj.document = documentObj;
 
-  const source = fs.readFileSync(APP_AGENT_PATH, 'utf8');
+  const source = flatDomainScript(APP_AGENT_PATH);
   vm.runInNewContext(source, context, { filename: APP_AGENT_PATH });
   return { windowObj, statusEl, alerts };
 }

@@ -1,3 +1,4 @@
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -10,7 +11,9 @@ const { JSDOM } = createRequire(path.join(root, 'frontend/react-neko-chat/packag
 const readProduction = file => process.env.RECOMMENDATIONS_REVISION
     ? execFileSync('git', ['show', `${process.env.RECOMMENDATIONS_REVISION}:${file}`], {cwd:root,encoding:'utf8'})
     : fs.readFileSync(path.join(root,file),'utf8');
-const source = readProduction('static/app/app-recommendations.js');
+const source = process.env.RECOMMENDATIONS_REVISION
+    ? flatDomainScriptAtRevision('static/app/app-recommendations.js', process.env.RECOMMENDATIONS_REVISION)
+    : flatDomainScript('static/app/app-recommendations.js');
 const rec = { id: '19f3bbca-a275-43d4-923d-1b2ceee91943', state: 'pending', expires_at: Date.now()/1000 + 1800,
     track: { name: 'Song', artist: 'Artist', url: 'https://example.com/song.mp3', cover: '' } };
 async function flush() { for (let i=0;i<40;i++) await Promise.resolve(); }

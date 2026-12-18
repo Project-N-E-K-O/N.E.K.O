@@ -17,7 +17,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = REPO_ROOT / "templates"
 CHAT_BUNDLE = "/static/react/neko-chat/neko-chat-window.iife.js"
-SECURITY_HELPER = "/static/app/app-prompt-shared.js"
+SECURITY_HELPER = 'data-init-domain="app-prompt-shared"'
 
 
 def _pages_with_chat_bundle() -> list[Path]:

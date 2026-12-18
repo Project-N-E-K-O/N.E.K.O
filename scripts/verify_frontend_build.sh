@@ -35,6 +35,8 @@ for app_shell_file in \
   neko-chat-sync.iife.js \
   neko-drawing-guess.iife.js \
   neko-visit-persona.iife.js \
+  neko-prompt-shared.iife.js \
+  neko-agent-hud.iife.js \
   init.js; do
   required_app_shell_file="static/dist/app-shell/$app_shell_file"
   if [ ! -s "$required_app_shell_file" ]; then

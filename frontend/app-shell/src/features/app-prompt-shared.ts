@@ -1,29 +1,63 @@
-(function () {
+import type {
+    FastHeartbeatState,
+    ForegroundTrackerState,
+    PromptFetchOptions,
+    PromptRequest,
+    PromptShared,
+    PromptToolOptions,
+    PromptTools,
+} from './prompt-types';
+
+interface DisplayRequest extends PromptRequest {
+    key: string;
+    priority: number;
+    sequence: number;
+    revision: number;
+    settled: boolean;
+    promise: Promise<unknown>;
+    resolve(value: unknown): void;
+    reject(reason: unknown): void;
+}
+
+interface MutationSecurity {
+    getMutationHeaders(): Promise<Record<string, string>>;
+    peekCachedToken?(): string;
+    refreshToken?(options?: { freshOnly?: boolean }): Promise<string>;
+}
+
+declare const window: Window & {
+    nekoPromptShared?: PromptShared;
+    nekoLocalMutationSecurity?: MutationSecurity;
+    __nekoStorageLocationStartupBarrier?: Promise<{ canContinue?: boolean } | undefined>;
+    logTutorialFlow?(step: string, payload: Record<string, unknown>): void;
+};
+
+export function init(): void {
     'use strict';
 
     const FLOW_LOG_PREFIX_FALLBACK = '[PromptFlow]';
     const PROMPT_DISPLAY_BATCH_WINDOW_MS = 80;
 
-    function createPromptDisplayCoordinator(defaultBatchWindowMs) {
-        const queuedRequests = [];
-        const keyedRequests = new Map();
-        let activeRequest = null;
-        let drainTimer = null;
+    function createPromptDisplayCoordinator(defaultBatchWindowMs: number) {
+        const queuedRequests: DisplayRequest[] = [];
+        const keyedRequests = new Map<string, DisplayRequest>();
+        let activeRequest: DisplayRequest | null = null;
+        let drainTimer: ReturnType<typeof setTimeout> | null = null;
         let drainInProgress = false;
         let nextSequence = 1;
         let queueVersion = 0;
 
-        function normalizePriority(value) {
+        function normalizePriority(value: unknown) {
             const number = Number(value);
             return Number.isFinite(number) ? number : 0;
         }
 
-        function normalizeDelay(value) {
+        function normalizeDelay(value: unknown) {
             const number = Number(value);
             return Number.isFinite(number) && number >= 0 ? number : 0;
         }
 
-        function clearRequestKey(request) {
+        function clearRequestKey(request: DisplayRequest) {
             if (!request || !request.key) {
                 return;
             }
@@ -36,7 +70,7 @@
             queueVersion += 1;
         }
 
-        function settleRequest(request, method, value) {
+        function settleRequest(request: DisplayRequest, method: "resolve" | "reject", value: unknown) {
             if (!request || request.settled) {
                 return;
             }
@@ -45,7 +79,7 @@
             request[method](value);
         }
 
-        function removeQueuedRequest(request) {
+        function removeQueuedRequest(request: DisplayRequest) {
             const index = queuedRequests.indexOf(request);
             if (index < 0) {
                 return false;
@@ -72,7 +106,7 @@
             return queuedRequests[0] || null;
         }
 
-        function isRequestCurrentAfterGuard(request, revisionSnapshot, versionSnapshot) {
+        function isRequestCurrentAfterGuard(request: DisplayRequest, revisionSnapshot: number, versionSnapshot: number) {
             if (!request || request.settled || request.revision !== revisionSnapshot) {
                 return false;
             }
@@ -84,7 +118,7 @@
             return true;
         }
 
-        function scheduleDrain(delayMs) {
+        function scheduleDrain(delayMs?: number) {
             if (activeRequest || drainTimer || !queuedRequests.length) {
                 return;
             }
@@ -159,7 +193,7 @@
             }
         }
 
-        function requestPromptDisplay(options) {
+        function requestPromptDisplay(options: PromptRequest) {
             const requestOptions = options || {};
             if (typeof requestOptions.display !== 'function') {
                 return Promise.reject(new Error('prompt_display_handler_required'));
@@ -183,9 +217,9 @@
                 }
             }
 
-            let resolvePromise;
-            let rejectPromise;
-            const request = {
+            let resolvePromise!: (value: unknown) => void;
+            let rejectPromise!: (reason: unknown) => void;
+            const request: DisplayRequest = {
                 key: key,
                 priority: normalizePriority(requestOptions.priority),
                 sequence: nextSequence++,
@@ -243,7 +277,7 @@
     window.addEventListener('beforeunload', markPageUnloadStarted, true);
     window.addEventListener('pagehide', markPageUnloadStarted, true);
 
-    function extractAutostartCsrfToken(source) {
+    function extractAutostartCsrfToken(source: { autostart_csrf_token?: unknown } | null) {
         if (!source || typeof source !== 'object') {
             return '';
         }
@@ -253,7 +287,7 @@
 
     function createLocalMutationSecurity() {
         let cachedToken = '';
-        let refreshPromise = null;
+        let refreshPromise: Promise<string> | null = null;
 
         function resolveLanlanNameParam() {
             try {
@@ -281,7 +315,7 @@
 
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             let timer;
-            const deadline = new Promise(resolve => {
+            const deadline = new Promise<string>(resolve => {
                 timer = setTimeout(() => {
                     resolve('');
                     controller?.abort();
@@ -330,7 +364,7 @@
 
         async function getMutationHeaders() {
             const token = await getToken();
-            const headers = {};
+            const headers: Record<string, string> = {};
             if (token) {
                 headers[CSRF_HEADER_NAME] = token;
             }
@@ -348,7 +382,7 @@
         window.nekoLocalMutationSecurity = createLocalMutationSecurity();
     }
 
-    function createPromptTools(options) {
+    function createPromptTools(options?: PromptToolOptions): PromptTools {
         const toolOptions = options || {};
         const flowPrefix = typeof toolOptions.flowPrefix === 'string' && toolOptions.flowPrefix
             ? toolOptions.flowPrefix
@@ -357,13 +391,13 @@
             ? toolOptions.loggerName
             : 'Prompt';
 
-        function shortToken(value, length) {
+        function shortToken(value: unknown, length?: number) {
             if (!value) return 'none';
-            const sliceLength = Number.isFinite(length) && length > 0 ? length : 8;
+            const sliceLength = typeof length === 'number' && Number.isFinite(length) && length > 0 ? length : 8;
             return String(value).slice(0, sliceLength);
         }
 
-        function describeTarget(target) {
+        function describeTarget(target: unknown) {
             if (!(target instanceof Element)) {
                 return 'unknown';
             }
@@ -375,7 +409,7 @@
             return tag + id + (className ? ('.' + className) : '');
         }
 
-        function logFlow(step, details) {
+        function logFlow(step: string, details?: Record<string, unknown>) {
             const payload = details || {};
             if (
                 window.universalTutorialManager
@@ -391,7 +425,7 @@
             console.log(flowPrefix + ' ' + step, payload);
         }
 
-        function translate(key, fallback) {
+        function translate(key: string, fallback?: string) {
             // window.safeT 仅按 typeof === 'string' 判断，i18next 缺 key 时
             // 会把原始 key 作为字符串返回。这里显式检测 key-literal 回退，
             // 保证 call site 给的中文 fallback 能真正生效。
@@ -405,17 +439,17 @@
             return fallbackText;
         }
 
-        function normalizeMs(value) {
+        function normalizeMs(value: unknown) {
             const number = Number(value);
             return Number.isFinite(number) && number > 0 ? number : 0;
         }
 
-        function isMutationMethod(method) {
+        function isMutationMethod(method: string) {
             const upper = String(method || 'GET').toUpperCase();
             return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
         }
 
-        async function mergeMutationHeaders(headers, method) {
+        async function mergeMutationHeaders(headers: Record<string, string>, method: string) {
             if (!isMutationMethod(method)) {
                 return headers;
             }
@@ -437,7 +471,7 @@
             return headers;
         }
 
-        async function readCsrfFailureMarker(response) {
+        async function readCsrfFailureMarker(response: Response) {
             // We need to inspect the 403 body without consuming it for callers.
             // Callers never receive the raw Response for failed requests
             // (requestJson just throws), so it is safe to read the body here.
@@ -453,9 +487,9 @@
             return false;
         }
 
-        async function buildHttpError(response) {
+        async function buildHttpError(response: Response) {
             const status = Number(response && response.status) || 0;
-            const error = new Error('HTTP ' + status);
+            const error = new Error('HTTP ' + status) as Error & { status: number; code: string; responseBody?: unknown };
             error.status = status;
             error.code = status ? ('http_' + status) : '';
             try {
@@ -480,7 +514,7 @@
             return pageUnloadStarted || document.visibilityState === 'hidden';
         }
 
-        async function requestJson(url, options) {
+        async function requestJson<T = unknown>(url: string, options?: PromptFetchOptions): Promise<T> {
             const requestOptions = options || {};
             const hasJsonBody = Object.prototype.hasOwnProperty.call(requestOptions, 'json');
             const method = requestOptions.method || 'GET';
@@ -491,7 +525,7 @@
 
             const body = hasJsonBody ? JSON.stringify(requestOptions.json || {}) : requestOptions.body;
 
-            async function sendOnce(headers) {
+            async function sendOnce(headers: Record<string, string>) {
                 return fetch(url, {
                     method: method,
                     headers: headers,
@@ -524,7 +558,7 @@
             return response.json();
         }
 
-        async function fireAndForgetJson(url, payload) {
+        async function fireAndForgetJson(url: string, payload: unknown) {
             let beaconPayload = payload || {};
             try {
                 const helper = window.nekoLocalMutationSecurity;
@@ -578,7 +612,7 @@
             return true;
         }
 
-        function attachForegroundTracker(state) {
+        function attachForegroundTracker(state: ForegroundTrackerState) {
             function syncForegroundWindow() {
                 const now = Date.now();
                 if (isForegroundActive()) {
@@ -609,7 +643,7 @@
             };
         }
 
-        function createFastHeartbeatScheduler(state, sendHeartbeat, delayMs) {
+        function createFastHeartbeatScheduler(state: FastHeartbeatState, sendHeartbeat: () => void, delayMs: number) {
             const scheduleDelay = normalizeMs(delayMs);
             return function scheduleFastHeartbeat() {
                 if (!state.initialized) return;
@@ -621,14 +655,14 @@
             };
         }
 
-        function isPromptOverlayTarget(target) {
+        function isPromptOverlayTarget(target: unknown) {
             if (!(target instanceof Element)) {
                 return false;
             }
             return Boolean(target.closest('.modal-overlay'));
         }
 
-        function isWeakHomePointerTarget(target) {
+        function isWeakHomePointerTarget(target: unknown) {
             if (!(target instanceof Element) || isPromptOverlayTarget(target)) {
                 return false;
             }
@@ -638,7 +672,7 @@
             ));
         }
 
-        function isWeakHomeFocusTarget(target) {
+        function isWeakHomeFocusTarget(target: unknown) {
             if (!(target instanceof Element) || isPromptOverlayTarget(target)) {
                 return false;
             }
@@ -646,7 +680,7 @@
             return Boolean(target.closest('input, select, textarea, [contenteditable="true"]'));
         }
 
-        function isWeakHomeChangeTarget(target) {
+        function isWeakHomeChangeTarget(target: unknown) {
             if (!(target instanceof Element) || isPromptOverlayTarget(target)) {
                 return false;
             }
@@ -674,4 +708,4 @@
     window.nekoPromptShared = Object.assign({}, window.nekoPromptShared, {
         createPromptTools: createPromptTools,
     });
-})();
+}

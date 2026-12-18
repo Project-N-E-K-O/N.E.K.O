@@ -5,7 +5,6 @@ import re
 import socket
 import time
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
@@ -14,6 +13,7 @@ from starlette.requests import Request
 from utils.config_manager import ConfigManager, get_config_manager
 
 from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES, read_director_source
 
 
@@ -2496,7 +2496,7 @@ def test_agent_ui_v2_keeps_agent_status_short_during_tutorial():
 def test_agent_popup_state_sync_includes_pngtuber_prefix():
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
     ui_v2_source = Path("static/js/agent_ui_v2.js").read_text(encoding="utf-8")
-    legacy_source = Path("static/app/app-agent.js").read_text(encoding="utf-8")
+    legacy_source = read_path_or_parts(Path("static/app/app-agent.js"))
 
     assert "const avatarPrefix = this && typeof this._avatarPrefix === 'string'" in hud_source
     assert "statusDiv.id = `${avatarPrefix}-agent-status`;" in hud_source

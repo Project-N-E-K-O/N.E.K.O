@@ -496,7 +496,7 @@
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cross-window-chat-mirror"></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-listening-context.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-recommendations"></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>
     <!-- 点歌台门面：这一页也会收到 jukebox_control。多窗口分发下它会让位给主窗口，
          但网页端单独开 /chat 时它就是唯一的收件人，没有门面就只能把 AI 发来的
@@ -513,13 +513,13 @@
     <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-prompt-shared"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-state"></script>
-    <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind-debug"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="ui"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-text-utils"></script>
-    <script src="/static/app/app-music-dispatch.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-music-dispatch"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-avatar-image"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-avatar-state"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-avatar-editor"></script>
@@ -547,13 +547,13 @@
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
-    <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-proactive"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-nekopower-ask"></script>
     <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-plugin-views"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-agent"></script>
     <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
     <!-- Match index.html: install the adapter before app.js opens the WebSocket. -->
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-adapter"></script>
@@ -587,7 +587,7 @@
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}"></script>
     <!-- Theater curtain, theater side: nothing runs until this window's theater starts a show. -->
     <script src="/static/theater/curtain/loader.js?v={{ static_asset_version }}" data-gal-role="theater"></script>
-    <script src="/static/app/app-theater-runtime.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-theater-runtime"></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-export"></script>
     <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-chat-sync"></script>

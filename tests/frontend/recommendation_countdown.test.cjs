@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,7 +6,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
-const source = fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+const source = flatDomainScript('static/app/app-recommendations.js');
 const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
 const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 

@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 /**
  * Behavioral & static contract tests for WEB-PR-4:
@@ -732,7 +733,7 @@ test('app-theater-runtime opens chat with { source: theater, desiredCompactState
     chat_surface_mode: 'minimized',
   }));
 
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
 
   assert.equal(openCalls.length, 1);
@@ -1384,7 +1385,7 @@ test('app-theater-runtime uses backoff cooldown on rejected lease (no render sto
     session_id: 's-renew',
     chat_surface_mode: 'compact',
   }));
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
 
   const activeIntervals = () => clock.intervals.filter((item) => !item.cleared);
@@ -1517,7 +1518,7 @@ test('app-theater-runtime sends idempotent releaseLease on clear() when compactS
     session_id: 's-orphan',
     chat_surface_mode: 'compact',
   }));
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
   assert.deepEqual(acquired, [{ leaseId: 'theater:s-orphan', desiredCompactState: 'default' }]);
 
@@ -2634,7 +2635,7 @@ test('app-theater-runtime keeps theater lease on beforeunload, releases on pageh
     chat_surface_mode: 'compact',
   }));
 
-  w.eval(read('static/app/app-theater-runtime.js'));
+  w.eval(flatDomainScript('static/app/app-theater-runtime.js'));
   await flush();
   const initialAcquires = leaseCalls.filter(([k]) => k === 'acquire').length;
   assert.ok(initialAcquires >= 1, 'active theater must acquire lease on boot');

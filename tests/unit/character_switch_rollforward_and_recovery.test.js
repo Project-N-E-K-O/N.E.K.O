@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -1432,7 +1433,7 @@ test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and lis
 });
 
 test('cloud-pr-review #1: recovery retry uses catgirl_switch_recovery_retry and never triggers theater clear', async () => {
-    const theaterRuntimeSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+    const theaterRuntimeSrc = flatDomainScript('static/app/app-theater-runtime.js');
     const theaterSelectorSrc = fs.readFileSync(path.join(ROOT, 'static/js/theater_selector.js'), 'utf8');
     assert.ok(theaterRuntimeSrc.includes("else if (message.action === 'catgirl_switched')"));
     assert.ok(theaterSelectorSrc.includes("else if (message.action === 'catgirl_switched')"));

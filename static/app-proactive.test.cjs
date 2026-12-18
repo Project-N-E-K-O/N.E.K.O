@@ -1,11 +1,12 @@
 const { readWebSocketSource } = require('../tests/support/websocket-source.cjs');
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, 'app/app-proactive.js'), 'utf8');
+const source = flatDomainScript('static/app/app-proactive.js');
 
 test('tutorial suppression rejects late vision acquisition at every async boundary', async () => {
     for (const stage of ['prepare', 'backend', 'stream', 'manual-stream']) {
@@ -49,7 +50,7 @@ test('tutorial suppression rejects late vision acquisition at every async bounda
                 }
             },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, setInterval() {}, clearInterval() {}
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
         });
         const pending = window.acquireProactiveVisionStream();
         await entered;
@@ -96,7 +97,7 @@ test('both proactive screenshot acquisitions release late streams under suppress
             window,
             document: { addEventListener() {}, getElementById() { return null; } },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, setInterval() {}, clearInterval() {}
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
         });
         const pending = window.appProactive.captureProactiveChatScreenshotWithSource();
         await waiting;
@@ -157,7 +158,7 @@ test('every successful proactive screenshot route rechecks tutorial and privacy 
                 window,
                 document: { addEventListener() {}, getElementById() { return null; } },
                 localStorage: { getItem() { return null; } },
-                console, clearTimeout() {}, setInterval() {}, clearInterval() {}
+                console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
             });
             const pending = window.appProactive.captureProactiveChatScreenshotWithSource();
             await entered;
@@ -272,7 +273,7 @@ test('click-guide activation stops vision and releases only automatic capture', 
                 getElementById() { return { classList: { contains() { return manualSharing; } } }; }
             },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, setInterval() {}, clearInterval() { cleared += 1; }
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() { cleared += 1; }
         });
         window.isNekoClickGuideActive = true;
         listeners.get('neko:click-guide-active')({ detail: { active: true } });
@@ -305,7 +306,8 @@ test('click-guide release restores chat after its timer expires while suppressed
         console,
         setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
-        setInterval() {}, clearInterval() {}
+        setInterval() { return 1; },
+        clearInterval() {}
     });
     const release = () => listeners.get('neko:click-guide-active')({ detail: { active: false } });
     release();
@@ -342,9 +344,13 @@ test('overlapping tutorial sources keep vision stopped until the final release',
         document: { addEventListener() {}, getElementById() { return null; } },
         localStorage: { getItem() { return null; } },
         console,
-        setInterval(callback) {
-            // Startup also installs a wall-clock jump sampler. Count only the vision timer.
-            if (callback.name !== '_checkWallClockJump') intervalCount += 1;
+        setInterval(callback, delay) {
+            // The system-sleep clock sampler runs independently of vision.
+            if (callback.name === '_checkWallClockJump') {
+                assert.equal(delay, 15000);
+                return -1;
+            }
+            intervalCount += 1;
             return intervalCount;
         },
         clearInterval() {},
@@ -578,7 +584,7 @@ test('a screenshot taken before a revocation never rides a later request', () =>
         window,
         document: { addEventListener() {}, getElementById() { return null; } },
         localStorage: { getItem(key) { return key === 'project_neko_settings' ? sharedSettings : null; } },
-        console, clearTimeout() {}, setInterval() {}, clearInterval() {}
+        console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
     });
     const proactive = window.appProactive;
     const makeBody = () => ({
@@ -724,7 +730,8 @@ test('typing pushes a nearer proactive tick to 30s after the last input at any i
         console,
         setTimeout(fn, ms) { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
-        setInterval() {}, clearInterval() {}
+        setInterval() { return 1; },
+        clearInterval() {}
     });
     const input = { nodeType: 1, matches() { return true; }, disabled: false, readOnly: false };
 

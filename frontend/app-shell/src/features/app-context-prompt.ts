@@ -24,7 +24,23 @@
  *       app-settings.js (window.saveNEKOSettings)、app-settings 广播的
  *       neko:telemetry-branch-resolved 事件。
  */
-(function () {
+import type { PromptWindow } from './prompt-types';
+
+type ActivityContext = 'play' | 'work';
+type Flag = 'proactiveVisionChatEnabled' | 'proactiveChatEnabled' | 'activityContextPromptEnabled';
+type ContextFlags = Partial<Record<Flag, boolean>>;
+type ContextEvent = Event & { detail?: { action?: string; source?: string; active?: boolean; locked?: boolean } };
+
+declare const window: Window & PromptWindow & ContextFlags & {
+    nekoTelemetryBranch?: string;
+    saveNEKOSettings?: () => void;
+    appProactive?: { scheduleProactiveChat?: () => void };
+    scheduleProactiveChat?: () => void;
+    acquireProactiveVisionAfterUserEnable?: () => unknown;
+    appContextPrompt?: { handle(context: unknown): Promise<void>; syncSetting(): void };
+};
+
+export function init(): void {
     'use strict';
 
     const S = window.appState || {};
@@ -36,31 +52,31 @@
     let _promptOpen = false;
     // 情境弹窗可能已经进入 common_dialogs 的全局队列，甚至已经显示；小游戏
     // opened 事件到达时需要能取消这一条，而不影响队列里的其它类型弹窗。
-    let _activeContext = '';
-    let _activePromptOverlay = null;
+    let _activeContext: ActivityContext | '' = '';
+    let _activePromptOverlay: HTMLElement | null = null;
     let _activePromptResolved = false;
     let _cancelActivePrompt = false;
     // settings 还没决议就绪时收到的事件先按类别暂存，等 branch 决议后逐类重放。
     // 后端这条信号是「进入态」一次性推送、不会自动重发；GET 慢时若直接丢，
     // 本会话就再也看不到这次弹窗了。按类别存（而非单槽）避免决议前先后收到
     // play + work 时只剩最后一个、另一类被吞——与「每会话每类一次」语义保持一致。
-    const _pendingContexts = new Set();
+    const _pendingContexts = new Set<ActivityContext>();
     let _pendingGeneration = 0;
 
     // 读 flag 当前值：优先 window 镜像，回退 appState。
-    function _flag(name) {
+    function _flag(name: Flag) {
         if (typeof window[name] !== 'undefined') return !!window[name];
         return !!(S && S[name]);
     }
 
     // 写 flag：window 镜像 + appState 双写，保持与 saveSettings/调度器一致。
-    function _setFlag(name, value) {
+    function _setFlag(name: Flag, value: boolean) {
         const v = !!value;
         window[name] = v;
         if (S) S[name] = v;
     }
 
-    function tr(key, fallback) {
+    function tr(key: string, fallback: string) {
         try {
             if (typeof window.t === 'function') {
                 const v = window.t(key);
@@ -89,7 +105,7 @@
     }
 
     // 已经没什么可改的就别弹：play 时屏幕分享已开且主动搭话已开 / work 时屏幕分享已关。
-    function _isActionable(context) {
+    function _isActionable(context: ActivityContext) {
         const visionChatOn = _flag('proactiveVisionChatEnabled');
         if (context === 'play') {
             return !(_flag('proactiveChatEnabled') && visionChatOn);
@@ -98,7 +114,7 @@
         return visionChatOn;
     }
 
-    function _buildConfig(context) {
+    function _buildConfig(context: ActivityContext) {
         if (context === 'play') {
             return {
                 title: tr('contextPrompt.play.title', '要不要我陪你一起看屏幕？'),
@@ -117,7 +133,7 @@
         };
     }
 
-    function _apply(context) {
+    function _apply(context: ActivityContext) {
         if (context === 'play') {
             // 开启主动搭话里的屏幕分享来源；若主动搭话总开关没开，一并打开。
             _setFlag('proactiveChatEnabled', true);
@@ -139,7 +155,7 @@
         }
     }
 
-    function _markShown(context) {
+    function _markShown(context: ActivityContext) {
         if (context === 'play') _shownPlay = true; else _shownWork = true;
     }
 
@@ -261,7 +277,7 @@
         }
     }
 
-    async function handle(context) {
+    async function handle(context: unknown) {
         if (context !== 'play' && context !== 'work') return;
         if (S.gameRouteActive) {
             _markShown(context);
@@ -390,7 +406,7 @@
     // settings 合并就绪后重放暂存的事件（app-settings.js 在拿到 telemetryBranch 后广播）。
     // 此时 window.nekoTelemetryBranch 已就绪、proactiveVisionChatEnabled 也已是合并后的值。
     window.addEventListener('neko:telemetry-branch-resolved', _drainPending);
-    window.addEventListener('neko-game-window-state-change', function (event) {
+    window.addEventListener('neko-game-window-state-change', function (event: ContextEvent) {
         const detail = event && event.detail ? event.detail : {};
         if (detail.action === 'opened') {
             _dismissActiveContextPromptForGameRoute();
@@ -406,14 +422,14 @@
             }
         });
     });
-    window.addEventListener('neko:auto-goodbye:state-change', function (event) {
+    window.addEventListener('neko:auto-goodbye:state-change', function () {
         if (_isGoodbyeActive()) {
             _dismissActiveContextPromptForGoodbye();
         }
     });
     // 教程抑制开始：撤回展示中的弹窗并重新入队；收口：重放暂存的信号。
     // 按来源登记/注销：某来源的释放只在它是最后一个抑制源时才放开闸门。
-    window.addEventListener('neko:home-tutorial-features-suppressed', function (event) {
+    window.addEventListener('neko:home-tutorial-features-suppressed', function (event: ContextEvent) {
         const detail = event && event.detail ? event.detail : {};
         if (detail.active === true) {
             _tutorialSuppressionSources.add(detail.source || 'default');
@@ -427,7 +443,7 @@
     });
     // click-guide（闸门检查的另一教程来源）走自己的事件面：激活时同样撤回
     // 展示中的弹窗（modal 压在导览上会挡住它的交互），解除时重放暂存信号。
-    window.addEventListener('neko:click-guide-active', function (event) {
+    window.addEventListener('neko:click-guide-active', function (event: ContextEvent) {
         const detail = event && event.detail ? event.detail : {};
         if (detail.active === true) {
             _deferActiveContextPromptForTutorial();
@@ -438,7 +454,7 @@
 
     // 最终交互锁解锁（teardown 清 isInTutorial/isTutorialRunning 时不经任何
     // 抑制层事件）：闸门含交互锁检查，这里补最后一次重放。
-    window.addEventListener('neko:home-tutorial-lock-changed', function (event) {
+    window.addEventListener('neko:home-tutorial-lock-changed', function (event: ContextEvent) {
         const detail = event && event.detail ? event.detail : {};
         if (detail.locked === false) {
             _drainPending();
@@ -446,4 +462,4 @@
     });
 
     window.appContextPrompt = { handle, syncSetting };
-})();
+}

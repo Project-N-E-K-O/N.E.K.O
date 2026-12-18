@@ -18,6 +18,7 @@ from main_logic import cross_server
 from main_logic.core.lifecycle import LifecycleMixin
 from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.static_app_parts import read_path_or_parts
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -841,9 +842,7 @@ def test_character_manager_mutation_security_and_language_save_fences(node_path)
 
 @pytest.mark.unit
 def test_proactive_language_keeps_dynamic_fallback_render_only():
-    proactive_source = (
-        PROJECT_ROOT / "static" / "app" / "app-proactive.js"
-    ).read_text(encoding="utf-8")
+    proactive_source = read_path_or_parts(PROJECT_ROOT / "static" / "app" / "app-proactive.js")
     i18n_source = (
         PROJECT_ROOT / "static" / "i18n-i18next.js"
     ).read_text(encoding="utf-8")

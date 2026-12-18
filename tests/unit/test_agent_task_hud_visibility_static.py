@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import read_path_or_parts
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_AGENT_PATH = REPO_ROOT / "static" / "app" / "app-agent.js"
@@ -95,7 +97,7 @@ def test_floating_window_label_is_localized_in_all_supported_locales():
 
 @pytest.mark.unit
 def test_status_refresh_does_not_overwrite_cross_window_hud_preference():
-    source = _read(APP_AGENT_PATH)
+    source = read_path_or_parts(APP_AGENT_PATH)
     check_start = source.index("function checkAndToggleTaskHUD(event)")
     check_end = source.index("window.checkAndToggleTaskHUD =", check_start)
     check_block = source[check_start:check_end]
@@ -169,9 +171,11 @@ def test_standalone_hud_response_versions_its_shared_runtime_and_react_bundle(mo
     paths = {urlsplit(url).path for url in urls}
     assert {
         '/static/common-ui-hud.js', '/static/i18n-i18next.js',
-        '/static/css/agent-plugin-views.css', '/static/app/app-plugin-views.js',
+        '/static/css/agent-plugin-views.css', '/static/dist/app-shell/neko-agent-hud.iife.js',
+        '/static/dist/app-shell/init.js',
         '/static/react/neko-chat/neko-chat-window.iife.js',
     } <= paths
+    assert 'data-init-domain="app-plugin-views"' in response.body.decode()
     for url in urls:
         expected = 'react-new' if '/static/react/neko-chat/' in url else 'static-new'
         assert parse_qs(urlsplit(url).query) == {'v': [expected]}, url

@@ -15,7 +15,7 @@
  *   - `questions`: `questions` (each `{header?, header_key?, question, question_key?, question_params?, options?, multi_select?}`);
  *   - anything else (`report`): `question`, `details`; answered in words.
  */
-(function () {
+export function init() {
     'use strict';
 
     var SETTLE_MS = 900;
@@ -1952,4 +1952,4 @@
         answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, ANSWER_MS: ANSWER_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
-})();
+}

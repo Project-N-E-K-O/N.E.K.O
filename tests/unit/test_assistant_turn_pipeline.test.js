@@ -16,7 +16,7 @@ const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
 const { chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 
-const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
+const APP_MUSIC_DISPATCH_SOURCE = flatDomainScript(APP_MUSIC_DISPATCH_PATH);
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
 const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
 const APP_WEBSOCKET_SOURCE = readWebSocketSource();

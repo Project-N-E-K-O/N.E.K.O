@@ -26,6 +26,7 @@ from main_logic.music_playback import handle_music_playback_state
 from main_logic.tool_calling import ToolCall, ToolRegistry
 from main_logic.toolkit import music as toolkit_music
 from main_logic.toolkit import registry
+from tests.static_app_parts import read_path_or_parts
 
 from tests.support.websocket_source_harness import read_websocket_source
 
@@ -1129,7 +1130,7 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 
 
 def test_the_page_no_longer_plays_songs_named_in_text():
-    music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
+    music_dispatch = read_path_or_parts(REPO_ROOT / "static" / "app" / "app-music-dispatch.js")
     adapter = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     ws = read_websocket_source()
     assert "processMusicCommands" not in music_dispatch

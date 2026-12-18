@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -196,7 +197,7 @@ async function harness(tier = 'cat1') {
     },
     _getNekoIdleReturnCurrentArtUrl: () => `idle.${button.getAttribute('data-neko-idle-tier')}`,
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-auto-goodbye.js'), 'utf8'), context);
+  vm.runInContext(flatDomainScript('static/app/app-auto-goodbye.js'), context);
   await Promise.resolve(); await Promise.resolve();
   const tick = () => [...intervals.values()].forEach(fn => fn());
   tick();
@@ -209,7 +210,7 @@ async function harness(tier = 'cat1') {
     assert.equal(window.nekoAutoGoodbye.getState().visualTier, tier);
   }
   button.setAttribute('data-neko-idle-tier', tier);
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-cat-mind.js'), 'utf8'), context);
+  vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'), context);
   window.NekoCatMindActionProviders = { dryRun: () => ({ allowed: false, reason: 'test-no-actions' }) };
   window.dispatchEvent({ type: 'neko:cat-local-active-change', detail: { active: true, tier, appearance: 'cat', timestamp: now } });
   const state = context._getNekoIdleCat1PlaygroundDropState(button);

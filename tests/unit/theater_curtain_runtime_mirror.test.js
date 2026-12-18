@@ -1,10 +1,11 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
-const runtimeSource = fs.readFileSync(path.join(projectRoot, 'static', 'app', 'app-theater-runtime.js'), 'utf8');
+const runtimeSource = flatDomainScript('static/app/app-theater-runtime.js');
 
 test('the hidden chat window has its own watchdog for a silent pet window', () => {
     // Not tied to render() or to an incoming heartbeat: armed when the window hides, it releases

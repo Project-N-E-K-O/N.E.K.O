@@ -1,16 +1,16 @@
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { foundationScript } = require('./foundation-source.cjs');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM, VirtualConsole } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const controller = process.env.RECOMMENDATIONS_REVISION
-    ? execFileSync('git', ['show', `${process.env.RECOMMENDATIONS_REVISION}:static/app/app-recommendations.js`], { cwd: root, encoding: 'utf8' })
-    : read('static/app/app-recommendations.js');
+    ? flatDomainScriptAtRevision('static/app/app-recommendations.js', process.env.RECOMMENDATIONS_REVISION)
+    : flatDomainScript('static/app/app-recommendations.js');
 const settle = async () => { await new Promise(setImmediate); for (let i = 0; i < 80; i++) await Promise.resolve(); };
 const rec = (id = '19f3bbca-a275-43d4-923d-1b2ceee91943') => ({ id, state: 'pending', expires_at: Date.now() / 1000 + 1800,
     track: { name: 'Existing song', artist: 'Artist', url: 'https://example.test/song.mp3', cover: '' } });

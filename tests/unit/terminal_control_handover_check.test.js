@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // static/app/app-terminal-control.js: the controller's pre-handover check
 // (unsaved child windows are asked about one by one, and a window that is busy
@@ -1790,7 +1791,7 @@ test('the card is shown in the top layer, and goes back on top when shown again'
 // ---- Proactive chat leader across a handover (static/app/app-proactive.js) ----
 
 function proactivePages() {
-  const PROACTIVE_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-proactive.js'), 'utf8');
+  const PROACTIVE_SOURCE = flatDomainScript('static/app/app-proactive.js');
   const clock = { now: 1000000 };
   const channels = [];
   const queue = [];

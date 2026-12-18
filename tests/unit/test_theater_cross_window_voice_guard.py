@@ -91,7 +91,8 @@ function createWindow(pathname, options = {}) {
     // chat.html 中运行剧场的一方：只需回答是否抑制，由 app-proactive.js 随心跳广播。
     window.nekoTheaterRuntime = { suppressesProactiveChat: () => theater.suppressed };
   }
-  for (const path of scripts) vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+  for (const path of scripts) vm.runInContext(path === 'static/app/app-theater-runtime.js' || path === 'static/app/app-proactive.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   return {
     window, appState, theater, logs, listeners, proactive: window.appProactive,
     runtime: window.nekoTheaterRuntime,

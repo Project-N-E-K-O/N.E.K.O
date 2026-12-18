@@ -7,7 +7,7 @@
  * module never alters existing triggers or writes DOM. The separate
  * app-cat-mind-debug module owns opt-in visual debugging.
  */
-(function () {
+export function init() {
     'use strict';
 
     // Action result is consumed as observation feedback from existing avatar
@@ -3599,4 +3599,4 @@
     });
 
     installObservationListeners();
-})();
+}

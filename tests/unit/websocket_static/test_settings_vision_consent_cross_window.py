@@ -24,7 +24,7 @@ _HARNESS = textwrap.dedent(
     const fs = require('node:fs');
     const vm = require('node:vm');
     const settingsSource = fs.readFileSync(__APP_SETTINGS_PATH__, 'utf8');
-    const proactiveSource = fs.readFileSync(__APP_PROACTIVE_PATH__, 'utf8');
+    const proactiveSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(__APP_PROACTIVE_PATH__);
 
     function assert(cond, msg) {
       if (!cond) throw new Error('ASSERT: ' + msg);

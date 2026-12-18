@@ -67,6 +67,18 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     fileName: 'neko-visit-persona.iife.js',
   }),
   Object.freeze({
+    id: 'prompt-shared',
+    entry: 'src/entries/prompt-shared.ts',
+    globalName: '__NEKO_APP_SHELL_PROMPT_SHARED_BUNDLE__',
+    fileName: 'neko-prompt-shared.iife.js',
+  }),
+  Object.freeze({
+    id: 'agent-hud',
+    entry: 'src/entries/agent-hud.ts',
+    globalName: '__NEKO_APP_SHELL_AGENT_HUD_BUNDLE__',
+    fileName: 'neko-agent-hud.iife.js',
+  }),
+  Object.freeze({
     id: 'init',
     entry: 'src/entries/init.ts',
     globalName: '__NEKO_APP_SHELL_INIT_BUNDLE__',

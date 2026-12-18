@@ -293,6 +293,120 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "app-agent": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-auto-goodbye": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-autostart-prompt": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-autostart-provider": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-cat-mind-debug": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-cat-mind": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-context-prompt": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-music-dispatch": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-nekopower-ask": {
+      "bundle": "static/dist/app-shell/neko-agent-hud.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-plugin-views": {
+      "bundle": "static/dist/app-shell/neko-agent-hud.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-proactive": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-prompt-shared": {
+      "bundle": "static/dist/app-shell/neko-prompt-shared.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-prompt-shared.iife.js",
+        "static/dist/app-shell/neko-agent-hud.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-recommendations": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-theater-runtime": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -520,6 +634,20 @@
     "static/app/visit-persona-panel.js": "frontend/app-shell/src/foundation/visit-persona-panel.ts",
     "static/app/app-widget-interaction.js": "frontend/app-shell/src/foundation/app-widget-interaction.ts",
     "static/app/app-widget-mode.js": "frontend/app-shell/src/foundation/app-widget-mode.ts",
-    "static/app/app-telemetry.js": "frontend/app-shell/src/foundation/app-telemetry.ts"
+    "static/app/app-telemetry.js": "frontend/app-shell/src/foundation/app-telemetry.ts",
+    "static/app/app-agent.js": "frontend/app-shell/src/features/app-agent.js",
+    "static/app/app-auto-goodbye.js": "frontend/app-shell/src/features/app-auto-goodbye.ts",
+    "static/app/app-autostart-prompt.js": "frontend/app-shell/src/features/app-autostart-prompt.ts",
+    "static/app/app-autostart-provider.js": "frontend/app-shell/src/features/app-autostart-provider.ts",
+    "static/app/app-cat-mind-debug.js": "frontend/app-shell/src/features/app-cat-mind-debug.ts",
+    "static/app/app-cat-mind.js": "frontend/app-shell/src/features/app-cat-mind.js",
+    "static/app/app-context-prompt.js": "frontend/app-shell/src/features/app-context-prompt.ts",
+    "static/app/app-music-dispatch.js": "frontend/app-shell/src/features/app-music-dispatch.ts",
+    "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.js",
+    "static/app/app-plugin-views.js": "frontend/app-shell/src/features/app-plugin-views.ts",
+    "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.js",
+    "static/app/app-prompt-shared.js": "frontend/app-shell/src/features/app-prompt-shared.ts",
+    "static/app/app-recommendations.js": "frontend/app-shell/src/features/app-recommendations.js",
+    "static/app/app-theater-runtime.js": "frontend/app-shell/src/features/app-theater-runtime.js"
   }
 }
