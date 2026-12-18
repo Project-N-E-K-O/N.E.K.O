@@ -32,6 +32,7 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     "static/dist/app-shell/neko-minimized-preview.iife.js",
     "static/dist/app-shell/neko-guide-core.iife.js",
+    "static/dist/app-shell/neko-chat-sync.iife.js",
     "static/dist/app-shell/init.js",
 )
 
@@ -181,7 +182,7 @@ def test_templates_use_zero_inline_app_shell_init_and_preserve_slot_order():
 
 
 def test_pages_router_removes_legacy_interpage_glob_and_tracks_app_shell_dist():
-    """Verify pages_router drops legacy app-interpage glob and versions all 5 app-shell artifacts."""
+    """Verify pages_router drops legacy app-interpage glob and versions all app-shell artifacts."""
     router_text = PAGES_ROUTER.read_text(encoding="utf-8")
     assert "static/app/app-interpage" not in router_text
 

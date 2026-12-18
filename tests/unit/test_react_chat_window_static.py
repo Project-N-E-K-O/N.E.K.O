@@ -6,7 +6,8 @@ import pytest
 from pathlib import Path
 from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
-from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
+from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts, resolve_migrated_part_path
+from tests.support.shell_template import expand_init_domains
 
 
 _TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
@@ -29,7 +30,7 @@ APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
 )
 APP_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app.js"
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
-APP_CHAT_EXPORT_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js"
+APP_CHAT_EXPORT_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js")
 APP_INTERPAGE_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 )
@@ -474,8 +475,8 @@ def test_full_inset_layout_gated_by_electron_runtime_marker():
 
 
 def test_chat_templates_version_react_chat_bundle_from_react_assets():
-    chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
-    index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
+    chat_template = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    index_template = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert 'neko-chat-window.css?v={{ react_chat_asset_version }}' in chat_template
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in chat_template
@@ -2015,8 +2016,8 @@ def test_new_user_icebreaker_choice_listener_posts_context():
 
 
 def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():
-    index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_template = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_template = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
     assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ react_chat_asset_version }}' not in index_template

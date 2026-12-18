@@ -1,26 +1,55 @@
 /** Candidate editing is local; only the persistent state module may confirm an avatar. */
-(function () {
+import type {
+    AvatarBinding, AvatarEdit, AvatarError, ChatAvatarEditor, ChatAvatarImage, ChatAvatarState, DecodedAvatar,
+} from './avatar-contracts';
+
+type CropRect = { x: number; y: number; size: number };
+
+type Candidate = {
+    binding: AvatarEdit;
+    blob: Blob | null;
+    dataUrl: string;
+    conflict?: boolean;
+    unknown?: boolean;
+};
+
+interface AvatarEditorHost {
+    appChatAvatarEditor?: ChatAvatarEditor;
+    appChatAvatarImage: ChatAvatarImage;
+    appChatAvatarState: ChatAvatarState;
+    appChatAvatar: {
+        refreshDisplayedAvatar(): void;
+        closeUploadCropper(): void;
+        cancelModelPreviewCapture(): void;
+        openUploadCropper(source: DecodedAvatar): Promise<{ cropRect: CropRect } | null>;
+        normalizeUploadCrop(url: string, rect: CropRect, size: number): Promise<string>;
+    };
+    safeT?: (key: string, fallback: string) => string;
+}
+
+export function init(): void {
     'use strict';
-    const api = {};
+    const host = window as unknown as AvatarEditorHost;
+    const api = {} as ChatAvatarEditor;
     let initialized = false;
     let owner = 0;
-    let candidate = null;
+    let candidate: Candidate | null = null;
     let busy = false;
     let statusKey = '';
-    let pendingBinding = null;
-    let uncertainRestore = null;
+    let pendingBinding: AvatarBinding | null = null;
+    let uncertainRestore: AvatarEdit | null = null;
 
-    function state() { return window.appChatAvatarState; }
-    function core() { return window.appChatAvatar; }
-    function element(id) { return document.getElementById(id); }
-    function label(key) {
-        return window.safeT ? window.safeT('chatAvatar.custom.' + key, key) : key;
+    function state() { return host.appChatAvatarState; }
+    function core() { return host.appChatAvatar; }
+    function element(id: string) { return document.getElementById(id) as HTMLButtonElement | null; }
+    function label(key: string) {
+        return host.safeT ? host.safeT('chatAvatar.custom.' + key, key) : key;
     }
-    function current(generation, binding) {
+    function current(generation: number, binding?: AvatarBinding | null) {
         return owner === generation && (!binding || state().isCurrent(binding));
     }
-    function describeError(error) {
-        const code = error && error.code;
+    function describeError(error: unknown) {
+        const code = error && (error as AvatarError).code;
         if (code === 'chat_avatar_conflict') return 'conflict';
         if (code === 'CLOUDSAVE_WRITE_FENCE_ACTIVE') return 'maintenance';
         if (code === 'chat_avatar_storage_changed') return 'storageChanged';
@@ -33,12 +62,12 @@
         return 'saveFailed';
     }
 
-    async function confirmUncertain(reason) {
+    async function confirmUncertain(reason: string) {
         try {
             const confirmed = await state().refresh(reason);
             if (confirmed) return confirmed;
         } catch (_) { /* Keep the uncertainty until an authoritative read succeeds. */ }
-        const error = new Error('chat_avatar_unknown_outcome');
+        const error = new Error('chat_avatar_unknown_outcome') as AvatarError;
         error.code = 'chat_avatar_unknown_outcome';
         throw error;
     }
@@ -68,7 +97,7 @@
         if (status) {
             let key = statusKey;
             if (!key && state().getError()) {
-                const code = state().getError().code;
+                const code = state().getError()?.code;
                 key = code === 'chat_avatar_character_not_found' ? 'roleMissing'
                     : code === 'chat_avatar_unavailable' ? 'unavailable' : 'readFailed';
             }
@@ -101,29 +130,30 @@
         api.cancel();
         uncertainRestore = null;
         const generation = owner;
-        let source = null;
+        let source: DecodedAvatar | null = null;
         // File selection belongs to the character visible at selection, even if its GET is pending.
-        let binding = state().getIdentity();
+        let binding: AvatarBinding | null = state().getIdentity();
         pendingBinding = binding;
         try {
-            if (!binding) { const unavailable = new Error('chat_avatar_unavailable'); unavailable.code = 'chat_avatar_unavailable'; throw unavailable; }
+            if (!binding) { const unavailable = new Error('chat_avatar_unavailable') as AvatarError; unavailable.code = 'chat_avatar_unavailable'; throw unavailable; }
             if (!state().getRecord() || state().getError()) await state().refresh('edit-start');
             if (!current(generation, binding)) return;
-            binding = state().captureEdit();
+            const edit = state().captureEdit();
+            binding = edit;
             pendingBinding = binding;
-            candidate = { binding: binding, blob: null, dataUrl: '' };
+            candidate = { binding: edit, blob: null, dataUrl: '' };
             statusKey = 'loading';
             core().cancelModelPreviewCapture();
             api.update();
-            source = await window.appChatAvatarImage.decodeFile(file, state().getLimits());
+            source = await host.appChatAvatarImage.decodeFile(file, state().getLimits());
             if (!current(generation, binding)) return;
             const crop = await core().openUploadCropper(source);
             if (!current(generation, binding)) return;
             if (!crop) { api.cancel(); return; }
-            const dataUrl = await core().normalizeUploadCrop(source.url, crop.cropRect, state().getLimits().normalized_size);
+            const dataUrl = await core().normalizeUploadCrop(source.url, crop.cropRect, state().getLimits()!.normalized_size);
             if (!current(generation, binding)) return;
-            const blob = window.appChatAvatarImage.pngBlob(dataUrl, state().getLimits().normalized_max_bytes);
-            candidate = { binding: binding, blob: blob, dataUrl: dataUrl };
+            const blob = host.appChatAvatarImage.pngBlob(dataUrl, state().getLimits()!.normalized_max_bytes);
+            candidate = { binding: edit, blob: blob, dataUrl: dataUrl };
             statusKey = 'ready';
             api.update();
             const save = element('chat-avatar-save');
@@ -158,10 +188,10 @@
                     return;
                 }
                 if (!confirmed || confirmed.revision !== editing.binding.baseRevision) {
-                    const conflict = new Error('chat_avatar_conflict'); conflict.code = 'chat_avatar_conflict'; throw conflict;
+                    const conflict = new Error('chat_avatar_conflict') as AvatarError; conflict.code = 'chat_avatar_conflict'; throw conflict;
                 }
             }
-            await state().save(editing.blob, editing.binding);
+            await state().save(editing.blob!, editing.binding);
             if (!current(generation, editing.binding)) return;
             candidate = null;
             uncertainRestore = null;
@@ -169,7 +199,7 @@
         } catch (error) {
             if (!current(generation, editing.binding)) return;
             statusKey = describeError(error);
-            editing.unknown = error.code === 'chat_avatar_unknown_outcome';
+            editing.unknown = (error as AvatarError).code === 'chat_avatar_unknown_outcome';
             editing.conflict = statusKey === 'conflict' || statusKey === 'storageChanged';
         } finally {
             if (current(generation, editing.binding)) { busy = false; pendingBinding = null; api.update(); }
@@ -180,7 +210,7 @@
         if (busy) return;
         api.cancel();
         const generation = owner;
-        let binding;
+        let binding: AvatarEdit | undefined;
         try {
             binding = uncertainRestore && state().isCurrent(uncertainRestore) ? uncertainRestore : state().captureEdit();
             pendingBinding = binding;
@@ -196,7 +226,7 @@
                     return;
                 }
                 if (!confirmed || confirmed.revision !== binding.baseRevision) {
-                    const conflict = new Error('chat_avatar_conflict'); conflict.code = 'chat_avatar_conflict'; throw conflict;
+                    const conflict = new Error('chat_avatar_conflict') as AvatarError; conflict.code = 'chat_avatar_conflict'; throw conflict;
                 }
             }
             await state().restore(binding);
@@ -206,7 +236,7 @@
         } catch (error) {
             if (current(generation, binding)) {
                 statusKey = describeError(error);
-                uncertainRestore = error.code === 'chat_avatar_unknown_outcome' ? binding : null;
+                uncertainRestore = (error as AvatarError).code === 'chat_avatar_unknown_outcome' ? binding ?? null : null;
             }
         } finally {
             if (current(generation, binding)) { busy = false; pendingBinding = null; api.update(); }
@@ -217,7 +247,7 @@
         if (initialized) return;
         initialized = true;
         const upload = element('chat-avatar-upload');
-        const input = element('chat-avatar-file-input');
+        const input = document.getElementById('chat-avatar-file-input') as HTMLInputElement | null;
         const save = element('chat-avatar-save');
         const cancel = element('chat-avatar-cancel-edit');
         const restore = element('chat-avatar-restore');
@@ -240,7 +270,8 @@
                     : null;
             }
             // Model captures are keyed to their model, so an identity change only closes a cropper.
-            if (['identity', 'switch-start', 'switch-rollback'].includes(event && event.detail && event.detail.reason)) {
+            const reason = (event as CustomEvent<{ reason: string }> | undefined)?.detail?.reason || '';
+            if (['identity', 'switch-start', 'switch-rollback'].includes(reason)) {
                 core().closeUploadCropper();
             }
             if ((pendingBinding && !state().isCurrent(pendingBinding))
@@ -250,5 +281,5 @@
         window.addEventListener('chat-avatar-preview-updated', api.update);
         api.update();
     };
-    window.appChatAvatarEditor = api;
-})();
+    host.appChatAvatarEditor = api;
+}

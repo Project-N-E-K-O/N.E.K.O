@@ -2,12 +2,14 @@ import json
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def read_text(relative_path: str) -> str:
-    return (PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
+    return resolve_migrated_part_path(PROJECT_ROOT / relative_path).read_text(encoding="utf-8")
 
 
 def flatten_keys(value: dict, prefix: str = "") -> set[str]:

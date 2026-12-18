@@ -102,6 +102,88 @@
         "appState",
         "appConst"
       ]
+    },
+    "app-chat-adapter": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-editor": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-image": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar-state": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-avatar": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-export": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-sync": {
+      "bundle": "static/dist/app-shell/neko-chat-sync.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-chat-sync.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-chat-text-utils": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-reply-tail": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -308,6 +390,15 @@
     "static/app/app-react-chat-window/cat-local-chat.js": "frontend/app-shell/src/chat-host/cat-local-chat.ts",
     "static/app/app-react-chat-window/visit-chat.js": "frontend/app-shell/src/chat-host/visit-chat.ts",
     "static/app/app-react-chat-window/resize-drag-and-api.js": "frontend/app-shell/src/chat-host/resize-drag-and-api.ts",
-    "static/app/app-websocket.js": "frontend/app-shell/src/websocket/index.ts"
+    "static/app/app-websocket.js": "frontend/app-shell/src/websocket/index.ts",
+    "static/app/app-chat-adapter.js": "frontend/app-shell/src/chat/app-chat-adapter.js",
+    "static/app/app-chat-avatar-editor.js": "frontend/app-shell/src/chat/app-chat-avatar-editor.ts",
+    "static/app/app-chat-avatar-image.js": "frontend/app-shell/src/chat/app-chat-avatar-image.ts",
+    "static/app/app-chat-avatar-state.js": "frontend/app-shell/src/chat/app-chat-avatar-state.ts",
+    "static/app/app-chat-avatar.js": "frontend/app-shell/src/chat/app-chat-avatar.js",
+    "static/app/app-chat-export.js": "frontend/app-shell/src/chat/app-chat-export.js",
+    "static/app/app-chat-sync.js": "frontend/app-shell/src/chat/app-chat-sync.ts",
+    "static/app/app-chat-text-utils.js": "frontend/app-shell/src/chat/app-chat-text-utils.ts",
+    "static/app/app-reply-tail.js": "frontend/app-shell/src/chat/app-reply-tail.ts"
   }
 }

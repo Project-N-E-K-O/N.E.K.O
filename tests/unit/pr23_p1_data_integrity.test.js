@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -925,8 +926,8 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
         clearInterval,
         encodeURIComponent,
     });
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
     win.currentGeminiMessage = { id: 'g1' };
     win._geminiTurnFullText = 'partial reply';
     win._geminiTurnEndSealed = true;
@@ -1296,8 +1297,8 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
     runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
     runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-text-utils.js'), ctx);
+    vm.runInContext(flatDomainScript('static/app/app-chat-adapter.js'), ctx);
     win.currentGeminiMessage = { id: 'old-g1' };
     win._geminiTurnFullText = 'old partial';
     win._geminiTurnEndSealed = true;

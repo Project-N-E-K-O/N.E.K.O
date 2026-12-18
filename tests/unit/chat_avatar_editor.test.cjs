@@ -1,5 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
@@ -42,7 +42,7 @@ function fixture() {
         addEventListener(type, fn) { listeners.set(type, fn); }
     };
     const sourcePath = path.join(__dirname, '../../static/app/app-chat-avatar-editor.js');
-    vm.runInNewContext(fs.readFileSync(sourcePath, 'utf8'), {
+    vm.runInNewContext(flatDomainScript(sourcePath), {
         window, document: { getElementById: id => elements.get(id) }, Blob
     }, { filename: sourcePath });
     const api = window.appChatAvatarEditor;

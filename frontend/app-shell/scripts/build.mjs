@@ -49,6 +49,12 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     fileName: 'neko-guide-core.iife.js',
   }),
   Object.freeze({
+    id: 'chat-sync',
+    entry: 'src/entries/chat-sync.ts',
+    globalName: '__NEKO_APP_SHELL_CHAT_SYNC_BUNDLE__',
+    fileName: 'neko-chat-sync.iife.js',
+  }),
+  Object.freeze({
     id: 'init',
     entry: 'src/entries/init.ts',
     globalName: '__NEKO_APP_SHELL_INIT_BUNDLE__',

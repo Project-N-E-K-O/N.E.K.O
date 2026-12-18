@@ -365,7 +365,6 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
     chat_host = read_js_parts(CHAT_HOST_PATH)
-    app_websocket = read_websocket_source()
     index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
 
     assert "new_user_icebreaker" in runtime
@@ -1682,7 +1681,6 @@ def test_react_chat_assets_use_react_chat_cache_version():
     react_chat_assets = [
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-chat-adapter.js",
         "/static/app/app-buttons.js",
     ]
 
@@ -1690,7 +1688,7 @@ def test_react_chat_assets_use_react_chat_cache_version():
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in index_html
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in chat_html
 
-    for domain in ("chat-host-core", "chat-host-surface", "chat-host-features", "chat-host-api"):
+    for domain in ("chat-host-core", "chat-host-surface", "chat-host-features", "chat-host-api", "app-chat-adapter", "app-reply-tail"):
         domain_init = (
             f'/static/dist/app-shell/init.js?v={{{{ static_asset_version }}}}" data-init-domain="{domain}"'
         )

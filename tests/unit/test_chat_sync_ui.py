@@ -11,10 +11,19 @@ from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "static/app/app-chat-sync.js"
+DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
+
+
+def _install_chat_sync(page) -> None:
+    """Unit shards can run without a prebuilt frontend. Compile the registered leaf in Node."""
+    script = f"process.stdout.write(require({json.dumps(str(DOMAIN_HELPER))}).flatDomainScript('static/app/app-chat-sync.js'));"
+    result = run_node_script("node", script, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    page.add_script_tag(content=result.stdout)
 
 
 def run_script(assertions: str) -> None:
@@ -46,12 +55,12 @@ def run_script(assertions: str) -> None:
             getElementById(){return headerButton;},createElement:element,body,
             dispatchEvent(event){if(documentEvents[event.type])documentEvents[event.type](event);} };
         global.fetch = () => { throw new Error('Unexpected chat-history request'); };
-        vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+        vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-chat-sync.js'));
         const id = 'a'.repeat(32), other = 'b'.repeat(32);
         const original = {messageId:id,characterSyncId:'c'.repeat(32),role:'user',text:'same',
             originalTime:'1791540000123',originStreamId:'d'.repeat(32),originSeq:1};
     """
-    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(SCRIPT)))
+    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
     result = run_node_script("node", script, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -321,7 +330,7 @@ def test_model_flight_and_action_error_in_a_real_chromium_page():
                 return{ok:true,json:async()=>({applied:calls.receipts===1})};
             };
         }""")
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         result = page.evaluate(r"""async() => {
             const first=nekoChatSync.notifyMediaChanged();
             while(!window.releaseModel)await new Promise(resolve=>setTimeout(resolve,0));
@@ -857,7 +866,7 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
                         'long_term_memory_capacity_exceeded','long_term_memory_incoming_pending']}}]})};
             };
         }""", labels)
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         page.evaluate('nekoChatSync.openSettings()')
         status = page.locator('.chat-sync-status')
         assert status.is_visible()
@@ -1210,10 +1219,10 @@ def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
 def test_both_served_pages_keep_sync_controls_without_a_header_control():
     """Both chat entrypoints retain account controls and foreground wake."""
     for name in ("index", "chat"):
-        html = (ROOT / f"templates/{name}.html").read_text(encoding="utf-8")
+        html = expand_init_domains((ROOT / f"templates/{name}.html").read_text(encoding="utf-8"))
         assert 'id="chatSyncButton"' not in html
         assert 'id="react-chat-window-root"' in html
-        assert '/static/app/app-chat-sync.js?v=' in html
+        assert 'data-init-domain="app-chat-sync"' in html
 
 
 @pytest.mark.parametrize("kind", ["chat", "profile"])
@@ -1257,7 +1266,7 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
                 };
             }""")
             if kind == "chat":
-                page.add_script_tag(path=str(SCRIPT))
+                _install_chat_sync(page)
                 page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
@@ -1340,7 +1349,7 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
                 window.fetch=async()=>({ok:true,json:async()=>({writerRecoveryRequired:needsRecovery,
                     characters:[{displayName:'Synthetic',characterSyncId:'c'.repeat(32),binding:null}]})});
             }""", {"labels": labels, "needsRecovery": needs_recovery})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async()=>await window.nekoChatSync.openSettings()")
             modal = page.locator('#chat-sync-dialog')
             assert modal.locator('[data-sync-action]').evaluate_all("nodes=>nodes.map(node=>node.dataset.syncAction)") == ['recover']
@@ -1400,7 +1409,7 @@ def test_writer_recovery_reports_kept_deletions_without_prompting_or_history_con
                     }};
                 };
             }""", {"labels": labels, "kept": kept})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async () => await window.nekoChatSync.openSettings()")
             modal = page.locator("#chat-sync-dialog")
             assert modal.locator('[data-sync-action]').count() == 1

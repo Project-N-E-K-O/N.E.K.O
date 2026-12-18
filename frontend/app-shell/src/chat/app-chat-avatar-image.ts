@@ -1,17 +1,19 @@
 /** Validate upload containers before image decode; browser decoding applies EXIF orientation. */
-(function () {
+import type { AvatarLimits, ChatAvatarImage, DecodedAvatar } from './avatar-contracts';
+
+export function init(): void {
     'use strict';
 
-    function fail(code) {
-        const error = new Error(code);
+    function fail(code: string): never {
+        const error = new Error(code) as Error & {code: string};
         error.code = code;
         throw error;
     }
 
-    function dimensions(bytes) {
+    function dimensions(bytes: Uint8Array) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const ascii = function (offset, count) {
-            return String.fromCharCode.apply(null, bytes.subarray(offset, offset + count));
+        const ascii = function (offset: number, count: number) {
+            return String.fromCharCode(...bytes.subarray(offset, offset + count));
         };
         if (bytes.length >= 24 && ascii(0, 8) === '\x89PNG\r\n\x1a\n' && ascii(12, 4) === 'IHDR') {
             let offset = 8;
@@ -46,7 +48,7 @@
             const kind = ascii(12, 4);
             if (kind === 'VP8X' && bytes.length >= 30) {
                 if (bytes[20] & 0x02) fail('chat_avatar_invalid_image'); // Animated WebP.
-                const read24 = function (offset) { return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16); };
+                const read24 = function (offset: number) { return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16); };
                 return { width: read24(24) + 1, height: read24(27) + 1 };
             }
             if (kind === 'VP8 ' && bytes.length >= 30 && ascii(23, 3) === '\x9d\x01\x2a') {
@@ -62,12 +64,12 @@
         fail('chat_avatar_invalid_image');
     }
 
-    function checkPixels(width, height, maximum) {
+    function checkPixels(width: number, height: number, maximum: number) {
         if (!width || !height || !Number.isFinite(width * height)) fail('chat_avatar_invalid_image');
         if (width * height > maximum) fail('chat_avatar_too_many_pixels');
     }
 
-    async function decodeFile(file, limits) {
+    async function decodeFile(file: Blob, limits: AvatarLimits | null): Promise<DecodedAvatar> {
         if (!limits) fail('chat_avatar_unavailable');
         if (!file || file.size > limits.source_max_bytes) fail('chat_avatar_too_large');
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -77,7 +79,7 @@
         let retained = false;
         try {
             const image = new Image();
-            await new Promise(function (resolve, reject) {
+            await new Promise<void>(function (resolve, reject) {
                 image.onload = function () { image.onload = image.onerror = null; resolve(); };
                 image.onerror = function () { image.onload = image.onerror = null; reject(new Error('chat_avatar_invalid_image')); };
                 image.src = url;
@@ -94,14 +96,14 @@
                 }
             };
         } catch (cause) {
-            if (cause && cause.code) throw cause;
-            fail('chat_avatar_invalid_image');
+            if (cause && typeof cause === 'object' && 'code' in cause && cause.code) throw cause;
+            return fail('chat_avatar_invalid_image');
         } finally {
             if (!retained) URL.revokeObjectURL(url);
         }
     }
 
-    function pngBlob(dataUrl, maximumBytes) {
+    function pngBlob(dataUrl: string, maximumBytes: number): Blob {
         if (!dataUrl.startsWith('data:image/png;base64,')) fail('chat_avatar_invalid_image');
         const binary = atob(dataUrl.slice(22));
         if (binary.length > maximumBytes) fail('chat_avatar_too_large');
@@ -110,5 +112,6 @@
         return new Blob([bytes], { type: 'image/png' });
     }
 
-    window.appChatAvatarImage = { decodeFile: decodeFile, pngBlob: pngBlob };
-})();
+    const host = window as Window & { appChatAvatarImage?: ChatAvatarImage };
+    host.appChatAvatarImage = { decodeFile, pngBlob };
+}

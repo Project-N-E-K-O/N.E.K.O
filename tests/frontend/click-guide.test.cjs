@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -1596,7 +1597,7 @@ test('real preview Escape is consumed during its transparent entrance', async t 
     doc.body.insertAdjacentHTML('beforeend', '<div id="chat-avatar-preview-popup" style="opacity:0"><button id="chatAvatarPreviewRefreshButton">Refresh</button><button id="chatAvatarPreviewCloseButton">Close</button></div>');
     dom.window.appState = { dom: {} };
     dom.window.fetch = async () => ({ ok: true, json: async () => ({}) });
-    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/app/app-chat-avatar.js'), 'utf8'));
+    dom.window.eval(flatDomainScript('static/app/app-chat-avatar.js'));
     dom.window.appChatAvatar.init();
     let reason;
     const runner = api.createRunner({ labels, steps: [{ title: 'Card' }], onEnd: value => { reason = value; } });

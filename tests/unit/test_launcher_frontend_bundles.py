@@ -273,6 +273,7 @@ def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> No
         "neko-avatar-buttons-base.iife.js",
         "neko-minimized-preview.iife.js",
         "neko-guide-core.iife.js",
+        "neko-chat-sync.iife.js",
         "init.js",
     )
     assert fb.REACT_CHAT_REQUIRED_FILES == (
@@ -314,6 +315,7 @@ def test_healthy_repo_passes_full_validation(tmp_path: Path) -> None:
         ("app-shell", "static/dist/app-shell/neko-avatar-buttons-base.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-minimized-preview.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-guide-core.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-chat-sync.iife.js"),
         ("app-shell", "static/dist/app-shell/init.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.iife.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),

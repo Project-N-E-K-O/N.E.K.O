@@ -1,9 +1,8 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-chat-adapter.js'), 'utf8');
+const source = flatDomainScript('static/app/app-chat-adapter.js');
 const fn = source.slice(source.indexOf('    function appendReactHtmlCard('), source.indexOf('    function appendReactChatBlocks('));
 
 function setup(mounted = true) {

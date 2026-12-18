@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const test = require('node:test');
@@ -19,8 +20,8 @@ const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
 const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
 const APP_WEBSOCKET_SOURCE = readWebSocketSource();
-const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
-const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const TEXT_UTILS_SOURCE = flatDomainScript(TEXT_UTILS_PATH);
+const ADAPTER_SOURCE = flatDomainScript(ADAPTER_PATH);
 
 const ALL_16_STREAMING_GLOBALS = [
     '_realisticGeminiQueue',

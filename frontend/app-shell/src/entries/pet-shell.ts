@@ -3,6 +3,7 @@ import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-regist
 import { registerAvatarUiButtonsBaseDomain } from '../avatar/floating-controls';
 import { registerAvatarUiButtonsDesktopWindowDomain } from '../avatar/desktop-window';
 import { registerAvatarUiButtonsHomeExtrasDomain } from '../avatar/home-extras';
+import { registerChatDomains } from '../chat';
 import { registerChatHostCoreDomain } from '../chat-host';
 import { registerChatHostSurfaceDomain } from '../chat-host/surface';
 import { registerChatHostInteractionDomains } from '../chat-host/interactions';
@@ -19,6 +20,7 @@ registerCatResourceRegistryDomain(registry);
 registerAvatarUiButtonsBaseDomain(registry);
 registerAvatarUiButtonsHomeExtrasDomain(registry);
 registerAvatarUiButtonsDesktopWindowDomain(registry);
+registerChatDomains(registry);
 registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerChatHostInteractionDomains(registry);

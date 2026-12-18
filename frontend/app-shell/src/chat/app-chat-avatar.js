@@ -2,7 +2,7 @@
  * app-chat-avatar.js — 聊天框内的当前头像预览
  * 依赖：avatar-portrait.js
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -2317,4 +2317,4 @@
         }
         delete window.__nekoPendingTutorialChatIdentity;
     }
-})();
+}

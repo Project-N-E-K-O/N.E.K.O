@@ -4,10 +4,11 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHAT_EXPORT_JS = PROJECT_ROOT / "static" / "app" / "app-chat-export.js"
+CHAT_EXPORT_JS = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-chat-export.js")
 
 
 def test_export_preview_waits_for_shell_before_rewriting_document():

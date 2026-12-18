@@ -7,6 +7,7 @@ from pathlib import Path
 from tests.node_harness import run_node_script
 from tests.static_app_parts import read_path_or_parts
 from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER
+from tests.support.shell_template import expand_init_domains
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -45,8 +46,8 @@ def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_cat_mind_contract_script_loads_before_behavior_modules():
-    index_source = _read(INDEX_TEMPLATE_PATH)
-    chat_source = _read(CHAT_TEMPLATE_PATH)
+    index_source = expand_init_domains(_read(INDEX_TEMPLATE_PATH))
+    chat_source = expand_init_domains(_read(CHAT_TEMPLATE_PATH))
     script_tag = '<script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>'
     debug_script_tag = '<script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>'
 
@@ -59,13 +60,13 @@ def test_cat_mind_contract_script_loads_before_behavior_modules():
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-cat-mind-debug.js')
     ui_domain_init = 'data-init-domain="ui"'
     assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(ui_domain_init)
-    assert index_source.index(ui_domain_init) < index_source.index('/static/app/app-chat-text-utils.js')
+    assert index_source.index(ui_domain_init) < index_source.index('data-init-domain="app-chat-text-utils"')
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('data-init-domain="websocket"')
     assert index_source.index('data-init-domain="websocket"') < index_source.index('/static/app/app-auto-goodbye.js')
     assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
     assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
     assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(ui_domain_init)
-    assert chat_source.index(ui_domain_init) < chat_source.index('/static/app/app-chat-text-utils.js')
+    assert chat_source.index(ui_domain_init) < chat_source.index('data-init-domain="app-chat-text-utils"')
 
 
 def test_cat_mind_contract_is_in_static_asset_version_inputs():

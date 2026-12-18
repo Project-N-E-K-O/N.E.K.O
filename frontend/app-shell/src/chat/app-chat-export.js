@@ -12,7 +12,7 @@
  * DOM-scraping and in-place marquee selection removed and replaced by a
  * modal-driven selection UX that consumes the React ChatMessage schema.
  */
-(function () {
+export function init() {
     'use strict';
 
     var MAX_EXPORT_SELECTION = 100;
@@ -83,7 +83,11 @@
         try {
             var script = document.currentScript;
             if (!script || !script.src) {
-                script = document.querySelector('script[src*="/static/app/app-chat-export.js"]');
+                script = Array.from(document.querySelectorAll('script[data-init-domain]')).find(function (node) {
+                    return (node.getAttribute('data-init-domain') || '').split(',').some(function (name) {
+                        return name.trim() === 'app-chat-export';
+                    });
+                });
             }
             if (!script || !script.src) return '';
             return new URL(script.src, window.location.href).searchParams.get('v') || '';
@@ -4098,4 +4102,4 @@
         copyCompactInlineSelection: copyCompactInlineSelection,
         downloadCompactInlineSelection: downloadCompactInlineSelection
     };
-})();
+}

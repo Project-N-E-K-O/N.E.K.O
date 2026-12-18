@@ -6,10 +6,11 @@ import re
 from pathlib import Path
 
 from tests.support.websocket_source_harness import WEBSOCKET_DIR
+from tests.static_app_parts import resolve_migrated_part_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_APP_DIR = REPO_ROOT / "static" / "app"
-ADAPTER_PATH = STATIC_APP_DIR / "app-chat-adapter.js"
+ADAPTER_PATH = resolve_migrated_part_path(STATIC_APP_DIR / "app-chat-adapter.js")
 TEMPLATES_DIR = REPO_ROOT / "templates"
 
 STREAMING_GLOBALS: tuple[str, ...] = (
@@ -574,10 +575,19 @@ def _socket_sources() -> list[Path]:
     return sorted(p for p in WEBSOCKET_DIR.rglob("*.ts") if not p.name.endswith(".test.ts"))
 
 
+def _production_scripts() -> list[Path]:
+    """Cover both remaining scripts and their migrated app-shell implementations."""
+    paths = set(STATIC_APP_DIR.rglob("*.js"))
+    for path in (REPO_ROOT / "frontend/app-shell/src").rglob("*"):
+        if path.suffix in {".ts", ".js"} and not path.name.endswith((".d.ts", ".test.ts", ".test.js")):
+            paths.add(path)
+    return sorted(paths)
+
+
 def test_no_bare_streaming_global_writes_outside_adapter() -> None:
-    """Disallow bare writes to the 16 streaming globals across static/app/ except app-chat-adapter.js."""
+    """Disallow bare writes to the 16 streaming globals across app sources except the chat adapter."""
     violations: list[str] = []
-    for js_file in [*sorted(STATIC_APP_DIR.rglob("*.js")), *_socket_sources()]:
+    for js_file in _production_scripts():
         if js_file.resolve() == ADAPTER_PATH.resolve():
             continue
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
@@ -610,15 +620,15 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
 
 
 def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
-    """Ensure static/app/ has zero setInterval loops polling queue or text-response inflight state."""
+    """Ensure app sources have zero setInterval loops polling queue or text-response inflight state."""
     violations: list[str] = []
-    for js_file in [*sorted(STATIC_APP_DIR.rglob("*.js")), *_socket_sources()]:
+    for js_file in _production_scripts():
         source = js_file.read_text(encoding="utf-8")
         rel = js_file.relative_to(REPO_ROOT).as_posix()
         for finding in _find_forbidden_set_interval_polls(source):
             violations.append(f"{rel}: {finding}")
     assert not violations, (
-        "Found forbidden setInterval polling in static/app/:\n" + "\n".join(violations)
+        "Found forbidden setInterval polling in app sources:\n" + "\n".join(violations)
     )
 
     buttons_code = _strip_js_comments_and_mask_literals(

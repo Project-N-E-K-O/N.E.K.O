@@ -2,7 +2,7 @@ import pytest
 from pathlib import Path
 from playwright.sync_api import Page, expect
 
-from tests.static_app_parts import add_js_parts
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 
 
 @pytest.mark.frontend
@@ -23,7 +23,7 @@ def test_sync_memory_refresh_keeps_an_open_voice_session_running(mock_page: Page
         window.YuiGuideCommon={};
     }""")
     add_js_parts(mock_page, root / 'static/app/app-interpage')
-    mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))
+    add_migrated_domain_bundle(mock_page, 'app-chat-sync')
     mock_page.evaluate("window.nekoChatSync.requestMemoryRefresh('Neko')")
     assert mock_page.evaluate('window.syncProbe') == {'stopped': 0, 'cleared': 0, 'sent': []}
     assert mock_page.evaluate('window.appState.isRecording') is True
@@ -102,7 +102,7 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
             return realHandleModelReload(name,options);
         };
     }""")
-    mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))
+    add_migrated_domain_bundle(mock_page, 'app-chat-sync')
     mock_page.evaluate('window.nekoChatSync.notifyMediaChanged()')
     expect(mock_page.locator('#status-toast')).to_be_visible()
     expect(mock_page.locator('#status')).to_have_text('Model switch failed')
@@ -140,10 +140,18 @@ def test_capsule_history_keeps_session_bubbles_without_sync_backfill(mock_page: 
     mock_page.route('**/api/chat-sync/**', sync_api)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
     mock_page.add_init_script("""(() => {
+        // The bundled callback name is minified. Match the actual listener also
+        // used for memory refresh when the voice input lifecycle changes.
+        const subscribe = window.addEventListener.bind(window);
+        const refreshListeners = new Set();
+        window.addEventListener = (name, callback, ...args) => {
+            if (name === 'voice-input-lifecycle-changed') refreshListeners.add(callback);
+            return subscribe(name, callback, ...args);
+        };
         const schedule = window.setInterval.bind(window);
         window.syncRefreshPolls = [];
         window.setInterval = (callback, delay, ...args) => {
-            if (delay === 30000 && callback.name === 'flushMemoryRefresh') {
+            if (delay === 30000 && refreshListeners.has(callback)) {
                 window.syncRefreshPolls.push(callback);
             }
             return schedule(callback, delay, ...args);
@@ -557,6 +565,7 @@ def test_drop_image_on_chat_imports_pending_attachment_without_navigation(
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
         " && typeof window.appButtons.importImageFilesToPendingList === 'function'"
     )
     mock_page.evaluate(
@@ -1042,22 +1051,14 @@ def test_normalized_pending_image_clears_stale_avatar_position(
     _open_react_chat_page(mock_page, running_server)
     _install_chat_send_harness(mock_page)
 
-    mock_page.evaluate(
-        """() => {
-            window.appButtons.addScreenshotToList(
+    # The React host keeps pending screenshots in a detached store. Inspect
+    # the item returned by the API and verify the published composer state.
+    result = mock_page.evaluate(
+        """async () => {
+            const item = window.appButtons.addScreenshotToList(
                 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO9Wj3sAAAAASUVORK5CYII=',
                 { left: 10, top: 20, width: 30, height: 40 }
             );
-        }"""
-    )
-    mock_page.wait_for_function(
-        "() => document.querySelector('#screenshots-list')"
-        " && document.querySelector('#screenshots-list').children.length === 1"
-    )
-
-    result = mock_page.evaluate(
-        """async () => {
-            const item = document.querySelector('#screenshots-list').children[0];
             const hadAvatarPositionBefore = Object.prototype.hasOwnProperty.call(item.dataset, 'avatarPosition');
             await window.appButtons.normalizeAllPendingComposerAttachments();
             const state = window.reactChatWindowHost.getState();
@@ -1157,6 +1158,7 @@ def test_compact_history_drop_sends_only_dropped_image_and_restores_pending_atta
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
         " && window.appChat"
         " && window.appState"
         " && typeof window.appButtons.sendCompactHistoryDropPayload === 'function'"

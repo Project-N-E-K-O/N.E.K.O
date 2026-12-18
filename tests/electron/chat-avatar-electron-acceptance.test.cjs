@@ -211,7 +211,7 @@ test('native avatar upload, disk persistence and hidden Electron window synchron
 }, async () => {
   const pc = process.env.NEKO_PC_ROOT || path.resolve(root, '../N.E.K.O.-PC');
   const electron = require(path.join(pc, 'node_modules/electron'));
-  for (const file of ['neko-pet-shell.iife.js', 'init.js']) {
+  for (const file of ['neko-chat-shell.iife.js', 'init.js']) {
     assert.ok(fs.existsSync(path.join(root, 'static/dist/app-shell', file)),
       'Build the WebSocket host with npm --prefix frontend/app-shell run build before native acceptance');
   }

@@ -117,12 +117,8 @@ window.__modelEvents = [];
 window.addEventListener('chat-avatar-display-updated', event => window.__displayEvents.push(event.detail));
 window.addEventListener('chat-avatar-preview-updated', event => window.__modelEvents.push(event.detail));
 </script>
-<script src="/static/app/app-chat-avatar-image.js"></script>
-<script src="/static/app/app-chat-avatar-state.js"></script>
-<script src="/static/app/app-chat-avatar-editor.js"></script>
-<script src="/static/app/app-chat-avatar.js"></script>
-<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>
-<script src="/static/dist/app-shell/init.js" data-init-domain="websocket"></script>
+<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-chat-avatar-image,app-chat-avatar-state,app-chat-avatar-editor,app-chat-avatar,websocket"></script>
 <script>
 window.appChatAvatar.init();
 window.appChatAvatarState.initialize();

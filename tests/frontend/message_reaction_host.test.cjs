@@ -1,4 +1,5 @@
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,7 +9,7 @@ const test = require('node:test');
 const base = path.join(__dirname, '../../static/app/app-react-chat-window');
 const { chatHostContext, runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
-  .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
+  .map(file => flatDomainScript(path.join(base, '..', file)));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
