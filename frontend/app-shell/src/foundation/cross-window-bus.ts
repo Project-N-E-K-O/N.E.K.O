@@ -20,15 +20,17 @@
  *
  * The shell registers this domain without starting any transports.
  */
+import type * as M from './messaging-types';
+
 interface BusSubscription {
     topic: string | null;
-    handler(envelope: Record<string, any>): void;
+    handler: M.BusHandler;
 }
 
-type JsonCheck = { ok: true; value: any } | { ok: false; reason: string };
+type JsonCheck = { ok: true; value: M.JsonValue | undefined } | { ok: false; reason: M.JsonFailure };
 
 export function initCrossWindowBus(): void {
-    const global: any = typeof window !== 'undefined' ? window : globalThis;
+    const global: M.BusRuntime = typeof window !== 'undefined' ? window : globalThis;
 
     if (global.__nekoCrossWindowBusInstalled && global.nekoCrossWindowBus) {
         return;
@@ -41,7 +43,7 @@ export function initCrossWindowBus(): void {
     var MAX_JSON_DEPTH = 64;
     var BROADCAST_CHANNEL_NAME = 'neko:cross-window-bus-v1';
     var BUS_DOM_EVENT = 'neko:cross-window-bus-message';
-    var POST_MESSAGE_MARKER = '__nekoCrossWindowBusV1';
+    var POST_MESSAGE_MARKER: '__nekoCrossWindowBusV1' = '__nekoCrossWindowBusV1';
 
     var TARGET_SCOPE = Object.freeze({
         ALL: 'all',
@@ -122,8 +124,8 @@ export function initCrossWindowBus(): void {
         return bytes;
     }
 
-    function isPlainObjectProto(value: any) {
-        var proto = Object.getPrototypeOf(value);
+    function isPlainObjectProto(value: object): value is Record<string, unknown> {
+        var proto: object | null = Object.getPrototypeOf(value);
         if (proto === null || proto === Object.prototype) {
             return true;
         }
@@ -134,8 +136,8 @@ export function initCrossWindowBus(): void {
             && proto.constructor.name === 'Object';
     }
 
-    function cloneJsonSafePayload(value: any, seen?: WeakSet<object>, depth?: number): JsonCheck {
-        var activeSeen = seen || new WeakSet();
+    function cloneJsonSafePayload(value: unknown, seen?: WeakSet<object>, depth?: number): JsonCheck {
+        var activeSeen = seen || new WeakSet<object>();
         var currentDepth = depth || 0;
         if (currentDepth > MAX_JSON_DEPTH) {
             return { ok: false, reason: 'unserializable-payload' };
@@ -145,10 +147,10 @@ export function initCrossWindowBus(): void {
         }
         var valueType = typeof value;
         if (valueType === 'boolean' || valueType === 'string') {
-            return { ok: true, value: value };
+            return { ok: true, value: value as boolean | string };
         }
         if (valueType === 'number') {
-            return { ok: true, value: Number.isFinite(value) ? value : null };
+            return { ok: true, value: Number.isFinite(value) ? value as number : null };
         }
         if (valueType === 'bigint' || valueType === 'function' || valueType === 'symbol') {
             return { ok: false, reason: 'unsupported-payload-type' };
@@ -179,9 +181,9 @@ export function initCrossWindowBus(): void {
 
         activeSeen.add(value);
         if (Array.isArray(value)) {
-            var arrSnapshot = new Array(value.length);
+            var arrSnapshot = new Array<M.JsonValue>(value.length);
             for (var i = 0; i < value.length; i += 1) {
-                var itemValue;
+                var itemValue: unknown;
                 try {
                     itemValue = value[i];
                 } catch (_) {
@@ -206,11 +208,11 @@ export function initCrossWindowBus(): void {
 
         // Build a null-prototype snapshot with pure data properties so JSON.stringify
         // never executes uninspected toJSON hooks or re-invokes getters.
-        var objSnapshot = Object.create(null);
+        var objSnapshot: Record<string, M.JsonValue> = Object.create(null);
         var keys = Object.keys(value);
         for (var k = 0; k < keys.length; k += 1) {
             var propKey = keys[k];
-            var propValue;
+            var propValue: unknown;
             try {
                 propValue = value[propKey];
             } catch (_) {
@@ -230,7 +232,7 @@ export function initCrossWindowBus(): void {
         return { ok: true, value: objSnapshot };
     }
 
-    function validateCrossWindowBusMessage(raw: any, maxBytes: number) {
+    function validateCrossWindowBusMessage(raw: M.BusCandidate, maxBytes: number): M.ValidationResult {
         var ceiling = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
             ? Math.floor(Number(maxBytes))
             : MAX_BYTES;
@@ -256,7 +258,7 @@ export function initCrossWindowBus(): void {
         if (!safetyCheck.ok) {
             return { ok: false, reason: safetyCheck.reason };
         }
-        var serialized;
+        var serialized: string;
         try {
             serialized = JSON.stringify({
                 topic: topic,
@@ -278,22 +280,22 @@ export function initCrossWindowBus(): void {
                 maxBytes: ceiling
             };
         }
-        var safePayload = null;
+        var safePayload: M.JsonValue = null;
         try {
-            safePayload = JSON.parse(serialized).payload;
+            safePayload = (JSON.parse(serialized) as { payload: M.JsonValue }).payload;
         } catch (_) {
             return { ok: false, reason: 'unserializable-payload' };
         }
         return {
             ok: true,
             topic: topic,
-            targetScope: targetScope,
+            targetScope: targetScope as M.TargetScope,
             payload: safePayload,
             byteLength: byteLength
         };
     }
 
-    function generateSenderId(win: any) {
+    function generateSenderId(win: M.BusRuntime) {
         try {
             if (win && win.crypto && typeof win.crypto.randomUUID === 'function') {
                 return 'bus-' + win.crypto.randomUUID();
@@ -302,7 +304,7 @@ export function initCrossWindowBus(): void {
         return 'bus-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     }
 
-    function resolveWindowOrigin(win: any) {
+    function resolveWindowOrigin(win: M.BusRuntime) {
         try {
             var origin = win && win.location && typeof win.location.origin === 'string'
                 ? win.location.origin
@@ -314,7 +316,7 @@ export function initCrossWindowBus(): void {
         return '';
     }
 
-    function resolveRendererRole(win: any) {
+    function resolveRendererRole(win: M.BusRuntime): M.RendererRole {
         try {
             var pathname = (win && win.location && typeof win.location.pathname === 'string')
                 ? win.location.pathname
@@ -346,7 +348,7 @@ export function initCrossWindowBus(): void {
         return false;
     }
 
-    function resolveHostBus(win: any) {
+    function resolveHostBus(win: M.BusRuntime) {
         try {
             var host = win && win.nekoDesktopHost;
             var bus = host && host.bus;
@@ -357,7 +359,7 @@ export function initCrossWindowBus(): void {
         return null;
     }
 
-    function createCrossWindowBus(options: Record<string, any>) {
+    function createCrossWindowBus(options?: M.BusOptions): M.CrossWindowBus {
         var opts = options && typeof options === 'object' ? options : {};
         var win = opts.window || global;
         var maxBytes = Number.isFinite(Number(opts.maxBytes)) && Number(opts.maxBytes) > 0
@@ -374,14 +376,14 @@ export function initCrossWindowBus(): void {
         var peerWindows = new Set<Window>();
         var localMsgSeq = 0;
         var destroyed = false;
-        var transportMode = 'none';
-        var hostBus: any = null;
+        var transportMode: M.Transport = 'none';
+        var hostBus: M.HostBus | null = null;
         var hostBusUnsubscribe: (() => void) | null = null;
         var broadcastChannel: BroadcastChannel | null = null;
         var windowMessageBound = false;
         var pagehideBound = false;
         var unloadBound = false;
-        var pendingDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+        var pendingDestroyTimer: number | ReturnType<typeof setTimeout> | null = null;
 
         function getCurrentRole() {
             if (typeof opts.role === 'string' && opts.role) {
@@ -397,7 +399,7 @@ export function initCrossWindowBus(): void {
             return resolveWindowOrigin(win);
         }
 
-        function dispatchDomEvent(envelope: any) {
+        function dispatchDomEvent(envelope: M.BusEnvelope) {
             try {
                 if (win && typeof win.dispatchEvent === 'function' && typeof win.CustomEvent === 'function') {
                     win.dispatchEvent(new win.CustomEvent(BUS_DOM_EVENT, { detail: envelope }));
@@ -405,7 +407,7 @@ export function initCrossWindowBus(): void {
             } catch (_) {}
         }
 
-        function deliverEnvelope(envelope: any, fromHostIpc: any) {
+        function deliverEnvelope(envelope: M.BusEnvelope | undefined, fromHostIpc: boolean) {
             if (destroyed || !envelope || typeof envelope !== 'object') {
                 return;
             }
@@ -443,7 +445,7 @@ export function initCrossWindowBus(): void {
             }
         }
 
-        function handleBroadcastChannelMessage(event: any) {
+        function handleBroadcastChannelMessage(event: MessageEvent<M.BusEnvelope>) {
             var envelope = event && event.data;
             deliverEnvelope(envelope, false);
         }
@@ -463,7 +465,7 @@ export function initCrossWindowBus(): void {
             return true;
         }
 
-        function handleWindowMessage(event: any) {
+        function handleWindowMessage(event: MessageEvent<M.WindowPacket>) {
             if (destroyed || !event) {
                 return;
             }
@@ -476,7 +478,7 @@ export function initCrossWindowBus(): void {
                 return;
             }
             if (event.source) {
-                registerPeerWindow(event.source);
+                registerPeerWindow(event.source as Window);
             }
             deliverEnvelope(packet.envelope, false);
         }
@@ -485,7 +487,7 @@ export function initCrossWindowBus(): void {
             api.destroy();
         }
 
-        function handlePageHide(event: any) {
+        function handlePageHide(event: PageTransitionEvent) {
             if (event && event.persisted) {
                 return;
             }
@@ -530,7 +532,7 @@ export function initCrossWindowBus(): void {
             if (hostBus && typeof hostBus.publish === 'function' && typeof hostBus.subscribe === 'function') {
                 transportMode = 'electron-ipc';
                 try {
-                    hostBusUnsubscribe = hostBus.subscribe(function (envelope: any) {
+                    hostBusUnsubscribe = hostBus.subscribe(function (envelope: M.BusEnvelope) {
                         deliverEnvelope(envelope, true);
                     });
                 } catch (_) {
@@ -573,7 +575,7 @@ export function initCrossWindowBus(): void {
             transportMode = 'none';
         }
 
-        function publish(topic: string, payload: any, publishOptions: Record<string, any>) {
+        function publish(topic: string, payload: unknown, publishOptions?: M.PublishOptions): M.PublishResult {
             if (destroyed) {
                 return {
                     ok: false,
@@ -589,7 +591,7 @@ export function initCrossWindowBus(): void {
                 payload: payload
             }, maxBytes);
             if (!validated.ok) {
-                var failResult: Record<string, any> = {
+                var failResult: M.ValidationFailure & { transport: M.Transport } = {
                     ok: false,
                     reason: validated.reason,
                     transport: transportMode
@@ -629,7 +631,7 @@ export function initCrossWindowBus(): void {
 
             localMsgSeq += 1;
             var msgId = localMsgSeq;
-            var envelope = {
+            var envelope: M.BusEnvelope = {
                 protocolVersion: PROTOCOL_VERSION,
                 msgId: msgId,
                 topic: validated.topic,
@@ -678,7 +680,7 @@ export function initCrossWindowBus(): void {
                     }
                 });
             }
-            var liveTargets = [];
+            var liveTargets: Window[] = [];
             for (var t = 0; t < targetWindows.length; t += 1) {
                 var candidate = targetWindows[t];
                 try {
@@ -696,7 +698,7 @@ export function initCrossWindowBus(): void {
                         transport: 'post-message'
                     };
                 }
-                var packet: Record<string, any> = {};
+                var packet: M.WindowPacket = {};
                 packet[POST_MESSAGE_MARKER] = true;
                 packet.envelope = envelope;
                 var sentCount = 0;
@@ -728,7 +730,7 @@ export function initCrossWindowBus(): void {
             };
         }
 
-        function subscribe(topicOrHandler: any, maybeHandler: any) {
+        function subscribe(topicOrHandler: string | M.BusHandler, maybeHandler?: M.BusHandler) {
             if (destroyed) {
                 return function noopUnsubscribe() {};
             }
@@ -757,7 +759,7 @@ export function initCrossWindowBus(): void {
             };
         }
 
-        function getTransportMode() {
+        function getTransportMode(): M.Transport {
             return destroyed ? 'none' : transportMode;
         }
 
@@ -818,7 +820,7 @@ export function initCrossWindowBus(): void {
             } catch (_) {}
         }
 
-        var api = {
+        var api: M.CrossWindowBus = {
             PROTOCOL_VERSION: PROTOCOL_VERSION,
             MAX_BYTES: maxBytes,
             MAX_TOPIC_LEN: MAX_TOPIC_LEN,
@@ -832,7 +834,7 @@ export function initCrossWindowBus(): void {
             getTransportMode: getTransportMode,
             getSenderId: function () { return senderId; },
             getRole: getCurrentRole,
-            validateMessage: function (raw: any) { return validateCrossWindowBusMessage(raw, maxBytes); },
+            validateMessage: function (raw: unknown) { return validateCrossWindowBusMessage(raw as M.BusCandidate, maxBytes); },
             utf8ByteLength: utf8ByteLength,
             destroy: destroy
         };

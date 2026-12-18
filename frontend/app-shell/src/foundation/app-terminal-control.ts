@@ -15,20 +15,21 @@
  *
  * Exposes window.nekoTerminalControl.
  */
+import type * as T from './terminal-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
 
 interface HandoverCheck {
-    id: string;
-    phase: string;
+    id: number;
+    phase: T.CheckPhase;
     aborted: boolean;
 }
 
 export function initAppTerminalControl(): void {
     if (window.nekoTerminalControl) return;
 
-    var CONTROL = 'terminal_control';
+    var CONTROL: 'terminal_control' = 'terminal_control';
     var TID_KEY = 'neko_terminal_tid';
     var ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
     // Input-area buttons: "get control" while read-only. Keep in sync with
@@ -98,9 +99,9 @@ export function initAppTerminalControl(): void {
 
     // ---- State -------------------------------------------------------------
 
-    var role = 'controller';
+    var role: T.TerminalRole = 'controller';
     var handoverPending = false;
-    var queueState: string | null = null; // null | 'requesting' | 'queued' | 'confirming'
+    var queueState: T.QueueState | 'requesting' | null = null; // null | 'requesting' | 'queued' | 'confirming'
     // Set by "cancel": a queue frame already on its way belongs to the request
     // the backend has just dropped (it tells only queued pages where they
     // stand), until this page asks again.
@@ -148,12 +149,12 @@ export function initAppTerminalControl(): void {
             && /^\/chat(?:_full)?(?:\/|$)/.test(window.location.pathname || '');
     }
 
-    function sendControl(op: string, fields?: Record<string, any>) {
+    function sendControl<Op extends keyof T.CommandFields>(op: Op, fields?: T.CommandFields[Op]) {
         var socket = appState().socket;
         if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-        var message: Record<string, any> = { action: CONTROL, op: op };
+        var message: T.ControlCommand = { action: CONTROL, op: op };
         if (fields) {
-            Object.keys(fields).forEach(function (key) { message[key] = fields[key]; });
+            Object.keys(fields).forEach(function (key) { message[key] = (fields as Record<string, string | number | boolean>)[key]; });
         }
         try {
             socket.send(JSON.stringify(message));
@@ -170,11 +171,11 @@ export function initAppTerminalControl(): void {
         }
     }
 
-    function closest(target: any, selector: string) {
-        var node = target;
+    function closest<E extends Element>(target: EventTarget | null, selector: string) {
+        var node = target as Element | null;
         if (node && node.nodeType !== 1) node = node.parentElement;
         if (!node || typeof node.closest !== 'function') return null;
-        try { return node.closest(selector); } catch (_) { return null; }
+        try { return node.closest<E>(selector); } catch (_) { return null; }
     }
 
     // ---- Input-area buttons ------------------------------------------------
@@ -241,7 +242,7 @@ export function initAppTerminalControl(): void {
     // while explicit user-initiated voice triggers (e.g. Electron global hotkey
     // toggleVoiceSession -> live2d-mic-toggle) opt in via
     // `requestControlOnReadonly: true` to preserve baseline control-request UX.
-    function canExecuteSessionAction(actionName: string, options: Record<string, any>) {
+    function canExecuteSessionAction(actionName: string, options?: T.ActionOptions) {
         var silent = !!(options && options.silent === true);
         if (role === 'readonly') {
             if (actionName === 'startVoice' && options && options.requestControlOnReadonly === true) {
@@ -264,10 +265,10 @@ export function initAppTerminalControl(): void {
         return true;
     }
 
-    function onInputCapture(event: any) {
+    function onInputCapture(event: T.InputEvent) {
         if (role !== 'readonly' && !handoverPending) return;
         if (role === 'readonly') {
-            var target = closest(event.target, INPUT_SELECTOR);
+            var target = closest<HTMLButtonElement>(event.target, INPUT_SELECTOR);
             if (!target) return;
             relabel(target);
             if (event.type === 'click') {
@@ -281,7 +282,7 @@ export function initAppTerminalControl(): void {
         if (event.type === 'click') {
             // The backend drops a new session start until the handover is
             // done: say why here instead of letting it time out.
-            var button = closest(event.target, INPUT_SELECTOR);
+            var button = closest<HTMLButtonElement>(event.target, INPUT_SELECTOR);
             if (!button || !startsNewTurn(button)) return;
         } else if (event.type === 'keydown') {
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -466,7 +467,7 @@ export function initAppTerminalControl(): void {
     }
 
     // Returns false when no card can be shown here (the desktop pet window).
-    function fillCard(mode: string, text: string, takeLabel?: any) {
+    function fillCard(mode: 'queue' | 'locked' | 'handover', text: string, takeLabel?: string) {
         if (!cardShownHere()) return false;
         var card = ensureCard();
         card.setAttribute('data-mode', mode);
@@ -495,7 +496,7 @@ export function initAppTerminalControl(): void {
     var queueToastAt = 0;
 
     // ``repeat``: shown again for a click, not for news from the backend.
-    function showQueueCard(state: string, repeat?: boolean) {
+    function showQueueCard(state: T.QueueState, repeat?: boolean) {
         var unchanged = queueState === state;
         queueState = state;
         clearTimeout(requestResetTimer);
@@ -517,7 +518,7 @@ export function initAppTerminalControl(): void {
     // Shown by the page lock when a blocked action is tried: the input-area
     // buttons look unchanged, so the hint itself carries the way out.
     // Returns false when this page leaves the hint to the page lock's toast.
-    function showLockedPrompt(eventType: string, event: any) {
+    function showLockedPrompt(eventType: string, event?: T.InputEvent) {
         if (role !== 'readonly') return;
         if (queueState === 'queued' || queueState === 'confirming') {
             showQueueCard(queueState, true);
@@ -542,7 +543,7 @@ export function initAppTerminalControl(): void {
     var petHintAt = 0;
     var lastTapAt = 0;
 
-    function confirmInPetWindow(eventType: string, event: any) {
+    function confirmInPetWindow(eventType: string, event?: T.InputEvent) {
         var now = Date.now();
         if (eventType === 'touchstart') {
             // Each finger of a pinch starts a touch of its own: only the
@@ -600,7 +601,7 @@ export function initAppTerminalControl(): void {
         hideQueueCard();
     }
 
-    var DENIED_TEXT: Record<string, [string, string]> = {
+    var DENIED_TEXT: Record<T.Denial, [string, string]> = {
         busy: ['deniedBusy', '对方终端正在进行任务，暂时不能切换'],
         declined: ['deniedDeclined', '对方暂不切换'],
         theater: ['deniedTheater', '对方正在进行小剧场，结束后再申请'],
@@ -609,7 +610,7 @@ export function initAppTerminalControl(): void {
         another_request: ['deniedAnotherRequest', '已有其他终端在申请，请稍后再试']
     };
 
-    function onDenied(reason: string) {
+    function onDenied(reason: T.Denial) {
         hideQueueCard();
         var text = DENIED_TEXT[reason] || DENIED_TEXT.declined;
         toast(text[0], text[1], 4000);
@@ -617,11 +618,11 @@ export function initAppTerminalControl(): void {
 
     // ---- Child windows -------------------------------------------------------
 
-    function isClosed(win: any) {
+    function isClosed(win: T.SettingsWindow) {
         try { return !win || !!win.closed; } catch (_) { return true; }
     }
 
-    function windowsIn(table: any, out: any[]) {
+    function windowsIn(table: T.WindowTable | undefined, out: T.SettingsWindow[]) {
         if (!table || typeof table !== 'object') return;
         Object.keys(table).forEach(function (key) {
             var win = table[key];
@@ -634,11 +635,11 @@ export function initAppTerminalControl(): void {
     // Windows this page opened (three tables) plus one level below them;
     // children come first so they are closed before their opener.
     function collectChildWindows() {
-        var tops: any[] = [];
+        var tops: T.SettingsWindow[] = [];
         windowsIn(window._openedWindows, tops);
         windowsIn(window._openSettingsWindows, tops);
         if (window.live2dManager) windowsIn(window.live2dManager._openSettingsWindows, tops);
-        var children: any[] = [];
+        var children: T.SettingsWindow[] = [];
         tops.forEach(function (win) {
             try {
                 windowsIn(win._openedWindows, children);
@@ -648,7 +649,7 @@ export function initAppTerminalControl(): void {
         return children.filter(function (win) { return tops.indexOf(win) < 0; }).concat(tops);
     }
 
-    function isBusyWindow(win: any) {
+    function isBusyWindow(win: T.SettingsWindow) {
         try {
             if (win._memoryImportInProgress) return true;
             return typeof win.isModelManagerSettingsWaiting === 'function' && !!win.isModelManagerSettingsWaiting();
@@ -657,7 +658,7 @@ export function initAppTerminalControl(): void {
         }
     }
 
-    function modelManagerUnsaved(win: any) {
+    function modelManagerUnsaved(win: T.SettingsWindow) {
         try {
             if (win.hasUnsavedChanges !== true) return false;
             if (!win.document || !win.document.getElementById(MODEL_SAVE_BUTTON_ID)) return false;
@@ -674,7 +675,7 @@ export function initAppTerminalControl(): void {
         }
     }
 
-    function memoryUnsaved(win: any) {
+    function memoryUnsaved(win: T.SettingsWindow) {
         try {
             return win._memoryHasUnsavedChanges === true && typeof win.closeMemoryBrowser === 'function';
         } catch (_) {
@@ -682,23 +683,23 @@ export function initAppTerminalControl(): void {
         }
     }
 
-    function hasUnsavedEdits(win: any) {
+    function hasUnsavedEdits(win: T.SettingsWindow) {
         return memoryUnsaved(win) || modelManagerUnsaved(win);
     }
 
     // Closing the API key page or the character manager makes them send the
     // shutdown beacon; with --open-browser the server would quit. Swallow only
     // that one beacon; every other beacon goes through.
-    function closeWindowQuietly(win: any) {
+    function closeWindowQuietly(win: T.SettingsWindow) {
         try {
             var nav = win.navigator;
-            var original = nav && nav.sendBeacon;
+            var original: T.FilteredBeacon = nav && nav.sendBeacon;
             if (typeof original === 'function' && !original.__nekoShutdownFilter) {
-                var filtered: any = function (url: any) {
+                var filtered: T.FilteredBeacon = function (url: string | URL) {
                     try {
                         if (new URL(String(url), win.location.href).pathname === SHUTDOWN_BEACON_PATH) return true;
                     } catch (_) { /* pass through */ }
-                    return original.apply(nav, arguments);
+                    return original.apply(nav, arguments as T.ForwardedArgs<T.FilteredBeacon>);
                 };
                 filtered.__nekoShutdownFilter = true;
                 nav.sendBeacon = filtered;
@@ -715,14 +716,14 @@ export function initAppTerminalControl(): void {
     }
 
     function delay(ms: number) {
-        return new Promise(function (resolve) { setTimeout(resolve, ms); });
+        return new Promise<void>(function (resolve) { setTimeout(resolve, ms); });
     }
 
-    async function resolveModelManager(win: any, check: HandoverCheck) {
+    async function resolveModelManager(win: T.SettingsWindow, check: HandoverCheck) {
         try { win.focus(); } catch (_) { /* noop */ }
         var save = false;
         try {
-            save = await win.showConfirm(
+            save = await win.showConfirm!(
                 tr('unsavedPrompt', '有其他终端申请焦点，有未保存的设置。保存后切换吗？'),
                 tr('unsavedTitle', '切换终端'),
                 { okText: tr('save', '保存并切换'), cancelText: tr('dontSave', '暂不切换') }
@@ -731,7 +732,7 @@ export function initAppTerminalControl(): void {
             save = false;
         }
         if (check.aborted || !save) return false;
-        try { win.document.getElementById(MODEL_SAVE_BUTTON_ID).click(); } catch (_) { return false; }
+        try { win.document.getElementById(MODEL_SAVE_BUTTON_ID)!.click(); } catch (_) { return false; }
         var deadline = Date.now() + SAVE_WAIT_MS;
         while (Date.now() < deadline) {
             await delay(POLL_MS);
@@ -746,10 +747,10 @@ export function initAppTerminalControl(): void {
     }
 
     // The memory browser's own close path asks Save / Discard / Cancel.
-    function resolveMemoryBrowser(win: any, check: HandoverCheck) {
+    function resolveMemoryBrowser(win: T.SettingsWindow, check: HandoverCheck) {
         try { win.focus(); } catch (_) { /* noop */ }
-        try { win.closeMemoryBrowser(); } catch (_) { return Promise.resolve(false); }
-        return new Promise(function (resolve) {
+        try { win.closeMemoryBrowser!(); } catch (_) { return Promise.resolve(false); }
+        return new Promise<boolean>(function (resolve) {
             var dismissedPolls = 0;
             var timer = setInterval(function () {
                 if (check.aborted) { clearInterval(timer); resolve(false); return; }
@@ -770,7 +771,7 @@ export function initAppTerminalControl(): void {
         });
     }
 
-    async function runCheck(check: HandoverCheck) {
+    async function runCheck(check: HandoverCheck): Promise<T.CheckAnswer | null> {
         if (collectChildWindows().some(isBusyWindow)) return 'busy';
         // Collected again after each window: while one window asks, the user
         // may edit another one, and those edits must be asked about too before
@@ -825,15 +826,15 @@ export function initAppTerminalControl(): void {
     var CLOSE_POLLS = 10;
     var CLOSE_POLL_MS = 100;
 
-    async function windowsStillOpen(windows: any, check: HandoverCheck) {
+    async function windowsStillOpen(windows: T.SettingsWindow[], check: HandoverCheck) {
         for (var polls = 0; ; polls += 1) {
-            var open = windows.filter(function (win: any) { return !isClosed(win); });
+            var open = windows.filter(function (win: T.SettingsWindow) { return !isClosed(win); });
             if (!open.length || check.aborted || polls >= CLOSE_POLLS) return open;
             await delay(CLOSE_POLL_MS);
         }
     }
 
-    function replyCheck(check: HandoverCheck, answer: any) {
+    function replyCheck(check: HandoverCheck, answer: T.CheckAnswer) {
         sendControl('check_reply', { check_id: check.id, answer: answer });
     }
 
@@ -842,16 +843,16 @@ export function initAppTerminalControl(): void {
         activeCheck = null;
     }
 
-    function onCheck(message: any) {
+    function onCheck(message: T.CheckFrame) {
         if (isShellChatWindow() || role !== 'controller') return;
         abortCheck();
-        var check = { id: message.check_id, phase: message.phase, aborted: false };
+        var check: HandoverCheck = { id: message.check_id, phase: message.phase, aborted: false };
         activeCheck = check;
         runCheck(check).then(function (answer) {
             if (check.aborted || !answer) return;
             if (activeCheck === check) activeCheck = null;
             replyCheck(check, answer);
-        }, function (error) {
+        }, function (error: unknown) {
             console.warn('[terminal-control] handover check failed:', error);
             if (check.aborted) return;
             if (activeCheck === check) activeCheck = null;
@@ -859,7 +860,7 @@ export function initAppTerminalControl(): void {
         });
     }
 
-    function onCheckCancel(message: any) {
+    function onCheckCancel(message: T.CancelFrame) {
         if (activeCheck && activeCheck.id === message.check_id) abortCheck();
     }
 
@@ -870,7 +871,7 @@ export function initAppTerminalControl(): void {
     var HANDOVER_TOAST_REPEAT_MS = 4000;
     var pendingToastTimer: ReturnType<typeof setTimeout> | 0 = 0;
 
-    function setHandoverPending(value: any) {
+    function setHandoverPending(value: boolean) {
         if (!value) {
             clearTimeout(pendingToastTimer);
             pendingToastTimer = 0;
@@ -972,7 +973,7 @@ export function initAppTerminalControl(): void {
         } catch (_) { /* treat as not in goodbye mode */ }
         var sessionControl = window.nekoSessionControl;
         if (sessionControl && typeof sessionControl.patch === 'function') {
-            var demotePatch: Record<string, Record<string, boolean>> = {
+            var demotePatch: T.SessionPatch = {
                 mic: goodbye
                     ? { active: false, recording: false }
                     : { active: false, recording: false, disabled: false },
@@ -1006,7 +1007,7 @@ export function initAppTerminalControl(): void {
         var url = name ? '/api/config/page_config?lanlan_name=' + encodeURIComponent(name) : '/api/config/page_config';
         try {
             var response = await fetch(url);
-            var data = await response.json();
+            var data: T.PageConfig = await response.json();
             if (!data || !data.success) return null;
             // The look saved with the model too (VRM lighting, PNGTuber
             // settings): a change to it alone also needs the reload.
@@ -1101,7 +1102,7 @@ export function initAppTerminalControl(): void {
         notifyProactive();
     }
 
-    function onRole(message: any) {
+    function onRole(message: T.RoleFrame) {
         roleKnownOn = appState().socket || null;
         var waiters = roleWaiters;
         roleWaiters = [];
@@ -1117,7 +1118,7 @@ export function initAppTerminalControl(): void {
         else if (message.role === 'controller') becomeController(greeted);
     }
 
-    function receive(message: any) {
+    function receive(message: T.TerminalFrame) {
         if (!message || typeof message !== 'object') return;
         switch (message.event) {
             case 'role':
@@ -1197,7 +1198,7 @@ export function initAppTerminalControl(): void {
         syncPending = true;
         sendControl('sync');
     });
-    window.addEventListener('neko:websocket-disconnected', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko:websocket-disconnected', function (event: Event & { detail?: { source?: string } }) {
         if (!event || !event.detail || event.detail.source !== 'socket_close') return;
         // The backend forgets checks, handover state and our queue place with the socket.
         abortCheck();
@@ -1213,10 +1214,10 @@ export function initAppTerminalControl(): void {
     // Resolves true once the backend has said this connection's role, false
     // after ``timeoutMs`` without it (no connection yet). Asking costs one
     // "sync" frame, and only when nobody has said it on this connection.
-    function confirmRole(timeoutMs: number) {
+    function confirmRole(timeoutMs?: number) {
         var socket = appState().socket;
         if (socket && socket === roleKnownOn) return Promise.resolve(true);
-        return new Promise(function (resolve) {
+        return new Promise<boolean>(function (resolve) {
             var timer: ReturnType<typeof setTimeout> | 0 = 0;
             var settle = function (known: boolean) {
                 if (!timer) return;
@@ -1227,7 +1228,7 @@ export function initAppTerminalControl(): void {
                 resolve(known);
             };
             timer = setTimeout(function () { settle(false); },
-                timeoutMs > 0 ? timeoutMs : ROLE_CONFIRM_DEFAULT_MS);
+                timeoutMs! > 0 ? timeoutMs : ROLE_CONFIRM_DEFAULT_MS);
             roleWaiters.push(settle);
             // Not open yet: asked when it opens (voice-input-socket-open).
             sendControl('sync');
@@ -1238,12 +1239,12 @@ export function initAppTerminalControl(): void {
     // other windows over BroadcastChannel. In a browser every page is a
     // terminal of its own, so a state stamped by another page is not this
     // one's. The desktop shell's windows are one terminal and keep sharing.
-    function stampPage(message: any) {
+    function stampPage<M extends object>(message: M & T.PageStamp) {
         if (message && typeof message === 'object') message.terminal_pid = pid;
         return message;
     }
 
-    function fromOtherTerminal(message: any) {
+    function fromOtherTerminal(message: T.PageStamp) {
         if (window.__NEKO_MULTI_WINDOW__ === true) return false;
         var sender = message && message.terminal_pid;
         return typeof sender === 'string' && sender !== pid;

@@ -16,9 +16,26 @@
  * （visit-chat.js，确认后自动重试原请求一次）弹出。index.html 与 chat.html 都加载。
  * 所有文字一律 textContent 写入。
  */
-import type { FoundationWindow } from './window';
+import type { FoundationWindow, PersonaOptions } from './window';
 
 declare const window: FoundationWindow;
+
+interface PersonaData {
+    state?: string;
+    text?: string;
+    persona_version?: string;
+    reviewed?: boolean;
+    card_changed?: boolean;
+    edited?: boolean;
+    sections_outdated?: boolean;
+    scan_complete?: boolean;
+    code?: string;
+    error?: string;
+    hits?: string[];
+}
+interface PersonaResult { status: number; body: PersonaData | null }
+type PersonaNotice = string | { text: string; tone?: 'success' | 'warning' };
+interface PersonaResultMessage { type: 'neko:visit-persona-result'; request_id: string; confirmed: boolean }
 
 interface PersonaButton {
     id: string;
@@ -65,9 +82,9 @@ export function initVisitPersonaPanel(): void {
                 return function () {
                     if (released) return;
                     released = true;
-                    state.count = Math.max(0, state.count - 1);
-                    if (state.count === 0) {
-                        try { window.__nekoForceInteractive = state.restore; } catch (_) { /* noop */ }
+                    state!.count = Math.max(0, state!.count - 1);
+                    if (state!.count === 0) {
+                        try { window.__nekoForceInteractive = state!.restore; } catch (_) { /* noop */ }
                     }
                 };
             };
@@ -89,7 +106,7 @@ export function initVisitPersonaPanel(): void {
         return text;
     }
 
-    function renderPersonaText(text: string, catgirl: string) {
+    function renderPersonaText(text: string | undefined, catgirl: string) {
         var value = typeof text === 'string' ? text : '';
         return catgirl ? value.split('{LANLAN_NAME}').join(catgirl) : value;
     }
@@ -104,10 +121,10 @@ export function initVisitPersonaPanel(): void {
         return {};
     }
 
-    async function request(method: string, url: string, body?: any) {
+    async function request(method: 'GET' | 'POST' | 'PUT', url: string, body?: PersonaSaveBody | Record<string, never>): Promise<PersonaResult> {
         var send = async function () {
             // 读写三个端点都过本机来源校验：每次都带 X-CSRF-Token
-            var headers = Object.assign({}, await mutationHeaders());
+            var headers: Record<string, string> = Object.assign({}, await mutationHeaders());
             var init: RequestInit = { method: method, cache: 'no-store', headers: headers };
             if (body !== undefined) {
                 headers['Content-Type'] = 'application/json';
@@ -115,13 +132,13 @@ export function initVisitPersonaPanel(): void {
             }
             return fetch(url, init);
         };
-        var response;
+        var response: Response;
         try {
             response = await send();
             if (response.status === 403) {
                 var stale = false;
                 try {
-                    var probe = await response.clone().json();
+                    var probe: { error_code?: string } = await response.clone().json();
                     stale = !!(probe && probe.error_code === 'csrf_validation_failed');
                 } catch (_) { stale = false; }
                 var security = window.nekoLocalMutationSecurity;
@@ -133,7 +150,7 @@ export function initVisitPersonaPanel(): void {
         } catch (_) {
             return { status: 0, body: null };
         }
-        var parsed = null;
+        var parsed: PersonaData | null = null;
         try { parsed = await response.json(); } catch (_) { parsed = null; }
         return { status: response.status, body: parsed };
     }
@@ -146,7 +163,7 @@ export function initVisitPersonaPanel(): void {
         return '/api/visit/persona/regenerate?catgirl=' + encodeURIComponent(catgirl);
     }
 
-    function codeOf(result: any) {
+    function codeOf(result: PersonaResult) {
         var body = result && result.body;
         return body && typeof body === 'object' ? String(body.code || body.error || '') : '';
     }
@@ -178,7 +195,7 @@ export function initVisitPersonaPanel(): void {
         return 'width=820,height=720,resizable=yes,scrollbars=no';
     }
 
-    function openStandaloneVisitPersonaPreview(catgirl: string, options: Record<string, any>) {
+    function openStandaloneVisitPersonaPreview(catgirl: string, options?: PersonaOptions) {
         options = options || {};
         if (!catgirl) return Promise.resolve(false);
         if (openPanel) {
@@ -195,7 +212,7 @@ export function initVisitPersonaPanel(): void {
             request_id: requestId,
             require_confirm: options.requireConfirm ? '1' : '0'
         });
-        var child: any = null;
+        var child: Window | null = null;
         try {
             child = window.open('/visit_persona?' + params.toString(), requestId, standaloneWindowFeatures());
         } catch (_) { child = null; }
@@ -209,7 +226,7 @@ export function initVisitPersonaPanel(): void {
             closed: false,
             result: new Promise(function (resolve) { settle = resolve; }),
             close: function (confirmed: boolean) { finish(confirmed, true); },
-            focus: function () { try { child.focus(); } catch (_) { /* noop */ } }
+            focus: function () { try { child!.focus(); } catch (_) { /* noop */ } }
         };
 
         function finish(confirmed: boolean, closeChild: boolean) {
@@ -218,13 +235,13 @@ export function initVisitPersonaPanel(): void {
             window.removeEventListener('message', onResult);
             if (pollTimer) window.clearInterval(pollTimer);
             if (closeChild) {
-                try { child.close(); } catch (_) { /* noop */ }
+                try { child!.close(); } catch (_) { /* noop */ }
             }
             if (openPanel === panel) openPanel = null;
             settle(confirmed === true);
         }
 
-        function onResult(event: MessageEvent) {
+        function onResult(event: MessageEvent<PersonaResultMessage>) {
             if (event.origin !== window.location.origin) return;
             var data = event.data;
             if (!data || data.type !== 'neko:visit-persona-result' || data.request_id !== requestId) return;
@@ -235,7 +252,7 @@ export function initVisitPersonaPanel(): void {
         window.addEventListener('message', onResult);
         pollTimer = window.setInterval(function () {
             try {
-                if (child.closed) finish(false, false);
+                if (child!.closed) finish(false, false);
             } catch (_) { /* 等待结果消息 */ }
         }, 250);
         panel.focus();
@@ -251,7 +268,7 @@ export function initVisitPersonaPanel(): void {
         if (openPanel && typeof openPanel.close === 'function') openPanel.close(false);
     };
 
-    function openInlineVisitPersonaPreview(catgirl: string, options: Record<string, any>) {
+    function openInlineVisitPersonaPreview(catgirl: string, options?: PersonaOptions) {
         options = options || {};
         if (!catgirl) return Promise.resolve(false);
         if (openPanel) {
@@ -333,7 +350,7 @@ export function initVisitPersonaPanel(): void {
             close: close
         };
         openPanel = panel;
-        var current: Record<string, any> | null = null;      // 最近一次 GET 的结果
+        var current: PersonaData | null = null;      // 最近一次 GET 的结果
         var loadedText = '';
 
         function close(confirmed: boolean) {
@@ -347,9 +364,9 @@ export function initVisitPersonaPanel(): void {
             settle(confirmed === true);
         }
 
-        function setNotice(lines: any) {
+        function setNotice(lines: PersonaNotice[]) {
             while (notice.firstChild) notice.removeChild(notice.firstChild);
-            (lines || []).forEach(function (line: any) {
+            (lines || []).forEach(function (line: PersonaNotice) {
                 if (!line) return;
                 var spec = typeof line === 'string' ? { text: line } : line;
                 notice.appendChild(el('p', (standalone ? 'visit-persona-hint' : 'visit-dialog-line')
@@ -358,10 +375,10 @@ export function initVisitPersonaPanel(): void {
             if (!standalone) refreshCompactGeometry();
         }
 
-        function setButtons(buttons: any) {
+        function setButtons(buttons: PersonaButton[]) {
             while (actions.firstChild) actions.removeChild(actions.firstChild);
-            buttons.forEach(function (b: any) {
-                var btnClass;
+            buttons.forEach(function (b: PersonaButton) {
+                var btnClass: string;
                 if (standalone) {
                     btnClass = 'visit-persona-action';
                     if (b.variant) btnClass += ' is-' + b.variant;
@@ -380,7 +397,7 @@ export function initVisitPersonaPanel(): void {
                 btn.type = 'button';
                 btn.setAttribute('data-visit-persona-button', b.id);
                 if (b.disabled) btn.disabled = true;
-                btn.addEventListener('click', function (event: any) {
+                btn.addEventListener('click', function (event: MouseEvent) {
                     event.stopPropagation();
                     b.onClick();
                 });
@@ -389,7 +406,7 @@ export function initVisitPersonaPanel(): void {
             if (!standalone) refreshCompactGeometry();
         }
 
-        function renderPrivate(data: any) {
+        function renderPrivate(data: PersonaData) {
             while (privateBox.firstChild) privateBox.removeChild(privateBox.firstChild);
             // 原卡私人段落只用于后端过滤，不向用户重复展示原始卡片内容；这里只保留
             // 扫描不完整 / 清单过期这两类需要用户处理的状态提醒。
@@ -445,9 +462,9 @@ export function initVisitPersonaPanel(): void {
             editingButtons();
         });
 
-        function show(data: any) {
+        function show(data: PersonaData) {
             current = data;
-            var lines = [];
+            var lines: PersonaNotice[] = [];
             if (data.reviewed === true) lines.push({ text: t('visit.persona.reviewed', '已确认，可以去串门'), tone: 'success' });
             if (data.card_changed === true && data.edited === true) {
                 lines.push({ text: t('visit.persona.cardChanged', '角色卡已经改过，要按新卡重新生成吗？'), tone: 'warning' });
@@ -543,7 +560,7 @@ export function initVisitPersonaPanel(): void {
             }
             var code = codeOf(result);
             var hits = result.body && Array.isArray(result.body.hits) ? result.body.hits.map(String).join('、') : '';
-            var message;
+            var message: string;
             if (code === 'persona_sensitive_overlap') {
                 message = hits
                     ? t('visit.persona.privateHits', '这些内容像是私人信息，请删掉再保存：{{hits}}', { hits: hits })
@@ -568,7 +585,7 @@ export function initVisitPersonaPanel(): void {
         }
 
         // 焦点可能还在打开面板的按钮上：Escape 挂在 document 上，关面板时摘掉
-        function onKeydown(event: any) {
+        function onKeydown(event: KeyboardEvent) {
             if (event.key === 'Escape') close(false);
         }
         if (typeof document.addEventListener === 'function') document.addEventListener('keydown', onKeydown, true);
@@ -578,7 +595,7 @@ export function initVisitPersonaPanel(): void {
         return panel.result;
     }
 
-    window.openVisitPersonaPreview = function openVisitPersonaPreview(catgirl: string, options: Record<string, any>) {
+    window.openVisitPersonaPreview = function openVisitPersonaPreview(catgirl: string, options?: PersonaOptions) {
         if (window.__NEKO_VISIT_PERSONA_STANDALONE__ === true) {
             return openInlineVisitPersonaPreview(catgirl, options);
         }

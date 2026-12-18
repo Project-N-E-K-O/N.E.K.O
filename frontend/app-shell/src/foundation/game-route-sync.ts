@@ -32,16 +32,10 @@
  * Classic global script; loaded in both `templates/index.html` and
  * `templates/chat.html` (registered in `main_routers/pages_router.py`).
  */
+import type * as G from './game-route-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
-
-interface ReconciledRoute {
-    active: boolean;
-    reason: string;
-    reply?: unknown;
-    detail?: Record<string, unknown>;
-}
 
 export function initGameRouteSync(): void {
     var PROTOCOL_VERSION = 1;
@@ -53,12 +47,12 @@ export function initGameRouteSync(): void {
         'voice-input-socket-open'
     ];
 
-    function normalizeGameType(value: any) {
+    function normalizeGameType(value: unknown) {
         if (typeof value !== 'string') return '';
         return value.trim().toLowerCase().replace(/[\s-]+/g, '_');
     }
 
-    function normalizeRoundKey(detail: any) {
+    function normalizeRoundKey(detail: G.RouteKeys) {
         if (!detail || typeof detail !== 'object') return '';
         var raw = detail.routeInstanceId
             || detail.sdk_route_instance_id
@@ -69,13 +63,13 @@ export function initGameRouteSync(): void {
         return String(raw || '').trim().slice(0, 128);
     }
 
-    function createGameRouteSync(config?: Record<string, any>) {
+    function createGameRouteSync(config?: G.RouteOptions) {
         var opts = config && typeof config === 'object' ? config : {};
         var targetWindow = opts.window || window;
         var targetDocument = opts.document || (targetWindow && targetWindow.document) || document;
         var fetchFn = typeof opts.fetch === 'function'
             ? opts.fetch
-            : function (url: any, init: Record<string, any>) { return targetWindow.fetch(url, init); };
+            : function (url: string, init?: RequestInit) { return targetWindow.fetch(url, init); };
         var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
         var initWaitTimeoutMs = Number.isFinite(Number(opts.initWaitTimeoutMs))
             ? Math.max(0, Number(opts.initWaitTimeoutMs))
@@ -93,12 +87,12 @@ export function initGameRouteSync(): void {
         var localClientSeq = 0;
         var localRendererSession = String(nowFn()) + '-game-sync-' + Math.random().toString(36).slice(2, 10);
 
-        var lastReconciled: Record<string, any> | null = null;
-        var lastActiveRouteDetail: Record<string, any> | null = null;
+        var lastReconciled: G.LastReconciliation | null = null;
+        var lastActiveRouteDetail: G.RouteDetail | null = null;
         var upstreamSendCount = 0;
-        var pendingDomBootstrapEvent: Record<string, any> | null = null;
+        var pendingDomBootstrapEvent: G.RouteDetail | null = null;
         var pendingDomBootstrapLan = '';
-        var pendingDomBootstrapAfterDispatch: (() => unknown) | null = null;
+        var pendingDomBootstrapAfterDispatch: (() => void) | null = null;
         var pendingDomBootstrapSharedQueryGen = -1;
         var pendingDomBootstrapRouteRev = -1;
         var pendingDomEventListenerAttached = false;
@@ -186,7 +180,7 @@ export function initGameRouteSync(): void {
             return false;
         }
 
-        function getRole() {
+        function getRole(): 'pet' | 'electron-chat' | 'web' {
             if (isElectronPetWindow()) return 'pet';
             if (isElectronChatFollowerWindow()) return 'electron-chat';
             return 'web';
@@ -320,7 +314,7 @@ export function initGameRouteSync(): void {
             return readSharedQueryGenerationLanlanName() === normalizedTarget;
         }
 
-        function repairAppStateFromSnapshot(data: any, lan: string, queryGenAtRequest: number) {
+        function repairAppStateFromSnapshot(data: G.RouteSnapshot, lan: string, queryGenAtRequest: number) {
             try {
                 if (
                     targetWindow
@@ -333,7 +327,7 @@ export function initGameRouteSync(): void {
             } catch (_) {}
         }
 
-        function fireLocalGameWindowStateEvent(detail: any) {
+        function fireLocalGameWindowStateEvent(detail: G.RouteDetail) {
             try {
                 if (
                     targetWindow
@@ -407,9 +401,9 @@ export function initGameRouteSync(): void {
          * never delayed by this helper.
          */
         function dispatchLocalRouteEvent(
-            detail: any,
+            detail: G.RouteDetail,
             requestLan: string,
-            afterDispatch: any,
+            afterDispatch: () => void,
             sharedQueryGenAtRequest: number,
             routeRevisionAtRequest: number
         ) {
@@ -441,7 +435,7 @@ export function initGameRouteSync(): void {
             }
         }
 
-        function dispatchReconcileGameState(routePayload: any) {
+        function dispatchReconcileGameState(routePayload: G.ReconcileInput): Promise<G.ReconcileReply> {
             if (!isAuthoritativeUploader()) {
                 return Promise.resolve({ accepted: false, skipped: true, reason: 'follower-window' });
             }
@@ -456,7 +450,7 @@ export function initGameRouteSync(): void {
                 at: nowFn()
             };
 
-            var command: Record<string, any> = {
+            var command: G.ReconcileCommand = {
                 protocolVersion: PROTOCOL_VERSION,
                 kind: 'reconcile-game-state',
                 active: active
@@ -489,7 +483,7 @@ export function initGameRouteSync(): void {
             command.rendererSession = localRendererSession;
             upstreamSendCount += 1;
             try {
-                return Promise.resolve(surface.dispatchCommand(command)).catch(function (error) {
+                return Promise.resolve(surface.dispatchCommand(command)).catch(function (error: unknown) {
                     return { accepted: false, error: error };
                 });
             } catch (error) {
@@ -497,7 +491,7 @@ export function initGameRouteSync(): void {
             }
         }
 
-        function handleGameWindowStateChange(event: any) {
+        function handleGameWindowStateChange(event: Event & { detail?: G.RouteDetail }) {
             if (destroyed) return;
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             if (!detail) return;
@@ -562,7 +556,7 @@ export function initGameRouteSync(): void {
             }
         }
 
-        function reconcileNow(reason: string): Promise<ReconciledRoute | { skipped: true; reason: string } | null> {
+        function reconcileNow(reason: string): Promise<G.ReconciledRoute | { skipped: true; reason: string } | null> {
             if (destroyed) return Promise.resolve(null);
             if (!shouldRunBootstrapFetch()) {
                 return Promise.resolve({ skipped: true, reason: 'authoritative-snapshot-follower' });
@@ -582,13 +576,13 @@ export function initGameRouteSync(): void {
             activeReconcileQueryGen = sharedQueryGenerationAtRequest;
             var routeRevisionAtBootstrap = readGameRouteStateRevision();
 
-            return Promise.resolve<any>(
+            return Promise.resolve<Response>(
                 fetchFn('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             )
-                .then(function (resp) {
+                .then(function (resp): Promise<G.RouteSnapshot> | null {
                     return resp && resp.ok ? resp.json() : null;
                 })
-                .then<ReconciledRoute | null>(function (data) {
+                .then<G.ReconciledRoute | null>(function (data) {
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
@@ -629,7 +623,7 @@ export function initGameRouteSync(): void {
         }
 
         function applyReconciledPayload(
-            data: any,
+            data: G.RouteSnapshot,
             lan: string,
             sharedQueryGenerationAtRequest: number,
             routeRevisionAtBootstrap: number,
@@ -637,7 +631,7 @@ export function initGameRouteSync(): void {
         ) {
             markAppliedQueryGeneration(sharedQueryGenerationAtRequest);
             if (data && data.active) {
-                var detail = {
+                var detail: G.RouteDetail = {
                     action: 'opened',
                     lanlanName: data.lanlan_name || lan,
                     gameType: data.game_type || '',
@@ -734,7 +728,7 @@ export function initGameRouteSync(): void {
             reconcileNow('init');
         }
 
-        function handleExplicitReconcileRequest(event: any) {
+        function handleExplicitReconcileRequest(event: Event & { detail?: { reason?: string } }) {
             if (destroyed) return;
             var reason = event && event.detail && event.detail.reason ? String(event.detail.reason) : 'request';
             reconcileNow(reason);

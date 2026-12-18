@@ -6,6 +6,7 @@
  * same lifecycle through BroadcastChannel without treating generic input,
  * focus, hover, or proactive assistant output as an interaction.
  */
+import type * as W from './widget-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
@@ -29,21 +30,21 @@ export function initAppWidgetInteraction(): void {
     const instanceId = `widget-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
     const state = {
         active: false,
-        phase: 'idle',
+        phase: 'idle' as W.InteractionPhase,
         lease: null as InteractionLease | null,
         settleTimer: 0 as ReturnType<typeof setTimeout> | 0,
         watchdogTimer: 0 as ReturnType<typeof setTimeout> | 0,
     };
     let messageSequence = 0;
     let channel: BroadcastChannel | null = null;
-    const seenMessageIds = new Set();
+    const seenMessageIds = new Set<string>();
 
-    function normalizeId(value: any) {
+    function normalizeId(value: unknown) {
         if (value === undefined || value === null) return '';
         return String(value).trim();
     }
 
-    function getMetaRequestId(detail: any) {
+    function getMetaRequestId(detail: W.InteractionDetail) {
         const meta = detail && detail.meta && typeof detail.meta === 'object'
             ? detail.meta
             : {};
@@ -125,7 +126,7 @@ export function initAppWidgetInteraction(): void {
         }, WATCHDOG_MS);
     }
 
-    function startInteraction(detail: any) {
+    function startInteraction(detail: W.InteractionDetail) {
         const requestId = getMetaRequestId(detail);
         const source = normalizeId(detail && detail.source) || 'user';
         const wasActive = state.active;
@@ -145,7 +146,7 @@ export function initAppWidgetInteraction(): void {
         dispatchLifecycle(wasActive ? 'extend' : 'start', source);
     }
 
-    function matchesActiveLease(detail: any, allowUnboundRequestless: boolean) {
+    function matchesActiveLease(detail: W.InteractionDetail, allowUnboundRequestless: boolean) {
         const lease = state.lease;
         if (!state.active || !lease) return false;
         const requestId = getMetaRequestId(detail);
@@ -166,7 +167,7 @@ export function initAppWidgetInteraction(): void {
         return true;
     }
 
-    function noteAssistantTurnStart(detail: any) {
+    function noteAssistantTurnStart(detail: W.InteractionDetail) {
         if (!state.lease || !matchesActiveLease(detail, true)) return;
         const turnId = normalizeId(detail && (detail.turnId || detail.turn_id));
         if (!turnId) return;
@@ -194,7 +195,7 @@ export function initAppWidgetInteraction(): void {
         }, SETTLE_DELAY_MS);
     }
 
-    function noteAssistantTurnEnd(detail: any) {
+    function noteAssistantTurnEnd(detail: W.InteractionDetail) {
         if (!state.lease || !matchesActiveLease(detail, false)) return;
         state.lease.turnEnded = true;
         armWatchdog();
@@ -203,7 +204,7 @@ export function initAppWidgetInteraction(): void {
         }
     }
 
-    function noteAssistantSpeechStart(detail: any) {
+    function noteAssistantSpeechStart(detail: W.InteractionDetail) {
         if (!state.lease || !matchesActiveLease(detail, false)) return;
         const turnId = normalizeId(detail && (detail.turnId || detail.turn_id));
         if (turnId && !state.lease.turnId) state.lease.turnId = turnId;
@@ -214,7 +215,7 @@ export function initAppWidgetInteraction(): void {
         dispatchLifecycle('extend', 'assistant-speech-start');
     }
 
-    function noteAssistantSpeechEnd(detail: any) {
+    function noteAssistantSpeechEnd(detail: W.InteractionDetail) {
         if (!state.lease || !matchesActiveLease(detail, false)) return;
         state.lease.speechActive = false;
         armWatchdog();
@@ -223,19 +224,19 @@ export function initAppWidgetInteraction(): void {
         }
     }
 
-    function noteAssistantSpeechCancel(detail: any) {
+    function noteAssistantSpeechCancel(detail: W.InteractionDetail) {
         if (!state.lease || !matchesActiveLease(detail, false)) return;
         cancelInteraction('assistant-speech-cancel');
     }
 
-    function applySemanticMessage(message: any) {
+    function applySemanticMessage(message: W.InteractionMessage | undefined) {
         if (!message || typeof message !== 'object') return;
         const messageId = normalizeId(message.id);
         if (messageId) {
             if (seenMessageIds.has(messageId)) return;
             seenMessageIds.add(messageId);
             if (seenMessageIds.size > MESSAGE_HISTORY_LIMIT) {
-                seenMessageIds.delete(seenMessageIds.values().next().value);
+                seenMessageIds.delete(seenMessageIds.values().next().value!);
             }
         }
         const detail = message.detail && typeof message.detail === 'object'
@@ -261,7 +262,7 @@ export function initAppWidgetInteraction(): void {
         }
     }
 
-    function publish(type: string, detail: any) {
+    function publish(type: W.InteractionKind, detail: W.InteractionDetail) {
         const message = {
             id: `${instanceId}-${++messageSequence}`,
             type,
@@ -278,34 +279,34 @@ export function initAppWidgetInteraction(): void {
     }
 
     function bindLocalEvents() {
-        window.addEventListener('neko:user-content-sent', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko:user-content-sent', function (event: W.DetailEvent<W.InteractionDetail>) {
             const detail = Object.assign({ source: 'text' }, event && event.detail || {});
             if (!isExcludedUserContentSource(detail.source)) {
                 publish('user-start', detail);
             }
         });
-        window.addEventListener('neko:user-voice-content-received', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko:user-voice-content-received', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('user-start', Object.assign({ source: 'voice' }, event && event.detail || {}));
         });
-        window.addEventListener('neko:avatar-interaction-sent', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko:avatar-interaction-sent', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('user-start', Object.assign({ source: 'avatar-tool' }, event && event.detail || {}));
         });
-        window.addEventListener('neko-assistant-turn-start', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-turn-start', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('turn-start', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-turn-end', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-turn-end', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('turn-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-start', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-speech-start', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('speech-start', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-end', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-speech-end', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('speech-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-unavailable', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-speech-unavailable', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('speech-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-cancel', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko-assistant-speech-cancel', function (event: W.DetailEvent<W.InteractionDetail>) {
             publish('speech-cancel', event && event.detail || {});
         });
         window.addEventListener('neko:session-ended-by-server', function () {
@@ -314,7 +315,7 @@ export function initAppWidgetInteraction(): void {
         window.addEventListener('neko:websocket-disconnected', function () {
             publish('cancel', { reason: 'socket-disconnected' });
         });
-        window.addEventListener('neko:assistant-response-cancelled', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko:assistant-response-cancelled', function (event: W.DetailEvent<W.InteractionDetail>) {
             const detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -328,7 +329,7 @@ export function initAppWidgetInteraction(): void {
         window.addEventListener('live2d-goodbye-click', function () {
             publish('cancel', { reason: 'goodbye' });
         });
-        window.addEventListener('neko:widget-mode-state-changed', function (event: Event & { detail?: any }) {
+        window.addEventListener('neko:widget-mode-state-changed', function (event: W.DetailEvent<Partial<W.WidgetState>>) {
             const detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -348,7 +349,7 @@ export function initAppWidgetInteraction(): void {
     if (typeof BroadcastChannel === 'function') {
         try {
             channel = new BroadcastChannel(CHANNEL_NAME);
-            channel.addEventListener('message', function (event) {
+            channel.addEventListener('message', function (event: MessageEvent<W.InteractionMessage>) {
                 applySemanticMessage(event && event.data);
             });
         } catch (_) {
@@ -356,7 +357,7 @@ export function initAppWidgetInteraction(): void {
         }
     }
 
-    window.addEventListener('neko:electron-widget-interaction', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko:electron-widget-interaction', function (event: W.DetailEvent<W.InteractionMessage>) {
         applySemanticMessage(event && event.detail);
     });
 

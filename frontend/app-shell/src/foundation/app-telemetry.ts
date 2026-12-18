@@ -18,6 +18,7 @@
  * 依赖：window.appState（提供 S.socket）。在 app-state.js / app-websocket.js
  * 之后加载。
  */
+import type * as W from './widget-types';
 import type { FoundationWindow } from './window';
 
 declare const window: FoundationWindow;
@@ -33,7 +34,7 @@ export function initAppTelemetry(): void {
      *   - index_wide: 桌面宽屏 index.html
      * 调用方任何 counter/histogram/event 都会带上这个字段。
      */
-    function _surface() {
+    function _surface(): W.Surface {
         try {
             var p = (window.location.pathname || '').toLowerCase();
             var q = p.replace(/\/+$/, '');
@@ -53,10 +54,10 @@ export function initAppTelemetry(): void {
         return !!(S && S.socket && S.socket.readyState === 1 /* OPEN */);
     }
 
-    function _send(payload: any) {
+    function _send(payload: W.TelemetryFrame) {
         if (!_wsReady()) return false;
         try {
-            S.socket.send(JSON.stringify(payload));
+            S.socket!.send(JSON.stringify(payload));
             return true;
         } catch (_) {
             return false;
@@ -66,7 +67,7 @@ export function initAppTelemetry(): void {
     // surface 系统注入字段必须**最后**写入，避免业务侧传 dims/fields 时
     // 不小心带了 'surface' key 把真值覆盖掉、污染分面统计。
     // 参数顺序记忆：dims/fields 在前，系统字段在后 = 后者赢。
-    function _withSurface(userDims: Record<string, any>) {
+    function _withSurface(userDims?: W.Dimensions) {
         return Object.assign({}, userDims || {}, {surface: _surface()});
     }
 
@@ -80,7 +81,7 @@ export function initAppTelemetry(): void {
      *
      * 用例：appTelemetry.counter('chat_message_sent', 1, {input_type: 'text'})
      */
-    function counter(name: string, value: any, dims: Record<string, any>) {
+    function counter(name: string, value?: number, dims?: W.Dimensions) {
         return _send({
             action: 'telemetry',
             kind: 'counter',
@@ -99,7 +100,7 @@ export function initAppTelemetry(): void {
      *
      * 用例：appTelemetry.histogram('avatar_load_ms', performance.now() - t0)
      */
-    function histogram(name: string, value: any, dims: Record<string, any>) {
+    function histogram(name: string, value: number, dims?: W.Dimensions) {
         var v = Number(value);
         if (!isFinite(v)) return false;
         return _send({
@@ -119,7 +120,7 @@ export function initAppTelemetry(): void {
      *
      * 用例：appTelemetry.event('persona_picker_opened')
      */
-    function event(name: string, fields: Record<string, any>) {
+    function event(name: string, fields?: W.Dimensions) {
         return _send({
             action: 'telemetry',
             kind: 'event',

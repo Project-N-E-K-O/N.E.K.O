@@ -11,12 +11,14 @@
  * 业务逻辑已拆分到 app-*.js 模块中。
  */
 
-import type { FoundationWindow } from './window';
+import type { CharacterConfig, FoundationWindow, Notice, PreviewMessage, Survey, TranslationParams } from './window';
 
 declare const window: FoundationWindow;
 
-declare const lanlan_config: Record<string, any>;
+declare const lanlan_config: CharacterConfig;
 declare const initUniversalTutorialManager: (() => unknown) | undefined;
+
+interface ChangelogEntry { version: string; content?: string }
 
 export function initApp(): void {
     // Preserve the classic script’s public entry points for external renderers.
@@ -31,7 +33,7 @@ export function initApp(): void {
 
     // 【防崩溃兜底】确保 window.t 始终是一个可调用的函数
     if (typeof window.t !== 'function') {
-        window.t = function (key: string, fallback?: string | Record<string, any>) {
+        window.t = function (key: string, fallback?: string | TranslationParams) {
             if (typeof fallback === 'string') return fallback;
             if (fallback && typeof fallback === 'object' && fallback.defaultValue) {
                 return fallback.defaultValue;
@@ -64,7 +66,7 @@ export function initApp(): void {
     window.lastUserInputTime = lastUserInputTime;
     Object.defineProperty(window, 'lastUserInputTime', {
         get: function () { return lastUserInputTime; },
-        set: function (v) { lastUserInputTime = v; },
+        set: function (v: number) { lastUserInputTime = v; },
         configurable: true,
         enumerable: true,
     });
@@ -74,19 +76,19 @@ export function initApp(): void {
         if (window._openSettingsWindows) {
             Object.keys(window._openSettingsWindows).forEach(url => {
                 try {
-                    const winRef = window._openSettingsWindows[url];
+                    const winRef = window._openSettingsWindows![url];
                     if (winRef && !winRef.closed) winRef.close();
                 } catch (_) { }
-                delete window._openSettingsWindows[url];
+                delete window._openSettingsWindows![url];
             });
         }
         if (window.live2dManager && window.live2dManager._openSettingsWindows) {
             Object.keys(window.live2dManager._openSettingsWindows).forEach(url => {
                 try {
-                    const winRef = window.live2dManager._openSettingsWindows[url];
+                    const winRef = window.live2dManager!._openSettingsWindows![url];
                     if (winRef && !winRef.closed) winRef.close();
                 } catch (_) { }
-                delete window.live2dManager._openSettingsWindows[url];
+                delete window.live2dManager!._openSettingsWindows![url];
             });
         }
     };
@@ -210,7 +212,7 @@ export function initApp(): void {
         if (window.pageConfigReady && typeof window.pageConfigReady.then === 'function') {
             const TIMEOUT = Symbol('timeout');
             const TIMEOUT_MS = 3000;
-            let timeoutId = null;
+            let timeoutId: ReturnType<typeof setTimeout> | null = null;
             try {
                 const result = await Promise.race([
                     window.pageConfigReady,
@@ -492,7 +494,7 @@ export function initApp(): void {
                 }
                 const lang = _resolveUiLang();
                 const cr = await fetch(`/api/changelog?since=${encodeURIComponent(lastVer)}&lang=${encodeURIComponent(lang)}`);
-                const cdata = await cr.json();
+                const cdata: { entries?: ChangelogEntry[]; current_version?: string } = await cr.json();
                 let entries = cdata.entries || [];
                 // 问卷资格：在 step 1 改写 neko_last_notified_version 之前，把"本次是从旧版
                 // 升上来的老玩家"持久化成独立 marker。不能从 neko_last_notified_version 现推
@@ -511,7 +513,7 @@ export function initApp(): void {
                     entries = [];
                 }
                 if (entries.length > 0) {
-                    const changelogPromises = entries.map((entry: any) => {
+                    const changelogPromises = entries.map((entry: ChangelogEntry) => {
                         const changelogTitleKey = 'notice.changelog.title';
                         const resolvedChangelogTitle = typeof window.t === 'function'
                             ? window.t(changelogTitleKey)
@@ -570,7 +572,7 @@ export function initApp(): void {
                 if (_surveyEligibleFor && typeof window.showSurveyModal === 'function') {
                     const surveyLang = _resolveUiLang();
                     const sr = await fetch(`/api/survey?lang=${encodeURIComponent(surveyLang)}`);
-                    const sdata = await sr.json();
+                    const sdata: { has_survey?: boolean; survey_version?: string; survey?: Survey } = await sr.json();
                     if (sdata && sdata.has_survey && sdata.survey) {
                         const surveyVer = sdata.survey_version || sdata.survey.survey_version || '';
                         const doneVer = localStorage.getItem('neko_last_survey_version') || '';
@@ -619,12 +621,12 @@ export function initApp(): void {
             // 2) 常规 prominent notices（行动召唤）
             try {
                 const r = await fetch('/api/pending-notices');
-                const data = await r.json();
+                const data: (Notice[] | { notices?: Notice[] }) & { cursor?: number } = await r.json();
                 const notices = Array.isArray(data) ? data : (data.notices || []);
                 const cursor = (data && typeof data.cursor === 'number') ? data.cursor : 0;
                 if (notices.length > 0) {
                     // 先全部入队（不 await），让 UI 能感知队列长度以显示"下一个"按钮
-                    const promises = notices.filter(Boolean).map((n: any) => window.showProminentNotice(n));
+                    const promises = notices.filter(Boolean).map((n: Notice) => window.showProminentNotice(n));
                     await Promise.all(promises);
                     const ackHeaders = { 'Content-Type': 'application/json' };
                     const sec = window.nekoLocalMutationSecurity;
@@ -659,7 +661,7 @@ export function initApp(): void {
     });
 
     // 监听 voice_id 更新和 VRM 表情预览消息
-    window.addEventListener('message', function (event: MessageEvent) {
+    window.addEventListener('message', function (event: MessageEvent<PreviewMessage>) {
         if (event.origin !== window.location.origin) return;
         if (!event || !event.data || typeof event.data.type === 'undefined') return;
 
@@ -685,7 +687,7 @@ export function initApp(): void {
 
         if (event.data.type === 'vrm-get-expressions') {
             console.log('[VRM] 收到表情列表请求');
-            let expressions = [];
+            let expressions: string[] = [];
             if (window.vrmManager && window.vrmManager.expression) {
                 expressions = window.vrmManager.expression.getExpressionList();
             }
@@ -699,7 +701,7 @@ export function initApp(): void {
 
         if (event.data.type === 'mmd-get-morphs') {
             console.log('[MMD] 收到 Morph 列表请求');
-            let morphs = [];
+            let morphs: string[] = [];
             if (window.mmdManager && window.mmdManager.expression) {
                 morphs = window.mmdManager.expression.getMorphNames();
             }
