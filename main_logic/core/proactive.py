@@ -3181,7 +3181,7 @@ class ProactiveMixin:
         """
         async with self._proactive_write_lock:
             async with self.lock:
-                # Delivery-point topic re-gate (1/2 — cheap early-out before the
+                # Delivery-point topic re-gate (cheap early-out before the
                 # sid claim). A topic hook can pass the release gate, get copied
                 # into callbacks_snapshot + removed from pending_agent_callbacks,
                 # then this trigger parks on try_start_proactive /
@@ -3190,9 +3190,8 @@ class ProactiveMixin:
                 # That in-flight snapshot is in neither queue, so queue sweeps
                 # cannot reach it and the release gate's check has gone stale.
                 # Drop topic hooks with ack False so TopicHookPool retries later;
-                # the retracted filter below removes them + their extras. A SECOND
-                # identical re-gate runs right before prompt_ephemeral to catch a
-                # gate closure that lands during the CLAIM/PHASE2 awaits in between.
+                # the retracted filter below removes them + their extras.
+                # Check again before the teaser and after the websocket write.
                 if self._retract_unavailable_topic_hook_snapshots(callbacks_snapshot):
                     logger.info("[%s] trigger_agent_callbacks: topic hook dropped before claim — delivery gate closed mid-delivery", self.lanlan_name)
                 # Pull-model staleness (1/2, cheap early-out): the snapshot was
@@ -3248,8 +3247,7 @@ class ProactiveMixin:
             # and re-passes it (preserve-until-success). NOTE: we do NOT call
             # _stream_cb_media for text mode (that's the voice path, which uses
             # the realtime session's persistent conversation.item).
-            # Delivery-point topic re-gate (2/2 — authoritative, immediately
-            # before prompt_ephemeral). CLAIM/PHASE2 were just awaited above, so
+            # Check before the teaser. CLAIM/PHASE2 were just awaited above, so
             # the user may have switched to audio or sent a fresh turn since the
             # pre-claim check; re-drop topic hooks here so a stale hook cannot
             # still prompt the old text session.
@@ -3321,9 +3319,10 @@ class ProactiveMixin:
                     self.proactive_manager.release_inflight_noop()
                     return False
 
-            # The topic-hint websocket write above is another await after the
-            # earlier snapshot checks. Revalidate expiry at the final text
-            # injection boundary and rebuild media/instruction from survivors.
+            # The selected source can change during the teaser write. Use the
+            # existing release predicate and claim-aware rejection before the
+            # prompt, so a rejected opener also retracts its visible teaser.
+            self._retract_unavailable_topic_hook_snapshots(active_callbacks)
             active_callbacks = self.filter_deliverable_callbacks(
                 active_callbacks
             )
@@ -3362,8 +3361,8 @@ class ProactiveMixin:
             ):
                 await self.send_cancel_topic_hint(turn_id=proactive_sid)
                 topic_hint_sent = False
-                # The cancellation write yielded once more; keep the final
-                # injection boundary authoritative for the remaining batch.
+                # No topic hook survived the split. The cancellation write
+                # still yielded, so recheck expiry for the other callbacks.
                 active_callbacks = self.filter_deliverable_callbacks(
                     active_callbacks
                 )
