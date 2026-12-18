@@ -600,7 +600,7 @@ def _migration_pending_rows(
     rows: list[dict],
     archive_dir: str,
     identity_fn: Callable[[dict], object] | None,
-) -> tuple[list[dict], dict[str, bytes]]:
+) -> tuple[list[dict], dict[str, bytes], bool] | None:
     """Plan a retry without mutating the source or any existing shard.
 
     Scoped facts read as one row per identity. An identical fact with the
@@ -615,14 +615,23 @@ def _migration_pending_rows(
                           separators=(",", ":")).encode("utf-8")
 
     keys = [copy_key(row) for row in rows]
+    requires_rename = identity_fn is None and bool(rows)
     identities = {}
     if identity_fn is not None:
         # Shards take precedence over the flat file. Regrouping different
         # versions by date/uuid could let an older fact shadow a tombstone.
         for row, key in zip(rows, keys):
             identity = identity_fn(row)
-            if identity is not None and identities.setdefault(identity, key) != key:
+            if identity is None:
+                requires_rename = True
+            elif identities.setdefault(identity, key) != key:
                 raise ValueError("conflicting legacy facts")
+
+    # Publishing separate links can leave a visible prefix on interruption.
+    # Without reader-side deduplication it would duplicate the flat rows
+    # forever. Even an existing empty directory belongs to another writer.
+    if requires_rename and os.path.lexists(archive_dir):
+        return None
 
     remaining = Counter(keys)
     observed = {}
@@ -647,7 +656,7 @@ def _migration_pending_rows(
         if remaining[key]:
             pending.append(row)
             remaining[key] -= 1
-    return pending, observed
+    return pending, observed, requires_rename
 
 
 def _migration_snapshot(folder: str) -> dict[str, bytes]:
@@ -665,6 +674,8 @@ def _publish_migration(
     observed: dict[str, bytes],
     staged: str,
     shard_count: int,
+    *,
+    requires_rename: bool,
 ) -> bool:
     """Revalidate the evidence for retiring the source before and after publishing."""
     staged_marker = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
@@ -679,10 +690,12 @@ def _publish_migration(
 
     if not os.path.lexists(archive_dir):
         os.rename(staged, archive_dir)
+    elif requires_rename:
+        # The directory appeared during staging, possibly still empty.
+        return False
     else:
-        # Link without replacing any file, including a concurrent writer's.
-        # Unsupported filesystems or interrupted publication retain the flat
-        # file. An ambiguous prefix blocks further imports.
+        # Only deduplicated facts may publish incrementally. A failed link
+        # keeps the original file and a retry can reuse earlier links.
         for name in fresh:
             os.link(os.path.join(staged, name), os.path.join(archive_dir, name))
         os.link(staged_marker, marker)
@@ -741,6 +754,8 @@ def migrate_flat_archive_to_shards_sync(
       Stage all groups and the sentinel before publishing any new shards.
       A failed write leaves the flat file intact as fallback (RFC §3.5.5).
       Retry can reuse identical copies only for identity-deduplicated facts.
+      Reflections and facts without a usable identity require publication by
+      directory rename. An existing destination defers the entire import.
       Unreadable, ambiguous or conflicting inputs defer migration. entries_count
       includes all source entries; shards_written counts newly published shards.
 
@@ -759,7 +774,10 @@ def migrate_flat_archive_to_shards_sync(
         data = json.loads(source.decode("utf-8"), object_pairs_hook=_migration_object)
         if not isinstance(data, list):
             raise ValueError("invalid legacy archive")
-        pending, observed = _migration_pending_rows(data, archive_dir, identity_fn)
+        plan = _migration_pending_rows(data, archive_dir, identity_fn)
+        if plan is None:
+            return False, 0, 0
+        pending, observed, requires_rename = plan
     except (OSError, ValueError, RecursionError) as exc:
         logger.warning("[ArchiveShard] Deferring legacy archive migration (%s)", type(exc).__name__)
         return False, 0, 0
@@ -785,7 +803,10 @@ def migrate_flat_archive_to_shards_sync(
             "shards": total_shards,
         })
 
-        if not _publish_migration(flat_path, source, archive_dir, observed, staged, total_shards):
+        if not _publish_migration(
+            flat_path, source, archive_dir, observed, staged, total_shards,
+            requires_rename=requires_rename,
+        ):
             return False, 0, 0
 
     logger.info(
