@@ -23,6 +23,7 @@ class Event:
     line: int
     fields: frozenset[str] | None = None
     source: Path | None = None
+    reference_only: bool = False
 
 
 def _name(expr: ast.AST) -> str:
@@ -87,6 +88,29 @@ def may_send(source: bytes) -> bool:
 
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _main_dispatch_tests(endpoint: _Function) -> Iterator[ast.expr]:
+    """Only an endpoint's dispatch branches prove a main action is handled.
+
+    Early handlers finish the current frame. The remaining if/elif chain has
+    a fallback for unknown actions. Nested read-only/superseded filters,
+    ingress checks and logging must still be spell-checked, but cannot stand
+    in for the active connection's handler.
+    """
+    for loop in ast.walk(endpoint):
+        if not isinstance(loop, ast.While):
+            continue
+        for stmt in loop.body:
+            if not isinstance(stmt, ast.If):
+                continue
+            branches = [stmt]
+            while len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
+                stmt = stmt.orelse[0]
+                branches.append(stmt)
+            for branch in branches:
+                if stmt.orelse or isinstance(branch.body[-1], (ast.Continue, ast.Return, ast.Break)):
+                    yield branch.test
 
 
 class _Flow(ast.NodeVisitor):
@@ -398,29 +422,40 @@ class _Flow(ast.NodeVisitor):
                 yield protocol, payload
 
     def _frames(self, protocol: str, value: ast.expr, at: int, *,
-                bindings=None, calls=frozenset()) -> Iterator[Event]:
+                bindings=None, calls=frozenset(), whole=True) -> Iterator[Event]:
         """Follow only whole-envelope expressions. Nested data is never a frame."""
-        todo = [value]
+        todo = [(value, whole)]
         seen = set()
         tag = "kind" if protocol == "BrowserViewingEventKind" else "type"
         while todo:
-            for node in self.origins(todo.pop(), at=at, bindings=bindings):
+            expr, complete = todo.pop()
+            origins = list(self.origins(expr, at=at, bindings=bindings))
+            # Literal patches may add required keys before the send. Only flag
+            # keys missing from every possible mapping; arbitrary spreads and
+            # computed keys leave the envelope open.
+            fields = None
+            if complete and all(isinstance(origin, ast.Dict) for origin in origins):
+                keys = {_string(key) for origin in origins for key in origin.keys}
+                if None not in keys:
+                    fields = frozenset(keys)
+            complete = complete and len(origins) == 1
+            for node in origins:
                 if node in seen:
                     continue
                 seen.add(node)
                 if isinstance(node, ast.Dict):
                     for key, item in zip(node.keys, node.values):
                         if key is None:
-                            todo.append(item)
+                            todo.append((item, False))
                         elif any(_string(origin) == tag for origin in self.origins(key)):
                             for name in self._tags(item, bindings):
                                 if name == "websocket.send":
-                                    todo.extend(v for k, v in zip(node.keys, node.values) if _string(k) == "text")
+                                    todo.extend((v, True) for k, v in zip(node.keys, node.values) if _string(k) == "text")
                                 else:
-                                    yield Event(protocol, name, item.lineno)
+                                    yield Event(protocol, name, item.lineno, fields)
                     continue
                 for path, flow, expr in self._imported(node):
-                    for event in flow._frames(protocol, expr, expr.lineno):
+                    for event in flow._frames(protocol, expr, expr.lineno, whole=complete):
                         yield replace(event, source=path)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     try:
@@ -428,7 +463,8 @@ class _Flow(ast.NodeVisitor):
                     except ValueError:
                         continue
                     if isinstance(raw, dict) and tag in raw:
-                        yield Event(protocol, raw[tag] if isinstance(raw[tag], str) else None, node.lineno)
+                        yield Event(protocol, raw[tag] if isinstance(raw[tag], str) else None,
+                                    node.lineno, frozenset(raw) if complete else None)
                 if not isinstance(node, ast.Call):
                     continue
                 if node in self.sources and node not in calls:
@@ -437,24 +473,24 @@ class _Flow(ast.NodeVisitor):
                     active = {**(bindings or {}), **self.arguments[node]}
                     for returned in self.sources[node]:
                         yield from self._frames(protocol, returned, returned.lineno,
-                                                bindings=active, calls=calls | {node})
+                                                bindings=active, calls=calls | {node}, whole=complete)
                 names = self._names(node.func)
                 if names.intersection({"dict", "dumps", "_dumps", "copy", "deepcopy", "serialize"}):
-                    wrapped = _arg(node, 0, "obj", "value")
+                    wrapped = _arg(node, 0) if "dict" in names else _arg(node, 0, "obj", "value")
                     if wrapped is not None:
-                        todo.append(wrapped)
+                        todo.append((wrapped, complete and not ("dict" in names and node.keywords)))
                     if "dict" in names and node.keywords:
-                        todo.append(_keyword_dict(node))
+                        todo.append((_keyword_dict(node), complete and wrapped is None))
                     if "copy" in names and isinstance(node.func, ast.Attribute):
-                        todo.append(node.func.value)
+                        todo.append((node.func.value, complete))
                 for target in self.origins(node.func):
                     if not isinstance(target, ast.Attribute) or target.attr != "frame":
                         continue
                     for member in self.origins(target.value):
                         if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
-                            fields = {kw.arg for kw in node.keywords}
+                            keywords = {kw.arg for kw in node.keywords}
                             yield Event(protocol, member.attr.lower(), node.lineno,
-                                        None if None in fields else frozenset(fields))
+                                        None if None in keywords else frozenset(keywords))
 
     def _actions(self) -> Iterator[Event]:
         """Match comparisons against the inbound discriminator, not business data."""
@@ -470,11 +506,18 @@ class _Flow(ast.NodeVisitor):
             protocol, key = "PluginRpcAction", "type"
         else:
             return
+        dispatch = {
+            test for fn in self.functions.get("websocket_endpoint", ())
+            for test in _main_dispatch_tests(fn)
+        }
         for function, node in self.comparisons:
             if protocol == "VisitTransportAction" and function != "_handle_frame":
                 continue
             if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
                 continue
+            reference_only = protocol == "WsAction" and (
+                node not in dispatch or not isinstance(node.ops[0], (ast.Eq, ast.In))
+            )
             for test, value in [(node.left, node.comparators[0]), (node.comparators[0], node.left)]:
                 if protocol == "BrowserViewingActionKind" and _name(test) == "body" and isinstance(value, ast.Dict):
                     for field, item in zip(value.keys, value.values):
@@ -493,7 +536,7 @@ class _Flow(ast.NodeVisitor):
                         options = item.elts if isinstance(item, (ast.Tuple, ast.List, ast.Set)) else [item]
                         for option in options:
                             for tag in self._tags(option):
-                                yield Event(protocol, tag, option.lineno)
+                                yield Event(protocol, tag, option.lineno, reference_only=reference_only)
 
     def collect(self) -> set[Event]:
         self.link_calls()
@@ -517,7 +560,7 @@ def _keyword_dict(node: ast.Call) -> ast.Dict:
 
 
 def scan_source(path: Path, source: str | bytes, *, root: Path | None = None) -> set[Event]:
-    """Return protocol, discriminator, source line and known constructor keys."""
+    """Return wire names, known payload keys and non-dispatch references."""
     flow = _Flow(path, root)
     flow.visit(ast.parse(source, filename=str(path)))
     return flow.collect()

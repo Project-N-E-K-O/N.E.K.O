@@ -215,6 +215,92 @@ def test_static_frame_shape_and_unresolved_discriminator_fail_without_running_ap
     assert issues == {"WS_FIELDS", "WS_DYNAMIC_TYPE"}
 
 
+@pytest.mark.parametrize("source", [
+    'ws.send_json({"type": "response_discarded", "will_retry": False})',
+    'payload = dict(type="response_discarded", will_retry=True); ws.send_json(payload)',
+    'payload = {"type": "response_discarded", "will_retry": retry}; payload["id"] = 1; ws.send_json(payload)',
+    'payload = {}; payload.update(type="response_discarded"); payload["will_retry"] = retry; ws.send_json(payload)',
+    'ws.send_json({"type": "response_discarded"} | {"will_retry": retry})',
+    'ws.send_text(json.dumps({"type": "response_discarded", "will_retry": retry}))',
+    'ws.send_text(\'{"type":"response_discarded","will_retry":false}\')',
+])
+def test_literal_envelopes_require_the_registered_keys(source):
+    (valid,) = _events(source)
+    assert validate_event(REGISTRY, SOURCE, valid) is None
+    (changed,) = _events(source.replace("will_retry", "wi1l_retry"))
+    assert "WS_FIELDS response_discarded missing will_retry" in validate_event(REGISTRY, SOURCE, changed)
+
+
+def test_partial_mappings_are_not_treated_as_complete_envelopes():
+    events = _events("""
+        payload = {"type": "audio_chunk"}
+        payload["speech_id"] = key
+        ws.send_json(payload)
+        ws.send_json({"type": "audio_done", **dynamic})
+        ws.send_json(dict({"type": "audio_done"}, speech_id=key))
+        ws.send_json({"type": "audio_chunk"} | metadata)
+        ws.send_json({"type": "new_wire_value", **metadata})
+    """)
+    assert len(events) == 5
+    errors = [validate_event(REGISTRY, SOURCE, e) for e in events]
+    assert [e.split(" ", 1)[1] for e in errors if e] == ["WS_UNKNOWN_TYPE WsEventType.new_wire_value"]
+
+
+def test_only_main_dispatch_branches_count_as_action_handlers(tmp_path):
+    # Keep both the gate and the read-only path alive while deleting handlers.
+    schema = tmp_path / SCHEMA
+    types = tmp_path / TYPES
+    router = tmp_path / "main_routers/websocket_router.py"
+    for path in (schema, types, router):
+        path.parent.mkdir(parents=True)
+    schema.write_text(dedent("""
+        class WsEventType(StrEnum):
+            PONG = "pong"
+        class WsAction(StrEnum):
+            BROWSER_PAIRING = "browser_pairing"
+            PING = "ping"
+            STREAM_DATA = "stream_data"
+            NEW_ACTION = "new_action"
+    """), encoding="utf-8")
+    types.write_text(render_types(read_registry(schema)), encoding="utf-8")
+    source = dedent("""
+        def log_request(message):
+            if message.get("action") == "new_action":
+                record()
+
+        async def websocket_endpoint(websocket):
+            while True:
+                message = await read()
+                if readonly:
+                    if message.get("action") == "ping":
+                        await websocket.send_json({"type": "pong"})
+                    continue
+                action = message.get("action")
+                if action in ("stream_data", "browser_pairing"):
+                    observe()
+                if action == "browser_pairing":
+                    pair()
+                    continue
+                if action == "stream_data":
+                    stream()
+                elif action in ("ping", "new_action"):
+                    respond()
+                else:
+                    reject()
+    """)
+    router.write_text(source, encoding="utf-8")
+    assert check(tmp_path) == []
+    for expr, missing in (
+        ('action == "browser_pairing"', "browser_pairing"),
+        ('action == "stream_data"', "stream_data"),
+        ('action in ("ping", "new_action")', "new_action, ping"),
+    ):
+        router.write_text(source.replace(expr, "False"), encoding="utf-8")
+        assert check(tmp_path) == [f"{SCHEMA.as_posix()} WS_UNOBSERVED WsAction: {missing}"]
+    router.write_text(source.replace("new_action", "bad_action", 1), encoding="utf-8")
+    assert any("WS_UNKNOWN_TYPE WsAction.bad_action" in error for error in check(tmp_path))
+
+
 def test_action_and_auxiliary_protocols_do_not_grant_chat_event_names():
     action = _events("""
         cmd = message.get("action")

@@ -123,7 +123,7 @@ def check(root: Path, *, write: bool = False) -> list[str]:
             for event in scan_source(relative, source, root=root):
                 if problem := validate_event(registry, relative, event):
                     errors.append(problem)
-                elif event.name is not None:
+                elif event.name is not None and not event.reference_only:
                     seen[event.protocol].add(event.name)
     for protocol, members in registry.items():
         missing = set(members) - seen[protocol]
