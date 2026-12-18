@@ -6199,7 +6199,7 @@
 
                 // -------- request_screenshot (existing path, unrelated to capture bridge) --------
                 } else if (response.type === 'request_screen_inspection') {
-                    import('/static/app/app-screen-inspection.js')
+                    import('/static/dist/app-shell/neko-screen-inspection.js')
                         .then(mod => mod.handleScreenInspection(response, S, _thisSocket))
                         .catch(() => {
                             if (_thisSocket === S.socket && _thisSocket.readyState === WebSocket.OPEN) {

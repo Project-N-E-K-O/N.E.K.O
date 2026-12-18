@@ -342,7 +342,7 @@ test('door walk is desktop-only and stays inside the desktop interaction module'
   const template = fs.readFileSync(templatePath, 'utf8');
   const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
   const css = fs.readFileSync(cssPath, 'utf8');
-  const sensingIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
+  const sensingIndex = template.indexOf('data-init-domain="app-desktop-window-sensing"');
   const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');
 
   assert.ok(sensingIndex >= 0 && domainIndex > sensingIndex);

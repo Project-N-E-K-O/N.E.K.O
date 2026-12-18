@@ -1,4 +1,5 @@
 import { ensureAppShellRegistry } from '../runtime-registry';
+import { registerMediaDomains, registerPetMediaDomains } from '../media';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
 import { registerAvatarUiButtonsBaseDomain } from '../avatar/floating-controls';
 import { registerAvatarUiButtonsDesktopWindowDomain } from '../avatar/desktop-window';
@@ -21,3 +22,5 @@ registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerMediaDomains(registry);
+registerPetMediaDomains(registry);

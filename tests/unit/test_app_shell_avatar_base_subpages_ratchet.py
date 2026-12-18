@@ -197,7 +197,7 @@ def test_domain_sources_and_entries_register_complete_avatar_directory_and_20_fi
 
 
 def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
-    """Verify pages_router.py removed _AVATAR_UI_BUTTON_ASSET_PATHS and versions all 5 app-shell outputs."""
+    """Verify pages_router.py removed _AVATAR_UI_BUTTON_ASSET_PATHS and versions all app-shell outputs."""
     router_src = PAGES_ROUTER_PATH.read_text(encoding="utf-8")
     assert "_AVATAR_UI_BUTTON_ASSET_PATHS" not in router_src
     assert "static/avatar/avatar-ui-buttons" not in router_src
@@ -208,6 +208,9 @@ def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
         REPO_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-drawing-guess.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-screen-inspection.js",
         REPO_ROOT / "static/dist/app-shell/init.js",
     }
     assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == expected_app_shell_paths

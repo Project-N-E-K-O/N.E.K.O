@@ -6,7 +6,79 @@
  * ownership of MicLease, provider routing, teardown, and the SessionControlStore
  * voice start flow; this module only carries bounded same-origin control messages.
  */
-(function () {
+interface VoiceRoute {
+    active: boolean;
+    gameType: string;
+    sessionId: string;
+    routeInstanceId: string;
+}
+interface VoiceRequest {
+    message_id?: string;
+    storage_nonce?: string;
+    sender_id?: string;
+    request_id?: string;
+    game_type?: string;
+    session_id?: string;
+    sdk_route_instance_id?: string;
+    action?: string;
+    type?: string;
+}
+interface StateUpdate {
+    active?: boolean;
+    available?: boolean;
+    starting?: boolean;
+    ok?: boolean;
+    reason?: string;
+    request_id?: string;
+}
+interface StartReceipt {
+    origin: 'game_voice_control';
+    accepted: boolean;
+    voiceStartEpoch: number | null;
+    captureToken: unknown;
+    committed: boolean;
+    outcome: string;
+}
+interface StartAttempt {
+    attribution: 'none' | 'already_active' | 'observed' | 'command';
+    receipt: StartReceipt | null;
+    issued: boolean;
+}
+interface VoiceState {
+    gameRouteActive?: boolean;
+    gameRouteGameType?: string;
+    gameRouteLanlanName?: string;
+    gameRouteSessionId?: string;
+    gameRouteInstanceId?: string;
+    gameVoiceTranscriptionMode?: string;
+    gameVoiceTranscriptionProvider?: string;
+    gameVoiceTranscriptionReady?: boolean;
+    gameVoiceTranscriptionReason?: string;
+    voiceInputRouteBlocked?: boolean;
+    voiceStartPending?: boolean;
+    voiceSessionStartEpoch?: number;
+    isMicMuted?: boolean;
+    isRecording?: boolean;
+}
+type DetailHandler = (event: Event & { detail?: Record<string, string> }) => void;
+declare const window: Window & {
+    appState: VoiceState;
+    CustomEvent: typeof CustomEvent;
+    isMicStarting?: boolean;
+    nekoSessionControl?: {
+        hasAction?(action: string): boolean;
+        isMicActive?(): boolean;
+        canStartVoice?(): boolean;
+        startVoice?(options: { reason: string }): unknown;
+    };
+    stopMicCapture?(): unknown;
+    micStartTokenOwnsLiveCapture?(token: unknown): boolean;
+    hostMicrophoneCaptureLive?(): boolean;
+    hostMicrophoneCaptureReopening?(): boolean;
+    offerVoiceStartReceipt?(receipt: StartReceipt | null): void;
+};
+
+export function init(): void {
     'use strict';
 
     var CHANNEL_NAME = 'neko_game_voice_control_channel';
@@ -18,23 +90,23 @@
     var S = window.appState;
     var disposed = false;
     var commandInFlight = false;
-    var stateTimer = null;
+    var stateTimer: ReturnType<typeof setInterval> | null = null;
     var lastStateFingerprint = '';
-    var storageHandler = null;
-    var windowEventHandler = null;
-    var gameWindowStateHandler = null;
-    var transcriptionStateHandler = null;
-    var voiceTranscriptHandler = null;
-    var channel = null;
-    var seenMessageIds = new Set();
-    var seenMessageOrder = [];
+    var storageHandler: ((event: StorageEvent) => void) | null = null;
+    var windowEventHandler: DetailHandler | null = null;
+    var gameWindowStateHandler: DetailHandler | null = null;
+    var transcriptionStateHandler: DetailHandler | null = null;
+    var voiceTranscriptHandler: DetailHandler | null = null;
+    var channel: BroadcastChannel | null = null;
+    var seenMessageIds = new Set<string>();
+    var seenMessageOrder: string[] = [];
 
     if (!S) {
         console.warn('[GameVoiceControl] appState unavailable; host bridge not started');
         return;
     }
 
-    function currentRoute() {
+    function currentRoute(): VoiceRoute {
         return {
             active: S.gameRouteActive === true,
             gameType: String(S.gameRouteGameType || ''),
@@ -43,7 +115,7 @@
         };
     }
 
-    function currentVoiceState(extra, routeOverride) {
+    function currentVoiceState(extra: StateUpdate = {}, routeOverride?: VoiceRoute) {
         var route = routeOverride || currentRoute();
         var sessionControl = window.nekoSessionControl;
         var hasVoiceStartControl = !!(
@@ -90,7 +162,7 @@
         }, extra || {});
     }
 
-    function postMessage(payload, ephemeral) {
+    function postMessage<T extends { type: string; message_id?: string }>(payload: T, ephemeral?: boolean) {
         if (disposed) return false;
         var messageId = String(payload && payload.message_id || (
             'voice-message-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9)
@@ -143,7 +215,7 @@
         return posted;
     }
 
-    function broadcastState(extra, force, routeOverride) {
+    function broadcastState(extra: StateUpdate, force: boolean, routeOverride?: VoiceRoute) {
         var state = currentVoiceState(extra, routeOverride);
         var fingerprint = JSON.stringify([
             state.available,
@@ -170,7 +242,7 @@
         return state;
     }
 
-    function routeMatches(request) {
+    function routeMatches(request: VoiceRequest) {
         var route = currentRoute();
         if (!route.active) return false;
         if (String(request.game_type || '') !== route.gameType) return false;
@@ -189,13 +261,18 @@
         return requestedRouteInstanceId === route.routeInstanceId;
     }
 
-    function routeSnapshotIsCurrent(snapshot) {
+    function routeSnapshotIsCurrent(snapshot: VoiceRoute) {
         var route = currentRoute();
         return route.active === true
             && snapshot
             && route.gameType === snapshot.gameType
             && route.sessionId === snapshot.sessionId
             && route.routeInstanceId === snapshot.routeInstanceId;
+    }
+
+    // The host may have updated this flag while a start command was awaiting settlement.
+    function isRecordingNow(): boolean {
+        return S.isRecording === true;
     }
 
     function voiceStartSettled() {
@@ -218,7 +295,7 @@
             && window.isMicStarting !== true;
     }
 
-    async function waitFor(predicate, timeoutMs) {
+    async function waitFor(predicate: () => boolean, timeoutMs: number) {
         var deadline = Date.now() + timeoutMs;
         while (!disposed && Date.now() < deadline) {
             if (predicate()) return true;
@@ -240,11 +317,11 @@
     // capture generation it ran under, whether that capture ever committed,
     // and how the start finally ended. The receipt is local to this command,
     // so a later start cannot overwrite what this one reports.
-    function createStartAttempt() {
+    function createStartAttempt(): StartAttempt {
         return { attribution: 'none', receipt: null, issued: false };
     }
 
-    function createStartReceipt() {
+    function createStartReceipt(): StartReceipt {
         return {
             origin: 'game_voice_control',
             accepted: false,
@@ -255,7 +332,7 @@
         };
     }
 
-    function startReceiptOutcome(attempt) {
+    function startReceiptOutcome(attempt: StartAttempt) {
         if (!attempt || attempt.attribution !== 'command') {
             return attempt && attempt.issued ? 'not_started' : 'not_applicable';
         }
@@ -273,12 +350,12 @@
         return lifecycleOpen ? 'pending' : 'cancelled';
     }
 
-    function startReport(attempt) {
+    function startReport(attempt: StartAttempt) {
         var receipt = attempt && attempt.attribution === 'command' ? attempt.receipt : null;
         var committed = !!(receipt && receipt.committed === true);
         var captureLive = committed
             && typeof window.micStartTokenOwnsLiveCapture === 'function'
-            && window.micStartTokenOwnsLiveCapture(receipt.captureToken) === true;
+            && window.micStartTokenOwnsLiveCapture(receipt!.captureToken) === true;
         // The host snapshot asks the capture module whether a pipeline is
         // actually live: during a device switch S.isRecording stays true while
         // the old graph is gone and the new one has not committed. That window
@@ -300,7 +377,7 @@
         };
     }
 
-    async function startOfficialVoiceSession(attempt) {
+    async function startOfficialVoiceSession(attempt: StartAttempt) {
         if (S.isRecording === true) {
             attempt.attribution = 'already_active';
             return true;
@@ -310,7 +387,7 @@
             // path may treat it as this command's.
             attempt.attribution = 'observed';
             await waitFor(voiceStartSettled, COMMAND_TIMEOUT_MS);
-            return S.isRecording === true;
+            return isRecordingNow();
         }
         // A start was needed from here on; if none gets accepted the outcome
         // is 'not_started', not 'not_applicable'.
@@ -323,7 +400,7 @@
         }
         var receipt = createStartReceipt();
         var canAttribute = typeof window.offerVoiceStartReceipt === 'function';
-        if (canAttribute) window.offerVoiceStartReceipt(receipt);
+        if (canAttribute) window.offerVoiceStartReceipt!(receipt);
         var startResult;
         try {
             startResult = sessionControl.startVoice({ reason: 'game_voice_control' });
@@ -331,7 +408,7 @@
             // startVoice() dispatches synchronously and the handler takes the
             // receipt before its first await; clear an untaken one so it can
             // never attach to a later, unrelated press.
-            if (canAttribute) window.offerVoiceStartReceipt(null);
+            if (canAttribute) window.offerVoiceStartReceipt!(null);
         }
         if (startResult === false) {
             return false;
@@ -353,7 +430,7 @@
             return voiceStartSettled()
                 && (!attempt.receipt || startReceiptOutcome(attempt) !== 'pending');
         }, COMMAND_TIMEOUT_MS);
-        return S.isRecording === true;
+        return isRecordingNow();
     }
 
     async function stopOfficialVoiceSession() {
@@ -364,7 +441,7 @@
         return voiceStopSettled();
     }
 
-    async function handleRequest(request) {
+    async function handleRequest(request: VoiceRequest | null | undefined) {
         if (disposed || !request || request.type !== 'game_voice_control_request') return;
         if (request.sender_id === senderId) return;
         var action = String(request.action || 'query');
@@ -405,7 +482,7 @@
                 || S.voiceStartPending === true
                 || window.isMicStarting === true;
             var effectiveAction = action === 'toggle'
-                ? ((S.isRecording === true || S.voiceStartPending === true || window.isMicStarting === true) ? 'stop' : 'start')
+                ? (voiceWasActive ? 'stop' : 'start')
                 : action;
             var ok = effectiveAction === 'start'
                 ? await startOfficialVoiceSession(startAttempt)
@@ -498,14 +575,14 @@
         }
     }
 
-    function acceptMessage(message) {
+    function acceptMessage(message: VoiceRequest | null | undefined) {
         var messageId = String(message && (message.message_id || message.storage_nonce) || '');
         if (messageId) {
             if (seenMessageIds.has(messageId)) return;
             seenMessageIds.add(messageId);
             seenMessageOrder.push(messageId);
             while (seenMessageOrder.length > 128) {
-                seenMessageIds.delete(seenMessageOrder.shift());
+                seenMessageIds.delete(seenMessageOrder.shift()!);
             }
         }
         void handleRequest(message);
@@ -669,4 +746,4 @@
     window.addEventListener('pagehide', dispose);
     window.addEventListener('beforeunload', dispose);
     broadcastState({}, true);
-})();
+}

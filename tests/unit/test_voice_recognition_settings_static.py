@@ -2,11 +2,13 @@ import json
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
 APP_STATE = ROOT / "static" / "app" / "app-state.js"
 APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
-APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
 AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"
 SETTINGS_STORE = ROOT / "static" / "app" / "app-settings-store.js"
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"

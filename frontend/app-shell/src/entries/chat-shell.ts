@@ -1,4 +1,5 @@
 import { ensureAppShellRegistry } from '../runtime-registry';
+import { registerMediaDomains } from '../media';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
 import { registerChatHostCoreDomain } from '../chat-host';
 import { registerChatHostSurfaceDomain } from '../chat-host/surface';
@@ -13,3 +14,4 @@ registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerMediaDomains(registry);

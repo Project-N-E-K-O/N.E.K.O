@@ -48,11 +48,13 @@ import pytest
 
 from tests.node_harness import run_node_script
 
+from tests.static_app_parts import production_frontend_script_paths, resolve_migrated_part_path
+
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
 APP_STATE_PATH = _STATIC_APP / "app-state.js"
-APP_BUTTONS_PATH = _STATIC_APP / "app-buttons.js"
+APP_BUTTONS_PATH = resolve_migrated_part_path(_STATIC_APP / "app-buttons.js")
 APP_WEBSOCKET_PATH = _STATIC_APP / "app-websocket.js"
-APP_AUDIO_CAPTURE_PATH = _STATIC_APP / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(_STATIC_APP / "app-audio-capture.js")
 APP_SETTINGS_PATH = _STATIC_APP / "app-settings.js"
 
 # Shared prologue: the real ownership helpers, the two real stand-down checks,
@@ -811,7 +813,7 @@ def test_the_epoch_is_minted_at_exactly_one_call_site():
     ``claimSessionStart`` instead and the enclosing-function check reddens.
     """
     found = Counter()
-    for path in sorted(_STATIC_APP.parent.rglob("*.js")):
+    for path in production_frontend_script_paths():
         source = path.read_text(encoding="utf-8", errors="replace")
         for match in _EPOCH_WRITE.finditer(source):
             line = source[source.rfind("\n", 0, match.start()) + 1:

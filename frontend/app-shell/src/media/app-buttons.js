@@ -5,7 +5,7 @@
  * Handles: mic, screen, stop, mute, reset, return, text-send, screenshot,
  *          text-input keydown, screenshot thumbnail management, emotion analysis.
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -5590,4 +5590,4 @@
     };
 
     window.appButtons = mod;
-})();
+}

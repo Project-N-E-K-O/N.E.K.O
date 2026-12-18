@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -305,7 +306,7 @@ test('Live2D and PNGTuber main-page probes rely solely on #react-chat-window-roo
 });
 
 test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
-  const buttonsSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+  const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
 
   function makeFakeElement(tag) {
     let innerHtmlVal = '';
@@ -1071,9 +1072,7 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = rel.startsWith('static/app/app-ui/')
-      ? readMigratedPartSource(rel, { repoRoot: ROOT })
-      : fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = readMigratedPartSource(rel, { repoRoot: ROOT });
     for (const pattern of forbiddenPatterns) {
       const match = src.match(pattern);
       assert.equal(

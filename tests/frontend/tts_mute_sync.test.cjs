@@ -4,13 +4,11 @@
 // The backend field behind POST /api/config/tts_mute is the same one the AI Service
 // page's "disable speech" switch writes. So the volume control only undoes what it
 // turned off itself, and never treats that switch as "muted" on its own.
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 
-const root = path.resolve(__dirname, '../..');
-const source = fs.readFileSync(path.join(root, 'static/app/app-audio-playback.js'), 'utf8');
+const source = flatDomainScript('static/app/app-audio-playback.js');
 
 function extractFunction(name) {
     const start = source.indexOf('function ' + name + '(');

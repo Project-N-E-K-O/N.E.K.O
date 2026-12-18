@@ -1,5 +1,6 @@
 'use strict';
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -391,7 +392,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     vm.createContext(ctx);
 
     // Load app-buttons.js without any #sidebar DOM elements.
-    const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-buttons.js'), 'utf8');
+    const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(buttonsSrc, ctx, { filename: 'static/app/app-buttons.js' });
     assert.doesNotThrow(() => win.appButtons.init());
     for (const action of Object.values(ACTIONS)) {
@@ -446,7 +447,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     assert.equal(reconnectCalls, 1);
 
     // 5) app-screen.js switchMicCapture / switchScreenSharing / resetScreenSharingControls work with zero #sidebar DOM.
-    const screenSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-screen.js'), 'utf8');
+    const screenSrc = flatDomainScript('static/app/app-screen.js');
     let micStartCount = 0;
     let micStopCount = 0;
     win.startMicCapture = async () => { micStartCount += 1; };
@@ -525,7 +526,7 @@ test('templates load session-control-store.js before app-state/app-buttons and 4
         const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
         const storeIdx = html.indexOf('/static/app/session-control-store.js?v={{ static_asset_version }}');
         const stateIdx = html.indexOf('/static/app/app-state.js');
-        const buttonsIdx = html.indexOf('/static/app/app-buttons.js');
+        const buttonsIdx = html.indexOf('data-init-domain="app-buttons"');
         assert.ok(storeIdx !== -1, `${rel} must load session-control-store.js`);
         assert.ok(storeIdx < stateIdx, `${rel} must load session-control-store.js before app-state.js`);
         assert.ok(storeIdx < buttonsIdx, `${rel} must load session-control-store.js before app-buttons.js`);
@@ -538,9 +539,7 @@ test('templates load session-control-store.js before app-state/app-buttons and 4
         'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
     ];
     for (const rel of noSyntheticClickFiles) {
-        const src = (rel.startsWith('static/app/app-interpage/') || rel.startsWith('static/app/app-ui/'))
-            ? readMigratedPartSource(rel, { repoRoot: REPO_ROOT })
-            : fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+        const src = readMigratedPartSource(rel, { repoRoot: REPO_ROOT });
         assert.equal(/micButton\.click\(/.test(src), false, `${rel} must not synthesize micButton.click()`);
         assert.equal(/resetSessionButton\.click\(/.test(src), false, `${rel} must not synthesize resetSessionButton.click()`);
     }
@@ -1013,7 +1012,7 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     ctx.globalThis = ctx;
     vm.createContext(ctx);
 
-    const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-buttons.js'), 'utf8');
+    const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(buttonsSrc, ctx, { filename: 'static/app/app-buttons.js' });
     win.appButtons.init();
 
@@ -1039,10 +1038,7 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
 });
 
 test('app-audio-capture startMicCapture zero-audio-track branch clears store state without ReferenceError', async () => {
-    const audioCaptureSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-audio-capture.js'),
-        'utf8'
-    );
+    const audioCaptureSrc = flatDomainScript('static/app/app-audio-capture.js');
     // Guard against any dangling removed local DOM button variables in app-audio-capture.js.
     for (const staleVar of ['_mic', '_mute', '_screen', '_stop', '_reset']) {
         assert.equal(

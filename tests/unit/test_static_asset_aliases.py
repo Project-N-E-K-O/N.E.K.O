@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 
 from utils.static_assets import (
+    LEGACY_APP_SHELL_ALIASES,
     LEGACY_STATIC_ASSET_ALIASES,
     BuiltinStaticFilesMixin,
     register_stylesheet_mime_type,
@@ -106,6 +107,33 @@ def test_legacy_url_serves_the_migrated_file(client, legacy):
     response = client.get(f"/static/{legacy}")
     assert response.status_code == 200
     assert response.content == (STATIC_DIR / LEGACY_STATIC_ASSET_ALIASES[legacy]).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("legacy", "filename"),
+    [
+        ("app/app-crop.js", "neko-crop-overlay.iife.js"),
+        ("app/app-screen-inspection.js", "neko-screen-inspection.js"),
+    ],
+)
+def test_legacy_clients_load_app_shell_assets_without_a_second_source(tmp_path, legacy, filename):
+    from utils.frontend_outputs import APP_SHELL_REQUIRED_FILES
+
+    assert filename in APP_SHELL_REQUIRED_FILES
+    assert not (STATIC_DIR / legacy).exists()
+    current = f"dist/app-shell/{filename}"
+    assert LEGACY_APP_SHELL_ALIASES[legacy] == current
+    assert resolve_legacy_static_asset_path(legacy.replace("/", "\\")) == current
+
+    # The CI unit-test checkout need not have built the frontend yet.
+    destination = tmp_path / current
+    destination.parent.mkdir(parents=True)
+    destination.write_text("/* app-shell */", encoding="utf-8")
+    app = FastAPI()
+    app.mount("/static", _BuiltinStaticFiles(directory=str(tmp_path)), name="static")
+    response = TestClient(app).get(f"/static/{legacy}?v=pc-system-crop-test")
+    assert response.status_code == 200
+    assert response.content == destination.read_bytes()
 
 
 def test_unaliased_missing_file_is_still_404(client):
