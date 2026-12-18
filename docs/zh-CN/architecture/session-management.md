@@ -1,6 +1,6 @@
 # 会话管理
 
-`LLMSessionManager` 是每个角色的聊天传输、LLM 客户端、TTS、热切换、工具回调和主动投递协调器。类在 `main_logic/core/manager.py` 中组装；领域方法位于 `lifecycle.py`、`streaming.py`、`turn.py`、`tts_runtime.py` 和 `proactive.py` 等 mixin 中。
+每个角色有一个 `LLMSessionManager`，由 `main_logic/core/manager.py` 组装。各 mixin 保留原有调用入口，将具体工作交给该管理器持有的协作对象。热切换客户端时，回复、工具和音频协调器仍沿用同一实例。
 
 ## 所有权模型
 
@@ -23,12 +23,12 @@ Manager 管理两种不同的 LLM 客户端：
         ├─ 串行化并发启动 / 等待跨模式启动
         ├─ 重新加载模型和音色配置
         ├─ 设置 session_ready = false
-        ├─ 获取记忆上下文并构造初始 prompt
-        ├─ 在局部变量中构造对应模式的客户端
-        ├─ 连接、绑定受保护回调、同步工具
-        ├─ compare-and-set 到 self.session
-        ├─ 按需启动或复用外部 TTS
-        └─ 刷新待处理输入；发送 session_started
+        ├─ 并行准备 TTS、记忆上下文和 LLM 会话
+        ├─ 组装提示词并构造当前模式的客户端
+        ├─ 先绑定带归属检查的回调，再连接客户端
+        ├─ 在锁内确认并接管会话，随后同步工具
+        ├─ 确定麦克风路由并写入排队的上下文
+        └─ 发送 session_started，再处理待发输入
 ```
 
 前端先收到 `session_preparing`。成功后收到 `session_started`；失败后收到 `session_failed`，半创建资源会被关闭。
@@ -44,7 +44,7 @@ Manager 管理两种不同的 LLM 客户端：
 上游客户端尚未完全就绪时也能接收输入：
 
 - 有序文本和图片在 `input_cache_lock` 下保存在 `pending_input_data`，激活后再刷新。
-- 音频经过最大 300 项的 `asyncio.Queue`。队列满时丢弃最旧条目，防止事件循环和麦克风采集无限增长内存。
+- 麦克风输入队列同时限制在 2 秒音频和 256 帧以内。队列满时，接收方先让出一次事件循环并复查路由。如果仍可提交的音频帧重试后依然无法入队，就清空积压并中止被打断的轮次。
 - 音频处理器启用时，传入的 48 kHz 麦克风块经过降噪，并转换为实时上游要求的 16 kHz 格式。
 - 每次 stream 操作都会快照 session 和 audio epoch；预处理过程中发生拆除或替换时丢弃该数据。
 
@@ -101,10 +101,16 @@ WebSocket 断连调用 `cleanup(expected_websocket=...)`。服务器主动关闭
 
 | 关注点 | 文件 |
 |---|---|
-| 属性所有权和 mixin 组装 | `main_logic/core/manager.py` |
-| 启动、热切换、结束、清理 | `main_logic/core/lifecycle.py` |
-| 输入缓存和音频流 | `main_logic/core/streaming.py` |
-| 轮次完成和中断 | `main_logic/core/turn.py` |
-| TTS worker 生命周期 | `main_logic/core/tts_runtime.py` |
-| Agent/主动回调投递 | `main_logic/core/proactive.py` |
+| 管理器组装 | `main_logic/core/manager.py` |
+| 启动和热切换 | `main_logic/core/lifecycle.py`, `main_logic/core/session_start_guard.py`, `main_logic/core/session_renewal.py` |
+| 客户端构造和重连 | `main_logic/core/client_bootstrap.py` |
+| 会话关闭和资源回收 | `main_logic/core/session_shutdown.py`, `main_logic/core/session_lifecycle.py` |
+| 输入缓存和麦克风采集 | `main_logic/core/streaming.py`, `main_logic/core/asr_audio_ingress.py` |
+| ASR 路由、共享状态和状态通知 | `main_logic/core/asr_runtime.py`, `main_logic/core/asr_pipeline.py` |
+| 回复归属、完成和中断 | `main_logic/core/turn.py`, `main_logic/core/reply_turn.py` |
+| 工具注册和调度 | `main_logic/core/tool_calling.py`, `main_logic/core/tool_dispatch.py` |
+| 语音设置和播放帧 | `main_logic/core/tts_runtime.py` |
+| TTS 线程和资源回收 | `main_logic/core/tts_pipeline.py`, `main_logic/core/tts_lifecycle.py` |
+| Agent 回调排队和投递 | `main_logic/core/proactive.py`, `main_logic/core/task_outcome.py` |
+| 主动搭话上下文和发布 | `main_logic/core/proactive_context.py`, `main_logic/core/proactive_stream.py` |
 | 浏览器 WebSocket 分派 | `main_routers/websocket_router.py` |

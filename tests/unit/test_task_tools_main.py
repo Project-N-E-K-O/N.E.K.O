@@ -867,7 +867,7 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
 
     # From this file, not from wherever the tests were started.
     sources = sorted((Path(__file__).resolve().parents[2] / "main_logic" / "core").glob("*.py"))
-    assert {"turn.py", "proactive.py", "streaming.py"} <= {path.name for path in sources}
+    assert {"turn.py", "proactive_stream.py", "streaming.py"} <= {path.name for path in sources}
     offenders: list[str] = []
     dropped: list[str] = []
     found: list[str] = []
@@ -921,7 +921,7 @@ def test_every_turn_end_put_on_the_queue_closes_what_the_turn_noted():
                 dropped.append(f"{path.name}:{node.name}")
 
     # The search found what it is about; an empty one would pass for nothing.
-    assert "turn.py:_queue_turn_end" in found and "proactive.py:finish_proactive_delivery" in found
+    assert "turn.py:_queue_turn_end" in found and "proactive_stream.py:finish_proactive_delivery" in found
     assert "turn.py:emit_mirror_turn_end" in found and "streaming.py:_emit_cooldown_turn_end_if_needed" in found
     assert offenders == []
     assert dropped == []
