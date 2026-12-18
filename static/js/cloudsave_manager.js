@@ -1495,7 +1495,7 @@
         expandButton.type = 'button';
         expandButton.className = 'cloudsave-item-expand';
 
-        // 展开箭头：登记表 chev-down（static/avatar/avatar-ui-icons.js），展开时 CSS 转 180°
+        // Expand arrow: registry icon chev-down (static/avatar/avatar-ui-icons.js); CSS rotates it 180deg when open.
         if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
             expandButton.appendChild(window.NekoIcons.create('chev-down', { className: 'cloudsave-item-expand-icon' }));
         }
