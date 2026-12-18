@@ -105,6 +105,42 @@ export interface ChatSurfaceSnapshot {
   [key: string]: unknown;
 }
 
+// Keep the existing extensible ChatSurfaceCommand for third-party callers.
+// Known commands have separate types for each direction of the bridge.
+export const CHAT_SURFACE_COMMAND_KINDS = Object.freeze([
+  'get-snapshot',
+  'request-open',
+  'request-close',
+  'request-surface-mode',
+  'acquire-lease',
+  'renew-lease',
+  'release-lease',
+  'reconcile-game-state',
+  'request-bounds',
+  'report-input-rects',
+  'report-viewport-committed',
+  'report-pointer-held',
+  'client-capabilities',
+] as const);
+export type ChatSurfaceCommandKind = typeof CHAT_SURFACE_COMMAND_KINDS[number];
+
+export const CHAT_RENDERER_COMMAND_KINDS = Object.freeze([
+  'probe-tutorial-active',
+  'compat-fade-out',
+  'compat-fade-in',
+  'focus-input',
+  'toggle-minimize',
+  'select-galgame-option',
+] as const);
+export type ChatRendererCommandKind = typeof CHAT_RENDERER_COMMAND_KINDS[number];
+
+export type ChatRendererCommand = { requestId: string } & (
+  | { kind: 'compat-fade-in' | 'compat-fade-out'; durationMs?: number }
+  | { kind: 'probe-tutorial-active' | 'focus-input' }
+  | { kind: 'toggle-minimize'; onlyIfCollapsed?: boolean }
+  | { kind: 'select-galgame-option'; optionIndex: number }
+);
+
 export interface ChatSurfaceCommand {
   kind: string;
   protocolVersion?: number;
