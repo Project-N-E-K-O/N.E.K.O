@@ -1864,6 +1864,7 @@ class LLMClientProvider:
         on_model_fallback: Callable[[ModelFallbackInfo], None] | None = None,
         prepare_fallback: FallbackPreparer | None = None,
         allow_fallback: Callable[[ModelConfig], bool] | None = None,
+        admit_single_attempt: Callable[[int], bool] | None = None,
         explicit_cache: bool = False,
     ) -> None:
         self._config = config
@@ -1884,6 +1885,9 @@ class LLMClientProvider:
         self.on_model_fallback = on_model_fallback
         self.prepare_fallback = prepare_fallback
         self.allow_fallback = allow_fallback
+        # Bounded callers can reserve the final estimated wire size. Each
+        # admission buys one attempt, so the caller owns any further retry.
+        self._admit_single_attempt = admit_single_attempt
         # Pictures each model would not take, by ``_image_key``. Kept separate
         # so a fallback model's refusal never hides images from the primary.
         self._withheld: set[str] = set()
@@ -2390,6 +2394,10 @@ class LLMClientProvider:
                         info.adjusted_max_tokens,
                     )
                     self._notify_model_fallback(info)
+                if self._admit_single_attempt is not None:
+                    estimate = await asyncio.to_thread(_estimate_wire_tokens, wire, wire_tools)
+                    if not self._admit_single_attempt(estimate):
+                        raise _Aborted
                 with suppress_token_tracking():
                     iterator = client.astream(wire, **overrides).__aiter__()
                 try:
@@ -2432,6 +2440,8 @@ class LLMClientProvider:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - classified below; re-raised unless handled
+                    if self._admit_single_attempt is not None:
+                        raise  # No replay, even when the SDK supports a second, non-streaming request.
                     any_emitted = request_emitted_output or builder.emitted_output
                     kind = image_refusal(exc) if with_images and not any_emitted else None
                     if kind is not None:
