@@ -2373,8 +2373,12 @@ async def archive_numeric_session(request: Request):
                         guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if drained is None:
-                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        reset_done = await _reset_writing_archive_receipt(
+                            config_manager, store, receipt
+                        )
                         receipt = None
+                        if not reset_done:
+                            return _error("numeric_archive_memory_failed", 502)
                         return _error("catgirl_changed_requires_new_session", 409)
                     retraction_binding = drained
                     _require_casting_still_on(config_manager, cast_admitted)
@@ -2390,9 +2394,15 @@ async def archive_numeric_session(request: Request):
                     if renamed is None:
                         # The character answers to no name now (removed, or the switch turned off
                         # after a rename): its old name may already belong to someone else, so the
-                        # summary must not be written under it. Keep the receipt retryable.
-                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        # summary must not be written under it. Keep the receipt retryable; if it
+                        # cannot be returned to pending, report that instead of a retryable
+                        # conflict.
+                        reset_done = await _reset_writing_archive_receipt(
+                            config_manager, store, receipt
+                        )
                         receipt = None
+                        if not reset_done:
+                            return _error("numeric_archive_memory_failed", 502)
                         return _error("catgirl_changed_requires_new_session", 409)
                     if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
                         break
@@ -2465,9 +2475,12 @@ async def archive_numeric_session(request: Request):
             raise
         except _CastingRevokedError:
             # Casting was switched off mid-flight. Nothing is committed locally, and the receipt
-            # stays retryable with the same archive_request_id.
+            # stays retryable with the same archive_request_id. A receipt that could not be
+            # returned to pending still says "writing", so report the storage failure instead of
+            # a retryable conflict.
             if store is not None and receipt is not None and receipt.get("status") == "writing":
-                await _reset_writing_archive_receipt(config_manager, store, receipt)
+                if not await _reset_writing_archive_receipt(config_manager, store, receipt):
+                    return _error("numeric_archive_memory_failed", 502)
             return _error("catgirl_changed_requires_new_session", 409)
         except Exception:
             if store is not None and receipt is not None and receipt.get("status") == "writing":
@@ -2479,8 +2492,11 @@ async def _reset_writing_archive_receipt(
     config_manager: Any,
     store: NumericV2ArchiveStore,
     receipt: Mapping[str, Any],
-) -> None:
-    """Return a failed archive to pending from a fresh read under the lifecycle locks."""
+) -> bool:
+    """Return a failed archive to pending from a fresh read under the lifecycle locks.
+
+    Returns False when the receipt could not be rewritten and may still say "writing".
+    """
 
     try:
         async with character_config_mutation_lock, numeric_v2_story_session_guard(
@@ -2491,7 +2507,8 @@ async def _reset_writing_archive_receipt(
             if current is not None and current.get("status") == "writing":
                 await store.aupdate(current, status="pending")
     except (NumericV2ArchiveError, NumericV2StoreError):
-        pass
+        return False
+    return True
 
 
 @router.post("/session/archive/skip")

@@ -1610,3 +1610,58 @@ def test_skipping_a_cast_session_stops_between_queued_retractions_when_casting_i
     assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
     assert len(retractions) == 1, retractions
     assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 1
+
+
+def test_archiving_a_cast_session_reports_a_storage_failure_when_the_receipt_cannot_reset(
+    tmp_path, monkeypatch
+):
+    """A receipt that could not be returned to pending is not reported as a retryable conflict."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    original_aupdate = numeric_theater_router.NumericV2ArchiveStore.aupdate
+
+    async def failing_aupdate(self, receipt, *, status, **kwargs):
+        if status == "pending":
+            raise numeric_theater_router.NumericV2ArchiveError("numeric_end_receipt_write_failed")
+        return await original_aupdate(self, receipt, status=status, **kwargs)
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            # The user switches casting off while the carried attempt is being retracted.
+            numeric_v2_identity.numeric_v2_cast_options_path(manager).write_text(
+                json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+            )
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_reset_failed").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        _carry_a_pending_retraction(tmp_path, ended)
+        monkeypatch.setattr(
+            numeric_theater_router.NumericV2ArchiveStore, "aupdate", failing_aupdate
+        )
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 502, archived.text
+    assert archived.json()["reason"] == "numeric_archive_memory_failed"
+    # The receipt still says "writing" and keeps the staged archive and request id for a retry.
+    assert _receipt_of(tmp_path, ended)["status"] == "writing"
