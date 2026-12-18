@@ -317,13 +317,20 @@ async def _invoke_plugin(
         url = str(item.get("url") or "").strip()
         if not title or not url:
             continue
-        row = {
+        row: Dict[str, Any] = {
             "title": title,
             "abstract": str(item.get("snippet") or item.get("abstract") or "").strip(),
             "url": url,
         }
-        if research_sources and item.get("research_backend") == "anysearch":
+        # The plugin and the host share the same machine's monotonic clock.
+        # Carry the original deadline through IPC, never restart a cache TTL.
+        expires = item.get("research_expires_at")
+        if (
+            research_sources and item.get("research_backend") == "anysearch"
+            and type(expires) in (int, float) and time.monotonic() < expires < float("inf")
+        ):
             row["backend"] = "anysearch"
+            row["research_expires_at"] = expires
         normalized_results.append(row)
     return {
         "success": bool(normalized_results),

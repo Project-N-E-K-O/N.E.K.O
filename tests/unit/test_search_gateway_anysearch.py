@@ -134,7 +134,12 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
     import httpx
 
     from plugin.plugins import web_search
+    from plugin.plugins.web_search import _resilience
 
+    now = 0.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(_resilience, "time", clock)
+    monkeypatch.setattr(search_gateway, "time", clock)
     _reset_gateway_state(monkeypatch)
     monkeypatch.setattr(search_gateway, "_MIN_RUN_INTERVAL_SECONDS", 0)
     calls = []
@@ -182,7 +187,8 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
         basic = {"title": article["title"], "url": article["url"], "abstract": article["snippet"]}
         assert await lookup() == basic
         assert exports[-1]["results"] == [article]
-        online = {**basic, "backend": "anysearch"}
+        now = 119.0
+        online = {**basic, "backend": "anysearch", "research_expires_at": 120.0}
         simultaneous = await asyncio.gather(lookup(research_sources=True), lookup(research_sources=True))
         assert simultaneous == [online, online]
         assert await lookup() == basic
@@ -190,9 +196,20 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
         again = await web_search.WebSearchPlugin.search(
             plugin, "same query", max_results=6, research_sources=True
         )
-        assert again.unwrap()["results"] == [{**article, "research_backend": "anysearch"}]
+        assert again.unwrap()["results"] == [
+            {**article, "research_backend": "anysearch", "research_expires_at": 120.0}
+        ]
         ordinary = await web_search.WebSearchPlugin.search(plugin, "same query", max_results=6)
         assert ordinary.unwrap()["results"] == [article]
+        # An older plugin may send no deadline. A delayed export can also
+        # expire between the plugin lookup and gateway receipt.
+        with monkeypatch.context() as patch:
+            result = {**article, "research_backend": "anysearch"}
+            patch.setattr(search_gateway, "_extract_export", lambda _: {"results": [result]})
+            assert await lookup(research_sources=True) == basic
+            for invalid in (now, now - 1, "120", None, float("inf"), float("nan")):
+                result["research_expires_at"] = invalid
+                assert await lookup(research_sources=True) == basic
         assert len(calls) == 1
         assert "Full text" not in str(exports)
         plugin._anysearch_api_key = "synthetic"
@@ -213,6 +230,10 @@ async def test_research_sources_need_a_fresh_anonymous_anysearch_result(monkeypa
             raise web_search.SearchResponseError("unavailable")
 
         assert await lookup(backend="anysearch", research_sources=True) == online
+        cold = await lookup("new query", research_sources=True)
+        assert cold == {**online, "research_expires_at": 239.0}
+        now = 120.0
+        assert await lookup(research_sources=True) == basic  # exactly at the original deadline
         monkeypatch.setattr(web_search, "_search_baidu", regional)
         assert await lookup(backend="baidu", research_sources=True) == basic
         monkeypatch.setattr(web_search, "_search_anysearch", unavailable)

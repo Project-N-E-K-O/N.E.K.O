@@ -46,6 +46,7 @@ from ._parsing import (
 from ._resilience import (
     RESEARCH_ORIGIN,
     SearchCoordinator,
+    SearchResults,
     SearchBusyError,
     SearchCooldownError,
     request_with_retry,
@@ -813,7 +814,7 @@ class WebSearchPlugin(NekoPluginBase):
         backend: Optional[str] = None,
         preferred_backend: Optional[str] = None,
         research_sources: bool = False,
-    ) -> List[Dict[str, str]]:
+    ) -> SearchResults:
         defs = self._defaults()
         requested_backend = backend if backend in {"anysearch", "baidu", "duckduckgo"} else None
         hinted_backend = (
@@ -843,7 +844,7 @@ class WebSearchPlugin(NekoPluginBase):
         async def run_backend(
             backend: str,
             budget: float,
-        ) -> List[Dict[str, str]]:
+        ) -> SearchResults:
             key = (backend, normalized_query, max_results)
 
             async def fetch() -> List[Dict[str, str]]:
@@ -922,6 +923,8 @@ class WebSearchPlugin(NekoPluginBase):
                     and not self._anysearch_api_key and origin == (self._anysearch_zone or "")
                 ):
                     row["research_backend"] = backend
+                else:
+                    row.pop("research_expires_at", None)
             return rows
 
         try:
