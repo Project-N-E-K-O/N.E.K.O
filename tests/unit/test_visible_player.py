@@ -577,6 +577,7 @@ async def test_native_edit_during_preparation_needs_a_fresh_observation(player, 
         if kw["before_request"]():
             p.calls.append(kw["lines"])
             return {"setup": 0, "line": "盒子里还有客人！", "relation": "contrast"}
+        return None
 
     monkeypatch.setattr(caption_reader, "review", review)
     setup = dict(p.a, text="纸箱放好了。")
@@ -635,11 +636,17 @@ async def test_native_edit_during_preparation_needs_a_fresh_observation(player, 
     assert p.budget.attempts == len(p.calls)
 
 
-@pytest.mark.parametrize("boundary", [
-    "end", "end_during_cleanup", "advance_during_cleanup", "no_observation",
-    "early", "speed_change", "expired", "interrupted", "paused", "spent", "spent_advance", "context",
-])
-async def test_highlight_after_context_cleanup_needs_a_live_player_observation(player, monkeypatch, boundary):
+@pytest.mark.parametrize("boundary, revised", [
+    (case, edited)
+    for case in (
+        "end", "end_during_cleanup", "advance_during_cleanup", "no_observation",
+        "early", "speed_change", "expired", "interrupted", "paused", "spent", "spent_advance", "context",
+    )
+    for edited in (False, True)
+] + [(case, True) for case in ("advance", "stalled", "new_start", "new_cue", "dispatched")])
+async def test_highlight_after_context_cleanup_needs_a_live_player_observation(
+    player, monkeypatch, boundary, revised,
+):
     p = player
     spent = boundary in {"spent", "spent_advance"}
     original = caption_reader.review
@@ -658,18 +665,28 @@ async def test_highlight_after_context_cleanup_needs_a_live_player_observation(p
             retiring.set()
             await release.wait()
             raise
+        return None
 
     monkeypatch.setattr(caption_reader, "review", review)
     p.send(0, dict(p.a, text="纸箱放好了。"), "resume")
     p.send(.5, dict(p.b, text="门铃响了。"))
     await asyncio.wait_for(preparing.wait(), 1)
     old = p.host._reader._task
-    text = "小狗跑过来。" if boundary == "context" else "结果送来一只猫。"
+    plain, highlight = "小狗跑过来。", "结果送来一只猫。"
+    text, alternate = (plain, highlight) if boundary == "context" else (highlight, plain)
     replacement = dict(key="3", text=text, start=1, end=1.5)
+    other = dict(key="4", text="原来是隔壁的。", start=1.5, end=2)
     try:
-        p.send(1, replacement)
+        p.send(1, dict(replacement, text=alternate) if revised else replacement)
         await asyncio.wait_for(retiring.wait(), 1)
-        if boundary == "advance_during_cleanup":
+        if revised:
+            p.send(1.125, replacement)
+        if boundary == "new_start":
+            p.send(1.25, dict(replacement, start=1.125))
+            assert p.host.closed
+        elif boundary == "new_cue":
+            p.send(1.5, other)
+        elif boundary == "advance_during_cleanup":
             p.send(1.25, replacement)
         elif boundary in {"end_during_cleanup", "expired"}:
             p.send(1.5)
@@ -698,16 +715,28 @@ async def test_highlight_after_context_cleanup_needs_a_live_player_observation(p
     elif boundary == "expired":
         p.send(2.1)
         assert not p.host.closed
-    elif boundary == "spent_advance":
+    elif boundary == "stalled":
+        p.send(1.125, replacement)  # Same position as the edit.
+    elif boundary == "new_cue":
+        p.send(1.75, other)
+        p.send(2)
+    elif boundary in {"advance", "spent_advance", "dispatched"}:
         p.send(1.25, replacement)
         await asyncio.sleep(0)
+        assert len(p.calls) == 1
+        if boundary == "dispatched":
+            # A second edit cannot reuse the now-spent replacement.
+            correction = dict(replacement, text="结果送来三只猫。")
+            p.send(1.3, correction)
+            p.send(1.375, correction)
+            await asyncio.sleep(0)
         p.send(1.5)
     elif boundary == "end_during_cleanup":
         p.send(1.75)
-    elif boundary not in {"no_observation", "paused"}:
+    elif boundary not in {"no_observation", "paused", "new_start"}:
         p.send(1.5)
     await asyncio.sleep(0)
-    ready = boundary in {"end", "end_during_cleanup", "advance_during_cleanup", "spent_advance"}
-    assert [lines[-1] for lines in p.calls] == ([text] if ready else [])
-    assert p.budget.attempts == int(ready) + int(spent)
-    assert bool(p.host.read()) == ready
+    sent = boundary in {"end", "end_during_cleanup", "advance_during_cleanup", "advance", "spent_advance", "dispatched"}
+    assert [lines[-1] for lines in p.calls] == ([text] if sent else [])
+    assert p.budget.attempts == int(sent) + int(spent)
+    assert bool(p.host.read()) == (sent and boundary != "dispatched")
