@@ -4,6 +4,7 @@ import { registerAvatarUiButtonsBaseDomain } from '../avatar/floating-controls';
 import { registerAvatarUiButtonsDesktopWindowDomain } from '../avatar/desktop-window';
 import { registerAvatarUiButtonsHomeExtrasDomain } from '../avatar/home-extras';
 import { registerChatHostCoreDomain } from '../chat-host';
+import { registerChatHostSurfaceDomain } from '../chat-host/surface';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
 
@@ -17,5 +18,6 @@ registerAvatarUiButtonsBaseDomain(registry);
 registerAvatarUiButtonsHomeExtrasDomain(registry);
 registerAvatarUiButtonsDesktopWindowDomain(registry);
 registerChatHostCoreDomain(registry);
+registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);

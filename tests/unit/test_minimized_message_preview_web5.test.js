@@ -571,7 +571,9 @@ async function createWeb5Harness(t, options = {}) {
 
   page.parts = w.__appReactChatWindowParts = {};
   if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', dom.getInternalVMContext(), { repoRoot: ROOT }).initChatHostCoreDomain();
+  const vmContext = dom.getInternalVMContext();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext, { repoRoot: ROOT }).initChatHostCoreDomain();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext, { repoRoot: ROOT }).initChatHostSurfaceDomain();
   for (const file of SURFACE_SCRIPTS) w.eval(read(file));
   await flush();
 
@@ -1169,7 +1171,7 @@ test('static guard (Appendix #8): zero window/targetWindow screenX/screenY/scree
   for (const relPath of files) {
     const raw = read(relPath);
     const cleaned = stripJsComments(raw);
-    if (relPath === 'static/app/app-react-chat-window/legacy-desktop-shim.js') {
+    if (relPath === 'frontend/app-shell/src/chat-host/legacy-desktop-shim.ts') {
       // Remove ONLY the brace-balanced `readLegacyStandaloneWindowBounds` helper body;
       // the rest of createLegacyDesktopShim (including watchers) must still be scanned.
       const outsideHelper = stripNamedFunctionBlock(cleaned, 'readLegacyStandaloneWindowBounds');
@@ -1204,7 +1206,7 @@ test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy pr
   }
   assert.deepEqual(petHardcodes, [], `forbidden hostKind === "pet" hardcode in: ${petHardcodes.join(', ')}`);
 
-  const previewSource = stripJsComments(read('static/app/app-react-chat-window/minimized-message-preview.js'));
+  const previewSource = stripJsComments(read('frontend/app-shell/src/chat-host/minimized-message-preview.ts'));
   for (const banned of [
     'watchSameWindowHidden',
     'SAME_WINDOW_HIDDEN_CHECK_MS',

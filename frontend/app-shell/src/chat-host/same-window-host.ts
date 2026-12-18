@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/same-window-host.js
+ * frontend/app-shell/src/chat-host/same-window-host.ts
  * 毛线球和聊天条同窗（桌面版 Windows、macOS）。
  *
  * 桌面版把这个聊天页叠在形象所在的透明窗上，页面所在的视图只贴着条或球（视图太大会挡住点形象）。
@@ -11,10 +11,24 @@
  * 只在 chat.html 里加载；网页版和其他桌面平台没有这个事件，这里什么都不做。
  * Classic global script, loaded after minimized-message-preview.js and before resize-drag-and-api.js.
  */
-(function () {
-    'use strict';
 
-    var I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initSameWindowHost(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
+    var I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     var VIEW_SHIFT_EVENT = 'neko:same-window-chat-view-shift';
 
     function isSameWindow() {
@@ -25,7 +39,7 @@
         return false;
     }
 
-    function readZoomFactor(detail) {
+    function readZoomFactor(detail: any) {
         var explicit = detail && Number(detail.zoomFactor);
         if (Number.isFinite(explicit) && explicit > 0) return Math.max(0.25, Math.min(5, explicit));
         var geo = typeof I.getSurfaceGeometry === 'function'
@@ -37,7 +51,7 @@
         return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
-    function shiftInlinePosition(el, dx, dy) {
+    function shiftInlinePosition(el: any, dx: any, dy: any) {
         if (!el || !el.style) return;
         var left = parseFloat(el.style.left);
         var top = parseFloat(el.style.top);
@@ -45,7 +59,7 @@
         if (Number.isFinite(top)) el.style.top = (top + dy) + 'px';
     }
 
-    I.applySameWindowViewShift = function applySameWindowViewShift(dx, dy) {
+    I.applySameWindowViewShift = function applySameWindowViewShift(dx: any, dy: any) {
         if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
         var shell = typeof I.getShell === 'function' ? I.getShell() : null;
         if (shell && shell.classList.contains('is-minimized')) shiftInlinePosition(shell, dx, dy);
@@ -59,11 +73,11 @@
         }
     };
 
-    window.addEventListener(VIEW_SHIFT_EVENT, function (event) {
+    window.addEventListener(VIEW_SHIFT_EVENT, function (event: any) {
         if (!isSameWindow()) return;
         var detail = event && event.detail;
         if (!detail) return;
         var zoomFactor = readZoomFactor(detail);
         I.applySameWindowViewShift(Number(detail.dx) / zoomFactor, Number(detail.dy) / zoomFactor);
     });
-})();
+}

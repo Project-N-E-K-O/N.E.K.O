@@ -342,26 +342,28 @@ test('the shared text send re-checks the character right before sending', () => 
 });
 
 // Voice messages during a visit are covered in audio_message_visit.test.cjs.
+const { readMigratedPartSource, transpileTsSource } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
+
 test('chat-window host: reports draft activity back from the chat window', () => {
-  const props = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+  const props = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js');
   assert.match(props, /onAudioMessageActiveChange: I\.handleAudioMessageActiveChange/);
 });
 
 test('chat-window host: draft activity comes from the chat state, not only the DOM', () => {
-  const dock = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/minimize-and-idle-dock.js'), 'utf8');
+  const dock = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js');
   const start = dock.indexOf('function isAudioMessageActive()');
   const body = dock.slice(start, dock.indexOf('}', dock.indexOf('querySelector', start)));
   assert.ok(body.indexOf('I.state.audioMessageActive') > 0
     && body.indexOf('I.state.audioMessageActive') < body.indexOf('querySelector'));
-  const handlers = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/message-bundle-actions-and-prompts.js'), 'utf8');
+  const handlers = readMigratedPartSource('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
   const sandbox = { I: { state: { audioMessageActive: false } } };
   vm.runInNewContext(
-    handlers.slice(
-      handlers.indexOf('    I.handleAudioMessageActiveChange = '),
-      handlers.indexOf('    I.handleComposerScreenshot = '),
+    transpileTsSource(
+      handlers.slice(
+        handlers.indexOf('    I.handleAudioMessageActiveChange = '),
+        handlers.indexOf('    I.handleComposerScreenshot = '),
+      ),
+      'message-bundle-actions-and-prompts.ts',
     ),
     sandbox,
   );
@@ -480,13 +482,15 @@ test('chat-window host: only a capturing draft is stopped for realtime voice', (
 });
 
 test('chat-window host: a deferred hide applies the moment the draft ends', () => {
-  const handlers = fs.readFileSync(
-    path.join(__dirname, '../../static/app/app-react-chat-window/message-bundle-actions-and-prompts.js'), 'utf8');
+  const handlers = readMigratedPartSource('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
   let renders = 0;
   const sandbox = { I: { state: { audioMessageActive: true, audioMessageTarget: 'Neko', deferredAudioMessageTarget: '' },
     renderWindow() { renders += 1; } } };
   vm.runInNewContext(
-    handlers.slice(handlers.indexOf('    I.handleAudioMessageActiveChange = '), handlers.indexOf('    I.handleComposerScreenshot = ')),
+    transpileTsSource(
+      handlers.slice(handlers.indexOf('    I.handleAudioMessageActiveChange = '), handlers.indexOf('    I.handleComposerScreenshot = ')),
+      'message-bundle-actions-and-prompts.ts',
+    ),
     sandbox,
   );
   sandbox.I.handleAudioMessageActiveChange(true, 'sending');

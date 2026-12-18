@@ -109,6 +109,7 @@ function loadReactChatHost() {
   };
   const vmContext = vm.createContext(context);
   runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
   runJsPartsInNewContext(path.join(__dirname, 'app/app-react-chat-window'), vmContext);
   window.reactChatWindowHost.setViewProps({});
   assert.equal(typeof renderProps.onAvatarInteraction, 'function');

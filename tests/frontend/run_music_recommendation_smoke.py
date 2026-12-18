@@ -125,7 +125,8 @@ def main():
       getCurrentChatSurfaceMode:()=>surfaceMode,getCurrentCompactChatState:()=> 'default',getRoot:()=>document.getElementById('root'),
       normalizeCompactDomRect:r=>r&&r.width>0&&r.height>0?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null
     };
-    await import('/static/app/app-react-chat-window/geometry-and-messages.js');
+    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
+    window.__NEKO_APP_SHELL__.initDomain('chat-host-surface');
     window.smokeGeometry=()=>{window.__appReactChatWindowParts.syncCompactInteractionGeometry();return window.__nekoCompactInteractionGeometry;};
     window.dispatchMusicPlayDetailed=(track,options)=>window.sendMusicMessageDetailed(track,true,options);
     if(!new URLSearchParams(location.search).has('follower')) {

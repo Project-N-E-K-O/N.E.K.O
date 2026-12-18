@@ -68,7 +68,8 @@ function loadHost({ electronChatWindow, layoutOverride = null }) {
         Number, Math, JSON, Array, Object, Date,
     };
     const relPath = 'static/app/app-react-chat-window/geometry-and-messages.js';
-    vm.runInNewContext(fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8'), sandbox, { filename: relPath });
+    const { runMigratedPartInContext } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext(relPath, sandbox, { repoRoot: REPO_ROOT }).initGeometryAndMessages();
     const I = windowObj.__appReactChatWindowParts;
     const underTest = { syncCompactSurfaceAnchor: I.syncCompactSurfaceAnchor, getCompactSurfaceTarget: I.getCompactSurfaceTarget };
     Object.assign(I, stubs, underTest);

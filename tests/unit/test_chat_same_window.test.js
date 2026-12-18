@@ -210,7 +210,9 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
       await flush();
     }
     if (host) {
-      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', dom.getInternalVMContext()).initChatHostCoreDomain();
+      const vmContext = dom.getInternalVMContext();
+      runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+      runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
       for (const file of SURFACE_SCRIPTS) w.eval(read(file));
     }
     await flush();

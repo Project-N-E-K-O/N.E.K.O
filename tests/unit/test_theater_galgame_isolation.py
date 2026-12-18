@@ -105,8 +105,8 @@ function createHost() {
     fetch: (url, opts) => { fetches.push({ url, opts }); return new Promise(() => {}); },
     document: { querySelector: () => null, addEventListener() {} },
   });
-  vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
-    context, { filename: 'message-bundle-actions-and-prompts.js' });
+  const { runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', context).initMessageBundleActionsAndPrompts();
   const I = window.__appReactChatWindowParts;
   I.state = {
     galgameModeEnabled: true, galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0,

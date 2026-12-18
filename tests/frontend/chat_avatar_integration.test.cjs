@@ -783,8 +783,12 @@ test('restore leaves no custom image behind as an assistant message fallback', (
         appChatAvatarState: { isCustomDataUrl: url => url === custom },
         appChatAvatar: { getCurrentAvatarDataUrl: () => display, getModelAvatarDataUrl: () => model }
     };
-    vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8'),
-        vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} }));
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext(
+        'static/app/app-react-chat-window/geometry-and-messages.js',
+        vm.createContext({ window, console, Date, setTimeout() {}, clearTimeout() {} }),
+        { repoRoot: root },
+    ).initGeometryAndMessages();
     // Created while the custom avatar shows and no model capture exists yet.
     const created = I.normalizeMessage({ id: 'assistant', role: 'assistant', avatarUrl: custom }, 1);
     I.state.messages = [created, I.normalizeMessage({ id: 'user', role: 'user', avatarUrl: custom }, 2)];
@@ -821,7 +825,12 @@ test('direct model capture fallback broadcasts only model preview cache', () => 
         showToast() {}, getI18nText: (_, fallback) => fallback, dispatchHostEvent() {}
     };
     h.window.addEventListener('chat-avatar-preview-updated', event => events.push(event.detail));
-    h.load('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext(
+        'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
+        h.context,
+        { repoRoot: root },
+    ).initMessageBundleActionsAndPrompts();
     parts.handleAvatarGeneratorClick();
     assert.equal(events.length, 1);
     assert.equal(events[0].dataUrl, 'data:image/png;base64,MODEL');

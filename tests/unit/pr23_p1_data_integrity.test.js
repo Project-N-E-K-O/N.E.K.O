@@ -1294,9 +1294,8 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
     const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
     runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
-    for (const part of ['geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
-        vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window', part), 'utf8'), ctx);
-    }
+    runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
+    runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
     win.currentGeminiMessage = { id: 'old-g1' };
