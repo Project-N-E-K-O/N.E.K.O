@@ -12,9 +12,9 @@
 
 [#4998 的评审](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4998#pullrequestreview-6398719537)指出正常停机可中断收到消息的提取。[维护者回复](https://github.com/Project-N-E-K-O/N.E.K.O/pull/4998#issuecomment-7818472927)将持久化问题留给后续处理。[#5002](https://github.com/Project-N-E-K-O/N.E.K.O/pull/5002)改进了调度器的取消及任务排空，未调整以下写入顺序。
 
-1. [收到消息的提取](../../app/memory_server/received_extraction.py)等待至少 15 分钟，并要求此后有一次最新快照检查。它对尚未处理的用户消息执行 A 遍。已读窗口和纯角色发言窗口都不调用模型。
-2. [事实写入](../../memory/facts/write_pipeline.py)在角色持久化锁内先保存事实、处理待审候选，再调用 [`record_processed`](../../memory/extraction_progress.py) 更新 `long_term_portable.json` 的 `progress.a` 或 `progress.b`。空提取也记进度。没有共享 ID 的消息走原来的本机路径。待审消息继续排除。
-3. [文件提交助手](../../memory/recent.py)会等待已派出的写入线程结束，再向调用方抛出取消。此时磁盘已有进度，`extract_received` 却可能到不了成功分支，因而没有调用 [`queue_capture_after_extraction`](../../app/memory_server/long_term_sync.py) 写下 `chat_sync/long_term/<uid>.capture-owed`。
+1. [收到消息的提取](https://github.com/Project-N-E-K-O/N.E.K.O/blob/3fe60117dd1cccbf7daa349af26a704f3c3f7731/app/memory_server/received_extraction.py)等待至少 15 分钟，并要求此后有一次最新快照检查。它对尚未处理的用户消息执行 A 遍。已读窗口和纯角色发言窗口都不调用模型。
+2. [事实写入](https://github.com/Project-N-E-K-O/N.E.K.O/blob/3fe60117dd1cccbf7daa349af26a704f3c3f7731/memory/facts/write_pipeline.py)在角色持久化锁内先保存事实、处理待审候选，再调用 [`record_processed`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/3fe60117dd1cccbf7daa349af26a704f3c3f7731/memory/extraction_progress.py) 更新 `long_term_portable.json` 的 `progress.a` 或 `progress.b`。空提取也记进度。没有共享 ID 的消息走原来的本机路径。待审消息继续排除。
+3. [文件提交助手](https://github.com/Project-N-E-K-O/N.E.K.O/blob/3fe60117dd1cccbf7daa349af26a704f3c3f7731/memory/recent.py)会等待已派出的写入线程结束，再向调用方抛出取消。此时磁盘已有进度，`extract_received` 却可能到不了成功分支，因而没有调用 [`queue_capture_after_extraction`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/3fe60117dd1cccbf7daa349af26a704f3c3f7731/app/memory_server/long_term_sync.py) 写下 `chat_sync/long_term/<uid>.capture-owed`。
 4. 重启时，接收批次仍在。A 遍看到 ID 已读，跳过模型并删除批次。同步恢复检查只认待办文件和本机回执的 `republish`。若两者都没有，且没有其他发布触发，其他设备可能一直看不到新事实和新进度。本机事实仍在。
 
 `.long_term_apply.json` 有不同用途。`pending` 保存远端快照应用前的视图和回执，恢复时回滚并重建索引。`_archive_cleanup_journal` 生成的 `closed` 记录只用于重试清除归档诊断。向这份日志追加提取待办会混淆两条恢复路径，甚至可能覆盖尚在回滚的记录。这里不改变它的结构、回放规则或事件类型。
@@ -60,7 +60,7 @@
 uv run python -m pytest -q -s tests/integration/repro_long_term_capture_handoff.py
 ```
 
-[复现用例](../../tests/integration/repro_long_term_capture_handoff.py)令进度 worker 在真正写盘之后暂停，在事件循环中取消外层任务，再解除暂停。清空进程内的捕获状态并重读同一份磁盘数据，模拟重启。三组都执行原始提取、重放和恢复检测。对照组只在测试内调整一处登记时机。没有真实进程断电、跨设备网络或并发换绑。基线组的结果需看输出中的 `due` 与 `published`，用例通过表示实验按预期完成。
+复现用例 `tests/integration/repro_long_term_capture_handoff.py` 令进度 worker 在真正写盘之后暂停，在事件循环中取消外层任务，再解除暂停。清空进程内的捕获状态并重读同一份磁盘数据，模拟重启。三组都执行原始提取、重放和恢复检测。对照组只在测试内调整一处登记时机。没有真实进程断电、跨设备网络或并发换绑。基线组的结果需看输出中的 `due` 与 `published`，用例通过表示实验按预期完成。
 
 | 策略 | 空结果和一条事实各自的恢复待办 | 各自两轮同步后的模拟服务版本 | 模型调用次数 | 输入 token | 空结果 / 一条事实的输出 token |
 | --- | ---: | ---: | ---: | ---: | ---: |
