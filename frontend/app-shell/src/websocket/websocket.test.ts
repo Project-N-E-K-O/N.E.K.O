@@ -1,27 +1,20 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppShellRegistry } from '@neko/shared-contracts';
+import { appShellTestBuild, readBuiltShell } from '../../test/built-shell';
 
+const { JSDOM } = createRequire(import.meta.url)('jsdom');
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const bundles = new Map<string, string>();
-let outDir: string;
 
-beforeAll(async () => {
-    const buildScript = pathToFileURL(path.join(root, 'frontend/app-shell/scripts/build.mjs'));
-    const { buildAllEntries } = await import(buildScript.href);
-    outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-app-shell-websocket-'));
-    for (const file of await buildAllEntries({ outDir, logLevel: 'silent' })) {
-        bundles.set(path.basename(file), fs.readFileSync(file, 'utf8'));
+beforeAll(() => {
+    for (const file of appShellTestBuild().entries) {
+        bundles.set(file, readBuiltShell(file));
     }
-}, 60_000);
-
-afterAll(() => {
-    if (outDir) fs.rmSync(outDir, { recursive: true, force: true });
 });
 
 class Socket {
@@ -120,7 +113,6 @@ function renderer(pathname: string) {
 describe('WebSocket app-shell registration', () => {
     it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
         const html = fs.readFileSync(path.join(root, 'templates', page + '.html'), 'utf8');
-        const { JSDOM } = createRequire(import.meta.url)('jsdom');
         const fragment: DocumentFragment = JSDOM.fragment(html);
         const dist = '/static/dist/app-shell/';
         const slots = [...fragment.querySelectorAll('script[src]')].flatMap(script => {

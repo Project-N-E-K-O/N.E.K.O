@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { readBuiltShell } from '../../test/built-shell';
 import { CHAT_HOST_FEATURES_DOMAIN, CHAT_HOST_API_DOMAIN } from './interactions';
 import { initChatHostCoreDomain } from './index';
 import { getChatHostContext } from './context';
@@ -35,17 +32,6 @@ import {
   initBootstrapSurfaceProtocol,
   registerChatHostCoreDomain,
 } from './index';
-
-interface BuildModule {
-  buildAllEntries(options?: {
-    watch?: boolean;
-    outDir?: string;
-    logLevel?: string;
-  }): Promise<string[]>;
-}
-
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const APP_SHELL_ROOT = path.resolve(THIS_DIR, '..', '..');
 
 function createClassList(initial: string[] = []) {
   const set = new Set<string>(initial);
@@ -322,27 +308,16 @@ function createChatHostSandbox(options?: {
 }
 
 describe('chat-host-core domain (Track 1B-C3a)', () => {
-  let tmpOutDir = '';
   let petBundleCode = '';
   let chatBundleCode = '';
   let baseBundleCode = '';
   let initScriptCode = '';
 
-  beforeAll(async () => {
-    tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-chat-host-core-'));
-    const buildScriptUrl = pathToFileURL(path.join(APP_SHELL_ROOT, 'scripts', 'build.mjs')).href;
-    const mod = (await import(buildScriptUrl)) as BuildModule;
-    await mod.buildAllEntries({ outDir: tmpOutDir, logLevel: 'silent' });
-    petBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-pet-shell.iife.js'), 'utf8');
-    chatBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-chat-shell.iife.js'), 'utf8');
-    baseBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
-    initScriptCode = fs.readFileSync(path.join(tmpOutDir, 'init.js'), 'utf8');
-  }, 60_000);
-
-  afterAll(() => {
-    if (tmpOutDir) {
-      fs.rmSync(tmpOutDir, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    petBundleCode = readBuiltShell('neko-pet-shell.iife.js');
+    chatBundleCode = readBuiltShell('neko-chat-shell.iife.js');
+    baseBundleCode = readBuiltShell('neko-avatar-buttons-base.iife.js');
+    initScriptCode = readBuiltShell('init.js');
   });
 
   it('exports exact shared chat-surface-protocol constants and host-kind helpers', () => {
