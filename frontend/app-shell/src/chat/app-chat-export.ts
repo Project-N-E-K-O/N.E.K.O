@@ -1,5 +1,5 @@
 /**
- * app-chat-export.js — Chat export for the React-first N.E.K.O chat window.
+ * app-chat-export.ts — Chat export for the React-first N.E.K.O chat window.
  *
  * Reads chat messages from window.reactChatWindowHost.getState() (the typed
  * React state managed by app-react-chat-window), renders a preview modal
@@ -12,7 +12,108 @@
  * DOM-scraping and in-place marquee selection removed and replaced by a
  * modal-driven selection UX that consumes the React ChatMessage schema.
  */
-export function init() {
+import type {
+    ChatExport, ExportBlock, ExportChoice, ExportFormat, ExportMessage, ExportReaction, ExportRole,
+    FileFormat, ImageFormat, ImageStyle, InlineExportOptions, InlinePreview, LinkBlock,
+} from './export-contracts';
+
+interface PreviewWindow extends Window {
+    URL?: typeof URL;
+    webkitURL?: typeof URL;
+    nekoWindowControls?: { init?(): void; refresh?(): void };
+    nekoWindowControl?: { minimize?(): void; maximize?(): void };
+    __nekoChatExportPreviewWindow?: boolean;
+    _chatExportBeforeUnloadHandler?: (() => void) | null;
+    _localeHandler?: (() => void) | null;
+}
+
+interface MessageHost {
+    getState(): { messages?: ExportMessage[] };
+    ensureBundleLoaded?(): Promise<unknown>;
+}
+type TranslationValues = Record<string, string | number>;
+
+declare const window: PreviewWindow & {
+    appChatExport?: ChatExport;
+    reactChatWindowHost?: MessageHost;
+    t?(key: string, params?: TranslationValues): string | number;
+    showStatusToast?(message: string, duration: number): void;
+    waitForStorageLocationStartupBarrier?(): Promise<unknown>;
+    __nekoStorageLocationStartupBarrier?: Promise<unknown>;
+};
+
+interface ImageDescriptor {
+    type: 'image';
+    source: string;
+    fallbackSource?: string;
+    alt: string;
+    isSticker?: boolean;
+}
+
+interface ExportEntry {
+    id: string;
+    role: string;
+    rawRole: ExportRole;
+    author: string;
+    time: string;
+    header: string;
+    reaction: ExportReaction | null;
+    avatarUrl: string;
+    avatarLabel: string;
+    textContent: string;
+    markdownContent: string;
+    mediaDescriptors: ImageDescriptor[];
+    blocks: ExportBlock[];
+}
+
+type LoadedMedia =
+    | { type: 'image'; image: HTMLImageElement; alt: string; isSticker: boolean }
+    | { type: 'note'; text: string };
+
+type ImageEntry = Pick<ExportEntry,
+    'id' | 'role' | 'rawRole' | 'author' | 'time' | 'reaction' | 'avatarLabel' | 'textContent'
+> & { avatarImage: HTMLImageElement | null; media: LoadedMedia[] };
+
+type SpeakerGroup = { side: 'user' | 'assistant'; entries: ImageEntry[] };
+type SizedImage = { image: HTMLImageElement; width: number; height: number };
+type DrawSegment = ({ kind: 'image' } & SizedImage)
+    | { kind: 'text' | 'note'; lines: string[]; lineHeight: number };
+
+interface AvatarStyle {
+    image?: HTMLImageElement | null;
+    label?: string;
+    background?: string;
+    textColor?: string;
+    borderColor?: string;
+}
+
+type MarkdownDocument = { fileName: string; contentType: string; content: string };
+type ImageDocument = {
+    fileName: string;
+    contentType: string;
+    content: Blob;
+    previewBlob: Blob;
+    width: number;
+    height: number;
+};
+type ExportDocument = MarkdownDocument | ImageDocument;
+type PreviewPayload =
+    | { exportData: ImageDocument; previewKind: 'image'; previewUrl: string }
+    | { exportData: MarkdownDocument; previewKind: 'document'; previewDocument: string };
+type PreviewResult = PreviewPayload & { cacheKey: string; fromCache: boolean };
+type PreviewCacheEntry = { payload?: PreviewPayload; promise?: Promise<PreviewResult> };
+
+interface ExportSelection {
+    exportFormat: ExportFormat;
+    imageExportFormat: ImageFormat;
+    imageExportStyle: ImageStyle;
+    selectedIds: Set<string>;
+    allMessages: ExportMessage[];
+}
+
+type DrawingContext = CanvasRenderingContext2D;
+
+export function init(): void {
     'use strict';
 
     var MAX_EXPORT_SELECTION = 100;
@@ -22,7 +123,7 @@ export function init() {
     var exportPreviewWindowSequence = 0;
     var exportPreviewAssetVersion = getCurrentExportAssetVersion();
 
-    function getExportPreviewWindowName(kind) {
+    function getExportPreviewWindowName(kind: 'main' | 'child') {
         exportPreviewWindowSequence += 1;
         var prefix = kind === 'child'
             ? 'neko_chat_export_preview_child_'
@@ -33,14 +134,29 @@ export function init() {
 
     // ======================== State ========================
 
-    var state = {
+    type PreviewModal = ReturnType<typeof createPreviewModal>;
+    interface ExportState extends ExportSelection {
+        isPreparingPreview: boolean;
+        isExporting: boolean;
+        isCopying: boolean;
+        previewModal: PreviewModal | null;
+        previewWindow: PreviewWindow | null;
+        previewEscHandler: ((event: KeyboardEvent) => void) | null;
+        previewCache: Map<string, PreviewCacheEntry>;
+        previewCurrentCacheKey: string;
+        isPreviewRendering: boolean;
+        previewRenderToken: number;
+        previewRenderPending: boolean;
+    }
+
+    const state: ExportState = {
         isPreparingPreview: false,
         isExporting: false,
         isCopying: false,
         exportFormat: 'image',
         imageExportFormat: 'png',
         imageExportStyle: 'neko',
-        selectedIds: null,          // Set<string> of ChatMessage.id
+        selectedIds: new Set(),     // ChatMessage.id
         allMessages: [],            // latest snapshot of messages from host
         previewModal: null,         // { backdrop, panel, frame, img, ... }
         previewWindow: null,        // independent export window
@@ -54,7 +170,7 @@ export function init() {
 
     // ======================== Utilities ========================
 
-    function translateText(key, fallback, params) {
+    function translateText(key: string, fallback: string, params?: TranslationValues) {
         if (typeof window.t === 'function') {
             try {
                 var translated = params ? window.t(key, params) : window.t(key);
@@ -75,15 +191,15 @@ export function init() {
         return fallback;
     }
 
-    function translateLabel(key, fallback) {
+    function translateLabel(key: string, fallback: string) {
         return translateText(key, fallback);
     }
 
     function getCurrentExportAssetVersion() {
         try {
-            var script = document.currentScript;
+            let script = document.currentScript as HTMLScriptElement | null | undefined;
             if (!script || !script.src) {
-                script = Array.from(document.querySelectorAll('script[data-init-domain]')).find(function (node) {
+                script = Array.from(document.querySelectorAll<HTMLScriptElement>('script[data-init-domain]')).find(function (node) {
                     return (node.getAttribute('data-init-domain') || '').split(',').some(function (name) {
                         return name.trim() === 'app-chat-export';
                     });
@@ -96,7 +212,7 @@ export function init() {
         }
     }
 
-    function getVersionedExportAssetUrl(path) {
+    function getVersionedExportAssetUrl(path: string) {
         if (!exportPreviewAssetVersion) return path;
         return path + (path.indexOf('?') === -1 ? '?' : '&')
             + 'v=' + encodeURIComponent(exportPreviewAssetVersion);
@@ -116,7 +232,7 @@ export function init() {
         return buildWindowControlCssHtml() + buildWindowControlScriptHtml();
     }
 
-    function setWindowControlButtonLabel(button, key, fallback) {
+    function setWindowControlButtonLabel(button: HTMLButtonElement | null, key: string, fallback: string) {
         if (!button) return;
         var label = translateLabel(key, fallback);
         button.setAttribute('data-i18n-title', key);
@@ -125,7 +241,7 @@ export function init() {
         button.setAttribute('aria-label', label);
     }
 
-    function syncPinButtonLocale(button) {
+    function syncPinButtonLocale(button: HTMLButtonElement | null) {
         if (!button) return;
         var pinLabel = translateLabel('common.pinWindow', 'Pin Window');
         var unpinLabel = translateLabel('common.unpinWindow', 'Unpin Window');
@@ -139,7 +255,7 @@ export function init() {
         );
     }
 
-    function createWindowControlButton(doc, control, key, fallback, iconClass) {
+    function createWindowControlButton(doc: Document, control: string, key: string, fallback: string, iconClass: string) {
         var button = doc.createElement('button');
         button.type = 'button';
         button.className = 'neko-window-control-btn';
@@ -151,9 +267,9 @@ export function init() {
         return button;
     }
 
-    function ensureWindowControlsForDocument(doc) {
+    function ensureWindowControlsForDocument(doc: Document) {
         if (!doc || !doc.head) return;
-        var view = doc.defaultView || null;
+        const view: PreviewWindow | null = doc.defaultView;
         if (view && view.nekoWindowControls && typeof view.nekoWindowControls.init === 'function') {
             view.nekoWindowControls.init();
             return;
@@ -164,7 +280,7 @@ export function init() {
         script.defer = true;
         script.setAttribute('data-neko-window-controls', '1');
         script.addEventListener('load', function () {
-            var loadedView = doc.defaultView || null;
+            const loadedView: PreviewWindow | null = doc.defaultView;
             if (loadedView && loadedView.nekoWindowControls && typeof loadedView.nekoWindowControls.init === 'function') {
                 loadedView.nekoWindowControls.init();
             }
@@ -180,7 +296,7 @@ export function init() {
         }
     }
 
-    function getWindowHref(win) {
+    function getWindowHref(win: PreviewWindow | null) {
         if (!win || win.closed) return '';
         try {
             return String(win.location && win.location.href || '');
@@ -189,7 +305,7 @@ export function init() {
         }
     }
 
-    function isCurrentChatWindowHandle(win) {
+    function isCurrentChatWindowHandle(win: PreviewWindow | null) {
         if (win === window) return true;
         try {
             return !!(win && win.document === document);
@@ -198,7 +314,7 @@ export function init() {
         }
     }
 
-    function isExportPreviewShellUrl(href) {
+    function isExportPreviewShellUrl(href: string) {
         if (!href) return false;
         try {
             var current = new URL(href, window.location.href);
@@ -209,7 +325,7 @@ export function init() {
         }
     }
 
-    function isExportPreviewDocumentWindow(win) {
+    function isExportPreviewDocumentWindow(win: PreviewWindow | null) {
         if (!win || win.closed || isCurrentChatWindowHandle(win)) return false;
         try {
             if (win.__nekoChatExportPreviewWindow === true) return true;
@@ -219,14 +335,14 @@ export function init() {
         }
     }
 
-    function isReusableExportPreviewWindow(win) {
+    function isReusableExportPreviewWindow(win: PreviewWindow | null) {
         return !!(win
             && !win.closed
             && !isCurrentChatWindowHandle(win)
             && (isExportPreviewShellUrl(getWindowHref(win)) || isExportPreviewDocumentWindow(win)));
     }
 
-    function isExportPreviewShellReady(previewWindow, targetUrl) {
+    function isExportPreviewShellReady(previewWindow: PreviewWindow, targetUrl: string) {
         if (!previewWindow || previewWindow.closed) return false;
         try {
             var href = previewWindow.location && previewWindow.location.href;
@@ -243,7 +359,7 @@ export function init() {
         }
     }
 
-    function hasExportPreviewWindowControlApi(previewWindow) {
+    function hasExportPreviewWindowControlApi(previewWindow: PreviewWindow) {
         if (!previewWindow || previewWindow.closed) return false;
         try {
             var api = previewWindow.nekoWindowControl;
@@ -253,7 +369,7 @@ export function init() {
         }
     }
 
-    function waitForExportPreviewShell(previewWindow, targetUrl, timeoutMs) {
+    function waitForExportPreviewShell(previewWindow: PreviewWindow, targetUrl: string, timeoutMs: number): Promise<boolean> {
         return new Promise(function (resolve) {
             if (!previewWindow || previewWindow.closed) {
                 resolve(false);
@@ -263,8 +379,8 @@ export function init() {
             var waitMs = Number(timeoutMs);
             if (!Number.isFinite(waitMs) || waitMs <= 0) waitMs = 1500;
             var settled = false;
-            var pollTimer = null;
-            var timeoutTimer = null;
+            let pollTimer: number | null = null;
+            let timeoutTimer: number | null = null;
 
             function cleanup() {
                 if (pollTimer) {
@@ -280,7 +396,7 @@ export function init() {
                 } catch (_) {}
             }
 
-            function finish(ok) {
+            function finish(ok: boolean) {
                 if (settled) return;
                 settled = true;
                 cleanup();
@@ -306,35 +422,35 @@ export function init() {
         });
     }
 
-    async function waitForExportPreviewRewriteGate(previewWindow, targetUrl) {
+    async function waitForExportPreviewRewriteGate(previewWindow: PreviewWindow, targetUrl: string) {
         var shellReady = await waitForExportPreviewShell(previewWindow, targetUrl, 1500);
         if (shellReady || hasExportPreviewWindowControlApi(previewWindow)) return true;
         shellReady = await waitForExportPreviewShell(previewWindow, targetUrl, 6500);
         return !!(shellReady || hasExportPreviewWindowControlApi(previewWindow));
     }
 
-    function showToast(key, fallback, duration) {
+    function showToast(key: string, fallback: string, duration?: number) {
         if (typeof window.showStatusToast !== 'function') return;
         window.showStatusToast(translateLabel(key, fallback), duration || 3000);
     }
 
-    function showToastMessage(message, duration) {
+    function showToastMessage(message: string, duration?: number) {
         if (typeof window.showStatusToast !== 'function') return;
         window.showStatusToast(String(message || ''), duration || 3000);
     }
 
-    function logExportError(scope, error) {
+    function logExportError(scope: string, error: unknown) {
         console.error('[app-chat-export] ' + scope + ':', error);
     }
 
-    function getErrorMessage(error) {
+    function getErrorMessage(error: unknown) {
         if (!error) return 'Unknown error';
         if (typeof error === 'string') return error;
-        if (error && typeof error.message === 'string' && error.message) return error.message;
+        if (typeof error === 'object' && 'message' in error && typeof error.message === 'string' && error.message) return error.message;
         try { return JSON.stringify(error); } catch (_) { return String(error); }
     }
 
-    function escapeHtml(text) {
+    function escapeHtml(text: unknown) {
         return String(text == null ? '' : text).replace(/[&<>"']/g, function (char) {
             switch (char) {
                 case '&': return '&amp;';
@@ -348,7 +464,7 @@ export function init() {
     }
 
     /** Return true when the given URL string uses a safe protocol. */
-    function isSafeUrl(url) {
+    function isSafeUrl(url: string) {
         if (!url) return false;
         try {
             // Handle protocol-relative or schemeless URLs gracefully
@@ -365,7 +481,7 @@ export function init() {
      * inside an HTML string. Attributes that fail isSafeUrl are replaced with
      * a safe empty value so the surrounding markup is preserved.
      */
-    function sanitizeHtmlUrls(html) {
+    function sanitizeHtmlUrls(html: string) {
         return String(html || '').replace(
             /(<(?:a|img|iframe)\b[^>]*?\s)(href|src)(=["'])([^"']*)(["'])/gi,
             function (match, before, attr, eq, value, quote) {
@@ -376,15 +492,15 @@ export function init() {
         );
     }
 
-    function escapeMarkdown(text) {
+    function escapeMarkdown(text: string) {
         return String(text == null ? '' : text).replace(/([\\`*_\{\}\[\]\(\)#+\-\.!>|])/g, '\\$1');
     }
 
-    function padZero(value) {
+    function padZero(value: number) {
         return String(value).padStart(2, '0');
     }
 
-    function buildFileTimestamp(date) {
+    function buildFileTimestamp(date: Date) {
         return String(date.getFullYear())
             + padZero(date.getMonth() + 1)
             + padZero(date.getDate())
@@ -394,7 +510,7 @@ export function init() {
             + padZero(date.getSeconds());
     }
 
-    function buildDisplayTimestamp(date) {
+    function buildDisplayTimestamp(date: Date) {
         try {
             return date.toLocaleString(document.documentElement.lang || undefined);
         } catch (_) {
@@ -402,11 +518,11 @@ export function init() {
         }
     }
 
-    function getExportBaseFileName(date) {
+    function getExportBaseFileName(date: Date) {
         return 'neko-conversation-export-' + buildFileTimestamp(date);
     }
 
-    function waitForNextPaint() {
+    function waitForNextPaint(): Promise<void> {
         return new Promise(function (resolve) {
             if (typeof window.requestAnimationFrame === 'function') {
                 window.requestAnimationFrame(function () { resolve(); });
@@ -418,19 +534,19 @@ export function init() {
 
     // ======================== React State Adapter ========================
 
-    function getReactChatHost() {
+    function getReactChatHost(): MessageHost | null {
         return window.reactChatWindowHost || null;
     }
 
     // Mirror isDirectScreenObservation in react-neko-chat/message-schema.ts: the
     // block repeats its turn's spoken line, which is exported from that bubble.
-    function isDirectScreenObservationBlock(block) {
-        var content = (block && block.content) || {};
+    function isDirectScreenObservationBlock(block: ExportBlock) {
+        const content = block && block.type === 'proactive_recommendation' ? block.content || {} : {};
         return !!block && block.type === 'proactive_recommendation' && !!block.directDelivery
             && block.category === 'vision' && !content.url && !!String(content.title || '').trim();
     }
 
-    function getReactMessages() {
+    function getReactMessages(): ExportMessage[] {
         var host = getReactChatHost();
         if (!host || typeof host.getState !== 'function') return [];
         try {
@@ -453,7 +569,7 @@ export function init() {
         }
     }
 
-    function getRoleLabel(role) {
+    function getRoleLabel(role: ExportRole) {
         if (role === 'user') return translateLabel('chat.exportUser', 'User');
         if (role === 'assistant' || role === 'tool') {
             return translateLabel('chat.exportAssistant', 'N.E.K.O.');
@@ -461,7 +577,7 @@ export function init() {
         return '';
     }
 
-    function isMemeExportMessage(message) {
+    function isMemeExportMessage(message: ExportMessage) {
         if (!message) return false;
         if (String(message.id || '').startsWith('meme-')) return true;
         return Array.isArray(message.blocks) && message.blocks.some(function (block) {
@@ -470,34 +586,34 @@ export function init() {
         });
     }
 
-    function isMusicExportBlock(message, block) {
+    function isMusicExportBlock(message: ExportMessage, block: ExportBlock) {
         if (!block || block.type !== 'link') return false;
         if (String((message && message.id) || '').startsWith('music-')) return true;
         return /^\/api\/music\/play\//.test(String(block.url || ''));
     }
 
-    function isMusicExportMessage(message) {
+    function isMusicExportMessage(message: ExportMessage) {
         return !!(message && Array.isArray(message.blocks) && message.blocks.some(function (block) {
             return isMusicExportBlock(message, block);
         }));
     }
 
-    function getMusicExportCover(block) {
+    function getMusicExportCover(block: LinkBlock) {
         return String((block && block.thumbnailUrl) || MUSIC_EXPORT_PLACEHOLDER_COVER);
     }
 
     // Project the visible recommendation into the existing export renderers.
     // Never mutate chat state or play audio; only project currently displayed meme previews.
-    function getExportBlocks(message) {
+    function getExportBlocks(message: ExportMessage): ExportBlock[] {
         var blocks = message && message.blocks;
         if (!Array.isArray(blocks)) return [];
-        return blocks.flatMap(function (block) {
+        return blocks.flatMap(function (block): ExportBlock[] {
             if (!block || typeof block !== 'object') return [];
             if (block.type === 'music_recommendation') {
                 var track = block.track || {};
                 var cover = MUSIC_EXPORT_PLACEHOLDER_COVER;
                 try {
-                    var coverUrl = new URL(track.cover, window.location.href);
+                    var coverUrl = new URL(track.cover || '', window.location.href);
                     if (track.cover && (coverUrl.protocol === 'https:' || coverUrl.protocol === 'http:') && !coverUrl.username && !coverUrl.password) cover = coverUrl.href;
                 } catch (_) { /* Invalid covers use the same placeholder as the music card. */ }
                 return [{ type: 'link', url: String(track.url || ''),
@@ -511,7 +627,7 @@ export function init() {
             if (block.category === 'chat' || isDirectScreenObservationBlock(block)) return [];
             var url = '';
             try {
-                var parsed = new URL(content.url);
+                var parsed = new URL(content.url || '');
                 if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) url = parsed.href;
             } catch (_) { /* A source-free screen observation can still be exported. */ }
             if (!url) {
@@ -522,7 +638,7 @@ export function init() {
             if (block.category === 'meme' && /^(?:表情(?:包)?|meme|gif|image)[_\s-]*\d+(?:\.(?:gif|png|jpe?g|webp))?$/i.test(title.trim())) {
                 title = translateLabel('proactiveCard.memeTitle', 'A meme I wanted to share with you');
             }
-            var projected = [{ type: 'link', url: url, title: title,
+            const projected: ExportBlock[] = [{ type: 'link', url: url, title: title,
                 description: String(content.source || ''), exportLiteral: true }];
             if (block.category === 'meme' && (block.state === 'accepted' || (block.directDelivery && block.state === 'pending')) && !block.dismissed) {
                 projected.push({ type: 'image', url: '/api/meme/proxy-image?url=' + encodeURIComponent(url), alt: title, exportLiteral: true });
@@ -531,22 +647,22 @@ export function init() {
         });
     }
 
-    function escapeMarkdownDestination(value) {
+    function escapeMarkdownDestination(value: string) {
         // Escape Markdown's entity syntax without encoding URL query separators.
         return String(value || '').replace(/[()[\]\\]/g, function (char) { return '%' + char.charCodeAt(0).toString(16).toUpperCase(); })
             .replace(/&/g, function (char) { return '\\' + char; });
     }
 
-    function escapeRecommendationMarkdown(value) {
+    function escapeRecommendationMarkdown(value: string) {
         return escapeMarkdown(value).replace(/[~&<]/g, function (char) { return '\\' + char; });
     }
 
-    function extractBlocksPlainText(message) {
+    function extractBlocksPlainText(message: ExportMessage) {
         var blocks = getExportBlocks(message);
         if (!Array.isArray(blocks)) return '';
         var memeOnly = isMemeExportMessage(message);
         var musicOnly = isMusicExportMessage(message);
-        var parts = [];
+        const parts: string[] = [];
         blocks.forEach(function (block) {
             if (!block || typeof block !== 'object') return;
             if (memeOnly && block.type !== 'image') return;
@@ -599,12 +715,12 @@ export function init() {
         return parts.join('\n').trim();
     }
 
-    function blocksToMarkdown(message) {
+    function blocksToMarkdown(message: ExportMessage) {
         var blocks = getExportBlocks(message);
         if (!Array.isArray(blocks)) return '';
         var memeOnly = isMemeExportMessage(message);
         var musicOnly = isMusicExportMessage(message);
-        var lines = [];
+        const lines: string[] = [];
         blocks.forEach(function (block) {
             if (!block || typeof block !== 'object') return;
             if (memeOnly && block.type !== 'image') return;
@@ -674,10 +790,10 @@ export function init() {
         return lines.join('\n\n').trim();
     }
 
-    function collectImageDescriptors(message) {
+    function collectImageDescriptors(message: ExportMessage): ImageDescriptor[] {
         var blocks = getExportBlocks(message);
         if (!Array.isArray(blocks)) return [];
-        var result = [];
+        const result: ImageDescriptor[] = [];
         blocks.forEach(function (block) {
             if (block && block.type === 'image' && block.url) {
                 result.push({
@@ -696,7 +812,7 @@ export function init() {
         });
         if (result.length === 0) {
             blocks.some(function (block) {
-                if (!isMusicExportBlock(message, block)) return false;
+                if (block.type !== 'link' || !isMusicExportBlock(message, block)) return false;
                 var title = block.title ? String(block.title) : '';
                 var artist = block.description ? String(block.description) : '';
                 result.push({
@@ -711,7 +827,7 @@ export function init() {
         return result;
     }
 
-    function getExportReaction(message) {
+    function getExportReaction(message: ExportMessage): ExportReaction | null {
         var reaction = message && message.reaction;
         if (!message || message.role !== 'user' || message.status === 'sending' || message.status === 'failed'
                 || !reaction || typeof reaction.emoji !== 'string' || !reaction.emoji
@@ -719,13 +835,13 @@ export function init() {
         return { emoji: reaction.emoji, author: reaction.author.trim() };
     }
 
-    function getExportReactionLabel(entry) {
+    function getExportReactionLabel(entry: Pick<ExportEntry, 'reaction'>) {
         return entry.reaction ? translateText(
             'chat.messageReaction', '{{author}} reacted with {{emoji}}', entry.reaction
         ) : '';
     }
 
-    function buildExportEntry(message) {
+    function buildExportEntry(message: ExportMessage): ExportEntry {
         var role = getRoleLabel(message.role);
         var author = message.author ? String(message.author) : '';
         var time = message.time ? String(message.time) : '';
@@ -755,13 +871,9 @@ export function init() {
         };
     }
 
-    function buildExportEntriesFromMessages(messages) {
-        return (messages || []).map(buildExportEntry);
-    }
-
     // ======================== Format definitions ========================
 
-    function getExportFormats() {
+    function getExportFormats(): FileFormat<ExportFormat>[] {
         return [
             {
                 id: 'image',
@@ -778,7 +890,7 @@ export function init() {
         ];
     }
 
-    function getImageExportFormats() {
+    function getImageExportFormats(): FileFormat<ImageFormat>[] {
         return [
             { id: 'png', extension: 'png', mimeType: 'image/png', quality: undefined,
               label: translateLabel('chat.exportImageFormatPng', 'PNG') },
@@ -789,7 +901,7 @@ export function init() {
         ];
     }
 
-    function getImageExportStyles() {
+    function getImageExportStyles(): ExportChoice<ImageStyle>[] {
         return [
             { id: 'neko',     label: translateLabel('chat.exportImageStyleNeko',     'N.E.K.O') },
             { id: 'original', label: translateLabel('chat.exportImageStyleOriginal', 'Original') },
@@ -813,24 +925,24 @@ export function init() {
         return styles.find(function (s) { return s.id === state.imageExportStyle; }) || styles[0];
     }
 
-    function normalizeExportFormatId(formatId) {
+    function normalizeExportFormatId(formatId?: string) {
         var formats = getExportFormats();
         return (formats.find(function (format) { return format.id === formatId; }) || formats[0]).id;
     }
 
-    function normalizeImageExportStyleId(styleId) {
+    function normalizeImageExportStyleId(styleId?: string) {
         var styles = getImageExportStyles();
         return (styles.find(function (style) { return style.id === styleId; }) || styles[0]).id;
     }
 
-    function normalizeImageExportFormatId(formatId) {
+    function normalizeImageExportFormatId(formatId?: string) {
         var formats = getImageExportFormats();
         return (formats.find(function (format) { return format.id === formatId; }) || formats[0]).id;
     }
 
     // ======================== Markdown export ========================
 
-    function buildMarkdownExportDocument(entries, now) {
+    function buildMarkdownExportDocument(entries: ExportEntry[], now: Date): MarkdownDocument {
         var title = translateLabel('chat.exportFileTitle', 'Project N.E.K.O Conversation Export');
         var generatedAtLabel = translateLabel('chat.exportGeneratedAt', 'Exported At');
         var lines = [
@@ -870,18 +982,18 @@ export function init() {
 
     // ======================== Markdown → HTML (preview) ========================
 
-    function getOpeningCodeFence(line) {
+    function getOpeningCodeFence(line: string) {
         var match = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
         return match && (match[1][0] !== '`' || match[2].indexOf('`') < 0) ? match[1] : null;
     }
 
-    function isClosingCodeFence(line, fence) {
+    function isClosingCodeFence(line: string, fence: string) {
         var match = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
         return match && match[1][0] === fence[0] && match[1].length >= fence.length;
     }
 
-    function closeUnfinishedMarkdownFence(content) {
-        var fence = null;
+    function closeUnfinishedMarkdownFence(content: string) {
+        let fence: string | null = null;
         String(content).split(/\r?\n/).forEach(function (line) {
             if (fence) {
                 if (isClosingCodeFence(line, fence)) fence = null;
@@ -890,16 +1002,16 @@ export function init() {
         return fence ? content + '\n' + fence : content;
     }
 
-    function renderInlineMarkdown(text) {
+    function renderInlineMarkdown(text: string) {
         var source = String(text || '');
         // Protect escaped punctuation until markup parsing is finished, then
         // restore it as HTML-escaped text. Choose a marker absent from the input.
         var marker = '\u0000';
         while (source.indexOf(marker) >= 0) marker += '\u0000';
-        var escaped = [];
+        const escaped: Array<string | { html: string; literal: string }> = [];
         // Code spans contain literal backslashes and Markdown punctuation.
         // Match an equally sized closing delimiter before processing escapes.
-        source = source.replace(/(`+)([\s\S]*?)(\1)(?!`)/g, function (match, ticks, content, closing, offset) {
+        source = source.replace(/(`+)([\s\S]*?)(\1)(?!`)/g, function (match, _ticks, content: string, _closing, offset: number) {
             if ((offset > 0 && source.charAt(offset - 1) === '`') || content.charAt(0) === '`') return match;
             var backslashes = 0;
             for (var cursor = offset - 1; cursor >= 0 && source.charAt(cursor) === '\\'; cursor -= 1) backslashes += 1;
@@ -911,7 +1023,7 @@ export function init() {
             escaped.push(escapeHtml(literal));
             return marker + (escaped.length - 1) + ';';
         });
-        function restoreEscapes(value, literalCode) {
+        function restoreEscapes(value: string, literalCode?: boolean) {
             return value.replace(new RegExp(marker + '(\\d+);', 'g'), function (_, index) {
                 var item = escaped[Number(index)];
                 return typeof item === 'string' ? item : (literalCode ? item.literal : item.html);
@@ -935,13 +1047,13 @@ export function init() {
         return restoreEscapes(source);
     }
 
-    function renderMarkdownAsHtml(markdownContent) {
+    function renderMarkdownAsHtml(markdownContent: string) {
         var lines = String(markdownContent || '').split(/\r?\n/);
-        var html = [];
-        var paragraphBuffer = [];
+        const html: string[] = [];
+        let paragraphBuffer: string[] = [];
         var inList = false;
-        var codeFence = null;
-        var codeLines = [];
+        let codeFence: string | null = null;
+        let codeLines: string[] = [];
 
         function flushCode() {
             html.push('<pre><code>' + escapeHtml(codeLines.join('\n')) + '</code></pre>');
@@ -1001,7 +1113,7 @@ export function init() {
         return html.join('\n');
     }
 
-    function buildMarkdownPreviewDocument(markdownContent) {
+    function buildMarkdownPreviewDocument(markdownContent: string) {
         var bodyHtml = renderMarkdownAsHtml(markdownContent);
         var css = [
             'html,body{margin:0;padding:0;background:#fafbfc;color:#1f2933;',
@@ -1077,7 +1189,7 @@ export function init() {
 
     // ======================== Image export — shared utilities ========================
 
-    function blobToDataUrl(blob) {
+    function blobToDataUrl(blob: Blob): Promise<string> {
         return new Promise(function (resolve, reject) {
             var reader = new FileReader();
             reader.onload = function () { resolve(String(reader.result || '')); };
@@ -1086,7 +1198,7 @@ export function init() {
         });
     }
 
-    function canvasToBlob(canvas, mimeType, quality) {
+    function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob> {
         return new Promise(function (resolve, reject) {
             canvas.toBlob(function (value) {
                 if (value) resolve(value);
@@ -1095,11 +1207,11 @@ export function init() {
         });
     }
 
-    function loadImageElement(source, timeoutMs) {
+    function loadImageElement(source: string, timeoutMs?: number): Promise<HTMLImageElement> {
         if (timeoutMs === undefined) timeoutMs = 10000;
         return new Promise(function (resolve, reject) {
             var image = new Image();
-            var timer = null;
+            let timer: ReturnType<typeof setTimeout> | null = null;
             function cleanup() {
                 if (timer) { clearTimeout(timer); timer = null; }
                 image.onload = null;
@@ -1120,7 +1232,7 @@ export function init() {
         });
     }
 
-    async function inlineImageSourceToDataUrl(source) {
+    async function inlineImageSourceToDataUrl(source: string) {
         if (!source) throw new Error('Image source missing.');
         if (/^data:/i.test(source)) return source;
         var controller = new AbortController();
@@ -1137,7 +1249,7 @@ export function init() {
         }
     }
 
-    function loadExportImageDescriptor(descriptor) {
+    function loadExportImageDescriptor(descriptor: ImageDescriptor) {
         return inlineImageSourceToDataUrl(descriptor.source)
             .then(loadImageElement)
             .catch(function (error) {
@@ -1147,14 +1259,14 @@ export function init() {
             });
     }
 
-    async function resolveImageEntryMedia(entries) {
-        var cache = new Map();
-        var resolved = [];
+    async function resolveImageEntryMedia(entries: ExportEntry[]): Promise<ImageEntry[]> {
+        const cache = new Map<string, Promise<HTMLImageElement | null>>();
+        const resolved: ImageEntry[] = [];
         for (var i = 0; i < entries.length; i += 1) {
             var entry = entries[i];
             var mediaList = entry.mediaDescriptors || [];
-            var imageDescriptors = [];
-            var promises = [];
+            const imageDescriptors: ImageDescriptor[] = [];
+            const promises: Array<Promise<HTMLImageElement | null>> = [];
             var avatarPromise = null;
             if (entry.avatarUrl) {
                 avatarPromise = cache.get('avatar:' + entry.avatarUrl);
@@ -1185,12 +1297,13 @@ export function init() {
                 promises.push(promise);
             }
             var images = await Promise.all(promises);
-            var loaded = [];
+            const loaded: LoadedMedia[] = [];
             for (var k = 0; k < images.length; k += 1) {
-                if (images[k]) {
+                const image = images[k];
+                if (image) {
                     loaded.push({
                         type: 'image',
-                        image: images[k],
+                        image,
                         alt: imageDescriptors[k].alt,
                         isSticker: !!imageDescriptors[k].isSticker
                     });
@@ -1213,7 +1326,7 @@ export function init() {
                 && entry.blocks.every(function (b) { return b && b.type === 'sticker'; });
             // 每张贴纸在 loaded 中均已由图片或失败 note 表示时清空原文本，避免成功/失败双份标签
             var allStickersRepresented = stickerOnlyEntry
-                && entry.blocks.every(function (b) { return !!(b && b.url); })
+                && entry.blocks.every(function (b) { return !!(b && b.type === 'sticker' && b.url); })
                 && loaded.length >= entry.blocks.length;
             var avatarImage = avatarPromise ? await avatarPromise : null;
             resolved.push({
@@ -1242,7 +1355,7 @@ export function init() {
         return isDarkTheme() ? ' data-theme="dark" class="dark"' : ' data-theme="light"';
     }
 
-    function applyPreviewThemeToDocument(doc) {
+    function applyPreviewThemeToDocument(doc: Document) {
         if (!doc || !doc.documentElement) return;
         if (isDarkTheme()) {
             doc.documentElement.setAttribute('data-theme', 'dark');
@@ -1254,8 +1367,14 @@ export function init() {
     }
 
     // Canvas helpers: wrap text to a max width and return array of lines.
-    function wrapTextLines(ctx, text, maxWidth) {
-        var result = [];
+    function drawingContext(canvas: HTMLCanvasElement): DrawingContext {
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Canvas 2D context is unavailable.');
+        return context;
+    }
+
+    function wrapTextLines(ctx: DrawingContext, text: string, maxWidth: number) {
+        const result: string[] = [];
         var paragraphs = String(text || '').split(/\n/);
         paragraphs.forEach(function (paragraph) {
             if (paragraph.length === 0) { result.push(''); return; }
@@ -1275,14 +1394,14 @@ export function init() {
         return result.length > 0 ? result : [''];
     }
 
-    function drawWrappedText(ctx, lines, x, y, lineHeight) {
+    function drawWrappedText(ctx: DrawingContext, lines: string[], x: number, y: number, lineHeight: number) {
         lines.forEach(function (line, index) {
             ctx.fillText(line, x, y + index * lineHeight);
         });
         return y + lines.length * lineHeight;
     }
 
-    function drawWrappedTextAligned(ctx, lines, x, y, lineHeight, align, maxWidth) {
+    function drawWrappedTextAligned(ctx: DrawingContext, lines: string[], x: number, y: number, lineHeight: number, align: 'left' | 'right', maxWidth: number) {
         var resolvedAlign = align === 'right' ? 'right' : 'left';
         var width = Number.isFinite(maxWidth) ? maxWidth : 0;
         lines.forEach(function (line, index) {
@@ -1295,7 +1414,7 @@ export function init() {
         return y + lines.length * lineHeight;
     }
 
-    function drawRoundedRect(ctx, x, y, width, height, radius) {
+    function drawRoundedRect(ctx: DrawingContext, x: number, y: number, width: number, height: number, radius: number) {
         var r = Math.max(0, Math.min(radius, Math.min(width, height) / 2));
         ctx.beginPath();
         ctx.moveTo(x + r, y);
@@ -1310,7 +1429,7 @@ export function init() {
         ctx.closePath();
     }
 
-    function fitImageToWidth(image, maxWidth, maxHeight) {
+    function fitImageToWidth(image: HTMLImageElement, maxWidth: number, maxHeight: number) {
         if (!image || !image.width || !image.height) return { width: 0, height: 0 };
         var ratio = Math.min(maxWidth / image.width, 1);
         var w = image.width * ratio;
@@ -1323,7 +1442,7 @@ export function init() {
         return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) };
     }
 
-    function drawAvatarCircle(ctx, x, y, size, options) {
+    function drawAvatarCircle(ctx: DrawingContext, x: number, y: number, size: number, options: AvatarStyle = {}) {
         options = options || {};
         var radius = size / 2;
         var image = options.image || null;
@@ -1462,9 +1581,12 @@ export function init() {
 
     // ----- Shared body layout measurement -----
 
-    function measureEntryBody(ctx, entry, bodyFont, bodyLineHeight, maxWidth, includeImages, maxImageHeight) {
+    function measureEntryBody(
+        ctx: DrawingContext, entry: ImageEntry, bodyFont: string, bodyLineHeight: number,
+        maxWidth: number, includeImages: boolean, maxImageHeight?: number,
+    ) {
         ctx.font = bodyFont;
-        var segments = [];
+        const segments: DrawSegment[] = [];
         var height = 0;
         var widthUsed = 0;
 
@@ -1510,11 +1632,14 @@ export function init() {
         return { segments: segments, height: height, width: Math.ceil(widthUsed) };
     }
 
-    function drawSegments(ctx, segments, x, y, options) {
+    function drawSegments(
+        ctx: DrawingContext, segments: DrawSegment[], x: number, y: number,
+        options: { noteColor?: string; align?: 'left' | 'right'; maxWidth?: number } = {},
+    ) {
         options = options || {};
         var noteColor = options.noteColor;
-        var textAlign = options.align === 'right' ? 'right' : 'left';
-        var maxWidth = Number.isFinite(options.maxWidth) ? options.maxWidth : 0;
+        const textAlign = options.align === 'right' ? 'right' : 'left';
+        const maxWidth = typeof options.maxWidth === 'number' && Number.isFinite(options.maxWidth) ? options.maxWidth : 0;
         segments.forEach(function (segment) {
             if (segment.kind === 'text') {
                 y = drawWrappedTextAligned(ctx, segment.lines, x, y, segment.lineHeight, textAlign, maxWidth);
@@ -1542,7 +1667,7 @@ export function init() {
 
     // ----- Style: neko (mobile chat share card) -----
 
-    async function renderNekoStyleCanvas(resolvedEntries, now) {
+    async function renderNekoStyleCanvas(resolvedEntries: ImageEntry[], now: Date) {
         var theme = getNekoTheme();
         var dark = isDarkTheme();
         var scale = 2;
@@ -1574,11 +1699,11 @@ export function init() {
         var appIcon = await loadImageElement('/static/neko_192.png', 2500).catch(function () { return null; });
         var yuiAvatar = await loadImageElement('/static/default/card_faces/YUI.png', 2500).catch(function () { return null; });
 
-        function getSide(entry) {
+        function getSide(entry: ImageEntry): SpeakerGroup['side'] {
             return entry && entry.rawRole === 'user' ? 'user' : 'assistant';
         }
 
-        function getSpeakerName(group) {
+        function getSpeakerName(group: SpeakerGroup) {
             var first = group.entries[0] || {};
             if (group.side === 'assistant') {
                 return first.author || 'YUI';
@@ -1586,7 +1711,7 @@ export function init() {
             return first.author || first.role || 'Human';
         }
 
-        function getGroupTime(group) {
+        function getGroupTime(group: SpeakerGroup) {
             var times = group.entries.map(function (entry) {
                 return entry && entry.time ? entry.time : '';
             }).filter(Boolean);
@@ -1594,7 +1719,7 @@ export function init() {
             return times[0];
         }
 
-        function fitMetaText(ctx, text, maxWidth) {
+        function fitMetaText(ctx: DrawingContext, text: string, maxWidth: number) {
             text = String(text || '');
             if (!text || ctx.measureText(text).width <= maxWidth) return text;
             var suffix = '...';
@@ -1606,7 +1731,7 @@ export function init() {
             return value ? value + suffix : suffix;
         }
 
-        function drawCoverImage(ctx, image, x, y, width, height) {
+        function drawCoverImage(ctx: DrawingContext, image: HTMLImageElement, x: number, y: number, width: number, height: number) {
             var imageWidth = image.naturalWidth || image.width || 0;
             var imageHeight = image.naturalHeight || image.height || 0;
             if (!imageWidth || !imageHeight) return false;
@@ -1619,7 +1744,7 @@ export function init() {
             return true;
         }
 
-        function drawFitImage(ctx, image, x, y, width, height) {
+        function drawFitImage(ctx: DrawingContext, image: HTMLImageElement, x: number, y: number, width: number, height: number) {
             var imageWidth = image.naturalWidth || image.width || 0;
             var imageHeight = image.naturalHeight || image.height || 0;
             if (!imageWidth || !imageHeight) return false;
@@ -1630,7 +1755,7 @@ export function init() {
             return true;
         }
 
-        function drawAvatarTile(ctx, x, y, size, options) {
+        function drawAvatarTile(ctx: DrawingContext, x: number, y: number, size: number, options: AvatarStyle = {}) {
             options = options || {};
             var image = options.image || null;
             var label = String(options.label || '?').trim().slice(0, 2) || '?';
@@ -1665,8 +1790,8 @@ export function init() {
             ctx.stroke();
         }
 
-        function buildGroups(entries) {
-            var groups = [];
+        function buildGroups(entries: ImageEntry[]) {
+            const groups: SpeakerGroup[] = [];
             entries.forEach(function (entry) {
                 var side = getSide(entry);
                 var current = groups.length > 0 ? groups[groups.length - 1] : null;
@@ -1683,7 +1808,7 @@ export function init() {
 
         // Measurement pass
         var measureCanvas = document.createElement('canvas');
-        var measureCtx = measureCanvas.getContext('2d');
+        var measureCtx = drawingContext(measureCanvas);
         measureCtx.font = bodyFont;
         var measuredGroups = groups.map(function (group) {
             var contentWidth = 0;
@@ -1732,7 +1857,7 @@ export function init() {
         var canvas = document.createElement('canvas');
         canvas.width = width * scale;
         canvas.height = totalHeight * scale;
-        var ctx = canvas.getContext('2d');
+        var ctx = drawingContext(canvas);
         ctx.scale(scale, scale);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -1891,222 +2016,9 @@ export function init() {
         return canvas;
     }
 
-    // ----- Legacy neko card layout (kept for reference) -----
-
-    async function renderNekoStyleCanvasLegacy(resolvedEntries, now) {
-        var theme = getNekoTheme();
-        var scale = 2;
-        var width = 900;
-        var outerPadding = 0;
-        var panelPadding = 30;
-        var panelRadius = 26;
-        var headerHeight = 156;
-        var cardPadding = 20;
-        var cardGap = 16;
-        var avatarSize = 46;
-        var avatarGap = 14;
-        var brandFont = '800 34px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var titleFont = '700 18px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var subtitleFont = '500 13px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var authorFont = '700 16px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var bodyFont = '400 16px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var metaFont = '500 12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var pillFont = '700 11px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var footerFont = '700 12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-        var bodyLineHeight = 25;
-        var panelX = outerPadding;
-        var panelW = width - outerPadding * 2;
-        var contentW = panelW - panelPadding * 2;
-        var maxBodyWidth = contentW - cardPadding * 2 - avatarSize - avatarGap;
-
-        // Measurement pass
-        var measureCanvas = document.createElement('canvas');
-        var measureCtx = measureCanvas.getContext('2d');
-        var measuredEntries = resolvedEntries.map(function (entry) {
-            measureCtx.font = bodyFont;
-            var body = measureEntryBody(measureCtx, entry, bodyFont, bodyLineHeight, maxBodyWidth, true, 220);
-            var cardHeight = cardPadding * 2 + 52 + Math.max(body.height, 25) + 18;
-            return { entry: entry, body: body, cardHeight: cardHeight };
-        });
-
-        var totalCardsHeight = measuredEntries.reduce(function (sum, m) {
-            return sum + m.cardHeight + cardGap;
-        }, 0);
-        if (measuredEntries.length > 0) totalCardsHeight -= cardGap;
-        var footerBlock = 58;
-        var panelHeight = headerHeight + panelPadding + totalCardsHeight + footerBlock;
-        var totalHeight = panelHeight;
-
-        var canvas = document.createElement('canvas');
-        canvas.width = width * scale;
-        canvas.height = totalHeight * scale;
-        var ctx = canvas.getContext('2d');
-        ctx.scale(scale, scale);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-
-        ctx.save();
-        ctx.shadowColor = theme.panelShadow;
-        ctx.shadowBlur = 26;
-        ctx.shadowOffsetY = 12;
-        ctx.fillStyle = theme.panel;
-        drawRoundedRect(ctx, panelX, outerPadding, panelW, panelHeight, panelRadius);
-        ctx.fill();
-        ctx.restore();
-        ctx.strokeStyle = theme.panelBorder;
-        ctx.lineWidth = 1;
-        drawRoundedRect(ctx, panelX + 0.5, outerPadding + 0.5, panelW - 1, panelHeight - 1, panelRadius);
-        ctx.stroke();
-
-        ctx.save();
-        drawRoundedRect(ctx, panelX, outerPadding, panelW, headerHeight, panelRadius);
-        ctx.clip();
-        var headerBand = ctx.createLinearGradient(0, outerPadding, 0, outerPadding + headerHeight);
-        headerBand.addColorStop(0, theme.headerBandTop);
-        headerBand.addColorStop(1, theme.headerBandBot);
-        ctx.fillStyle = headerBand;
-        ctx.fillRect(panelX, outerPadding, panelW, headerHeight);
-        ctx.strokeStyle = 'rgba(45,156,219,0.10)';
-        ctx.lineWidth = 1;
-        for (var hx = panelX - 60; hx < panelX + panelW + 60; hx += 34) {
-            ctx.beginPath();
-            ctx.moveTo(hx, outerPadding + headerHeight);
-            ctx.lineTo(hx + 84, outerPadding);
-            ctx.stroke();
-        }
-        ctx.restore();
-
-        var headerX = panelX + panelPadding;
-        var headerY = outerPadding + 26;
-        ctx.font = pillFont;
-        ctx.textBaseline = 'top';
-        var badgeText = translateLabel('chat.exportPosterSubtitle', 'Shared from N.E.K.O').toUpperCase();
-        var badgeW = Math.ceil(ctx.measureText(badgeText).width + 24);
-        ctx.fillStyle = theme.accentSoft;
-        drawRoundedRect(ctx, headerX, headerY - 3, badgeW, 24, 12);
-        ctx.fill();
-        ctx.fillStyle = theme.accentStrong;
-        ctx.fillText(badgeText, headerX + 12, headerY + 3);
-
-        ctx.font = brandFont;
-        ctx.fillStyle = theme.title;
-        ctx.fillText('N.E.K.O', headerX, headerY + 34);
-        ctx.font = titleFont;
-        ctx.fillStyle = theme.textPrimary;
-        ctx.fillText(translateLabel('chat.exportFileTitle', 'Project N.E.K.O Conversation Export'), headerX, headerY + 78);
-        ctx.font = subtitleFont;
-        ctx.fillStyle = theme.textSecondary;
-        ctx.fillText(translateLabel('chat.exportGeneratedAt', 'Exported At') + ': ' + buildDisplayTimestamp(now), headerX, headerY + 104);
-
-        var statX = panelX + panelW - panelPadding - 126;
-        var statY = outerPadding + 34;
-        ctx.fillStyle = 'rgba(255,255,255,0.72)';
-        drawRoundedRect(ctx, statX, statY, 126, 84, 18);
-        ctx.fill();
-        ctx.strokeStyle = theme.panelBorder;
-        drawRoundedRect(ctx, statX + 0.5, statY + 0.5, 125, 83, 18);
-        ctx.stroke();
-        ctx.font = '800 28px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
-        ctx.fillStyle = theme.accentStrong;
-        ctx.textAlign = 'center';
-        ctx.fillText(String(resolvedEntries.length), statX + 63, statY + 16);
-        ctx.font = footerFont;
-        ctx.fillStyle = theme.accentStrong;
-        ctx.fillText('messages', statX + 63, statY + 50);
-        ctx.textAlign = 'start';
-
-        // cards
-        var y = outerPadding + headerHeight + panelPadding;
-        measuredEntries.forEach(function (m) {
-            var entry = m.entry;
-            var isUser = entry.rawRole === 'user';
-            var accent = isUser ? theme.userAccent : theme.assistantAccent;
-            var cardHeight = m.cardHeight;
-            var cardX = panelX + panelPadding;
-            var cardY = y;
-            var cardW = contentW;
-
-            // card background + border
-            ctx.save();
-            ctx.shadowColor = 'rgba(42,128,181,0.10)';
-            ctx.shadowBlur = 16;
-            ctx.shadowOffsetY = 6;
-            ctx.fillStyle = isUser ? theme.userCard : theme.assistantCard;
-            drawRoundedRect(ctx, cardX, cardY, cardW, cardHeight, 18);
-            ctx.fill();
-            ctx.restore();
-            ctx.strokeStyle = theme.cardBorder;
-            ctx.lineWidth = 1;
-            drawRoundedRect(ctx, cardX + 0.5, cardY + 0.5, cardW - 1, cardHeight - 1, 18);
-            ctx.stroke();
-
-            var avatarX = cardX + cardPadding;
-            var avatarY = cardY + cardPadding;
-            drawAvatarCircle(ctx, avatarX, avatarY, avatarSize, {
-                image: entry.avatarImage,
-                label: entry.avatarLabel || entry.author || entry.role,
-                background: isUser ? theme.userAvatar : theme.assistantAvatar,
-                textColor: isUser ? theme.userAvatarText : theme.assistantAvatarText,
-                borderColor: 'rgba(255,255,255,0.72)'
-            });
-
-            // author row
-            var textX = avatarX + avatarSize + avatarGap;
-            var textY = cardY + cardPadding + 1;
-            ctx.font = authorFont;
-            ctx.fillStyle = theme.textPrimary;
-            ctx.fillText(entry.author || entry.role || '', textX, textY);
-
-            ctx.font = pillFont;
-            var roleText = String(entry.role || '').toUpperCase();
-            var roleW = Math.ceil(ctx.measureText(roleText).width + 18);
-            var roleX = cardX + cardW - cardPadding - roleW;
-            ctx.fillStyle = theme.accentSoft;
-            drawRoundedRect(ctx, roleX, textY - 2, roleW, 22, 11);
-            ctx.fill();
-            ctx.fillStyle = accent;
-            ctx.fillText(roleText, roleX + 9, textY + 4);
-
-            ctx.font = metaFont;
-            ctx.fillStyle = theme.textSecondary;
-            var metaText = [entry.role, entry.time].filter(Boolean).join(' · ');
-            var metaWidth = ctx.measureText(metaText).width;
-            ctx.fillText(metaText, textX, textY + 24);
-
-            // body
-            var bubbleX = textX;
-            var bubbleY = cardY + cardPadding + 52;
-            var bubbleW = cardW - cardPadding * 2 - avatarSize - avatarGap;
-            var bubbleH = Math.max(30, m.body.height + 18);
-            ctx.fillStyle = theme.innerBubble;
-            drawRoundedRect(ctx, bubbleX - 12, bubbleY - 10, bubbleW + 24, bubbleH, 14);
-            ctx.fill();
-            ctx.font = bodyFont;
-            ctx.fillStyle = theme.textPrimary;
-            drawSegments(
-                ctx,
-                m.body.segments,
-                bubbleX,
-                bubbleY,
-                { noteColor: theme.textSecondary, maxWidth: bubbleW }
-            );
-
-            y += cardHeight + cardGap;
-        });
-
-        // footer
-        ctx.font = metaFont;
-        ctx.fillStyle = theme.textSecondary;
-        ctx.textAlign = 'center';
-        ctx.fillText('N.E.K.O · ' + buildDisplayTimestamp(now), width / 2, totalHeight - 28);
-        ctx.textAlign = 'start';
-
-        return canvas;
-    }
-
     // ----- Style: original (chat-app mockup) -----
 
-    async function renderOriginalStyleCanvas(resolvedEntries, now) {
+    async function renderOriginalStyleCanvas(resolvedEntries: ImageEntry[], _now: Date) {
         var theme = getOriginalTheme();
         var scale = 2;
         var width = 520;
@@ -2128,7 +2040,7 @@ export function init() {
 
         // measurement
         var measureCanvas = document.createElement('canvas');
-        var measureCtx = measureCanvas.getContext('2d');
+        var measureCtx = drawingContext(measureCanvas);
         measureCtx.font = bodyFont;
         var measured = resolvedEntries.map(function (entry) {
             var body = measureEntryBody(
@@ -2148,7 +2060,7 @@ export function init() {
         var canvas = document.createElement('canvas');
         canvas.width = width * scale;
         canvas.height = totalHeight * scale;
-        var ctx = canvas.getContext('2d');
+        var ctx = drawingContext(canvas);
         ctx.scale(scale, scale);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -2237,7 +2149,7 @@ export function init() {
 
     // ----- Style: poster (hero gradient) -----
 
-    async function renderPosterStyleCanvas(resolvedEntries, now) {
+    async function renderPosterStyleCanvas(resolvedEntries: ImageEntry[], now: Date) {
         var theme = getPosterTheme();
         var scale = 2;
         var width = 760;
@@ -2261,7 +2173,7 @@ export function init() {
         var overlapDepth = 28;
 
         var measureCanvas = document.createElement('canvas');
-        var measureCtx = measureCanvas.getContext('2d');
+        var measureCtx = drawingContext(measureCanvas);
         var measured = resolvedEntries.map(function (entry) {
             measureCtx.font = bodyFont;
             var body = measureEntryBody(measureCtx, entry, bodyFont, bodyLineHeight, contentMaxWidth, true, 240);
@@ -2277,7 +2189,10 @@ export function init() {
             var cardHeight = cardPadding * 2 + 30 + 6 + body.height;
             return { entry: entry, body: body, cardHeight: cardHeight, cardWidth: cardWidth };
         });
-        var layouts = [];
+        const layouts: Array<{
+            entry: ImageEntry; body: ReturnType<typeof measureEntryBody>; isUser: boolean;
+            cardX: number; cardY: number; cardW: number; cardH: number;
+        }> = [];
         var cursorY = heroHeight;
         var maxBottom = heroHeight;
         measured.forEach(function (m, index) {
@@ -2322,7 +2237,7 @@ export function init() {
         var canvas = document.createElement('canvas');
         canvas.width = width * scale;
         canvas.height = totalHeight * scale;
-        var ctx = canvas.getContext('2d');
+        var ctx = drawingContext(canvas);
         ctx.scale(scale, scale);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -2472,7 +2387,7 @@ export function init() {
 
     // ----- Style: lyrics (dark poetic layout) -----
 
-    async function renderLyricsStyleCanvas(resolvedEntries, now) {
+    async function renderLyricsStyleCanvas(resolvedEntries: ImageEntry[], now: Date) {
         var theme = getLyricsTheme();
         var scale = 2;
         var width = 1024;
@@ -2498,14 +2413,14 @@ export function init() {
         var textMaxWidth = frameWidth - listPadding * 2;
 
         var measureCanvas = document.createElement('canvas');
-        var measureCtx = measureCanvas.getContext('2d');
+        var measureCtx = drawingContext(measureCanvas);
 
         var measured = resolvedEntries.map(function (entry) {
             var isAssistant = entry.rawRole !== 'user';
             measureCtx.font = isAssistant ? lyricAssistantFont : lyricUserFont;
             var lyricLines = entry.textContent ? wrapTextLines(measureCtx, entry.textContent, textMaxWidth) : [];
-            var noteLines = [];
-            var images = [];
+            let noteLines: string[] = [];
+            const images: SizedImage[] = [];
             if (entry.media && entry.media.length > 0) {
                 measureCtx.font = noteFont;
                 entry.media.forEach(function (m) {
@@ -2554,7 +2469,7 @@ export function init() {
         var canvas = document.createElement('canvas');
         canvas.width = width * scale;
         canvas.height = totalHeight * scale;
-        var ctx = canvas.getContext('2d');
+        var ctx = drawingContext(canvas);
         ctx.scale(scale, scale);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -2655,14 +2570,14 @@ export function init() {
         return canvas;
     }
 
-    async function renderImageCanvas(resolvedEntries, styleId, now) {
+    async function renderImageCanvas(resolvedEntries: ImageEntry[], styleId: ImageStyle, now: Date) {
         if (styleId === 'original') return renderOriginalStyleCanvas(resolvedEntries, now);
         if (styleId === 'poster') return renderPosterStyleCanvas(resolvedEntries, now);
         if (styleId === 'lyrics') return renderLyricsStyleCanvas(resolvedEntries, now);
         return renderNekoStyleCanvas(resolvedEntries, now);
     }
 
-    async function buildImageExportDocument(entries, now) {
+    async function buildImageExportDocument(entries: ExportEntry[], now: Date): Promise<ImageDocument> {
         var style = getCurrentImageExportStyle();
         var format = getCurrentImageExportFormat();
         var resolved = await resolveImageEntryMedia(entries);
@@ -2697,7 +2612,10 @@ export function init() {
 
     // ======================== Dispatcher ========================
 
-    async function buildExportDocument(entries, formatId) {
+    function buildExportDocument(entries: ExportEntry[], formatId: 'markdown'): Promise<MarkdownDocument>;
+    function buildExportDocument(entries: ExportEntry[], formatId: 'image'): Promise<ImageDocument>;
+    function buildExportDocument(entries: ExportEntry[], formatId: ExportFormat): Promise<ExportDocument>;
+    async function buildExportDocument(entries: ExportEntry[], formatId: ExportFormat): Promise<ExportDocument> {
         var now = new Date();
         if (formatId === 'markdown') {
             return buildMarkdownExportDocument(entries, now);
@@ -2707,7 +2625,7 @@ export function init() {
 
     // ======================== Download + copy ========================
 
-    function downloadExportFile(fileName, content, contentType, preferredHostWindow) {
+    function downloadExportFile(fileName: string, content: string | Blob, contentType: string, preferredHostWindow?: PreviewWindow) {
         var blob = content instanceof Blob
             ? content
             : new Blob([content], { type: contentType });
@@ -2744,7 +2662,7 @@ export function init() {
         }, 1000);
     }
 
-    async function copyTextToClipboard(text) {
+    async function copyTextToClipboard(text: string) {
         var value = String(text || '');
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
             try {
@@ -2770,7 +2688,7 @@ export function init() {
         }
     }
 
-    async function copyImageToClipboard(blob) {
+    async function copyImageToClipboard(blob: Blob) {
         if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function') {
             return false;
         }
@@ -2779,7 +2697,7 @@ export function init() {
             if (blob.type !== 'image/png') {
                 // Clipboard API requires image/png — convert via canvas round-trip
                 var img = new Image();
-                var loaded = new Promise(function (resolve, reject) {
+                const loaded = new Promise<Event>(function (resolve, reject) {
                     img.onload = resolve;
                     img.onerror = reject;
                 });
@@ -2790,8 +2708,8 @@ export function init() {
                     var cvs = document.createElement('canvas');
                     cvs.width = img.naturalWidth;
                     cvs.height = img.naturalHeight;
-                    cvs.getContext('2d').drawImage(img, 0, 0);
-                    pngBlob = await new Promise(function (resolve, reject) {
+                    drawingContext(cvs).drawImage(img, 0, 0);
+                    pngBlob = await new Promise<Blob>(function (resolve, reject) {
                         cvs.toBlob(function (b) { b ? resolve(b) : reject(new Error('toBlob failed')); }, 'image/png');
                     });
                 } finally {
@@ -2809,7 +2727,7 @@ export function init() {
 
     // ======================== Preview cache ========================
 
-    function buildPreviewCacheKey(entries, formatId) {
+    function buildPreviewCacheKey(entries: ExportEntry[], formatId: ExportFormat) {
         var currentFormatId = formatId || getCurrentExportFormat().id;
         var locale = document.documentElement.lang || '';
         var theme = isDarkTheme() ? 'dark' : 'light';
@@ -2822,8 +2740,8 @@ export function init() {
         return [currentFormatId, imageStyleId, imageFormatId, locale, theme, signature].join('::');
     }
 
-    function revokePreviewPayload(payload) {
-        if (payload && payload.previewUrl) {
+    function revokePreviewPayload(payload: PreviewPayload) {
+        if (payload && payload.previewKind === 'image' && payload.previewUrl) {
             URL.revokeObjectURL(payload.previewUrl);
         }
     }
@@ -2836,26 +2754,22 @@ export function init() {
         state.previewCurrentCacheKey = '';
     }
 
-    async function getOrBuildPreviewPayload(entries, formatId) {
+    function getOrBuildPreviewPayload(entries: ExportEntry[], formatId: 'markdown'): Promise<PreviewResult & { previewKind: 'document' }>;
+    function getOrBuildPreviewPayload(entries: ExportEntry[], formatId: 'image'): Promise<PreviewResult & { previewKind: 'image' }>;
+    function getOrBuildPreviewPayload(entries: ExportEntry[], formatId?: ExportFormat): Promise<PreviewResult>;
+    async function getOrBuildPreviewPayload(entries: ExportEntry[], formatId?: ExportFormat): Promise<PreviewResult> {
         var targetFormatId = formatId || getCurrentExportFormat().id;
         var cacheKey = buildPreviewCacheKey(entries, targetFormatId);
         var cached = state.previewCache.get(cacheKey);
         if (cached && cached.payload) {
-            return {
-                cacheKey: cacheKey,
-                exportData: cached.payload.exportData,
-                previewKind: cached.payload.previewKind,
-                previewUrl: cached.payload.previewUrl,
-                previewDocument: cached.payload.previewDocument,
-                fromCache: true
-            };
+            return { cacheKey, ...cached.payload, fromCache: true };
         }
         if (cached && cached.promise) return cached.promise;
 
-        var buildPromise = (async function () {
+        const buildPromise = (async function (): Promise<PreviewResult> {
             var exportData = await buildExportDocument(entries, targetFormatId);
-            var payload;
-            if (targetFormatId === 'image') {
+            let payload: PreviewPayload;
+            if ('previewBlob' in exportData) {
                 payload = {
                     exportData: exportData,
                     previewKind: 'image',
@@ -2869,14 +2783,7 @@ export function init() {
                 };
             }
             state.previewCache.set(cacheKey, { payload: payload });
-            return {
-                cacheKey: cacheKey,
-                exportData: exportData,
-                previewKind: payload.previewKind,
-                previewUrl: payload.previewUrl,
-                previewDocument: payload.previewDocument,
-                fromCache: false
-            };
+            return { cacheKey, ...payload, fromCache: false };
         })();
 
         state.previewCache.set(cacheKey, { promise: buildPromise });
@@ -2893,7 +2800,7 @@ export function init() {
 
     // ======================== Preview modal ========================
 
-    function createPreviewFrame(doc) {
+    function createPreviewFrame(doc: Document) {
         var frame = doc.createElement('iframe');
         frame.className = 'chat-export-preview-frame';
         frame.setAttribute('sandbox', 'allow-scripts');
@@ -2901,7 +2808,7 @@ export function init() {
         return frame;
     }
 
-    function mountMarkdownPreviewFrame(modal, previewDocument, renderToken) {
+    function mountMarkdownPreviewFrame(modal: PreviewModal, previewDocument: string, renderToken: number) {
         var currentFrame = modal.frame;
         var doc = currentFrame.ownerDocument || document;
         var nextFrame = createPreviewFrame(doc);
@@ -2924,7 +2831,7 @@ export function init() {
         modal.previewBody.replaceChild(nextFrame, currentFrame);
     }
 
-    function createPreviewModal(targetDocument) {
+    function createPreviewModal(targetDocument: Document) {
         var doc = targetDocument || document;
         var backdrop = doc.createElement('div');
         backdrop.className = 'chat-export-preview-backdrop';
@@ -2949,9 +2856,9 @@ export function init() {
 
         var isStandaloneWindow = !!(doc.body && doc.body.classList.contains('chat-export-window'));
         var windowControls = null;
-        var pinButton = null;
-        var minimizeButton = null;
-        var maximizeButton = null;
+        let pinButton: HTMLButtonElement | null = null;
+        let minimizeButton: HTMLButtonElement | null = null;
+        let maximizeButton: HTMLButtonElement | null = null;
         if (isStandaloneWindow) {
             windowControls = doc.createElement('div');
             windowControls.className = 'neko-window-controls chat-export-preview-window-controls';
@@ -3083,7 +2990,7 @@ export function init() {
         var downloadButton = doc.createElement('button');
         downloadButton.type = 'button';
         downloadButton.className = 'chat-export-preview-action chat-export-preview-action-download chat-export-preview-action-primary';
-        downloadButton.textContent = translateLabel('chat.confirmExportAs', 'Export {{format}}', {
+        downloadButton.textContent = translateText('chat.confirmExportAs', 'Export {{format}}', {
             format: translateLabel('chat.exportFormatImage', 'Image')
         });
 
@@ -3100,7 +3007,8 @@ export function init() {
         doc.body.appendChild(backdrop);
         doc.body.appendChild(panel);
 
-        var modal = {
+        const modal = {
+            _localeHandler: null as (() => void) | null,
             backdrop: backdrop,
             panel: panel,
             title: title,
@@ -3151,17 +3059,19 @@ export function init() {
             schedulePreviewRender();
         });
         selectInvertButton.addEventListener('click', function () {
-            var inverted = new Set();
+            let inverted = new Set<string>();
             state.allMessages.forEach(function (message) {
                 if (!state.selectedIds.has(message.id)) {
                     inverted.add(message.id);
                 }
             });
             if (inverted.size > MAX_EXPORT_SELECTION) {
-                var trimmed = new Set();
+                const trimmed = new Set<string>();
                 var iter = inverted.values();
                 for (var i = 0; i < MAX_EXPORT_SELECTION; i++) {
-                    trimmed.add(iter.next().value);
+                    const next = iter.next();
+                    if (next.done) break;
+                    trimmed.add(next.value);
                 }
                 inverted = trimmed;
                 showToastMessage(translateText('chat.exportSelectionLimit',
@@ -3193,7 +3103,7 @@ export function init() {
             copyButton.textContent = translateLabel('chat.copyToClipboard', 'Copy to Clipboard');
             openWindowButton.textContent = translateLabel('chat.previewOpenWindow', 'Open In Window');
             setWindowControlButtonLabel(maximizeButton, 'common.maximize', 'Maximize');
-            var view = doc.defaultView || null;
+            const view: PreviewWindow | null = doc.defaultView;
             if (view && view.nekoWindowControls && typeof view.nekoWindowControls.refresh === 'function') {
                 view.nekoWindowControls.refresh();
             }
@@ -3208,7 +3118,7 @@ export function init() {
         return modal;
     }
 
-    function getPreviewModalDocument(modal) {
+    function getPreviewModalDocument(modal: PreviewModal | null) {
         if (modal && modal.panel && modal.panel.ownerDocument) return modal.panel.ownerDocument;
         if (state.previewWindow && !state.previewWindow.closed && state.previewWindow.document) return state.previewWindow.document;
         return document;
@@ -3224,7 +3134,7 @@ export function init() {
         } catch (_) {}
     }
 
-    function detachPreviewHandlers(modal) {
+    function detachPreviewHandlers(modal: PreviewModal | null) {
         var modalDocument = getPreviewModalDocument(modal);
         if (state.previewEscHandler) {
             try {
@@ -3247,8 +3157,8 @@ export function init() {
         }
     }
 
-    function disposePreviewModal(closeWindow, destroyWindow) {
-        var modal = state.previewModal;
+    function disposePreviewModal(closeWindow: boolean, destroyWindow?: boolean) {
+        const modal = state.previewModal;
         var previewWindow = state.previewWindow;
         var shouldDestroyWindow = !!(destroyWindow || closeWindow || (previewWindow && previewWindow.closed));
         state.previewRenderToken += 1;
@@ -3279,7 +3189,7 @@ export function init() {
         }
     }
 
-    function isPreviewModalUsable(modal, doc) {
+    function isPreviewModalUsable(modal: PreviewModal | null, doc: Document): modal is PreviewModal {
         return !!(modal
             && modal.panel
             && modal.backdrop
@@ -3289,7 +3199,7 @@ export function init() {
             && modal.backdrop.isConnected);
     }
 
-    function ensurePreviewModal(targetDocument) {
+    function ensurePreviewModal(targetDocument?: Document) {
         var doc = targetDocument || document;
         if (!isPreviewModalUsable(state.previewModal, doc)) {
             disposePreviewModal(false);
@@ -3298,8 +3208,8 @@ export function init() {
         return state.previewModal;
     }
 
-    function refreshMessageReaction(messageId) {
-        var latest = getReactMessages().find(function (message) { return message.id === messageId; });
+    function refreshMessageReaction(messageId: string) {
+        const latest = getReactMessages().find(function (message) { return message.id === messageId; });
         if (!latest) return;
         var reaction = getExportReaction(latest);
         state.allMessages = state.allMessages.map(function (message) {
@@ -3320,7 +3230,7 @@ export function init() {
     }
 
     function updateSummary() {
-        var modal = state.previewModal;
+        const modal = state.previewModal;
         if (!modal) return;
         var selectedCount = state.selectedIds.size;
         var totalCount = state.allMessages.length;
@@ -3332,7 +3242,7 @@ export function init() {
     }
 
     function renderSelectionList() {
-        var modal = state.previewModal;
+        const modal = state.previewModal;
         if (!modal) return;
         modal.selectionList.innerHTML = '';
 
@@ -3394,7 +3304,7 @@ export function init() {
     }
 
     function renderControls() {
-        var modal = state.previewModal;
+        const modal = state.previewModal;
         if (!modal) return;
         var doc = modal.formatGroup.ownerDocument || document;
         state.exportFormat = normalizeExportFormatId(state.exportFormat);
@@ -3573,7 +3483,7 @@ export function init() {
             state.previewWindow = null;
         }
         var isExistingWindow = !!existingPreviewWindow;
-        var previewWindow = isExistingWindow
+        const previewWindow: PreviewWindow | null = isExistingWindow
             ? existingPreviewWindow
             : window.open('', getExportPreviewWindowName('main'), buildExportWindowFeatures());
         if (!previewWindow) return null;
@@ -3657,7 +3567,7 @@ export function init() {
         return previewWindow;
     }
 
-    async function openPreviewModal(previewWindow) {
+    async function openPreviewModal(previewWindow: PreviewWindow) {
         previewWindow = previewWindow || await openExportPreviewWindow();
         if (!previewWindow) {
             showToast('chat.previewOpenBlocked', 'Unable to open a new preview window.', 4000);
@@ -3681,7 +3591,7 @@ export function init() {
                 modal.copyButton.textContent = translateLabel('chat.copyToClipboard', 'Copy to Clipboard');
                 modal.openWindowButton.textContent = translateLabel('chat.previewOpenWindow', 'Open In Window');
                 syncPinButtonLocale(modal.pinButton);
-                var view = modal.panel.ownerDocument.defaultView || null;
+                const view: PreviewWindow | null = modal.panel.ownerDocument.defaultView;
                 if (view && view.nekoWindowControls && typeof view.nekoWindowControls.refresh === 'function') {
                     view.nekoWindowControls.refresh();
                 }
@@ -3734,10 +3644,10 @@ export function init() {
         };
     }
 
-    function applyCompactInlineExportSelection(options) {
-        var opts = options && typeof options === 'object' ? options : {};
+    function applyCompactInlineExportSelection(options: InlineExportOptions) {
+        const opts: InlineExportOptions = options && typeof options === 'object' ? options : {};
         var messageIds = Array.isArray(opts.messageIds) ? opts.messageIds : [];
-        var selectedIds = new Set();
+        const selectedIds = new Set<string>();
         messageIds.map(function (id) { return String(id); }).filter(Boolean).some(function (id) {
             selectedIds.add(id);
             return selectedIds.size >= MAX_EXPORT_SELECTION;
@@ -3750,7 +3660,7 @@ export function init() {
         return getSelectedEntries();
     }
 
-    function restoreCompactInlineExportState(previous) {
+    function restoreCompactInlineExportState(previous: ExportSelection) {
         state.allMessages = previous.allMessages;
         state.selectedIds = previous.selectedIds;
         state.exportFormat = previous.exportFormat;
@@ -3758,7 +3668,7 @@ export function init() {
         state.imageExportFormat = previous.imageExportFormat;
     }
 
-    async function buildCompactInlinePreview(options) {
+    async function buildCompactInlinePreview(options: InlineExportOptions): Promise<InlinePreview> {
         var previous = {
             allMessages: state.allMessages,
             selectedIds: state.selectedIds,
@@ -3772,7 +3682,7 @@ export function init() {
                 return { previewKind: 'empty' };
             }
             var exportData = await buildExportDocument(entries, state.exportFormat);
-            if (state.exportFormat === 'markdown') {
+            if (!('previewBlob' in exportData)) {
                 return {
                     previewKind: 'document',
                     previewDocument: buildMarkdownPreviewDocument(exportData.content)
@@ -3787,7 +3697,7 @@ export function init() {
         }
     }
 
-    async function runCompactInlineExportAction(options, action) {
+    async function runCompactInlineExportAction(options: InlineExportOptions, action: (entries: ExportEntry[]) => Promise<void>) {
         var previous = {
             allMessages: state.allMessages,
             selectedIds: state.selectedIds,
@@ -3807,7 +3717,7 @@ export function init() {
         }
     }
 
-    async function copyCompactInlineSelection(options) {
+    async function copyCompactInlineSelection(options: InlineExportOptions) {
         if (state.isCopying) return;
         var requestedFormat = normalizeExportFormatId(options && options.format);
         state.isCopying = true;
@@ -3838,7 +3748,7 @@ export function init() {
         }
     }
 
-    async function downloadCompactInlineSelection(options) {
+    async function downloadCompactInlineSelection(options: InlineExportOptions) {
         if (state.isExporting) return;
         state.isExporting = true;
         try {
@@ -3865,7 +3775,7 @@ export function init() {
             return;
         }
         state.isExporting = true;
-        var modal = state.previewModal;
+        const modal = state.previewModal;
         if (modal) modal.downloadButton.disabled = true;
         try {
             var payload = await getOrBuildPreviewPayload(entries, state.exportFormat);
@@ -3889,7 +3799,7 @@ export function init() {
             return;
         }
         state.isCopying = true;
-        var modal = state.previewModal;
+        const modal = state.previewModal;
         if (modal) modal.copyButton.disabled = true;
         try {
             if (state.exportFormat === 'markdown') {
@@ -3918,7 +3828,7 @@ export function init() {
     }
 
     /** 构建无边框 Electron 窗口使用的自绘标题栏。 */
-    function buildWindowChromeHtml(title) {
+    function buildWindowChromeHtml(title: string) {
         var closeLabel = escapeHtml(translateLabel('chat.previewClose', 'Close'));
         var pinLabel = escapeHtml(translateLabel('common.pinWindow', 'Pin Window'));
         var unpinLabel = escapeHtml(translateLabel('common.unpinWindow', 'Unpin Window'));
@@ -4004,7 +3914,7 @@ export function init() {
 
     // ======================== Entry point ========================
 
-    async function handleExportButtonClick(event) {
+    async function handleExportButtonClick(event?: Event) {
         if (event) {
             event.preventDefault();
             event.stopPropagation();

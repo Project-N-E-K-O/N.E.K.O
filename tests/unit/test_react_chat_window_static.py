@@ -3205,8 +3205,8 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
 def test_compact_inline_export_uses_windowless_app_chat_export_api():
     script = APP_CHAT_EXPORT_PATH.read_text(encoding="utf-8")
 
-    translate_block = script.split("function translateText(key, fallback, params)", 1)[1].split(
-        "function translateLabel(key, fallback)",
+    translate_block = script.split("function translateText(", 1)[1].split(
+        "function translateLabel(",
         1,
     )[0]
 
@@ -3229,14 +3229,14 @@ def test_compact_inline_export_uses_windowless_app_chat_export_api():
     assert "normalizeExportFormatId(opts.format)" in compact_api_block
     assert "normalizeImageExportStyleId(opts.imageStyle)" in compact_api_block
     assert "normalizeImageExportFormatId(opts.imageFormat)" in compact_api_block
-    assert "function buildCompactInlinePreview(options)" in compact_api_block
+    assert "function buildCompactInlinePreview(options: InlineExportOptions)" in compact_api_block
     assert "buildExportDocument(entries, state.exportFormat)" in compact_api_block
     assert "URL.createObjectURL(exportData.previewBlob)" in compact_api_block
     assert "previewKind: 'document'," in compact_api_block
     assert "previewDocument: buildMarkdownPreviewDocument(exportData.content)" in compact_api_block
     assert "getOrBuildPreviewPayload" not in compact_api_block
     assert "clearPreviewCache()" not in compact_api_block
-    assert "function runCompactInlineExportAction(options, action)" in compact_api_block
+    assert "function runCompactInlineExportAction(" in compact_api_block
     assert "state.exportFormat = previous.exportFormat;" in compact_api_block
     assert "buildExportDocument(entries, 'image')" in compact_api_block
     assert "copyImageToClipboard(imgBlob)" in compact_api_block
@@ -3252,8 +3252,8 @@ def test_compact_inline_export_uses_windowless_app_chat_export_api():
 def test_chat_export_keeps_meme_and_music_as_media():
     script = APP_CHAT_EXPORT_PATH.read_text(encoding="utf-8")
 
-    plain_text_block = script.split("function extractBlocksPlainText(message)", 1)[1].split(
-        "function blocksToMarkdown(message)",
+    plain_text_block = script.split("function extractBlocksPlainText(", 1)[1].split(
+        "function blocksToMarkdown(",
         1,
     )[0]
     assert "if (memeOnly && block.type !== 'image') return;" in plain_text_block
@@ -3268,8 +3268,8 @@ def test_chat_export_keeps_meme_and_music_as_media():
     assert "extractBlocksPlainText(message)" in selection_list_block
     assert "extractBlocksPlainText(message.blocks)" not in selection_list_block
 
-    markdown_block = script.split("function blocksToMarkdown(message)", 1)[1].split(
-        "function collectImageDescriptors(message)",
+    markdown_block = script.split("function blocksToMarkdown(", 1)[1].split(
+        "function collectImageDescriptors(",
         1,
     )[0]
     assert "getMusicExportCover(block)" in markdown_block
@@ -3278,14 +3278,14 @@ def test_chat_export_keeps_meme_and_music_as_media():
         1,
     )[0]
 
-    media_block = script.split("function collectImageDescriptors(message)", 1)[1].split(
-        "function buildExportEntry(message)",
+    media_block = script.split("function collectImageDescriptors(", 1)[1].split(
+        "function buildExportEntry(",
         1,
     )[0]
     assert "fallbackSource: MUSIC_EXPORT_PLACEHOLDER_COVER" in media_block
 
-    lyrics_block = script.split("async function renderLyricsStyleCanvas(resolvedEntries, now)", 1)[1].split(
-        "async function renderImageCanvas(resolvedEntries, styleId, now)",
+    lyrics_block = script.split("async function renderLyricsStyleCanvas(", 1)[1].split(
+        "async function renderImageCanvas(",
         1,
     )[0]
     assert "ctx.drawImage(image.image, textX, y, image.width, image.height);" in lyrics_block
