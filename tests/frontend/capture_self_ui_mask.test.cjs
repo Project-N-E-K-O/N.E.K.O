@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 
 const repo = path.resolve(__dirname, '..', '..');
 const maskSource = flatDomainScript('static/app/app-capture-mask.js');
@@ -1621,7 +1622,7 @@ test('switch: turned off in the chat window -> the next frame in the Pet window 
 });
 
 test('switch: wired through settings sync, the server allow-list, the popup and all 8 locales (text guard only)', () => {
-    const settings = settingsSource;
+    const settings = readMigratedPartSource('static/app/app-settings.js', { transpile: false });
     assert.match(settings, /'captureSelfUiMaskEnabled',\n/);
     assert.match(settings, /captureSelfUiMaskEnabled: true,/);
     assert.match(settings, /S\.captureSelfUiMaskEnabled = settings\.captureSelfUiMaskEnabled \?\? true;/);

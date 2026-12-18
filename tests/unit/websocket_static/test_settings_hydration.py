@@ -35,7 +35,7 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     # syncSettingsToServer, synchronously alongside the hydration mark and
     # before any await.
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
     assert sync_fn.count("_markUserDirtySettings();") == 1
     user_initiated_gate = _block_after(sync_fn, "if (userInitiated) {")
@@ -132,7 +132,7 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
     assert "_dirtySettingsKeys.delete" not in settings_source
     assert "_dirtySettingsKeys.clear" not in settings_source
     clear_fn = settings_source.split(
-        "function _clearAcknowledgedPendingSettings(payload) {", 1
+        "function _clearAcknowledgedPendingSettings(payload: Snapshot) {", 1
     )[1].split("function applySharedRuntimeSettings", 1)[0]
     assert "current[key] === payload[key]" in clear_fn
     assert "_pendingSettingsKeys.delete(key);" in clear_fn

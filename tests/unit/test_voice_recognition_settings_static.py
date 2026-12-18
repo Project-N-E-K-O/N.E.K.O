@@ -306,7 +306,7 @@ def test_frontend_provider_preference_values_match_the_backend_allowlist() -> No
 
     settings = APP_SETTINGS.read_text(encoding="utf-8")
     body = settings.split(
-        "function _normalizeIndependentAsrProviderPreference(value)",
+        "function _normalizeIndependentAsrProviderPreference(value: unknown)",
         maxsplit=1,
     )[1].split("}", maxsplit=1)[0]
     match = re.search(r"return \[([^\]]*)\]\.indexOf\(value\)", body)
