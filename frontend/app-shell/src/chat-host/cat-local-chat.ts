@@ -6,12 +6,113 @@
  * snapshot delivered by the existing goodbye cross-window state channel.
  */
 import { getChatHostContext } from './context';
+import type { ChatSurfaceBounds, CompactChatState } from '@neko/shared-contracts/chat-surface-protocol';
+import type { ChatMessage, MessageBlock, ReactMessageHost } from '../chat/adapter-contracts';
+import type { DetailEvent } from '../media/app-buttons-contracts';
+import type { ChatHostCoreParts } from './bootstrap-state-and-geometry';
 
-declare const window: Window & Record<string, any>;
+type CatTier = 'cat1' | 'cat2' | 'cat3';
+type VoiceGroup = 'lively' | 'drowsy' | 'sleeping';
+interface LocalChatLexicon {
+    meows: readonly string[];
+    punctuation: Record<VoiceGroup | 'livelyInfix' | 'pause', readonly string[]>;
+    kaomoji: Record<VoiceGroup, readonly string[]>;
+    tiers: Record<CatTier, {
+        meows?: readonly string[];
+        meowCounts: readonly number[];
+        punctuationGroup: VoiceGroup;
+        infixPunctuationGroup?: 'livelyInfix';
+        infixPunctuationSlots?: readonly boolean[];
+        leadingPauseSlots: readonly boolean[];
+        kaomojiSlots: readonly boolean[];
+        kaomojiGroup: VoiceGroup;
+    }>;
+    easterEggs?: { hissStretch?: Record<'voices' | 'punctuation' | 'kaomoji', readonly string[]> };
+}
+
+// Older mirrors can send numeric fields as strings. Only cloneItem and
+// applySnapshot normalize these values into the canonical in-memory shape.
+type WireItem = Partial<{
+    [K in keyof LocalChatItem]: LocalChatItem[K] extends number | undefined ? number | string : LocalChatItem[K];
+}>;
+interface CatMindState {
+    active?: boolean;
+    tier?: string;
+    enteredAt?: number | string;
+}
+interface WireSnapshot extends CatMindState {
+    items?: WireItem[];
+    updatedAt?: number | string;
+}
+interface LocalChatSnapshot {
+    active: boolean;
+    tier: CatTier | 'none';
+    enteredAt: number;
+    items: LocalChatItem[];
+}
+interface LocalTextSubmit {
+    text: string;
+    requestId: string;
+    enteredAt: number;
+}
+type SubmitInput = Partial<Omit<LocalTextSubmit, 'enteredAt'> & { enteredAt: number | string }>;
+type LocalChatBlock = Extract<MessageBlock, { type: 'text' }>
+    | (Extract<MessageBlock, { type: 'image' }> & { width?: number; height?: number });
+
+interface LocalChatHost extends Pick<ChatHostCoreParts,
+    'getCurrentChatSurfaceMode' | 'getEffectiveComposerAttachmentsVisible' |
+    'getEffectiveGalgameEnabled' | 'applyGalgameBodyClass'> {
+    idleDockTriggeredMinimize: boolean;
+    idleDockActive: boolean;
+    idleDockParkedRestore: { position: { left: number; top: number } | null } | null;
+    electronIdleDockTriggeredCollapse: boolean;
+    electronIdleDockActive: boolean;
+    electronIdleDockDesired: boolean;
+    electronIdleDockParkedRestoreBounds: ChatSurfaceBounds | null;
+    _sortKeySeq: number;
+    renderWindow?(): void;
+    exitIdleDock?(options: { preserveCurrentPosition?: boolean; parkRestoreForReturn?: boolean }): void;
+    exitElectronIdleDock?(options: { parkRestoreForReturn?: boolean }): Promise<void>;
+    setCompactChatState?(state: CompactChatState): CompactChatState;
+    syncComposerAttachmentsVisibility?(previousVisible?: boolean): boolean;
+    dispatchHostEvent?(event: 'galgame-mode-change', detail: { enabled: boolean }): void;
+    normalizeMessage(message: Pick<ChatMessage, 'id' | 'role' | 'createdAt' | 'blocks' | 'status'>,
+        fallbackSortKey: number): ChatMessage | null;
+    isCatLocalChatActive(): boolean;
+    getCatLocalChatDisplayMessages(): ChatMessage[];
+    submitCatLocalChatText(payload?: SubmitInput): boolean;
+}
+
+declare const window: Pick<Window, 'location' | 'addEventListener' | 'setTimeout' | 'clearTimeout'> & {
+    reactChatWindowHost?: Partial<ReactMessageHost>;
+    nekoCatLocalChatLexicon?: LocalChatLexicon;
+    nekoCatMind?: {
+        getState(): CatMindState | null;
+        observe?(event: {
+            type: 'cat_local_text_received';
+            source: 'cat-local-chat';
+            tier: CatTier;
+            timestamp: number;
+            detail: Pick<LocalTextSubmit, 'requestId' | 'enteredAt'>;
+        }): boolean;
+    };
+    NekoCatIdlePresentation?: { requestCat1HissStretch?(): boolean };
+    postGoodbyeChatComposerHiddenState?(hidden: boolean | undefined, reason: string): void;
+    postCatLocalTextSubmit?(payload: LocalTextSubmit): boolean;
+    __nekoCatLocalChatState?: WireSnapshot;
+    nekoCatLocalChatManager?: Readonly<{
+        getSnapshot(): LocalChatSnapshot;
+        syncFromCatMind(): LocalChatSnapshot;
+        applySnapshot(snapshot?: WireSnapshot): boolean;
+        submit(payload?: SubmitInput): boolean;
+        composeReply(tier: string, random?: () => number): string;
+        composeHissStretchReply(random?: () => number): string;
+    }>;
+};
 
 interface LocalChatItem {
     id: string;
-    role: string;
+    role: 'user' | 'assistant';
     text: string;
     imageUrl?: string;
     imageAlt?: string;
@@ -24,7 +125,7 @@ interface LocalChatItem {
 
 export function initCatLocalChat(): void {
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = getChatHostContext(window);
+    const I = getChatHostContext(window) as LocalChatHost;
     var MAX_ITEMS = 40;
     var MAX_SEEN_REQUESTS = 128;
     var REPLY_DELAY_MIN_MS = 320;
@@ -33,16 +134,16 @@ export function initCatLocalChat(): void {
     var CAT1_HISS_STICKER_URL = buildVersionedAssetUrl(
         '/static/assets/neko-idle/thought-items/cat1-chat-angry.gif'
     );
-    var state = {
+    var state: LocalChatSnapshot = {
         active: false,
         tier: 'none',
         enteredAt: 0,
-        items: [] as LocalChatItem[]
+        items: []
     };
     var replyQueue: Array<{ requestId: string; enteredAt: number }> = [];
     var replyTimer = 0;
     var itemSequence = 0;
-    var seenRequestIds = Object.create(null);
+    var seenRequestIds: Record<string, boolean> = Object.create(null);
     var seenRequestOrder: string[] = [];
     var lastReplyText = '';
     var lastAppliedSnapshotAt = 0;
@@ -57,7 +158,7 @@ export function initCatLocalChat(): void {
         return path;
     }
 
-    function normalizeTier(value: unknown) {
+    function normalizeTier(value: unknown): CatTier {
         return value === 'cat1' || value === 'cat2' || value === 'cat3' ? value : 'cat1';
     }
 
@@ -76,16 +177,16 @@ export function initCatLocalChat(): void {
     function readCatMindState() {
         if (!isCanonicalPage()) return null;
         try {
-            var current = window.nekoCatMind.getState();
+            var current = window.nekoCatMind!.getState();
             return current && typeof current === 'object' ? current : null;
         } catch (_) {
             return null;
         }
     }
 
-    function cloneItem(item: any): LocalChatItem | null {
+    function cloneItem(item: WireItem | null): LocalChatItem | null {
         if (!item || typeof item !== 'object') return null;
-        var role = item.role === 'user' ? 'user' : (item.role === 'assistant' ? 'assistant' : '');
+        var role: LocalChatItem['role'] | '' = item.role === 'user' ? 'user' : (item.role === 'assistant' ? 'assistant' : '');
         var text = typeof item.text === 'string' ? item.text : '';
         var imageUrl = typeof item.imageUrl === 'string' ? item.imageUrl : '';
         var id = typeof item.id === 'string' ? item.id : '';
@@ -104,7 +205,7 @@ export function initCatLocalChat(): void {
         };
     }
 
-    function cloneItems(items: unknown): LocalChatItem[] {
+    function cloneItems(items?: WireItem[]): LocalChatItem[] {
         return (Array.isArray(items) ? items : []).map(cloneItem).filter((item): item is LocalChatItem => item !== null).slice(-MAX_ITEMS);
     }
 
@@ -162,7 +263,7 @@ export function initCatLocalChat(): void {
         }
     }
 
-    function syncHostPresentation(previousActive: boolean, previousAttachmentsVisible: boolean) {
+    function syncHostPresentation(previousActive: boolean, previousAttachmentsVisible: boolean | undefined) {
         if (previousActive === state.active) return;
         if (typeof I.applyGalgameBodyClass === 'function') {
             I.applyGalgameBodyClass();
@@ -179,7 +280,7 @@ export function initCatLocalChat(): void {
         }
     }
 
-    function applySnapshot(snapshot: any) {
+    function applySnapshot(snapshot?: WireSnapshot) {
         var next = snapshot && typeof snapshot === 'object' ? snapshot : {};
         var nextUpdatedAt = Number(next.updatedAt);
         if (Number.isFinite(nextUpdatedAt) && nextUpdatedAt > 0) {
@@ -259,7 +360,7 @@ export function initCatLocalChat(): void {
         return true;
     }
 
-    function pick(values: any, random: () => number) {
+    function pick<T>(values: readonly T[] | undefined, random: () => number): T | undefined {
         if (!Array.isArray(values) || !values.length) return undefined;
         var index = Math.floor(random() * values.length);
         return values[Math.max(0, Math.min(values.length - 1, index))];
@@ -271,7 +372,7 @@ export function initCatLocalChat(): void {
         var random = typeof randomFn === 'function' ? randomFn : Math.random;
         var normalizedTier = normalizeTier(tier);
         var shape = lexicon.tiers[normalizedTier] || lexicon.tiers.cat1;
-        var meowPool = Array.isArray(shape.meows) ? shape.meows : lexicon.meows;
+        var meowPool: readonly string[] = Array.isArray(shape.meows) ? shape.meows : lexicon.meows;
         var meowCount = Number(pick(shape.meowCounts, random)) || 1;
         var voiceParts = [];
         for (var index = 0; index < meowCount; index += 1) {
@@ -280,7 +381,7 @@ export function initCatLocalChat(): void {
             voiceParts.push(meow);
             if (index < meowCount - 1 &&
                 pick(shape.infixPunctuationSlots, random) === true) {
-                var infixGroup = lexicon.punctuation[shape.infixPunctuationGroup];
+                var infixGroup = lexicon.punctuation[shape.infixPunctuationGroup!];
                 var infix = pick(infixGroup, random) || '';
                 if (infix) voiceParts.push(infix);
             }
@@ -338,7 +439,7 @@ export function initCatLocalChat(): void {
         };
     }
 
-    function appendItem(role: string, text: string, requestId: string) {
+    function appendItem(role: LocalChatItem['role'], text: string, requestId: string) {
         itemSequence += 1;
         var now = Date.now();
         state.items.push({
@@ -439,7 +540,7 @@ export function initCatLocalChat(): void {
         }, delay);
     }
 
-    function submit(payload: any) {
+    function submit(payload?: SubmitInput) {
         if (!isCanonicalPage()) return false;
         syncFromCatMind();
         var text = payload && typeof payload.text === 'string' ? payload.text.trim() : '';
@@ -466,7 +567,7 @@ export function initCatLocalChat(): void {
     I.getCatLocalChatDisplayMessages = function getCatLocalChatDisplayMessages() {
         if (!state.active || typeof I.normalizeMessage !== 'function') return [];
         return state.items.map(function (item, index) {
-            var blocks = [];
+            var blocks: LocalChatBlock[] = [];
             if (item.text) {
                 blocks.push({ type: 'text', text: item.text });
             }
@@ -486,10 +587,10 @@ export function initCatLocalChat(): void {
                 blocks: blocks,
                 status: 'sent'
             }, I._sortKeySeq + index + 1);
-        }).filter(Boolean);
+        }).filter(Boolean) as ChatMessage[];
     };
 
-    I.submitCatLocalChatText = function submitCatLocalChatText(payload: any) {
+    I.submitCatLocalChatText = function submitCatLocalChatText(payload?: SubmitInput) {
         var text = payload && typeof payload.text === 'string' ? payload.text.trim() : '';
         if (!I.isCatLocalChatActive() || !text) return false;
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
@@ -512,10 +613,10 @@ export function initCatLocalChat(): void {
         composeHissStretchReply: composeHissStretchReply
     });
 
-    window.addEventListener('neko:cat-local-chat-state', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko:cat-local-chat-state', function (event: DetailEvent<WireSnapshot>) {
         applySnapshot(event && event.detail);
     });
-    window.addEventListener('neko:cat-local-chat-submit-request', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko:cat-local-chat-submit-request', function (event: DetailEvent<SubmitInput>) {
         submit(event && event.detail);
     });
     window.addEventListener('neko:cat-local-active-change', function () {
@@ -524,7 +625,7 @@ export function initCatLocalChat(): void {
     window.addEventListener('neko:goodbye-state-cleared', function () {
         publishSnapshot('goodbye-state-cleared');
     });
-    window.addEventListener('neko:auto-goodbye:state-change', function (event: Event & { detail?: any }) {
+    window.addEventListener('neko:auto-goodbye:state-change', function (event: DetailEvent<{ type?: string }>) {
         var detail = event && event.detail;
         if (detail && detail.type === 'visual-tier') {
             publishSnapshot('cat-local-tier-change');
