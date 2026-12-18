@@ -18,6 +18,7 @@ const JS_TO_TS_EXTENSION_MAP = new Map([
 
 let cachedDefaultEsbuild = null;
 const contextModuleCaches = new WeakMap();
+const transformCache = new Map();
 
 
 function toPosixRelative(targetPath, repoRoot) {
@@ -1684,12 +1685,23 @@ function transpileTsSource(source, filename, options = {}) {
         esbuildError = err;
     }
     if (esbuild) {
+        // A suite can start hundreds of isolated windows from the same files.
+        // Reuse only the generated text. Each VM still runs its own module
+        // wrapper and owns its own exports in contextModuleCaches.
+        const key = format + ':' + filename;
+        const cached = transformCache.get(key);
+        if (cached && cached.compiler === esbuild && cached.source === source) {
+            return cached.code;
+        }
         const result = esbuild.transformSync(source, {
             loader,
             format,
             target: 'es2020',
             sourcefile: filename,
         });
+        if (typeof source === 'string') {
+            transformCache.set(key, { compiler: esbuild, source, code: result.code });
+        }
         return result.code;
     }
     return transpileTsWithNodeBuiltin(source, filename, {
