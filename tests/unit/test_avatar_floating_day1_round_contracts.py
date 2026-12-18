@@ -414,6 +414,8 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
     assert "yui_guide_set_compact_tool_fan_open" in interpage
     assert "compactToolFanOpenRequest" in react_schema
     assert "compactToolFanOpenRequest" in react_app
+    drawer = (REACT_APP_PATH.parent / "compact" / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
+    assert "const request = compactToolFanOpenRequest;" in drawer
     assert "setCompactToolFanOpen" in react_host
 
 

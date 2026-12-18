@@ -7,12 +7,12 @@ import {
 import type { ComposerAttachment, CompactChatState } from '../message-schema';
 import type { AvatarToolId } from '../avatarTools';
 import { pinCompactInputToEnd } from './state-helpers';
-import { COMPACT_GROW_EDGE_GAP, COMPACT_GEOMETRY_REFRESH_THROTTLE_MS } from './constants';
-import type { DesktopCompactChoicePlacementLayout } from './desktop-layout';
+import { COMPACT_GEOMETRY_REFRESH_THROTTLE_MS } from './constants';
 
 type CompactGeometryAndGrowthOptions = {
   composerAttachments: ComposerAttachment[];
   visibleDraft: string;
+  measureCompactSpaceBelow: () => number;
   compactInputShellRef: React.RefObject<HTMLDivElement>;
   compactInputRef: React.RefObject<HTMLTextAreaElement>;
   compactToolDrawerOpen: boolean;
@@ -30,6 +30,7 @@ type CompactGeometryAndGrowthOptions = {
 export function useCompactGeometryAndGrowth({
   composerAttachments,
   visibleDraft,
+  measureCompactSpaceBelow,
   compactInputShellRef,
   compactInputRef,
   compactToolDrawerOpen,
@@ -154,27 +155,6 @@ export function useCompactGeometryAndGrowth({
     };
   }, [isCompactSurface]);
 
-  // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
-  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话附件开着时会把它自己也算成占掉的地方
-  const measureCompactSpaceBelow = useCallback(() => {
-    const anchorRect = compactFrameRef.current
-      ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
-      ?.getBoundingClientRect();
-    const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
-    if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
-    const layout = (window as typeof window & {
-      __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
-    }).__nekoDesktopCompactLayout;
-    const windowY = Number(layout?.windowBounds?.y);
-    const workAreaY = Number(layout?.workArea?.y);
-    const workAreaHeight = Number(layout?.workArea?.height);
-    if (Number.isFinite(windowY) && Number.isFinite(workAreaY) && Number.isFinite(workAreaHeight) && workAreaHeight > 0) {
-      return workAreaY + workAreaHeight - (windowY + rect.bottom) - COMPACT_GROW_EDGE_GAP;
-    }
-    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-    return viewportHeight - rect.bottom - COMPACT_GROW_EDGE_GAP;
-  }, []);
-
   // 附件从无到有的那一刻定往哪边长（按钮挂着时跟着按钮，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
   const previousCompactAttachmentCountRef = useRef(0);
   useLayoutEffect(() => {
@@ -184,5 +164,5 @@ export function useCompactGeometryAndGrowth({
     setCompactGrowDirection(chooseCompactGrowDirection(measureCompactSpaceBelow(), COMPACT_ATTACHMENT_ROW_HEIGHT));
   }, [composerAttachments.length, measureCompactSpaceBelow]);
 
-  return { compactInputRows, measureCompactSpaceBelow };
+  return compactInputRows;
 }

@@ -5,7 +5,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { CompactYarnFold } from '../compactYarnFold';
+import type { CompactYarnFold } from '../compactYarnFold';
 
 // 在毛线球、右边圆钮或玻璃空白处按下后，指针移动超过此像素阈值即视为「拖动聊天条」，
 // 而不是「点一下」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。

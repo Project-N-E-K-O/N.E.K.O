@@ -1196,6 +1196,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
     assert "height: var(--compact-frame-h);" in frame_block
     assert "--compact-drawer-h" not in styles
     assert "--compact-drawer-h" not in app_source
+    assert "--compact-drawer-h" not in (COMPACT_SOURCE_DIR / "useCompactToolPlacement.ts").read_text(encoding="utf-8")
 
     # 外面那两个框（一串圆钮、候选面板）只用来撑桌面窗口的大小，用 group 不用 item：
     # 壳给触屏画输入区域时会把带 item 的元素整块算进去，圆钮之间的空隙就点不穿了
@@ -1262,14 +1263,14 @@ def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     # 引导还在发「转几格」：轮盘没了以后当成「打开」（按钮都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
-    assert "compactToolWheelRotateRequest = null" in app_source
-    rotate_effect = app_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
+    assert "compactToolWheelRotateRequest = null" in drawer_source
+    rotate_effect = drawer_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
     assert "openCompactToolDrawer({ ignoreDisabled: true });" in rotate_effect
-    assert "rotateCompactInputToolWheelSteps" not in app_source
+    assert "rotateCompactInputToolWheelSteps" not in drawer_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -2062,6 +2063,7 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     composer_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
+    drawer_source = (COMPACT_SOURCE_DIR / "useCompactToolDrawer.ts").read_text(encoding="utf-8")
 
     input_collector = script.split("function collectCompactInputSurfaceGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
@@ -2095,10 +2097,10 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
 
     assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in app_source
     # 字幕态（没在打字）也能从圆钮打开工具抽屉：打开的前提只看 compact、语音模式、本地纯文字、小剧场，不看是不是输入态
-    open_drawer_block = app_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
+    open_drawer_block = drawer_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
     assert "if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;" in open_drawer_block
     assert "effectiveCompactChatState" not in open_drawer_block
-    assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in app_source
+    assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in drawer_source
     assert 'data-compact-hit-region-id="input:text"' in composer_source
     assert 'data-compact-hit-region-kind="input-text"' in composer_source
     assert 'data-compact-hit-region-id="input:minimize"' in app_source

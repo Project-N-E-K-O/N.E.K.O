@@ -8,7 +8,7 @@ import {
 } from '../compactSurfaceLayout';
 import type { CompactCaption } from './useCompactCaption';
 import type { SpeechRevealTicker } from './useSpeechRevealTicker';
-import { useCompactSurfaceResize } from './useCompactSurfaceResize';
+import type { useCompactSurfaceResize } from './useCompactSurfaceResize';
 import type { CompactSendFeedback } from './useCompactSendFeedback';
 
 // 她说完以后，上沿那行小字再留 3 秒
