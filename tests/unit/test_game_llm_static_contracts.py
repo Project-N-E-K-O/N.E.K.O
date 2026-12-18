@@ -835,6 +835,7 @@ def test_soccer_passive_guard_writes_structured_debug_events():
     router_source = "\n".join((
         ROOT.joinpath("main_routers/game_router/runtime.py").read_text(encoding="utf-8"),
         ROOT.joinpath("main_routers/game_router/_runtime_chat.py").read_text(encoding="utf-8"),
+        ROOT.joinpath("services/game/runtime/passive_guard.py").read_text(encoding="utf-8"),
     ))
 
     assert "function _passiveGuardDebugLog(" in script

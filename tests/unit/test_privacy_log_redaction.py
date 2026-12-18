@@ -287,7 +287,10 @@ async def test_music_search_route_logs_query_length_not_query_text(
 
 def test_runtime_chat_voice_cloning_and_card_assist_logs_avoid_raw_body_interpolation() -> None:
     root = Path(__file__).resolve().parents[2]
-    runtime_chat = (root / "main_routers/game_router/_runtime_chat.py").read_text(encoding="utf-8")
+    runtime_chat = "\n".join(
+        (root / module).read_text(encoding="utf-8")
+        for module in ("main_routers/game_router/_runtime_chat.py", "services/game/runtime/chat.py")
+    )
     assert "event_text[:80]" not in runtime_chat
     assert "result['line'][:60]" not in runtime_chat
 
