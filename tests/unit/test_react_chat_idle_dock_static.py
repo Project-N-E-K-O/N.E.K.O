@@ -52,7 +52,7 @@ def test_idle_dock_does_not_pollute_normal_minimize_export_or_app_ui():
     export_block = _between(
         react_source,
         "Object.assign(window.reactChatWindowHost, {",
-        "\n    });",
+        "\n    }",  # Ends before the TypeScript satisfies clause.
     )
     assert "setMinimized:" not in export_block
     assert "setIdlePresentation" not in export_block
