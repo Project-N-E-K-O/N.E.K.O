@@ -1630,6 +1630,11 @@ class _ToolingMixin(_TurnContextMixin):
         call. The caller already checked its request before this call; the
         fallback is a fresh request that may be the first to reach a provider.
         """
+        # Speech-only callbacks can be withdrawn during preload or retry.
+        # Consume the guard here, never forward it to either provider.
+        before_request = overrides.pop("_before_request", None)
+        if before_request is not None and not before_request():
+            return
         before_fallback_request = overrides.pop("_before_fallback_request", None)
         tool_leak_filter = overrides.pop("_tool_leak_filter", None)
         tool_leak_provider = overrides.pop("_tool_leak_provider", None)
@@ -1716,6 +1721,8 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_leak_filter.reset()
             if callable(before_fallback_request):
                 before_fallback_request()
+            if before_request is not None and not before_request():
+                return
         async for chunk in self._astream_openai_with_tools(
             messages,
             _tool_leak_filter=tool_leak_filter,

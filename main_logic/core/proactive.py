@@ -3473,6 +3473,12 @@ class ProactiveMixin:
             # retry of a failed attempt binds it to the retry's turn.
             from main_logic.toolkit.turn_check import bind_grant
 
+            def _report_can_send() -> bool:
+                # The combined instruction cannot lose a single stale report.
+                # Reject it before dispatch and let the usual receipt path run.
+                self._retract_unavailable_topic_hook_snapshots(active_callbacks)
+                return all(not cb.get(DELIVERY_RETRACTED_KEY) for cb in active_callbacks)
+
             if not speech_only:
                 bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
             try:
@@ -3482,7 +3488,7 @@ class ProactiveMixin:
                         images=_proactive_images or None,
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
-                        **({"allow_tools": False} if speech_only else {}),
+                        **({"allow_tools": False, "_before_request": _report_can_send} if speech_only else {}),
                     )
                 except asyncio.CancelledError:
                     # If prompt_ephemeral already acknowledged delivery before

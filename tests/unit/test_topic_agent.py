@@ -360,21 +360,27 @@ async def test_switching_to_a_snapshot_does_not_reuse_or_replace_the_online_repo
     host.derive.assert_not_awaited()
 
 
-@pytest.mark.parametrize("switch_source", [True, False])
-async def test_switching_sources_during_the_topic_hint_stops_the_old_prompt(
-    application, transport, monkeypatch, switch_source,
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("phase", ["hint", "preload", "retry", "unchanged"])
+async def test_research_release_before_each_text_attempt(
+    application, transport, monkeypatch, phase, provider,
 ):
+    import httpx
+    from openai import APIConnectionError
+
+    from main_logic.omni_offline_client import _genai_support, _lifecycle
     from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
     from main_logic.topic.delivery import build_topic_hook_callback
-    from tests.unit.test_proactive_sm_integration import _FakeOmniOffline, _make_mgr
+    from tests.fake_clock import patch_module_asyncio
+    from tests.unit.test_offline_ephemeral_tool_rounds import _seeded, _text_step
+    from tests.unit.test_offline_turn_cancellation_e2e import _client
+    from tests.unit.test_proactive_sm_integration import _make_mgr
 
-    class Offline(_FakeOmniOffline):
-        async def prompt_ephemeral(self, instruction, *, allow_tools, **kwargs):
-            assert allow_tools is False
-            return await super().prompt_ephemeral(instruction, **kwargs)
-
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
     host = transport
-    manager = _make_mgr(session=Offline())
+    session = _seeded(_client(provider))
+    session.script = [_text_step(provider, "Winter!")]
+    manager = _make_mgr(session=session)
     manager.lanlan_name = "A"
     manager.lanlan_basic_config = host.manager.lanlan_basic_config
     manager.agent_flags = host.manager.agent_flags
@@ -384,9 +390,30 @@ async def test_switching_sources_during_the_topic_hint_stops_the_old_prompt(
 
     async def hint(**kwargs):
         await asyncio.sleep(0)
-        if switch_source:
+        if phase == "hint":
             _install_winter_snapshot(manager)
         return True
+
+    async def preload(_name):
+        await asyncio.sleep(0)
+        if phase == "preload":
+            _install_winter_snapshot(manager)
+
+    async def fail_first_attempt():
+        if provider == "gemini":
+            # Gemini can switch to its compatibility route without backoff.
+            manager.agent_flags["agent_enabled"] = False
+        raise APIConnectionError(request=httpx.Request("POST", "https://model.invalid/"))
+
+    async def backoff(delay):
+        if delay:
+            manager.agent_flags["agent_enabled"] = False
+
+    corpus = Mock(apreload=AsyncMock(side_effect=preload))
+    monkeypatch.setattr("memory.anti_repeat.get_anti_repeat_corpus", lambda: corpus)
+    if phase == "retry":
+        session.script = [[fail_first_attempt], _text_step("openai", "Winter!")]
+        patch_module_asyncio(monkeypatch, _lifecycle, sleep=backoff)
 
     async def send(*, lanlan_name, material, lang):
         callback = build_topic_hook_callback(material, lang=lang)
@@ -404,15 +431,16 @@ async def test_switching_sources_during_the_topic_hint_stops_the_old_prompt(
     await host.pool._run_trigger_when_available("A", report, "en")
 
     manager.send_topic_hint.assert_awaited_once()
-    if switch_source:
-        assert not manager.session.called_with
+    if phase != "unchanged":
+        assert len(session.requests) == (1 if phase == "retry" else 0)
         manager.send_cancel_topic_hint.assert_awaited_once()
         assert report["status"] == "skipped" and not host.pool._used_topics["A"]
+        assert not manager.pending_agent_callbacks
     else:
-        assert len(manager.session.called_with) == 1 and "Online edition." in manager.session.called_with[0]
+        assert len(session.requests) == 1 and "Online edition." in str(session.requests[0])
         manager.send_cancel_topic_hint.assert_not_awaited()
         assert report["status"] == "used"
-    assert receipt.result() is not switch_source
+    assert receipt.result() is (phase == "unchanged")
 
 
 @pytest.mark.parametrize("flag", ["agent_enabled", "user_plugin_enabled"])
