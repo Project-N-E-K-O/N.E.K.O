@@ -295,7 +295,7 @@
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
     "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
-    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.js",
+    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.ts",
     "static/app/app-settings-desktop-keys.js": "frontend/app-shell/src/settings/app-settings-desktop-keys.ts",
     "static/app/app-settings-shell-provider.js": "frontend/app-shell/src/settings/app-settings-shell-provider.ts",
     "static/app/app-settings-window.js": "frontend/app-shell/src/settings/app-settings-window.ts",

@@ -1,5 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { init as initSettingsStore } from './app-settings-store.js';
+import { init as initSettingsStore } from './app-settings-store';
 import { init as initDesktopKeys } from './app-settings-desktop-keys';
 import { init as initShellProvider } from './app-settings-shell-provider';
 import { init as initSettingsWindow } from './app-settings-window';

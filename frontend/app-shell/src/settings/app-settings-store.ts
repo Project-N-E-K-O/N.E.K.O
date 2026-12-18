@@ -1,3 +1,332 @@
+import type { Values } from './desktop-contracts';
+
+type MaybePromise<T> = T | Promise<T>;
+type Timer = ReturnType<typeof setTimeout>;
+
+interface PageState extends Values {
+    independentAsrEnabled?: boolean;
+    independentAsrActive?: boolean;
+    independentAsrProviderPreference?: 'faster_whisper' | 'auto';
+    voiceChatActive?: boolean;
+    voiceInputLifecycleState?: string;
+    voiceSettingsPendingUntilEpoch?: number | null;
+    voiceInputResourceOptimizationEnabled?: boolean;
+    coreApiSupportsIndependentAsr?: boolean | null;
+    localAsrAvailable?: boolean | null;
+    asrSlotActive?: boolean | null;
+    asrSlotProvider?: string;
+    asrSlotAvailability?: string;
+    spatialAudioEnabled?: boolean;
+    noiseReductionEnabled?: boolean;
+    microphoneGainDb?: number;
+    selectedMicrophoneId?: string;
+    selectedSpeakerId?: string;
+}
+
+interface SettingsData {
+    success?: boolean;
+    error?: string;
+    enabled?: boolean;
+    disableTts?: boolean;
+    available?: boolean;
+    supportsIndependentAsr?: boolean;
+    localAsrAvailable?: boolean;
+    asrSlotActive?: boolean;
+    asrSlotProvider?: string;
+    asrSlotAvailability?: string;
+}
+
+interface ApiResult {
+    ok: boolean;
+    status: number;
+    data: SettingsData | null;
+}
+
+interface WriteContext {
+    seq: number;
+    baseValue: unknown;
+    isCurrent(): boolean;
+    markReconciled(epoch: number): void;
+    markTerminal(): void;
+    hasDeferredRefresh(): boolean;
+    hasAnyDeferredRefresh(): boolean;
+}
+
+interface WriteOutcome {
+    ok: boolean;
+    status?: number;
+    terminal?: boolean;
+    commit?(): void;
+    onCurrentCommit?(): void;
+    onTerminal?(): void;
+}
+
+interface PendingValue {
+    seq: number;
+    optimisticValue: unknown;
+    baseValue: unknown;
+}
+
+interface PendingWrite extends PendingValue {
+    addedDirtyKeys: string[];
+    reconciledEpoch: number;
+    terminal: boolean;
+}
+
+// opSeq identifies the local edit, epoch orders external updates, and gen
+// rejects completions from an earlier page / desktop provider.
+interface DeferredRefresh {
+    opSeq: number;
+    epoch: number;
+    reconcileOnly: boolean;
+}
+
+interface DeferredSync extends DeferredRefresh {
+    key: string;
+    sourceHydrated: boolean;
+    value?: unknown;
+}
+
+interface Refresh<T> {
+    gen: number;
+    epoch: number;
+    reqSeq: number;
+    promise: Promise<T>;
+}
+
+interface BackendRefresh extends Refresh<boolean> { seq: number }
+interface ScreenshotResult { enabled: boolean; applied: boolean; failed: boolean; reqSeq: number }
+interface ScreenshotRefresh extends Refresh<ScreenshotResult> { opSeq: number }
+interface ScreenshotRetry {
+    attempt?: number;
+    isPostSettleReplay?: boolean;
+    flushPendingBroadcast?: boolean;
+}
+
+interface SyncPacket {
+    hydrated: boolean;
+    explicitDirtyKeys: string[];
+    values: Values;
+}
+
+type SyncMessage =
+    | (SyncPacket & { kind: 'store-sync' })
+    | { kind: 'screenshot-local-save'; noticeId: string; enabled: boolean; ts: number };
+interface SyncEnvelope { payload?: SyncMessage }
+interface PublishResult {
+    ok: boolean;
+    reason?: string;
+    payload?: SyncPacket;
+    transport?: string;
+    byteLength?: number;
+    ack?: Promise<{ ok?: boolean; reason?: string } | null | undefined>;
+}
+interface SettingsBus {
+    subscribe(topic: 'settings-sync', listener: (envelope: SyncEnvelope) => void): (() => void) | void;
+    publish?(topic: 'settings-sync', payload: SyncMessage, options: { targetScope: 'others' }): PublishResult;
+}
+
+interface Change {
+    key: string | null;
+    value?: unknown;
+    requested?: unknown;
+    ok: boolean;
+    external?: boolean;
+}
+interface Notice extends Values { type: string }
+interface SaveOptions {
+    explicitSharedKeys?: string[];
+    debounce?: boolean;
+    debounceMs?: number;
+    serverMerged?: boolean;
+    skipServerSync?: boolean;
+    pendingRecovery?: boolean;
+}
+interface PersistenceBridge {
+    isServerMerged?(): boolean;
+    isHydrated?(): boolean;
+    getDirtyKeys?(): string[];
+    getPendingPersistenceKeys?(): string[];
+    save?(options?: SaveOptions): unknown;
+    syncToServer?(options?: SaveOptions): Promise<unknown>;
+    scheduleDebouncedSave?(options?: SaveOptions): void;
+    flushDebouncedSave?(): boolean;
+    cancelDebouncedSave?(): void;
+}
+interface AvatarManager {
+    _getMouseTrackingState?(): boolean;
+    _onMouseTrackingToggle?(enabled: boolean): void;
+    _onQualityChange?(quality: unknown): void;
+}
+
+type SettingOutcome = boolean | { ok?: boolean } | void;
+interface PageSetting {
+    get(): unknown;
+    available?(): boolean;
+    preview?(value: unknown): void;
+    set?(value: unknown, ctx?: WriteContext): MaybePromise<SettingOutcome>;
+    settlesLater?: boolean;
+    readOnly?: boolean;
+}
+
+interface SettingsProvider {
+    name: string;
+    keys(): string[];
+    has(key: string): boolean;
+    isAvailable(key: string): boolean;
+    settlesLater?(key: string): boolean;
+    get(key: string): unknown;
+    preview?(key: string, value: unknown): void;
+    set(key: string, value: unknown, ctx?: WriteContext): MaybePromise<boolean>;
+    read(): MaybePromise<Values>;
+    canRun?(action: string): boolean;
+    run?(action: string, payload?: unknown): MaybePromise<SettingOutcome>;
+}
+
+interface SettingsStore {
+    readonly CHANGE_EVENT: string;
+    readonly SETTINGS_SYNC_BUS_TOPIC: string;
+    readonly WINDOW_SHIM_KEYS: readonly string[];
+    readonly provider: string;
+    readonly hydrated: boolean;
+    readonly pageProvider: SettingsProvider;
+    keys(): string[];
+    has(key: string): boolean;
+    isAvailable(key: string): boolean;
+    settlesLater(key: string): boolean;
+    get(key: string): unknown;
+    getDisplayState(key: string): { value: unknown; pending: boolean; available: boolean };
+    isPending(key: string): boolean;
+    getPendingKeys(): string[];
+    getPendingOp(key: string): PendingValue | null;
+    isHydrated(): boolean;
+    markHydrated(flag?: boolean): void;
+    getExplicitDirtyKeys(): string[];
+    markExplicitDirty(key: string): void;
+    clearExplicitDirtyKeys(keys?: string[]): void;
+    buildSyncPayload(requestedKeys?: string[]): SyncPacket;
+    applyExternalSync(packet: SyncPacket): { appliedKeys: string[]; skippedKeys: string[] };
+    connectCrossWindowBus(bus?: SettingsBus): SettingsBus | null;
+    publishCrossWindowSync(requestedKeys?: string[]): PublishResult;
+    refreshScreenshotLocalSave(): Promise<boolean>;
+    bindAppState(state: PageState, keys: string[]): boolean;
+    bindPersistenceBridge(bridge: PersistenceBridge | null): void;
+    getPersistenceBridge(): PersistenceBridge | null;
+    requestDebouncedSave(options?: SaveOptions): boolean;
+    flushSave(): boolean;
+    cancelDebouncedSave(): boolean;
+    preview(key: string, value: unknown): void;
+    set(key: string, value: unknown): Promise<{ ok: boolean; stale?: boolean }>;
+    read(): Promise<Values>;
+    subscribe(listener: (change: Change) => void): () => void;
+    canRun(action: string): boolean;
+    run(action: string, payload?: unknown): Promise<{ ok: boolean }>;
+    notifyNotice(notice: Notice): void;
+    onNotice(listener: (notice: Notice) => void): () => void;
+    notifyExternalChange(key: string | null): void;
+    bindManager(manager: AvatarManager | null): void;
+    use(next: SettingsProvider | null): void;
+}
+
+type ToggleReader = 'isAutoCatEnabled' | 'isGravityCatEnabled' | 'isEnabled' | 'isHidden';
+type ToggleWriter = 'setAutoCatEnabled' | 'setGravityCatEnabled' | 'setEnabled' | 'setHidden';
+type ToggleModule = Partial<Record<ToggleReader, () => boolean> & Record<ToggleWriter, (value: boolean) => void>>;
+type Channel = 'voice' | 'sfx';
+type ChannelGetter = 'getSpeakerVolume' | 'getSfxVolume';
+type ChannelSetter = 'setSpeakerVolume' | 'setSfxVolume';
+interface VolumeChannel {
+    max: number;
+    get(): number;
+    preview(value: number): void;
+    commit(value: number): void;
+    isMuted(): boolean;
+    setMuted(value: boolean): void;
+}
+type OpacityTarget = 'floatingMenu' | 'chat';
+interface Tracking {
+    setEnabled?(value: boolean): void;
+    setLocalTrackingEnabled?(value: boolean): void;
+}
+interface AutostartStatus { ok?: boolean; supported?: boolean; enabled?: boolean }
+interface PageActions {
+    resetProactiveChatBackoff(): void;
+    acquireProactiveVisionAfterUserEnable(): void;
+    stopProactiveChatSchedule(): void;
+    releaseProactiveVisionStream(): void;
+    canProactiveVisionRunDuringSpeech(): boolean;
+    startProactiveVisionDuringSpeech(): void;
+    stopProactiveVisionDuringSpeech(): void;
+    isScreenSourceTitleMatchEnabled(): boolean;
+    markVoiceSettingsPending(activeRoute?: boolean | null): void;
+    getSpeakerVolume(): number;
+    getSfxVolume(): number;
+}
+
+// Page features mount independently. Read each hook when the setting is
+// used so a later host registration or a replaced manager takes effect.
+declare const window: Pick<Window, 'addEventListener' | 'dispatchEvent'> & Partial<PageActions> & {
+    NekoSettingsStore?: SettingsStore;
+    appState?: PageState;
+    appConst?: object;
+    appSettings?: { saveSettings?(): void };
+    lanlan_config?: { model_type?: string; live3d_sub_type?: string };
+    isRecording?: boolean;
+    saveNEKOSettings?(): void;
+    setScreenSourceTitleMatchEnabled?(enabled: boolean): void;
+    persistVoiceSettingChange?(): void;
+    saveNoiseReductionSetting?(): void;
+    refreshCoreApiCapability?(options: { force: boolean }): Promise<unknown>;
+    live2dManager?: { setMouseTrackingEnabled?(value: boolean): void; setFullscreenTrackingEnabled?(value: boolean): void };
+    vrmManager?: { setMouseTrackingEnabled?(value: boolean): void; _cursorFollow?: Tracking };
+    mmdManager?: { cursorFollow?: Tracking };
+    NekoAvatarClickShake?: { isEnabled?(): boolean };
+    nekoAutoGoodbye?: ToggleModule;
+    nekoIdleCat1Playground?: ToggleModule & { getYarnMass?(): number; setYarnMass?(value: unknown): void };
+    nekoIdleCatAudio?: ToggleModule;
+    nekoPowerEntry?: ToggleModule;
+    nekoCommunityEntry?: ToggleModule;
+    nekoWidgetMode?: {
+        isEnabled?(): boolean;
+        setEnabled?(enabled: boolean): MaybePromise<boolean | void>;
+        isStealthEnabled?(): boolean;
+        setStealthEnabled?(enabled: boolean): MaybePromise<boolean | void>;
+    };
+    appVolume?: Partial<Record<Channel, VolumeChannel>>;
+    setSpeakerVolume?(value: number): void;
+    setSfxVolume?(value: number): void;
+    appSpatialAudio?: { getEnabled?(): boolean; setEnabled?(value: boolean): void };
+    setMicrophoneGain?(value: number): void;
+    selectMicrophone?(value: unknown): MaybePromise<void>;
+    selectSpeakerDevice?(value: unknown): MaybePromise<boolean | void>;
+    nekoSubtitleShared?: { getSettings?(): Values; updateSettings?(patch: Values): void };
+    subtitleBridge?: { setSubtitleEnabled?(enabled: boolean): void; setUserLanguage?(language: unknown): void };
+    nekoTheme?: {
+        isDark(): boolean;
+        toggle(): void;
+        palettes?: { current(): string; set(value: unknown): boolean; list(): unknown[] };
+    };
+    NekoUiOpacityPreferences?: {
+        get?(target: OpacityTarget): number;
+        apply?(target: OpacityTarget, value: unknown): void;
+        set?(target: OpacityTarget, value: unknown): void;
+    };
+    nekoVisitSettings?: {
+        isReleased?(): boolean;
+        onVisitEnabledChanged?(enabled: boolean): void;
+        getCrop?(): string;
+        setCrop?(value: unknown): void;
+    };
+    nekoAutostartProvider?: {
+        getStatus(): MaybePromise<AutostartStatus>;
+        getCachedStatus?(): AutostartStatus | null;
+        enable(): MaybePromise<AutostartStatus>;
+        disable?(): MaybePromise<AutostartStatus>;
+    };
+    nekoScreenshotLocalSaveSettings?: { getState?(): { available?: boolean; enabled?: boolean } };
+    nekoLocalMutationSecurity?: { getMutationHeaders?(): MaybePromise<Record<string, string>> };
+    nekoCrossWindowBus?: SettingsBus;
+};
+
 /**
  * 设置的读写层。
  *
@@ -18,7 +347,7 @@
  * 键名和桌面壳 pet-preference-actions.js 的 PET_PREF_KEYS 一致，多出来的是内置设置页有、壳的设置窗没有的几项。
  * 每一项写的时候做的事，照的是页面里原来那一行（旧开关项的点击处理、设置窗口各行的 set）的做法。
  */
-export function init() {
+export function init(): void {
     'use strict';
 
     if (typeof window === 'undefined' || window.NekoSettingsStore) return;
@@ -29,17 +358,24 @@ export function init() {
     const STORE_SYNC_BUS_KIND = 'store-sync';
     const SCREENSHOT_SYNC_BUS_KIND = 'screenshot-local-save';
     const BACKEND_SYNC_KEYS = new Set(['disableTts', 'memoryAutoReview', 'memoryStrong']);
-    const hasOwn = (obj, key) => !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+    const hasOwn = (obj: unknown, key: string) => !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
 
-    const appState = () => window.appState || {};
-    const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
-    const num = (value, fallback) => {
+    const appState = (): PageState => window.appState || {};
+    const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
+    const num = (value: unknown, fallback: number) => {
         const next = Number(value);
         return Number.isFinite(next) ? next : fallback;
     };
-    const has = (owner, name) => !!owner && typeof owner[name] === 'function';
-    const call = (name, ...args) => (typeof window[name] === 'function' ? window[name](...args) : undefined);
-    const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+    function has<T extends object, K extends keyof T>(
+        owner: T | null | undefined, name: K
+    ): owner is T & Required<Pick<T, K>> {
+        return !!owner && typeof owner[name] === 'function';
+    }
+    function call<K extends keyof PageActions>(name: K, ...args: Parameters<PageActions[K]>): unknown {
+        const action = window[name];
+        return typeof action === 'function' ? Reflect.apply(action, window, args) : undefined;
+    }
+    const emit = (name: string, detail: object) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
     // 权威内存状态源：所有设置键（含 31 个旧 window.* 双向 shim 与 appState 共享键）的单一内存槽。
     // canonicalState 仅记录已被显式初始化、加载或写入的键，未写入的键在旧 window.* getter 上保持 undefined，
@@ -106,11 +442,11 @@ export function init() {
         'textGuardMaxLength'
     ]);
 
-    const canonicalState = Object.create(null);
-    let boundAppState = null;
-    const boundAppStateKeys = new Set();
+    const canonicalState: Values = Object.create(null);
+    let boundAppState: PageState | null = null;
+    const boundAppStateKeys = new Set<string>();
 
-    function readCanonical(key) {
+    function readCanonical(key: string): unknown {
         if (hasOwn(canonicalState, key)) return canonicalState[key];
         const S = window.appState;
         if (S && !(S === boundAppState && boundAppStateKeys.has(key)) && hasOwn(S, key)) {
@@ -119,7 +455,7 @@ export function init() {
         return undefined;
     }
 
-    function writeCanonical(key, value, syncAppState) {
+    function writeCanonical(key: string, value: unknown, syncAppState: boolean) {
         canonicalState[key] = value;
         if (syncAppState) {
             const S = window.appState;
@@ -130,20 +466,21 @@ export function init() {
     }
 
     function installWindowShims() {
+        const globals = window as typeof window & Values;
         WINDOW_SHIM_KEYS.forEach((key) => {
             const desc = Object.getOwnPropertyDescriptor(window, key);
             if (desc && desc.configurable === false) return;
             if (hasOwn(window, key)) {
-                const existing = window[key];
+                const existing = globals[key];
                 if (existing !== undefined && !hasOwn(canonicalState, key)) {
                     canonicalState[key] = existing;
                 }
-                try { delete window[key]; } catch (_) {}
+                try { delete globals[key]; } catch (_) {}
             }
             const syncToAppState = WINDOW_STATE_SYNC_KEYS.has(key);
             Object.defineProperty(window, key, {
                 get: () => readCanonical(key),
-                set: (value) => { writeCanonical(key, value, syncToAppState); },
+                set: (value: unknown) => { writeCanonical(key, value, syncToAppState); },
                 configurable: true,
                 enumerable: true
             });
@@ -158,7 +495,7 @@ export function init() {
         'textGuardMaxLength'
     ]);
 
-    function bindAppState(stateObj, keys) {
+    function bindAppState(stateObj: PageState, keys: string[]) {
         if (!stateObj || typeof stateObj !== 'object' || !Array.isArray(keys)) return false;
         if (boundAppState !== stateObj) {
             boundAppState = stateObj;
@@ -174,7 +511,7 @@ export function init() {
             boundAppStateKeys.add(key);
             Object.defineProperty(stateObj, key, {
                 get: () => canonicalState[key],
-                set: (value) => { canonicalState[key] = value; },
+                set: (value: unknown) => { canonicalState[key] = value; },
                 configurable: true,
                 enumerable: true
             });
@@ -200,27 +537,27 @@ export function init() {
 
     // 水合闸门 + 显式脏键集：未水合窗口只广播 explicitDirtyKeys，绝不用启动默认值整包覆盖服务端或他窗。
     let hydrated = false;
-    const explicitDirtyKeys = new Set();
-    let persistenceBridge = null;
+    const explicitDirtyKeys = new Set<string>();
+    let persistenceBridge: PersistenceBridge | null = null;
 
     // 每键单调乐观锁：严禁使用裸 pendingKeys: Set，避免快速连点（关→开）时旧 Promise 迟到误回滚第 2 次点击。
-    const pendingOps = new Map();
-    const keySeqCounters = new Map();
+    const pendingOps = new Map<string, PendingWrite>();
+    const keySeqCounters = new Map<string, number>();
     let providerGeneration = 0;
 
-    function nextOpSeq(key) {
+    function nextOpSeq(key: string) {
         const next = (keySeqCounters.get(key) || 0) + 1;
         keySeqCounters.set(key, next);
         return next;
     }
 
-    function isCurrentOp(key, seq, gen) {
+    function isCurrentOp(key: string, seq: number, gen: number) {
         if (gen !== providerGeneration) return false;
         const current = pendingOps.get(key);
         return !!current && current.seq === seq;
     }
 
-    function markExplicitDirty(key) {
+    function markExplicitDirty(key: string) {
         if (typeof key !== 'string' || !key) return;
         explicitDirtyKeys.add(key);
         if (key === 'allowInterrupt') explicitDirtyKeys.add('focusModeEnabled');
@@ -259,34 +596,34 @@ export function init() {
     // 2. 已在服务端落盘成功的旧请求始终诚实更新 committed cache（即使后续请求已排队），
     //    避免新请求失败后缓存停在连点前的旧值；
     // 3. 遇到网络/超时不确定失败（status === 0）或前置不确定写入后再遇失败，自动重读服务端真值对账。
-    const backendWriteTails = new Map();
-    const backendWriteUncertain = new Set();
-    const backendReconcileInFlight = new Map();
-    const backendReconcileRetryTimers = new Map();
-    const backendBroadcastPending = new Set();
-    const backendRefreshSeq = new Map();
-    const backendMinValidRefreshSeq = new Map();
-    const backendCommittedRefreshSeq = new Map();
-    let screenshotLocalSaveReconcileRetryTimer = null;
+    const backendWriteTails = new Map<string, Promise<void>>();
+    const backendWriteUncertain = new Set<string>();
+    const backendReconcileInFlight = new Map<string, BackendRefresh>();
+    const backendReconcileRetryTimers = new Map<string, Timer>();
+    const backendBroadcastPending = new Set<string>();
+    const backendRefreshSeq = new Map<string, number>();
+    const backendMinValidRefreshSeq = new Map<string, number>();
+    const backendCommittedRefreshSeq = new Map<string, number>();
+    let screenshotLocalSaveReconcileRetryTimer: Timer | null = null;
     const BACKEND_RECONCILE_MAX_RETRIES = 2;
     const BACKEND_RECONCILE_RETRY_DELAYS_MS = [1500, 4000];
     const RESYNC_SNAPSHOT_MAX_ROUNDS = 4;
     const RESYNC_SNAPSHOT_MAX_WAIT_MS = 5000;
 
-    function nextBackendRefreshSeq(key) {
+    function nextBackendRefreshSeq(key: string) {
         const next = (backendRefreshSeq.get(key) || 0) + 1;
         backendRefreshSeq.set(key, next);
         return next;
     }
 
-    function markBackendRefreshInvalidationFloor(key, reqSeq) {
+    function markBackendRefreshInvalidationFloor(key: string, reqSeq: number) {
         const current = backendMinValidRefreshSeq.get(key) || 0;
         if (reqSeq > current) {
             backendMinValidRefreshSeq.set(key, reqSeq);
         }
     }
 
-    function markBackendRefreshCommitted(key, reqSeq) {
+    function markBackendRefreshCommitted(key: string, reqSeq?: number) {
         const seq = typeof reqSeq === 'number' && reqSeq > 0 ? reqSeq : nextBackendRefreshSeq(key);
         const currentCommitted = backendCommittedRefreshSeq.get(key) || 0;
         if (seq > currentCommitted) {
@@ -295,12 +632,12 @@ export function init() {
         return seq;
     }
 
-    function isBackendRefreshSeqAcceptable(key, reqSeq) {
+    function isBackendRefreshSeqAcceptable(key: string, reqSeq: number) {
         return reqSeq >= (backendMinValidRefreshSeq.get(key) || 0)
             && reqSeq > (backendCommittedRefreshSeq.get(key) || 0);
     }
 
-    function isReconcileEntryValid(key, entry) {
+    function isReconcileEntryValid(key: string, entry?: BackendRefresh): entry is BackendRefresh {
         if (!entry || !entry.promise) return false;
         if (entry.gen !== providerGeneration) return false;
         if (pendingOps.has(key)) return false;
@@ -316,7 +653,7 @@ export function init() {
         }
     }
 
-    function clearBackendReconcileRetry(key) {
+    function clearBackendReconcileRetry(key?: string) {
         if (key === 'screenshotLocalSave') {
             clearScreenshotLocalSaveReconcileRetry();
             return;
@@ -336,7 +673,14 @@ export function init() {
         backendReconcileRetryTimers.clear();
     }
 
-    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer, onCurrentFail, opContext) {
+    function enqueueSerializedBackendWrite(
+        key: string,
+        isCurrent: () => boolean,
+        performWrite: () => Promise<WriteOutcome>,
+        reconcileFromServer: (current: () => boolean, mark: WriteContext['markReconciled'] | null) => Promise<boolean>,
+        onCurrentFail: (() => void) | null,
+        opContext?: WriteContext
+    ): Promise<boolean> {
         const markReconciled = opContext && typeof opContext.markReconciled === 'function'
             ? opContext.markReconciled
             : null;
@@ -392,7 +736,7 @@ export function init() {
         return chained;
     }
 
-    function reconcileScreenshotLocalSaveFromServer(isCurrent, markReconciled) {
+    function reconcileScreenshotLocalSaveFromServer(isCurrent: () => boolean, markReconciled: WriteContext['markReconciled'] | null) {
         const probeStartEpoch = externalSyncEpoch;
         const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
         return getJson('/api/screenshot/available', 5000, {
@@ -422,7 +766,9 @@ export function init() {
         }, () => false);
     }
 
-    function reconcileMemoryConfigFromServer(key, url, isCurrent, markReconciled) {
+    function reconcileMemoryConfigFromServer(
+        key: string, url: string, isCurrent: () => boolean, markReconciled: WriteContext['markReconciled'] | null
+    ) {
         const probeStartEpoch = externalSyncEpoch;
         const keyEpochAtStart = externalSyncKeyEpochs.get(key) || 0;
         const reqSeq = nextBackendRefreshSeq(key);
@@ -443,7 +789,7 @@ export function init() {
         }, () => false);
     }
 
-    function reconcileDisableTtsFromServer(isCurrent, markReconciled) {
+    function reconcileDisableTtsFromServer(isCurrent: () => boolean, markReconciled: WriteContext['markReconciled'] | null) {
         const probeStartEpoch = externalSyncEpoch;
         const keyEpochAtStart = externalSyncKeyEpochs.get('disableTts') || 0;
         const reqSeq = nextBackendRefreshSeq('disableTts');
@@ -464,7 +810,7 @@ export function init() {
         }, () => false);
     }
 
-    function flushPendingBackendBroadcastIfReady(key, serverValue) {
+    function flushPendingBackendBroadcastIfReady(key: string, serverValue: unknown) {
         if (!backendBroadcastPending.delete(key)) return;
         if (typeof serverValue !== 'boolean') return;
         publishCrossWindowBusPayload({
@@ -475,9 +821,11 @@ export function init() {
         });
     }
 
-    function reconcileBackendSyncKeyAfterSettle(key, genAtStart, seqAtStart, options) {
-        let url = null;
-        let extract = null;
+    function reconcileBackendSyncKeyAfterSettle(
+        key: string, genAtStart: number, seqAtStart: number, options?: { attempt?: number; broadcast?: boolean }
+    ): Promise<boolean> {
+        let url: string;
+        let extract: (data: SettingsData | null) => boolean | null;
         if (key === 'disableTts') {
             url = '/api/config/core_api';
             extract = (data) => (data && typeof data.disableTts === 'boolean' ? data.disableTts : null);
@@ -511,7 +859,7 @@ export function init() {
         backendWriteUncertain.add(key);
         const reqSeq = nextBackendRefreshSeq(key);
         markBackendRefreshInvalidationFloor(key, reqSeq);
-        let entry = null;
+        let entry: BackendRefresh;
         const promise = getJson(url).then((probe) => {
             if (
                 provider !== pageProvider
@@ -606,27 +954,27 @@ export function init() {
 
     let screenshotLocalSaveNoticeSeq = 0;
     let externalSyncEpoch = 0;
-    const externalSyncKeyEpochs = new Map();
-    let screenshotLocalSaveDeferredRefresh = null;
-    let screenshotLocalSaveRefreshInFlight = null;
-    const seenScreenshotNoticeIds = new Set();
-    const deferredExternalSync = new Map();
-    let boundCrossWindowBus = null;
-    let unsubscribeCrossWindowBus = null;
+    const externalSyncKeyEpochs = new Map<string, number>();
+    let screenshotLocalSaveDeferredRefresh: DeferredRefresh | null = null;
+    let screenshotLocalSaveRefreshInFlight: ScreenshotRefresh | null = null;
+    const seenScreenshotNoticeIds = new Set<string>();
+    const deferredExternalSync = new Map<string, DeferredSync>();
+    let boundCrossWindowBus: SettingsBus | null = null;
+    let unsubscribeCrossWindowBus: (() => void) | void | null = null;
     let crossWindowBusDomReadyBound = false;
 
-    function rememberScreenshotNoticeId(noticeId) {
+    function rememberScreenshotNoticeId(noticeId: string | null) {
         if (typeof noticeId !== 'string' || !noticeId) return true;
         if (seenScreenshotNoticeIds.has(noticeId)) return false;
         seenScreenshotNoticeIds.add(noticeId);
         if (seenScreenshotNoticeIds.size > 64) {
             const oldest = seenScreenshotNoticeIds.values().next().value;
-            seenScreenshotNoticeIds.delete(oldest);
+            if (oldest !== undefined) seenScreenshotNoticeIds.delete(oldest);
         }
         return true;
     }
 
-    function emitScreenshotLocalSaveChanged(enabled) {
+    function emitScreenshotLocalSaveChanged(enabled: boolean) {
         const normalized = enabled === true;
         const ts = Date.now();
         screenshotLocalSaveNoticeSeq += 1;
@@ -654,7 +1002,7 @@ export function init() {
         });
     }
 
-    function isScreenshotRefreshEntryValid(entry) {
+    function isScreenshotRefreshEntryValid(entry: ScreenshotRefresh | null): entry is ScreenshotRefresh {
         return !!(
             entry
             && !pendingOps.has('screenshotLocalSave')
@@ -665,7 +1013,7 @@ export function init() {
         );
     }
 
-    function refreshScreenshotLocalSaveInternal() {
+    function refreshScreenshotLocalSaveInternal(): Promise<ScreenshotResult> {
         const opSeqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
         const genAtStart = providerGeneration;
         const epochAtStart = externalSyncKeyEpochs.get('screenshotLocalSave') || 0;
@@ -678,7 +1026,7 @@ export function init() {
             return screenshotLocalSaveRefreshInFlight.promise;
         }
         const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
-        let entry = null;
+        let entry: ScreenshotRefresh;
         const promise = getJson('/api/screenshot/available', 5000, {
             credentials: 'same-origin',
             cache: 'no-store'
@@ -737,7 +1085,9 @@ export function init() {
         return promise;
     }
 
-    function flushPendingScreenshotBroadcastIfReady(res, genAtStart, seqAtStart, epochAtStart) {
+    function flushPendingScreenshotBroadcastIfReady(
+        res: ScreenshotResult, genAtStart: number, seqAtStart: number, epochAtStart: number
+    ) {
         if (
             !res
             || res.applied !== true
@@ -775,7 +1125,7 @@ export function init() {
         return true;
     }
 
-    function requestDebouncedSave(options) {
+    function requestDebouncedSave(options?: SaveOptions) {
         if (persistenceBridge && typeof persistenceBridge.scheduleDebouncedSave === 'function') {
             persistenceBridge.scheduleDebouncedSave(options);
             return true;
@@ -799,10 +1149,10 @@ export function init() {
     }
 
     // 设置窗口打开时把当前形象的管理器交进来：画质、跟踪鼠标这两项要通知它。没交（独立窗口里）就只发事件
-    let boundManager = null;
+    let boundManager: AvatarManager | null = null;
 
     // 一个布尔值统一落在 canonicalState 并通过 window.* / appState 双向同步、改完存盘的那一类
-    function flag(name, defaultOn, afterSet) {
+    function flag(name: string, defaultOn: boolean, afterSet?: (enabled: boolean) => void): PageSetting {
         return {
             get: () => bool(readCanonical(name), defaultOn ? appState()[name] !== false : appState()[name] === true),
             set: (value) => {
@@ -816,13 +1166,13 @@ export function init() {
     }
 
     // 她可以聊的话题：开着的那一项刚打开时，重排一次搭话的计时
-    function chatMode(name, defaultOn) {
+    function chatMode(name: string, defaultOn: boolean): PageSetting {
         return flag(name, defaultOn, (next) => {
             if (next && readCanonical('proactiveChatEnabled')) call('resetProactiveChatBackoff');
         });
     }
 
-    function interval(name, fallback, afterSet) {
+    function interval(name: string, fallback: number, afterSet?: (value: number) => void): PageSetting {
         return {
             get: () => num(readCanonical(name), num(appState()[name], fallback)),
             set: (value) => {
@@ -837,23 +1187,29 @@ export function init() {
     }
 
     // 由别的模块自己保管的开关（独立的本地存储，不走对话设置的保存）
-    function moduleFlag(owner, getter, setter, fallback) {
+    function moduleFlag(
+        owner: () => ToggleModule | undefined, getter: ToggleReader, setter: ToggleWriter, fallback: boolean
+    ): PageSetting {
         return {
             available: () => has(owner(), setter),
-            get: () => (has(owner(), getter) ? owner()[getter]() === true : fallback),
+            get: () => {
+                const feature = owner();
+                return has(feature, getter) ? feature[getter]() === true : fallback;
+            },
             set: (value) => {
-                if (!has(owner(), setter)) return false;
-                owner()[setter](value === true);
+                const feature = owner();
+                if (!has(feature, setter)) return false;
+                feature[setter](value === true);
                 return true;
             }
         };
     }
 
     // 两条音量（她的声音、系统音效），读写口在播放模块
-    const channel = (name) => (window.appVolume && window.appVolume[name]) || null;
-    function volume(name, fallbackGetter, fallbackSetter, fallbackMax) {
+    const channel = (name: Channel) => (window.appVolume && window.appVolume[name]) || null;
+    function volume(name: Channel, fallbackGetter: ChannelGetter, fallbackSetter: ChannelSetter, fallbackMax: number): PageSetting {
         const limit = () => { const c = channel(name); return c ? c.max : fallbackMax; };
-        const clamp = (value) => Math.max(0, Math.min(limit(), Number(value)));
+        const clamp = (value: unknown) => Math.max(0, Math.min(limit(), Number(value)));
         return {
             available: () => !!channel(name) || typeof window[fallbackSetter] === 'function',
             get: () => { const c = channel(name); return c ? c.get() : num(call(fallbackGetter), 100); },
@@ -868,7 +1224,7 @@ export function init() {
             }
         };
     }
-    function muted(name) {
+    function muted(name: Channel): PageSetting {
         return {
             available: () => !!channel(name),
             get: () => { const c = channel(name); return c ? c.isMuted() === true : false; },
@@ -877,16 +1233,20 @@ export function init() {
     }
 
     const subtitle = () => window.nekoSubtitleShared;
-    const subtitleSettings = () => (has(subtitle(), 'getSettings') ? (subtitle().getSettings() || {}) : {});
-    function subtitleLook(key, read, normalize) {
+    const subtitleSettings = (): Values => {
+        const api = subtitle();
+        return has(api, 'getSettings') ? (api.getSettings() || {}) : {};
+    };
+    function subtitleLook(key: string, read: (values: Values) => unknown, normalize: (value: unknown) => unknown): PageSetting {
         return {
             available: () => has(subtitle(), 'updateSettings'),
             get: () => read(subtitleSettings()),
             set: (value) => {
-                if (!has(subtitle(), 'updateSettings')) return false;
-                const patch = {};
+                const api = subtitle();
+                if (!has(api, 'updateSettings')) return false;
+                const patch: Values = {};
                 patch[key] = normalize(value);
-                subtitle().updateSettings(patch);
+                api.updateSettings(patch);
                 return true;
             }
         };
@@ -903,14 +1263,28 @@ export function init() {
         const provider = window.nekoAutostartProvider;
         return provider && typeof provider.getStatus === 'function' && typeof provider.enable === 'function' ? provider : null;
     };
-    const autostartStatus = () => (autostart() && typeof autostart().getCachedStatus === 'function' ? autostart().getCachedStatus() : null);
+    const autostartStatus = () => {
+        const api = autostart();
+        return has(api, 'getCachedStatus') ? api.getCachedStatus() : null;
+    };
     const opacity = () => window.NekoUiOpacityPreferences;
-    function opacityOf(target) {
+    function opacityOf(target: OpacityTarget): PageSetting {
         return {
             available: () => has(opacity(), 'get') && has(opacity(), 'set'),
-            get: () => (has(opacity(), 'get') ? opacity().get(target) : undefined),
-            preview: (value) => { if (has(opacity(), 'apply')) opacity().apply(target, value); },
-            set: (value) => { if (!has(opacity(), 'set')) return false; opacity().set(target, value); return true; }
+            get: () => {
+                const api = opacity();
+                return has(api, 'get') ? api.get(target) : undefined;
+            },
+            preview: (value) => {
+                const api = opacity();
+                if (has(api, 'apply')) api.apply(target, value);
+            },
+            set: (value) => {
+                const api = opacity();
+                if (!has(api, 'set')) return false;
+                api.set(target, value);
+                return true;
+            }
         };
     }
 
@@ -926,12 +1300,13 @@ export function init() {
         else return save();
         return true;
     };
-    const markVoicePending = (activeRoute) => call('markVoiceSettingsPending', activeRoute);
+    const markVoicePending = (activeRoute?: boolean | null) => call('markVoiceSettingsPending', activeRoute);
 
-    let qualityTimer = null;
-    let backendCache = {};
+    let qualityTimer: Timer | null = null;
+    const backendCache: Record<string, boolean | undefined> = {};
 
-    const DEFS = {
+    type WritableSetting = PageSetting & Required<Pick<PageSetting, 'set'>>;
+    const DEFS: Record<string, PageSetting> & { proactiveVisionEnabled: WritableSetting } = {
         // ── 对话 ──
         proactiveChatEnabled: flag('proactiveChatEnabled', true, (next) => {
             if (next) {
@@ -1211,19 +1586,27 @@ export function init() {
         edgePeekEnabled: {
             available: () => has(widget(), 'isEnabled') && has(widget(), 'setEnabled'),
             settlesLater: true,
-            get: () => (has(widget(), 'isEnabled') ? widget().isEnabled() === true : false),
+            get: () => {
+                const api = widget();
+                return has(api, 'isEnabled') && api.isEnabled() === true;
+            },
             set: (value) => {
-                if (!has(widget(), 'setEnabled')) return false;
-                return Promise.resolve(widget().setEnabled(value === true)).then((ok) => ok !== false);
+                const api = widget();
+                if (!has(api, 'setEnabled')) return false;
+                return Promise.resolve(api.setEnabled(value === true)).then((ok) => ok !== false);
             }
         },
         edgePeekStealthEnabled: {
             available: () => has(widget(), 'isStealthEnabled') && has(widget(), 'setStealthEnabled'),
             settlesLater: true,
-            get: () => (has(widget(), 'isStealthEnabled') ? widget().isStealthEnabled() === true : false),
+            get: () => {
+                const api = widget();
+                return has(api, 'isStealthEnabled') && api.isStealthEnabled() === true;
+            },
             set: (value) => {
-                if (!has(widget(), 'setStealthEnabled')) return false;
-                return Promise.resolve(widget().setStealthEnabled(value === true)).then((ok) => ok !== false);
+                const api = widget();
+                if (!has(api, 'setStealthEnabled')) return false;
+                return Promise.resolve(api.setStealthEnabled(value === true)).then((ok) => ok !== false);
             }
         },
 
@@ -1335,7 +1718,8 @@ export function init() {
             set: (value) => {
                 const enabled = value === true;
                 writeCanonical('subtitleEnabled', enabled, true);
-                if (has(subtitle(), 'updateSettings')) subtitle().updateSettings({ subtitleEnabled: enabled });
+                const api = subtitle();
+                if (has(api, 'updateSettings')) api.updateSettings({ subtitleEnabled: enabled });
                 if (has(window.subtitleBridge, 'setSubtitleEnabled')) window.subtitleBridge.setSubtitleEnabled(enabled);
                 return save();
             }
@@ -1347,7 +1731,8 @@ export function init() {
                 || 'zh',
             set: (value) => {
                 writeCanonical('userLanguage', value, true);
-                if (has(subtitle(), 'updateSettings')) subtitle().updateSettings({ userLanguage: value });
+                const api = subtitle();
+                if (has(api, 'updateSettings')) api.updateSettings({ userLanguage: value });
                 if (has(window.subtitleBridge, 'setUserLanguage')) window.subtitleBridge.setUserLanguage(value);
                 return save();
             }
@@ -1371,14 +1756,14 @@ export function init() {
         // theme 只说日夜；palette 说的是具体哪一套，换它的时候要换底会连带把日夜换掉
         palette: {
             available: () => !!palettes(),
-            get: () => (palettes() ? palettes().current() : undefined),
-            set: (value) => !!palettes() && palettes().set(value) === true
+            get: () => palettes()?.current(),
+            set: (value) => palettes()?.set(value) === true
         },
         // 设置里那一行列哪几套：放出的配色，按登记的先后。[{ id, base, labelKey, label }]
         paletteOptions: {
             readOnly: true,
             available: () => !!palettes(),
-            get: () => (palettes() ? palettes().list() : [])
+            get: () => palettes()?.list() ?? []
         },
         menuOpacity: opacityOf('floatingMenu'),
         chatOpacity: opacityOf('chat'),
@@ -1426,7 +1811,7 @@ export function init() {
                 if (!provider) return false;
                 const want = value === true;
                 if (!want && typeof provider.disable !== 'function') return false;
-                return Promise.resolve(want ? provider.enable() : provider.disable())
+                return Promise.resolve(want ? provider.enable() : provider.disable?.())
                     .then((result) => !!result && result.ok !== false && (result.enabled === true) === want);
             }
         },
@@ -1500,19 +1885,19 @@ export function init() {
 
     // ── 和后端说话 ──
 
-    function withTimeout(ms) {
+    function withTimeout(ms: number) {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), ms) : null;
         return { signal: controller ? controller.signal : undefined, done: () => { if (timer) clearTimeout(timer); } };
     }
 
-    function mutationHeaders() {
+    function mutationHeaders(): Promise<Record<string, string>> {
         const security = window.nekoLocalMutationSecurity;
         if (!security || typeof security.getMutationHeaders !== 'function') return Promise.resolve({});
         return Promise.resolve(security.getMutationHeaders()).then((headers) => headers || {}).catch(() => ({}));
     }
 
-    function postJson(url, body, requireSuccess, timeoutMs) {
+    function postJson(url: string, body: Values, requireSuccess: boolean, timeoutMs?: number): Promise<ApiResult> {
         const resolvedTimeoutMs = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
             ? timeoutMs
             : 5000;
@@ -1523,27 +1908,28 @@ export function init() {
             credentials: 'same-origin',
             body: JSON.stringify(body),
             signal: guard.signal
-        })).then((response) => response.json().catch(() => ({})).then((data) => {
+        })).then((response) => response.json().catch(() => ({})).then((data: SettingsData | null) => {
             if (!response.ok || !data) return { ok: false, status: response.status, data };
             return { ok: requireSuccess ? data.success === true : data.success !== false, status: response.status, data };
         })).catch(() => ({ ok: false, status: 0, data: null })).finally(guard.done);
     }
 
-    function getJson(url, ms, extraOptions) {
+    function getJson(url: string, ms?: number, extraOptions?: RequestInit): Promise<ApiResult> {
         const guard = withTimeout(ms || 3000);
         const options = Object.assign({ headers: { Accept: 'application/json' }, signal: guard.signal }, extraOptions || {});
         return Promise.resolve().then(() => fetch(url, options))
-            .then((response) => response.json().catch(() => null).then((data) => ({ ok: response.ok, status: response.status, data })))
+            .then((response) => response.json().catch(() => null)
+                .then((data: SettingsData | null) => ({ ok: response.ok, status: response.status, data })))
             .catch(() => ({ ok: false, status: 0, data: null }))
             .finally(guard.done);
     }
 
     // /api/config/core_api 答复里识别相关的几样落进 appState：和 app-websocket.js 的 publishCoreApiCapability 同一套归一化
     //（那个函数不在的页面才用这里）
-    function hydrateAsrCapability(data) {
+    function hydrateAsrCapability(data: SettingsData) {
         const S = appState();
         if (!window.appState) return;
-        const boolOrNull = (value) => (typeof value === 'boolean' ? value : null);
+        const boolOrNull = (value: unknown) => (typeof value === 'boolean' ? value : null);
         S.coreApiSupportsIndependentAsr = boolOrNull(data.supportsIndependentAsr);
         S.localAsrAvailable = boolOrNull(data.localAsrAvailable);
         S.asrSlotActive = boolOrNull(data.asrSlotActive);
@@ -1551,7 +1937,7 @@ export function init() {
         S.asrSlotAvailability = S.asrSlotActive && typeof data.asrSlotAvailability === 'string' ? data.asrSlotAvailability : '';
     }
 
-    function postTtsMute(mutedNow, ctx) {
+    function postTtsMute(mutedNow: boolean, ctx?: WriteContext) {
         const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
         return enqueueSerializedBackendWrite(
             'disableTts',
@@ -1594,7 +1980,7 @@ export function init() {
 
     // ── 页面里直接读写（provider: page） ──
 
-    const pageProvider = {
+    const pageProvider: SettingsProvider = {
         name: 'page',
         keys: () => Object.keys(DEFS),
         has: (key) => Object.prototype.hasOwnProperty.call(DEFS, key),
@@ -1616,10 +2002,10 @@ export function init() {
         set: (key, value, ctx) => {
             const def = DEFS[key];
             if (!def || def.readOnly || typeof def.set !== 'function') return Promise.resolve(false);
-            let result;
+            let result: MaybePromise<SettingOutcome>;
             try { result = def.set(value, ctx); } catch (_) { return Promise.resolve(false); }
             // 各项的写法返回三种东西：true / false；一个 Promise；或者和后端说话的 { ok }。只有明确的 false 算失败
-            const succeeded = (outcome) => (outcome && typeof outcome === 'object' ? outcome.ok !== false : outcome !== false);
+            const succeeded = (outcome: SettingOutcome) => (outcome && typeof outcome === 'object' ? outcome.ok !== false : outcome !== false);
             return Promise.resolve(result).then(succeeded, () => false);
         },
         read: () => {
@@ -1627,12 +2013,12 @@ export function init() {
             const readSeqsAtStart = new Map(keySeqCounters);
             const readEpochsAtStart = new Map(externalSyncKeyEpochs);
             const readCommittedSeqsAtStart = new Map(backendCommittedRefreshSeq);
-            const readKeyReqSeqs = new Map();
-            const readCommittedKeys = new Set();
+            const readKeyReqSeqs = new Map<string, number>();
+            const readCommittedKeys = new Set<string>();
             const readPendingAtStart = new Set(pendingOps.keys());
-            const snapshot = { available: typeof window.saveNEKOSettings === 'function', provider: 'page' };
+            const snapshot: Values = { available: typeof window.saveNEKOSettings === 'function', provider: 'page' };
             Object.keys(DEFS).forEach((key) => { snapshot[key] = pageProvider.get(key); });
-            const awaitReconcileIfAny = (key) => {
+            const awaitReconcileIfAny = (key: string) => {
                 const inflight = backendReconcileInFlight.get(key);
                 if (!isReconcileEntryValid(key, inflight)) {
                     snapshot[key] = getDisplayValue(key);
@@ -1644,7 +2030,7 @@ export function init() {
                     snapshot[key] = getDisplayValue(key);
                 });
             };
-            const memory = (key, url) => {
+            const memory = (key: string, url: string) => {
                 const opSeqAtStart = keySeqCounters.get(key) || 0;
                 const genAtStart = providerGeneration;
                 const epochAtStart = externalSyncKeyEpochs.get(key) || 0;
@@ -1683,7 +2069,7 @@ export function init() {
             readKeyReqSeqs.set('disableTts', ttsReqSeq);
             const core = getJson('/api/config/core_api').then((result) => {
                 if (!result.ok || !result.data) return;
-                let waitTtsReconcile = null;
+                let waitTtsReconcile: Promise<void> | void | null = null;
                 if (typeof result.data.disableTts === 'boolean') {
                     if (
                         !pendingOps.has('disableTts')
@@ -1708,13 +2094,14 @@ export function init() {
                 return waitTtsReconcile;
             });
             const capability = refreshesCapability
-                ? Promise.resolve().then(() => window.refreshCoreApiCapability({ force: true })).catch(() => {})
+                ? Promise.resolve().then(() => window.refreshCoreApiCapability?.({ force: true })).catch(() => {})
                 : Promise.resolve();
             const asr = Promise.all([core, capability]).then(() => {
                 snapshot.asrState = pageProvider.get('asrState');
             }, () => {});
-            const startup = autostart()
-                ? Promise.resolve(autostart().getStatus()).then(() => {
+            const startupProvider = autostart();
+            const startup = startupProvider
+                ? Promise.resolve(startupProvider.getStatus()).then(() => {
                     snapshot.autostartEnabled = getDisplayValue('autostartEnabled');
                     snapshot.autostartSupported = pageProvider.get('autostartSupported');
                 }).catch(() => {})
@@ -1728,7 +2115,7 @@ export function init() {
             const resyncSnapshot = () => {
                 if (readGenAtStart !== providerGeneration) return snapshot;
                 const waitStartedAt = Date.now();
-                const waitedPromises = new Set();
+                const waitedPromises = new Set<Promise<unknown>>();
                 const finalize = () => {
                     if (readGenAtStart !== providerGeneration) return snapshot;
                     const touched = new Set(readPendingAtStart);
@@ -1757,7 +2144,7 @@ export function init() {
                     return snapshot;
                 };
                 const collectPendingWaits = () => {
-                    const waits = [];
+                    const waits: Promise<unknown>[] = [];
                     BACKEND_SYNC_KEYS.forEach((bKey) => {
                         const inflight = backendReconcileInFlight.get(bKey);
                         if (!isReconcileEntryValid(bKey, inflight)) return;
@@ -1784,7 +2171,7 @@ export function init() {
                     }
                     return waits;
                 };
-                const waitRounds = (round) => {
+                const waitRounds = (round: number): Values | Promise<Values> => {
                     if (readGenAtStart !== providerGeneration) return snapshot;
                     const remainingMs = RESYNC_SNAPSHOT_MAX_WAIT_MS - (Date.now() - waitStartedAt);
                     if (round >= RESYNC_SNAPSHOT_MAX_ROUNDS || remainingMs <= 0) {
@@ -1794,7 +2181,7 @@ export function init() {
                     if (waits.length === 0) {
                         return finalize();
                     }
-                    return new Promise((resolve) => {
+                    return new Promise<Values>((resolve) => {
                         let settled = false;
                         const timer = setTimeout(() => {
                             if (settled) return;
@@ -1827,24 +2214,24 @@ export function init() {
 
     // ── 对外 ──
 
-    let provider = pageProvider;
-    const listeners = new Set();
-    const noticeListeners = new Set();
+    let provider: SettingsProvider = pageProvider;
+    const listeners = new Set<(change: Change) => void>();
+    const noticeListeners = new Set<(notice: Notice) => void>();
 
-    function rawGet(key) {
+    function rawGet(key: string): unknown {
         return provider.get(key);
     }
 
-    function get(key) {
+    function get(key: string) {
         return rawGet(key);
     }
 
-    function getDisplayValue(key) {
+    function getDisplayValue(key: string) {
         const pendingOp = pendingOps.get(key);
         return pendingOp ? pendingOp.optimisticValue : rawGet(key);
     }
 
-    function getDisplayState(key) {
+    function getDisplayState(key: string) {
         const pendingOp = pendingOps.get(key);
         return {
             value: pendingOp ? pendingOp.optimisticValue : rawGet(key),
@@ -1853,12 +2240,12 @@ export function init() {
         };
     }
 
-    function notify(detail) {
+    function notify(detail: Change) {
         listeners.forEach((listener) => { try { listener(detail); } catch (_) {} });
         emit(CHANGE_EVENT, detail);
     }
 
-    function set(key, value) {
+    function set(key: string, value: unknown) {
         const activeProvider = provider;
         const gen = providerGeneration;
         const def = activeProvider === pageProvider ? DEFS[key] : null;
@@ -1947,7 +2334,7 @@ export function init() {
             });
         }
 
-        const opContext = {
+        const opContext: WriteContext = {
             seq,
             baseValue,
             isCurrent: () => isCurrentOp(key, seq, gen),
@@ -1976,14 +2363,14 @@ export function init() {
             )
         };
 
-        let rawOutcome;
+        let rawOutcome: MaybePromise<boolean>;
         try {
             rawOutcome = activeProvider.set(key, value, opContext);
         } catch (_) {
             rawOutcome = Promise.resolve(false);
         }
 
-        const settle = (succeeded) => {
+        const settle = (succeeded: boolean) => {
             // stale: true 表示本次调用已被同一键更新的请求取代，并非本次写入报错；
             // 调用方看到 result.stale === true 时应静默忽略，不要将其当作失败提示用户。
             if (!isCurrentOp(key, seq, gen)) {
@@ -2068,7 +2455,7 @@ export function init() {
     }
 
     // 跨窗同步出站水合闸门：未水合窗只广播 explicitDirtyKeys，绝不带启动默认值整包覆盖服务端或他窗
-    function buildSyncPayload(requestedKeys) {
+    function buildSyncPayload(requestedKeys?: string[]): SyncPacket {
         const candidateKeys = Array.isArray(requestedKeys)
             ? requestedKeys
             : WINDOW_SHIM_KEYS.concat([
@@ -2079,7 +2466,7 @@ export function init() {
                 'subtitleEnabled',
                 'userLanguage'
             ]);
-        const values = {};
+        const values: Values = {};
         const dirtyList = Array.from(explicitDirtyKeys);
         const S = window.appState;
         candidateKeys.forEach((key) => {
@@ -2102,10 +2489,10 @@ export function init() {
     }
 
     // 跨窗同步入站水合闸门：源窗未水合时仅采纳其 explicitDirtyKeys，且绝不覆盖本窗 pendingOps 在途键
-    function applyExternalSync(packet) {
-        const appliedKeys = [];
-        const skippedKeys = [];
-        const asyncReconciledKeys = new Set();
+    function applyExternalSync(packet: SyncPacket) {
+        const appliedKeys: string[] = [];
+        const skippedKeys: string[] = [];
+        const asyncReconciledKeys = new Set<string>();
         if (!packet || typeof packet !== 'object' || !packet.values || typeof packet.values !== 'object') {
             return { appliedKeys, skippedKeys };
         }
@@ -2114,7 +2501,7 @@ export function init() {
             ? null
             : new Set(Array.isArray(packet.explicitDirtyKeys) ? packet.explicitDirtyKeys : []);
         const incomingKeys = Object.keys(packet.values);
-        const bumpExternalSyncEpochForKey = (targetKey) => {
+        const bumpExternalSyncEpochForKey = (targetKey: string) => {
             externalSyncEpoch += 1;
             externalSyncKeyEpochs.set(targetKey, externalSyncEpoch);
             if (targetKey === 'focusModeEnabled') externalSyncKeyEpochs.set('allowInterrupt', externalSyncEpoch);
@@ -2122,7 +2509,7 @@ export function init() {
             else if (targetKey === 'proactiveVisionEnabled') externalSyncKeyEpochs.set('privacyMode', externalSyncEpoch);
             else if (targetKey === 'privacyMode') externalSyncKeyEpochs.set('proactiveVisionEnabled', externalSyncEpoch);
         };
-        const queueDeferredForPending = (pendingKey, incomingKey, incomingValue) => {
+        const queueDeferredForPending = (pendingKey: string, incomingKey: string, incomingValue: unknown) => {
             const pendingOp = pendingOps.get(pendingKey);
             if (!pendingOp) return false;
             bumpExternalSyncEpochForKey(pendingKey);
@@ -2137,7 +2524,7 @@ export function init() {
             return true;
         };
         incomingKeys.forEach((key) => {
-            if (!sourceHydrated && !allowedKeys.has(key)) {
+            if (allowedKeys && !allowedKeys.has(key)) {
                 skippedKeys.push(key);
                 return;
             }
@@ -2217,8 +2604,8 @@ export function init() {
             appliedKeys.push(key);
         });
         if (provider === pageProvider && appliedKeys.length > 0) {
-            const notifiedKeys = new Set();
-            const emitExternal = (targetKey) => {
+            const notifiedKeys = new Set<string>();
+            const emitExternal = (targetKey: string) => {
                 if (!targetKey || notifiedKeys.has(targetKey)) return;
                 notifiedKeys.add(targetKey);
                 notify({ key: targetKey, value: getDisplayValue(targetKey), ok: true, external: true });
@@ -2239,7 +2626,7 @@ export function init() {
 
     // 有几项的值是别的模块管的，它们变了会发自己的事件：转成读写层的「变了」，界面只用听一处。
     // 对话设置从服务器、别的窗口同步过来以后哪几项变了说不准，按「全部重画」处理
-    [
+    const externalEvents: [string, (string | null)[]][] = [
         ['neko:autostart-status-changed', ['autostartEnabled', 'autostartSupported']],
         ['neko:widget-mode-state-changed', ['edgePeekEnabled', 'edgePeekStealthEnabled']],
         ['neko:core-api-capability-changed', ['asrState']],
@@ -2249,7 +2636,8 @@ export function init() {
         // 配色换了（日夜一换配色也跟着换）、登记表多了一套
         ['neko-palette-changed', ['palette', 'paletteOptions', 'theme']],
         ['neko:conversation-settings-hydrated', [null]]
-    ].forEach(([type, keys]) => {
+    ];
+    externalEvents.forEach(([type, keys]) => {
         window.addEventListener(type, () => {
             if (type === 'neko:conversation-settings-hydrated') {
                 hydrated = true;
@@ -2259,7 +2647,7 @@ export function init() {
         });
     });
 
-    window.addEventListener('neko-screenshot-local-save-changed', (event) => {
+    window.addEventListener('neko-screenshot-local-save-changed', (event: Event & { detail?: { enabled?: boolean } }) => {
         if (provider !== pageProvider || emittingScreenshotEvent) return;
         const detail = event && event.detail;
         if (detail && typeof detail.enabled === 'boolean' && !pendingOps.has('screenshotLocalSave')) {
@@ -2274,7 +2662,7 @@ export function init() {
 
     // 跨窗口截图本地保存变更：只作为重新探测触发器，不凭跨窗口消息直接将本窗口标记为可用；
     // 若本窗该键正在 pending，记下延迟刷新标记，待本窗请求 settle 后补做一次权威 GET 对账。
-    function handleCrossWindowScreenshotLocalSaveNotice(noticeId, options) {
+    function handleCrossWindowScreenshotLocalSaveNotice(noticeId: string | null, options?: ScreenshotRetry) {
         if (provider !== pageProvider) return;
         if (!rememberScreenshotNoticeId(noticeId)) return;
         const opts = options && typeof options === 'object' ? options : {};
@@ -2341,7 +2729,7 @@ export function init() {
         }, () => {});
     }
 
-    function handleCrossWindowBusMessage(envelope) {
+    function handleCrossWindowBusMessage(envelope: SyncEnvelope) {
         if (provider !== pageProvider) return;
         const payload = envelope && envelope.payload;
         if (!payload || typeof payload !== 'object') return;
@@ -2354,7 +2742,7 @@ export function init() {
         }
     }
 
-    function connectCrossWindowBus(explicitBus) {
+    function connectCrossWindowBus(explicitBus?: SettingsBus): SettingsBus | null {
         const candidate = explicitBus || (
             window.nekoCrossWindowBus && typeof window.nekoCrossWindowBus.subscribe === 'function'
                 ? window.nekoCrossWindowBus
@@ -2392,7 +2780,7 @@ export function init() {
         return boundCrossWindowBus;
     }
 
-    function publishCrossWindowBusPayload(payload) {
+    function publishCrossWindowBusPayload(payload: SyncMessage): PublishResult {
         const bus = connectCrossWindowBus();
         if (!bus || typeof bus.publish !== 'function') {
             return { ok: false, reason: 'bus-unavailable' };
@@ -2404,7 +2792,7 @@ export function init() {
         }
     }
 
-    function publishCrossWindowSync(requestedKeys) {
+    function publishCrossWindowSync(requestedKeys?: string[]): PublishResult {
         const payload = buildSyncPayload(requestedKeys);
         if (Object.keys(payload.values).length === 0) {
             return { ok: false, reason: 'empty-payload', payload };
@@ -2420,10 +2808,10 @@ export function init() {
     window.addEventListener('storage', (event) => {
         if (provider !== pageProvider) return;
         if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) return;
-        let noticeId = null;
+        let noticeId: string | null = null;
         if (typeof event.newValue === 'string' && event.newValue) {
             try {
-                const parsed = JSON.parse(event.newValue);
+                const parsed: { noticeId?: unknown } | null = JSON.parse(event.newValue);
                 if (parsed && typeof parsed.noticeId === 'string') {
                     noticeId = parsed.noticeId;
                 }
@@ -2513,7 +2901,7 @@ export function init() {
         canRun: (action) => typeof provider.canRun === 'function' && provider.canRun(action) === true,
         run: (action, payload) => {
             if (typeof provider.run !== 'function') return Promise.resolve({ ok: false });
-            let outcome;
+            let outcome: MaybePromise<SettingOutcome>;
             try { outcome = provider.run(action, payload); } catch (_) { return Promise.resolve({ ok: false }); }
             return Promise.resolve(outcome).then(
                 (answer) => (answer && typeof answer === 'object' ? { ...answer, ok: answer.ok !== false } : { ok: answer !== false }),

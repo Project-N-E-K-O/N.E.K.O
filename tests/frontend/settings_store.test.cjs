@@ -1,4 +1,4 @@
-// The settings read/write layer (frontend/app-shell/src/settings/app-settings-store.js).
+// The settings read/write layer (frontend/app-shell/src/settings/app-settings-store.ts).
 //
 // Every row of the settings window reads and writes through it instead of touching
 // window globals, so the same UI can later be fed by the desktop shell. Each key's
@@ -13,7 +13,7 @@ const vm = require('node:vm');
 const source = flatDomainScript('static/app/app-settings-store.js');
 
 // A page with just enough of `window` for the store, plus a log of what got called.
-function page(setup) {
+function page(setup, domainScript = source) {
     const calls = [];
     const listeners = new Map();
     const timers = [];
@@ -36,7 +36,7 @@ function page(setup) {
     if (window.localStorage) {
         sandbox.localStorage = window.localStorage;
     }
-    vm.runInNewContext(source, sandbox);
+    vm.runInNewContext(domainScript, sandbox);
     return {
         window, calls, store: window.NekoSettingsStore,
         runTimers: () => { timers.splice(0).forEach((fn) => { if (fn) fn(); }); },
@@ -3935,4 +3935,46 @@ test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564228/4955564241/4955564251):
             'pc=4956134850: pending screenshot broadcast must flush with authoritative false',
         );
     }
+});
+
+
+test('the standalone store ignores an older page write after the desktop shell takes over', async () => {
+    const strip = require('node:module').stripTypeScriptTypes;
+    const missing = path.join(__dirname, 'no-app-shell', 'package.json');
+    let erased = false;
+    const standalone = flatDomainScript('static/app/app-settings-store.js', strip ? {
+        appShellPackageJson: missing,
+        reactChatPackageJson: missing,
+        nodePath: '',
+        stripTypeScriptTypes(text, options) {
+            assert.equal(options.mode, 'strip');
+            erased = true;
+            return strip(text, options);
+        },
+    } : {});
+    if (strip) assert.ok(erased);
+    const { window, store } = page(undefined, standalone);
+    const key = 'autostartEnabled';
+    assert.equal(store.isAvailable(key), false);
+    let finish;
+    window.nekoAutostartProvider = {
+        getStatus() { return { supported: true, enabled: false }; },
+        getCachedStatus() { return this.getStatus(); },
+        enable() { return new Promise(resolve => { finish = resolve; }); },
+    };
+    assert.equal(store.isAvailable(key), true);
+    const pending = store.set(key, true);
+    assert.deepEqual(plain(store.getDisplayState(key)), { value: true, available: true, pending: true });
+    const changes = [];
+    store.subscribe(event => changes.push(plain(event)));
+    store.use({
+        name: 'shell', keys: () => [key], has: name => name === key,
+        isAvailable: () => true, get: () => false, set: async () => true,
+        read: async () => ({ [key]: false }),
+    });
+    finish({ ok: true, enabled: true });
+    assert.deepEqual(plain(await pending), { ok: false, stale: true });
+    assert.deepEqual(changes, [{ key: null, ok: true, external: true }]);
+    assert.deepEqual(plain(await store.read()), { [key]: false });
+    assert.deepEqual(plain(store.getDisplayState(key)), { value: false, available: true, pending: false });
 });

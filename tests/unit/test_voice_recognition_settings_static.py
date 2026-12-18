@@ -116,7 +116,7 @@ def test_voice_recognition_lives_only_in_the_settings_window() -> None:
     assert "key: 'independentAsrEnabled'," in card
     assert "key: 'voiceInputResourceOptimizationEnabled'," in card
     store = SETTINGS_STORE.read_text(encoding="utf-8")
-    assert "const markVoicePending = (activeRoute) => call('markVoiceSettingsPending', activeRoute);" in store
+    assert "const markVoicePending = (activeRoute?: boolean | null) => call('markVoiceSettingsPending', activeRoute);" in store
     assert "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();" in store
     write = _store_key("independentAsrEnabled")
     # A change made during a call records which route that call is really on,
