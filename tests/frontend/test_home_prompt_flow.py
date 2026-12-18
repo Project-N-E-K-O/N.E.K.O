@@ -12574,48 +12574,37 @@ def test_external_chat_replaces_temporary_chat_run_with_home_tutorial_run(
     }
 
 
+# The old carousel command still reaches compatible chat hosts. A guide that
+# starts before the host mounts must explicitly resend the command.
+_WHEEL_REQUEST = {
+    "action": "yui_guide_rotate_compact_tool_wheel",
+    "direction": 1,
+    "stepCount": 2,
+    "reason": "avatar-floating-guide-galgame-drag",
+}
+_WHEEL_HOST = """
+() => {
+    window.__hostRequests = [];
+    window.reactChatWindowHost = {
+        rotateCompactToolWheel: (direction, stepCount, options) => {
+            window.__hostRequests.push({ direction, stepCount, options });
+        },
+    };
+}
+"""
+
+
 @pytest.mark.frontend
 def test_externalized_compact_tool_wheel_rotate_request_reaches_chat_host(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_rotate_compact_tool_wheel',
-                    direction: 1,
-                    stepCount: 2,
-                    reason: 'avatar-floating-guide-galgame-drag',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            return window.__hostRequests;
-        }
-        """
-    )
-
-    assert result == [{
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.evaluate(_WHEEL_HOST)
+    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
+    assert mock_page.evaluate("window.__hostRequests") == [{
         "direction": 1,
         "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
+        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": True},
     }]
 
 
@@ -12627,39 +12616,26 @@ def test_externalized_compact_tool_wheel_rotate_broadcast_reaches_chat_host(
         mock_page,
         setup_js="""
             window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
+            document.body.innerHTML = '<div id="react-chat-window-root"></div>';
         """,
         script_names=("app/app-interpage",),
+        init_js=_WHEEL_HOST,
     )
-
-    result = mock_page.evaluate(
+    mock_page.evaluate(
         """
-        async () => {
+        payload => {
             const channel = new BroadcastChannel('neko_page_channel');
-            channel.postMessage({
-                action: 'yui_guide_rotate_compact_tool_wheel',
-                direction: 1,
-                stepCount: 2,
-                reason: 'avatar-floating-guide-galgame-drag',
-                timestamp: Date.now(),
-            });
-            await new Promise((resolve) => setTimeout(resolve, 80));
+            channel.postMessage({ ...payload, timestamp: Date.now() });
             channel.close();
-            return window.__hostRequests;
         }
-        """
+        """,
+        {**_WHEEL_REQUEST, "direction": -1, "forceFast": False},
     )
-
-    assert result == [{
-        "direction": 1,
+    mock_page.wait_for_function("window.__hostRequests.length > 0", timeout=5000)
+    assert mock_page.evaluate("window.__hostRequests") == [{
+        "direction": -1,
         "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
+        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": False},
     }]
 
 
@@ -12710,45 +12686,22 @@ def test_externalized_compact_tool_wheel_index_request_reaches_chat_host(
 def test_externalized_compact_tool_wheel_rotate_retries_until_chat_host_ready(
     mock_page: Page,
 ):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/chat');
-            window.__hostRequests = [];
-            document.body.innerHTML = `<div id="react-chat-window-root"></div>`;
-        """,
-        script_names=("app/app-interpage",),
-    )
+    _bootstrap_pc_cursor(mock_page, chat=True, body='<div id="react-chat-window-root"></div>')
+    mock_page.clock.install()
+    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
+    mock_page.clock.run_for(80)
+    mock_page.evaluate(_WHEEL_HOST)
+    # Advance beyond the separate compact-chat preparation retry window.
+    # The old wheel request must not fire later and reopen the controls.
+    mock_page.clock.run_for(4500)
+    assert mock_page.evaluate("window.__hostRequests") == []
 
-    result = mock_page.evaluate(
-        """
-        async () => {
-            window.postMessage({
-                __nekoTutorialOverlayRelay: true,
-                payload: {
-                    action: 'yui_guide_rotate_compact_tool_wheel',
-                    direction: 1,
-                    stepCount: 2,
-                    reason: 'avatar-floating-guide-galgame-drag',
-                    timestamp: Date.now(),
-                },
-            }, '*');
-            await new Promise((resolve) => setTimeout(resolve, 80));
-            window.reactChatWindowHost = {
-                rotateCompactToolWheel: (direction, stepCount, reason) => {
-                    window.__hostRequests.push({ direction, stepCount, reason });
-                },
-            };
-            await new Promise((resolve) => setTimeout(resolve, 900));
-            return window.__hostRequests;
-        }
-        """
-    )
-
-    assert result == [{
+    _deliver_pc_relay(mock_page, _WHEEL_REQUEST)
+    mock_page.clock.run_for(4500)
+    assert mock_page.evaluate("window.__hostRequests") == [{
         "direction": 1,
         "stepCount": 2,
-        "reason": "avatar-floating-guide-galgame-drag",
+        "options": {"reason": "avatar-floating-guide-galgame-drag", "forceFast": True},
     }]
 
 
