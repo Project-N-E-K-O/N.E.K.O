@@ -58,7 +58,7 @@ from services.visit.sanitize import (
     strip_emotion_tags,
     wrap_nonce_envelope,
 )
-from services.visit.line_speaker import LineHeader, LineResult, LineSpeaker, ReleasedPiece, drive
+from services.visit.line_speaker import LineHeader, LineResult, LineSpeaker, ReleasedPiece
 from services.visit.runtime_common import (
     NATURAL_REASONS,
     PHASE_WRAP_UP,
@@ -89,6 +89,8 @@ class TalkPorts:
     """Per-turn hooks into the host mirror, isolated model and wire budget."""
 
     mirror_meta: Callable[..., dict]
+    new_speaker: Callable[..., LineSpeaker]
+    drive: Callable[..., Awaitable[LineResult | None]]
     close_session: Callable[[Any], Awaitable[None]]
     fit_text: Callable[..., Any]
     stream: Callable[..., Awaitable[None]]
@@ -387,7 +389,7 @@ class TalkMixin:
         self.apply_effects(room.on_local_line_started(ref, reply_to, goodbye, now))
         if self.finalizing:
             return
-        line.speaker = LineSpeaker(
+        line.speaker = ports().new_speaker(
             visit_id=self.visit_id, header=header, family_names=self.family_names,
             neutral_term=self.neutral_term, voice=self.voice, open_stream=self._stream_opener(line),
             router=self.speech_router, clock=self.clock,
@@ -489,7 +491,7 @@ class TalkMixin:
 
     async def _run_line(self, line: _LineRun) -> None:
         try:
-            await drive(line.speaker, clock=self.clock)
+            await ports().drive(line.speaker, clock=self.clock)
         finally:
             if line.llm_task is not None and not line.llm_task.done():
                 # text{final} is queued: bound waiting for LLM termination so an uncooperative task cannot block transcription.

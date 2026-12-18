@@ -72,7 +72,7 @@ from main_logic.visit.outbox import (
 from main_routers.visit_router import credentials as cr
 from main_routers.visit_router import inbox_handoff
 from main_routers.visit_router.host_port import ManagerHost, VisitHost
-from main_routers.visit_router.line_speaker import SpeechRouter, VoiceState  # noqa: F401
+from main_routers.visit_router.line_speaker import SpeechRouter, VoiceState
 from main_routers.visit_router.runtime_common import (  # noqa: F401
     ABORT_REASONS,
     EXPLICIT_VENDOR_LEAVES,
@@ -1309,6 +1309,9 @@ _ports.process.install(_ports.SessionProcess(
     memory=lambda: _memory_ports(),
     new_room=lambda *args, **kw: _new_room(*args, **kw),
     new_journal=lambda root, visit_id: UploadJournal(root, visit_id),
+    new_speech_router=lambda: SpeechRouter(),
+    new_voice_state=lambda enabled: VoiceState(enabled=enabled),
+    voice_default=lambda: VISIT_VOICE_DEFAULT,
     side_rank=lambda: _side_rank(),
     run_debrief=lambda *args, **kw: _run_debrief(*args, **kw),
 ))
