@@ -1,8 +1,12 @@
 """Legacy archive migration must be safe even after a partial first attempt."""
 
+import asyncio
 import json
+import threading
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -326,3 +330,103 @@ def test_missing_copy_after_marker_publish_keeps_source_and_foreign_marker(tmp_p
         assert json.loads(marker.read_text(encoding="utf-8")) == {"source": "other"}
     else:
         assert not marker.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize("state", ["absent", "active_fence", "maintenance", "ready"])
+async def test_startup_migration_respects_cloud_apply_before_file_lock(tmp_path, monkeypatch, kind, state):
+    from memory import facts
+    from memory.facts.forget_archive import ForgetArchiveMixin
+    from memory.reflection import evidence_flow
+    from utils import cloudsave_runtime
+
+    flat = tmp_path / f"{kind}s_archive.json"
+    folder = tmp_path / f"{kind}_archive"
+    config = object()
+    trace = []
+    main_thread = threading.get_ident()
+    manager = SimpleNamespace(_config_manager=config)
+    if state != "absent":
+        atomic_write_json(flat, [{"id": "x"}])
+
+    @contextmanager
+    def transaction(cm, *, operation, target):
+        assert cm is config
+        assert operation == "archive"
+        assert target == f"memory/Character/{flat.name}"
+        assert threading.get_ident() != main_thread
+        trace.append("guard")
+        if state == "maintenance":
+            raise cloudsave_runtime.MaintenanceModeError("maintenance", operation=operation, target=target)
+        yield
+        assert not flat.exists()
+        trace.append("committed")
+
+    class FileLock:
+        def acquire(self, *, blocking):
+            assert trace == ["guard"] and not blocking
+            trace.append("file_lock")
+            return True
+
+        def release(self):
+            trace.append("unlock")
+
+    def preflight(cm, *, operation, target):
+        assert cm is config and threading.get_ident() != main_thread
+        if state == "active_fence":
+            trace.append("already_blocked")
+            raise cloudsave_runtime.MaintenanceModeError("maintenance", operation=operation, target=target)
+
+    monkeypatch.setattr(cloudsave_runtime, "cloudsave_writable_transaction", transaction)
+    monkeypatch.setattr(facts, "assert_cloudsave_writable", preflight)
+    monkeypatch.setattr(evidence_flow, "assert_cloudsave_writable", preflight)
+    if kind == "fact":
+        manager._get_lock = lambda _: FileLock()
+        manager._get_persist_alock = lambda _: asyncio.Lock()
+        manager._character_dir = lambda _: str(tmp_path)
+        manager._facts_archive_path = lambda _: str(flat)
+        migrate = ForgetArchiveMixin.aone_shot_archive_migration
+    else:
+        manager._reflections_legacy_archive_path = lambda _: str(flat)
+        manager._reflections_archive_dir = lambda _: str(folder)
+        migrate = evidence_flow.EvidenceFlowMixin.aone_shot_archive_migration
+
+    assert await migrate(manager, "Character") is (state == "ready")
+    if state == "absent":
+        assert trace == []
+        assert not folder.exists()
+    elif state in {"maintenance", "active_fence"}:
+        assert trace == (["guard"] if state == "maintenance" else ["already_blocked"])
+        assert flat.exists() and not folder.exists()
+    else:
+        middle = ["file_lock", "unlock"] if kind == "fact" else []
+        assert trace == ["guard", *middle, "committed"]
+        assert _rows(folder) == [{"id": "x"}]
+
+
+@pytest.mark.asyncio
+async def test_fact_migration_defers_instead_of_waiting_for_legacy_cleanup(tmp_path, monkeypatch):
+    from memory import facts
+    from memory.facts.forget_archive import ForgetArchiveMixin
+    from utils import cloudsave_runtime
+
+    source = tmp_path / shards.FACT_ARCHIVE_LEGACY_FILENAME
+    atomic_write_json(source, [{"id": "x"}])
+    original = source.read_bytes()
+    attempts = []
+
+    class Busy:
+        def acquire(self, *, blocking):
+            attempts.append(blocking)
+            return False
+
+    manager = SimpleNamespace(
+        _config_manager=object(), _get_lock=lambda _: Busy(),
+        _get_persist_alock=lambda _: asyncio.Lock(), _facts_archive_path=lambda _: str(source),
+    )
+    monkeypatch.setattr(facts, "assert_cloudsave_writable", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cloudsave_runtime, "cloudsave_writable_transaction", lambda *args, **kwargs: nullcontext())
+    assert not await ForgetArchiveMixin.aone_shot_archive_migration(manager, "Character")
+    assert attempts == [False]
+    assert source.read_bytes() == original and not (tmp_path / shards.FACT_ARCHIVE_DIRNAME).exists()

@@ -743,6 +743,10 @@ def migrate_flat_archive_to_shards_sync(
       Retry can reuse identical copies only for identity-deduplicated facts.
       Unreadable, ambiguous or conflicting inputs defer migration. entries_count
       includes all source entries; shards_written counts newly published shards.
+
+    Startup callers serialize this helper with cooperative cloud restores.
+    The snapshot checks catch changes during staging and publication, but
+    cannot exclude an external writer racing the final check and unlink.
     """
     sentinel_path = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
     if os.path.exists(sentinel_path):
