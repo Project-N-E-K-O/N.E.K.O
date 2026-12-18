@@ -764,7 +764,7 @@ function rotationFixture(type) {
         getMmdIdlePlaying: () => state.idle, setMmdIdlePlaying: value => { state.idle = value; },
         getSelectedIdleAnimations: () => ['a', 'b'], materialFade: fade,
     });
-    return { api, win, state, listeners, played, fade };
+    return { api, win, state, listeners, played, fade, vrm };
 }
 
 for (const type of ['vrm', 'mmd']) {
@@ -779,4 +779,63 @@ for (const type of ['vrm', 'mmd']) {
         assert.equal(listeners.size, 0);
         assert.equal(win.timers.size, 0);
     });
+
+    test(type + ' retired idle work cannot start playback or reattach a listener after stop', async () => {
+        const { api, win, listeners, played, fade } = rotationFixture(type);
+        let complete;
+        const blocked = () => new Promise(resolve => { complete = resolve; });
+        if (type === 'mmd') win.mmdManager.loadAnimation = blocked;
+        else fade.fadeAlpha = blocked;
+        api.startIdleRotation(type, ['a']);
+        api.stopIdleRotation(type);
+        complete();
+        await new Promise(setImmediate);
+        assert.deepEqual(played, []);
+        assert.equal(listeners.size, 0);
+        assert.equal(win.timers.size, 0);
+    });
 }
+
+test('retiring a VRM playback promise leaves the next fade and listener untouched', async () => {
+    const { api, vrm, listeners, fade, win } = rotationFixture('vrm');
+    let firstStarted;
+    let finish;
+    const started = new Promise(resolve => { firstStarted = resolve; });
+    vrm.playVRMAAnimation = async url => {
+        if (url === 'a') {
+            firstStarted();
+            return new Promise(resolve => { finish = resolve; });
+        }
+        return true;
+    };
+    const alphas = [];
+    fade.fadeAlpha = async (_type, alpha) => { alphas.push(alpha); };
+    api.startIdleRotation('vrm', ['a']);
+    await started;
+    api.startIdleRotation('vrm', ['b']);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(alphas, [0, 0, 1]);
+    finish(true);
+    await new Promise(setImmediate);
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(alphas, [0, 0, 1]);
+    assert.equal(win.timers.size, 1);
+    api.stopIdleRotation('vrm');
+    assert.equal(listeners.size, 0);
+    assert.equal(win.timers.size, 0);
+});
+
+test('replacing the current MMD model invalidates its pending animation', async () => {
+    const { api, win, played, state, listeners } = rotationFixture('mmd');
+    let finish;
+    win.mmdManager.loadAnimation = () => new Promise(resolve => { finish = resolve; });
+    api.startIdleRotation('mmd', ['a']);
+    win.mmdManager.currentModel = {};
+    finish();
+    await new Promise(setImmediate);
+    assert.deepEqual(played, []);
+    assert.equal(state.idle, false);
+    assert.equal(listeners.size, 0);
+    assert.equal(win.timers.size, 0);
+});

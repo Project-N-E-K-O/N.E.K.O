@@ -7,6 +7,9 @@
         isVrmAnimationPlaying, isMmdAnimationPlaying, getMmdIdlePlaying, setMmdIdlePlaying,
         getSelectedIdleAnimations, materialFade,
     }) {
+        // stop() resolves a pending VRM fade. Invalidate its owner first so that
+        // neither a resumed fade nor a late model load can restart a retired run.
+        const generations = { vrm: 0, mmd: 0 };
         const _idleRotationTimers = { vrm: null, mmd: null };
         const _idleRotationLast = { vrm: null, mmd: null };
         const _idleLoopCleanup = { vrm: null, mmd: null };
@@ -100,6 +103,7 @@
 
         /** 停止待机动作轮换 */
         function stopIdleRotation(type) {
+            generations[type] += 1;
             if (_idleRotationTimers[type]) {
                 window.clearTimeout(_idleRotationTimers[type]);
                 _idleRotationTimers[type] = null;
@@ -124,7 +128,9 @@
             const mixer = window.mmdManager?.animationModule?.mixer;
             if (!mixer) return false;
 
+            const generation = generations.mmd;
             const handler = () => {
+                if (generations.mmd !== generation) return;
                 console.debug('[MMD IdleAnimation] 动画循环完成，切换下一个');
                 _triggerIdleSwitch('mmd');
             };
@@ -182,7 +188,9 @@
         /** 设置回退定时器（仅当动画过长未触发 loop 事件时强制切换） */
         function _scheduleNextIdle(type) {
             if (_idleRotationTimers[type]) window.clearTimeout(_idleRotationTimers[type]);
+            const generation = generations[type];
             _idleRotationTimers[type] = window.setTimeout(() => {
+                if (generations[type] !== generation) return;
                 console.debug(`[${type.toUpperCase()} IdleAnimation] 回退定时器触发，强制切换`);
                 _triggerIdleSwitch(type);
             }, 20000);
@@ -215,6 +223,15 @@
             if (type === 'vrm' && isVrmAnimationPlaying()) return;
             if (type === 'mmd' && isMmdAnimationPlaying()) return;
 
+            const generation = ++generations[type];
+            const getManager = type === 'vrm' ? getVrmManager : () => window.mmdManager;
+            const manager = getManager();
+            const model = manager?.currentModel;
+            const ownsRun = () => generation === generations[type];
+            const ownsModel = () => manager === getManager() && model === manager?.currentModel;
+            const canContinue = () => ownsRun() && ownsModel() && _isIdleTypeActive(type)
+                && !(type === 'vrm' ? isVrmAnimationPlaying() : isMmdAnimationPlaying());
+
             // 播放新动画前先清理旧的 loop 监听器
             _cleanupIdleLoopListener(type);
 
@@ -246,22 +263,12 @@
                 await materialFade.fadeAlpha('vrm', 0, IDLE_VRM_VISUAL_FADE_OUT_MS);
             }
 
-            // await 期间可能发生：stopIdleRotation 清空轮换（会 drain pendingResolve 唤醒这里）/
-            // 用户手动播 VRMA/VMD / 切模式。原先 `_cancelFadeTween` 不 resolve Promise，await
-            // 永挂成事实上的 stop gate；Codex PR#774 P1 修复后必须显式重校 guards，否则会
-            // 绕过 stopIdleRotation 继续激活 mixer、注册 loop 监听器、启动回退定时器。
-            // aborted 分支走完 try 仍进 finally：played=false → _alignAndRestoreMmdIdlePhysics
-            // (idempotent) + fade-in（materials 已被 stopIdleRotation 还原则是 1→1 的 no-op tween）。
-            const aborted = !_isIdleTypeActive(type) ||
-                            (type === 'vrm' && isVrmAnimationPlaying()) ||
-                            (type === 'mmd' && isMmdAnimationPlaying());
-
             let played = false;
             try {
-                if (aborted) {
+                if (!canContinue()) {
                     console.debug(`[${type.toUpperCase()} IdleAnimation] fade-out 期间被打断，跳过动画切换`);
                 } else if (type === 'vrm') {
-                    const vrmManager = getVrmManager();
+                    const vrmManager = manager;
                     if (vrmManager && vrmManager.animation && vrmManager.currentModel) {
                         // 不再先 stopVRMAAnimation（它会 0.5s fadeOut，过长且是为手动动画设计的），
                         // 改由 _playAction 的 crossfade 分支直接 fadeOut(old) + fadeIn(new)。
@@ -274,15 +281,17 @@
                             isIdle: true,
                         });
                         if (idlePlaybackStarted !== true) return;
+                        if (!canContinue()) return;
                         played = true;
                         console.log('[VRM IdleAnimation] 待机动作已切换:', url.split('/').pop());
 
                         // 注册 loop 事件监听：动画一轮播完时自动切换。
                         // 仅响应当前 action 的 loop，忽略 fadeOut 中的旧 action（权重 0 也会触发 loop）。
-                        const mixer = getVrmManager()?.animation?.vrmaMixer;
+                        const mixer = vrmManager.animation?.vrmaMixer;
                         if (mixer) {
                             const handler = (event) => {
-                                const cur = getVrmManager()?.animation?.currentAction;
+                                if (!canContinue()) return;
+                                const cur = vrmManager.animation?.currentAction;
                                 if (cur && event.action !== cur) return;
                                 console.debug('[VRM IdleAnimation] 动画循环完成，切换下一个');
                                 _triggerIdleSwitch('vrm');
@@ -296,9 +305,10 @@
                         if (vrmUrls.length > 1) _scheduleNextIdle('vrm');
                     }
                 } else {
-                    if (window.mmdManager && window.mmdManager.currentModel) {
-                        await window.mmdManager.loadAnimation(url);
-                        window.mmdManager.playAnimation();
+                    if (manager && model) {
+                        await manager.loadAnimation(url);
+                        if (!canContinue()) return;
+                        manager.playAnimation();
                         played = true;
                         setMmdIdlePlaying(true);
                         console.log('[MMD IdleAnimation] 待机动作已切换:', url.split('/').pop());
@@ -314,7 +324,7 @@
             } catch (err) {
                 console.warn(`[${type.toUpperCase()} IdleAnimation] 切换待机动作失败:`, err);
             } finally {
-                if (mmdFrozen) {
+                if (mmdFrozen && ownsRun()) {
                     if (played) {
                         _scheduleRestoreMmdIdlePhysics();
                     } else {
@@ -332,8 +342,9 @@
                 //
                 // MMD 不走 visual fade（原因见 fade-out 处注释）。012 crossfade 系统提供骨骼级
                 // 平滑混合，物理系统自然跟随，不需要 freeze/reset/unfreeze 也不需要视觉遮盖。
-                if (type === 'vrm') {
-                    materialFade.fadeAlpha('vrm', 1, IDLE_VRM_VISUAL_FADE_IN_MS);
+                if (type === 'vrm' && ownsRun()) {
+                    if (ownsModel()) materialFade.fadeAlpha('vrm', 1, IDLE_VRM_VISUAL_FADE_IN_MS);
+                    else materialFade.restore('vrm');
                 }
             }
         }
