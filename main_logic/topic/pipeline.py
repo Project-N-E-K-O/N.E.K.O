@@ -634,6 +634,7 @@ class TopicHookPool:
         ready = deepcopy(materials[:max_items])
         for item in ready:
             item.pop("_research_ready", None)
+            item.pop("_research_source", None)
             item.pop("_topic_role_id", None)
         return ready
 
@@ -1019,6 +1020,7 @@ class TopicHookPool:
                 return
             delivery_material = deepcopy(current_material)
             delivery_material.pop("_topic_role_id", None)
+            delivery_material.pop("_research_source", None)
             if delivery_material.pop("_research_ready", False):
                 delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
             delivery_material["_topic_release_available"] = (

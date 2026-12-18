@@ -30,6 +30,7 @@ class ResearchBinding:
     budget: Budget = Budget()
     local_media: Mapping[str, Fetcher] | None = None
     available: Callable[[], bool] | None = None
+    cache_source: str | None = None
 
 
 ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
@@ -119,6 +120,9 @@ class TopicResearch:
             return "unavailable"
         if binding.owner.kernel.role_id != role_id:
             return "replaced"
+        if (isinstance(binding, ResearchBinding) and "_research_source" in material
+                and material["_research_source"] != binding.cache_source):
+            return "ordinary_only"
         if isinstance(binding, OrdinaryTopicsOnly) and (
             material.get("_research_ready") or not material.get("deep_search_done")
         ):
@@ -212,6 +216,9 @@ class TopicResearch:
                 material.update(result)
                 if status in ("cached", "researched"):
                     material["_research_ready"] = True
+                    # A queued report must still match the selected source when released.
+                    if material.get("status") == "pending":
+                        material["_research_source"] = binding.cache_source
                 return status
         except TimeoutError:
             return "interrupted" if not live() else "timeout"
@@ -224,10 +231,12 @@ class TopicResearch:
         role_id = owner.kernel.role_id
         store = None if None in self._uncleared or name in self._uncleared else self._store
 
+        scope = {"source": binding.cache_source} if binding.cache_source else {}
+
         async def collect(active):
             if store is not None:
                 try:
-                    saved = await asyncio.to_thread(store.read, name, role_id, brief)
+                    saved = await asyncio.to_thread(store.read, name, role_id, brief, **scope)
                 except (OSError, sqlite3.Error) as exc:
                     _LOG.warning("Research cache read failed (%s)", type(exc).__name__)
                     saved = None
@@ -280,7 +289,7 @@ class TopicResearch:
             if not cached and store is not None:
                 try:
                     await asyncio.to_thread(
-                        store.save, name, role_id, brief, finding, current=unchanged,
+                        store.save, name, role_id, brief, finding, current=unchanged, **scope,
                     )
                 except (OSError, sqlite3.Error) as exc:
                     # The report was already published and read. Avoid a second query.

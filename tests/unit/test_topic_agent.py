@@ -317,6 +317,67 @@ async def test_research_estimates_the_last_wire_input_before_another_send(transp
     assert host.tracker.record.call_count == 1
 
 
+def _install_winter_snapshot(manager):
+    from tests.unit.nekopower.loop_event_helpers import FakeProvider
+    from tests.unit.test_topic_local_research import _reply, _tool
+
+    provider = FakeProvider([
+        _tool(1, "search", query="Winter"),
+        _tool(2, "read", id="1"),
+        _reply(summary="Local draft."),
+    ])
+    docs = (Document("Winter", "https://example.invalid/notebook", "Local draft."),)
+    assert install_local_research(manager, provider=provider, model="fake", system="offline", documents=docs)
+    return provider
+
+
+async def test_switching_to_a_snapshot_does_not_reuse_or_replace_the_online_report(application, transport):
+    from tests.unit.test_topic_research_prepared import _role
+
+    host = transport
+    managers = application[0]
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Online edition.", "source_ids": ["1"]}'), finish())
+    web = dict(_candidate(), hook_id="online", status="pending")
+    host.pool._materials["A"] = [web]
+    assert await host.pool._deepen_material("A", web, "en") == "researched"
+    assert "_research_source" not in host.pool.get_ready_materials("A")[0]
+    local = _install_winter_snapshot(host.manager)
+    assert not host.pool.get_ready_materials("A")
+    note = _candidate()
+    assert await host.pool._deepen_material("A", note, "en") == "researched"
+    assert note["material_hint"]["summary"] == "Local draft."
+    assert [row["url"] for row in note["material_hint"]["links"]] == ["https://example.invalid/notebook"]
+    assert await host.pool._deepen_material("A", _candidate(), "en") == "cached"
+    assert len(local.calls) == 3
+    await get_runtime(host.manager).aclose()
+    managers["A"] = _role()
+    managers["A"].agent_flags = dict(host.manager.agent_flags)
+    again = _candidate()
+    assert await host.pool._deepen_material("A", again, "en") == "cached"
+    assert again["material_hint"] == web["material_hint"]
+    host.search.assert_awaited_once()
+    host.derive.assert_not_awaited()
+
+
+@pytest.mark.parametrize("flag", ["agent_enabled", "user_plugin_enabled"])
+async def test_prepared_snapshot_follows_the_roles_switches(transport, monkeypatch, flag):
+    host = transport
+    _install_winter_snapshot(host.manager)
+    report = dict(_candidate(), hook_id="draft", status="pending")
+    host.pool._materials["A"] = [report]
+    assert await host.pool._deepen_material("A", report, "en") == "researched"
+    host.manager.agent_flags[flag] = False
+    trigger = AsyncMock(return_value=True)
+    monkeypatch.setattr(host.pool, "_delivery_available_now", lambda *args, **kwargs: True)
+    monkeypatch.setattr(host.pool, "_topic_trigger", trigger)
+    await host.pool._run_trigger_when_available("A", report, "en")
+    trigger.assert_not_awaited()
+    assert report["status"] == "skipped"
+    host.create.assert_not_awaited()
+    host.derive.assert_not_awaited()
+
+
 async def test_explicit_snapshot_wins_and_second_install_is_a_noop(transport):
     host = transport
     manager = host.manager

@@ -1,6 +1,8 @@
 """Lazy, optional research binding. Never construct a task host at startup."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from functools import partial
 
@@ -31,7 +33,16 @@ def install_local_research(manager, *, provider, model, system, documents) -> bo
     )
     if execute is None:
         return False
-    binding = ResearchBinding(owner, execute, local_media=_local_media(documents[:128]))
+    catalog = documents[:128]
+    # Keep only a digest, never the snapshot text, in the report key.
+    digest = hashlib.sha256()
+    for doc in catalog:
+        digest.update(json.dumps([doc.title, doc.url, doc.kind, doc.body]).encode())
+    binding = ResearchBinding(
+        owner, execute, local_media=_local_media(catalog),
+        cache_source=f"snapshot:{digest.hexdigest()}",
+        available=lambda: _enabled() and (not hasattr(manager, "agent_flags") or _can_research(manager)),
+    )
     owner.attach("local_research", binding)
     return True
 
@@ -56,16 +67,17 @@ def register_topic_research(get_manager) -> None:
         if owner is None:
             return None
         local = owner.component("local_research")
+        if hasattr(manager, "agent_flags") and not _can_research(manager):
+            return OrdinaryTopicsOnly(owner)
         if local is not None:
             return local
         # A local-only host without the session switches can still read its cache.
         if not hasattr(manager, "agent_flags"):
             return ResearchBinding(owner)
-        if not _can_research(manager):
-            return OrdinaryTopicsOnly(owner)
 
         def available():
-            return _enabled() and _can_research(manager) and get_manager(name) is manager
+            return (_enabled() and _can_research(manager) and get_manager(name) is manager
+                    and owner.component("local_research") is None)
 
         async def execute(brief, session):
             # Called only inside a live research partition and after a cache miss.
@@ -79,7 +91,7 @@ def register_topic_research(get_manager) -> None:
                 on_turn=partial(_record, owner.kernel.role_id),
             )
 
-        return ResearchBinding(owner, execute, available=available)
+        return ResearchBinding(owner, execute, available=available, cache_source="web")
 
     register_research_resolver(resolve)
 
