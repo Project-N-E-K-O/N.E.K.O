@@ -9,12 +9,13 @@
    ===================================================================== */
 
 /* ---------- 1. full 聊天窗外壳与宿主顶栏按钮 ---------- */
-:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+/* 桌面端完整聊天收成球后，透明外壳只负责命中，发光效果留给球图标。 */
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(html[data-neko-surface-mode="full"] .neko-e-collapsed)) {
   border-radius: var(--nts-shell-radius, var(--nk-r-card));
   border: var(--nk-stroke) solid var(--nts-panel-border-color, var(--nk-line-strong));
 }
 
-:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not(.is-dragging) {
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not(.is-dragging):where(:not(html[data-neko-surface-mode="full"] .neko-e-collapsed)) {
   box-shadow: var(--nts-shadow, var(--nk-shadow-2));
 }
 
