@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // PR 2 (quad-surface frontend):
 //   1. HUD 4C/3B three-tier ask layering (light / words / heavy) & sub_questions child deep links
@@ -1348,8 +1349,8 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
     assert.ok(startIdx > 0 && endIdx > startIdx, 'connectWebSocket setup slice found');
     const connectSlice = WS_SOURCE.slice(startIdx, endIdx) + '\n    }';
 
-    const textUtilsSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8');
-    const adapterSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
+    const textUtilsSource = flatDomainScript('static/app/app-chat-text-utils.js');
+    const adapterSource = flatDomainScript('static/app/app-chat-adapter.js');
 
     const createdSockets = [];
     class FakeWebSocket {
@@ -1634,7 +1635,7 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
 });
 
 test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
-    const ADAPTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
+    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js');
     const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
     const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');

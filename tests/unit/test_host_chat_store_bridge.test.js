@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 /**
  * Targeted behavioral tests for Track 1B-A3a:
@@ -28,8 +29,8 @@ const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
 const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
 const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
-const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
-const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const TEXT_UTILS_SRC = flatDomainScript(TEXT_UTILS_PATH);
+const ADAPTER_SRC = flatDomainScript(ADAPTER_PATH);
 
 function deepCloneAndFreeze(value, seen = new WeakMap()) {
   if (value === null || typeof value !== 'object') return value;

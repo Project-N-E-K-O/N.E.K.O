@@ -494,7 +494,8 @@
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version | default('0') }}"></script>
     <!-- Raw profile saves remain local until this separate consent flow approves upload. -->
     <script src="/static/app/app-character-profile-sync.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/app/app-chat-sync.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/neko-chat-sync.iife.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="app-chat-sync"></script>
     <!-- Character card manager parts share the classic-script global scope; keep this dependency order. -->
     <script src="/static/js/character_card_manager/core-and-upload.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/character_card_manager/subscriptions-and-scan.js?v={{ static_asset_version | default('0') }}"></script>

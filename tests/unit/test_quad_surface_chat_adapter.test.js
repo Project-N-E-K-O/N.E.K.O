@@ -1,13 +1,13 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ADAPTER_PATH = path.resolve(__dirname, '..', '..', 'static', 'app', 'app-chat-adapter.js');
-const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const ADAPTER_SOURCE = flatDomainScript(ADAPTER_PATH);
 
 function createAdapterHarness(options = {}) {
     const messages = [];

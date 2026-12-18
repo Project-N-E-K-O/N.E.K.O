@@ -100,6 +100,7 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-chat-sync.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/init.js",
 )
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
@@ -165,7 +166,6 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/game/games/soccer/soccer-neko-adapter.js",
     _PROJECT_ROOT / "static/game/games/soccer/soccer-demo.js",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
-    _PROJECT_ROOT / "static/app/app-chat-export.js",
     _PROJECT_ROOT / "static/subtitle/subtitle.js",
     _PROJECT_ROOT / "static/assets/neko-idle/cat1-question-mark.png",
     _PROJECT_ROOT / "static/assets/neko-idle/cat_model_change.gif",
@@ -218,8 +218,6 @@ _REACT_CHAT_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/minimized-chat-message.css",
     _PROJECT_ROOT / "static/css/chat-yarn-ball.css",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
-    _PROJECT_ROOT / "static/app/app-chat-adapter.js",
-    _PROJECT_ROOT / "static/app/app-reply-tail.js",
     _PROJECT_ROOT / "static/app/app-buttons.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/assets/neko-idle/thought-items/cat1-chat-angry.gif",

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from config.prompts.prompts_toolkit import (
     TOOLKIT_COMPONENT_SECTIONS,
     TOOLKIT_PARAM_DESCRIPTIONS,
@@ -1126,7 +1127,7 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 
 def test_the_page_no_longer_plays_songs_named_in_text():
     music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
-    adapter = (REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
+    adapter = resolve_migrated_part_path(REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
     assert "processMusicCommands" not in music_dispatch
     assert "processMusicCommands" not in adapter

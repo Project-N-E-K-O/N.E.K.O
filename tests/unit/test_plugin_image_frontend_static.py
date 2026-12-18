@@ -1,12 +1,15 @@
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+from tests.support.shell_template import expand_init_domains
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_structured_passthrough_blocks_reach_the_react_chat_host() -> None:
     websocket = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
-    adapter = (ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
+    adapter = resolve_migrated_part_path(ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
 
     assert "hasStructuredResponseBlocks" in websocket
     assert "{ blocks: response.blocks }" in websocket
@@ -37,7 +40,7 @@ def test_plugin_chat_blocks_render_as_system_not_assistant() -> None:
     reach it, but on a user-role message, so an assistant bubble also
     contradicts what the model was told. A system bubble claims neither.
     """
-    adapter = (ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
+    adapter = resolve_migrated_part_path(ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
 
     # Bounded by the next top-level function: splitting on "function " alone
     # would stop at the inline filter callback and read almost nothing.
@@ -71,9 +74,9 @@ def test_system_chip_renders_its_source_label() -> None:
 
 
 def test_chat_adapter_loads_before_the_chat_page_opens_its_websocket() -> None:
-    template = (ROOT / "templates/chat.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates/chat.html").read_text(encoding="utf-8"))
 
-    assert template.index("/static/app/app-chat-adapter.js") < template.index(
+    assert template.index('data-init-domain="app-chat-adapter"') < template.index(
         "/static/app/app.js"
     )
 
@@ -118,7 +121,7 @@ def test_pending_queue_caps_match_what_the_node_harness_stubs() -> None:
     """
     import re
 
-    source = (ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     harness = (
         ROOT / "tests" / "frontend" / "plugin_chat_pending_status.test.cjs"
     ).read_text(encoding="utf-8")

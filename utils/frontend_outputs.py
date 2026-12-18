@@ -30,6 +30,7 @@ APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-chat-sync.iife.js",
     "init.js",
 )
 

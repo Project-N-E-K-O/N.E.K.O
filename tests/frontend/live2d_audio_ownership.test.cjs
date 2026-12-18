@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Deterministic browser lifecycle tests. Audio nodes and frame delivery are controlled;
 // the app playback, global bridge and Live2D manager methods are production code.
 const test = require('node:test');
@@ -53,7 +54,11 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         resetOggOpusDecoder: async () => {},
     });
-    const run = name => vm.runInContext(read(name), context, { filename: name });
+    const run = name => vm.runInContext(
+        name === 'static/app/app-chat-text-utils.js' || name === 'static/app/app-chat-adapter.js'
+            ? flatDomainScript(name) : read(name),
+        context, { filename: name },
+    );
     run('static/app/app-state.js');
     run('static/live2d/live2d-core.js');
     run('static/live2d/live2d-emotion.js');

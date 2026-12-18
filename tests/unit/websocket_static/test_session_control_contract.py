@@ -1,13 +1,15 @@
 from pathlib import Path
+
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
 
 APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
-APP_CHAT_ADAPTER_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js"
+APP_CHAT_ADAPTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js")
 
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
 

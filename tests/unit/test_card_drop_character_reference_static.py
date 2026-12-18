@@ -3,11 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.static_app_parts import read_path_or_parts
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-APP_CHAT_AVATAR_PATH = PROJECT_ROOT / "static" / "app" / "app-chat-avatar.js"
+APP_CHAT_AVATAR_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-chat-avatar.js")
 GUIDE_MESSAGE_RELAY_PATH = (
     PROJECT_ROOT / "static" / "app" / "app-interpage" / "guide-message-relay.js"
 )

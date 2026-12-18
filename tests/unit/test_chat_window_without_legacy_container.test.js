@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -883,7 +884,7 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
     Map,
   };
   adapterCtx.globalThis = adapterCtx;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), adapterCtx, {
+  vm.runInNewContext(flatDomainScript('static/app/app-chat-adapter.js'), adapterCtx, {
     filename: 'static/app/app-chat-adapter.js',
     timeout: 5000,
   });
@@ -1071,9 +1072,7 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = rel.startsWith('static/app/app-ui/')
-      ? readMigratedPartSource(rel, { repoRoot: ROOT })
-      : fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = readMigratedPartSource(rel, { repoRoot: ROOT });
     for (const pattern of forbiddenPatterns) {
       const match = src.match(pattern);
       assert.equal(

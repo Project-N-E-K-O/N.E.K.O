@@ -7,7 +7,7 @@
  * (returning live array references so in-place .push() callers stay intact),
  * and routes all chat message rendering directly to the React chat host API.
  */
-(function () {
+export function init() {
     'use strict';
 
     // ======================== 标记 adapter 激活 ========================
@@ -4700,4 +4700,4 @@
     }
 
     console.log('[ChatAdapter] React-first chat adapter loaded. Old DOM chat bypassed.');
-})();
+}

@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // 同窗（桌面端把聊天页叠在形象窗里）时的聊天页。把 chat.html 的聊天窗那部分页面、它引用的
 // app-react-chat-window 各脚本和「独立窗口」那段脚本原样放进 jsdom 里跑，用真实的事件驱动；
 // 桌面端的接口、时钟和排版尺寸是替身（jsdom 不排版）。
@@ -204,7 +205,7 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
   page.parts = w.__appReactChatWindowParts = {};
   page.start = async (startOpts = {}) => {
-    if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
+    if (adapter) w.eval(flatDomainScript('static/app/app-chat-adapter.js'));
     if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
     if (startOpts && startOpts.flushAfterRouteSync) {
       await flush();

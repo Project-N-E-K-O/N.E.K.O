@@ -9,6 +9,7 @@ import pytest
 
 
 from tests.static_app_parts import read_path_or_parts
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -556,9 +557,9 @@ def test_capsule_runtime_confirms_end_without_clearing_on_cancel():
 def test_theater_assets_are_scoped_to_selector_and_main_chat_hosts():
     selector = _source("templates/theater.html")
     index = _source("templates/index.html")
-    chat = _source("templates/chat.html")
+    chat = expand_init_domains(_source("templates/chat.html"))
     transport_path = "/static/js/theater_transport.js"
-    assert chat.count('/static/app/app-chat-adapter.js?') == 1
+    assert chat.count('data-init-domain="app-chat-adapter"') == 1
 
     assert "/static/js/theater_selector.js" in selector
     assert "/static/app/app-theater-runtime.js" not in selector

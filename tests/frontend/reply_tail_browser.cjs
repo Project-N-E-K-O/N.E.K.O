@@ -62,8 +62,8 @@ window.addEventListener('neko-reply-tail-presentation',e=>{
   fixture.reports.push({...e.detail,time:performance.now()});
 });
 </script>
-<script src="/static/app/app-reply-tail.js"></script>
-<script src="/static/app/app-chat-adapter.js"></script>
+<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-reply-tail,app-chat-adapter"></script>
 <script>fixture.render();</script>
 </body></html>`;
 

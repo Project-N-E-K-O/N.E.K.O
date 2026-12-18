@@ -1,33 +1,76 @@
 /* Original-reply display ordering. Ordinary plugin messages bypass this module. */
-(function () {
+type TurnDetail = { requestId?: string; turnId?: string };
+type PresentationDetail = { compact?: boolean; turnId?: string; complete?: boolean };
+type ReplyRequest = {
+    turns: Set<string>;
+    ended: boolean;
+    lastTailSortKey?: number;
+    tailStep?: number;
+};
+interface ReplyTailPayload {
+    reply_tail: {
+        version: number;
+        request_id: string;
+        reply_id: string;
+        registration_id: string;
+        invocation_id?: string;
+        call_id?: string;
+    };
+}
+interface PendingTail {
+    created: number;
+    expiryTimer?: number;
+    payload: ReplyTailPayload;
+}
+interface ReplyMessage {
+    role: string;
+    turnId?: string;
+    id: string;
+    sortKey: number;
+    createdAt?: number;
+}
+interface ReplyTailHost {
+    reactChatWindowHost?: { getState(): { messages?: ReplyMessage[] } };
+    _realisticGeminiQueue?: Array<{ turnId?: string }>;
+    appendReactChatBlocks(payload: ReplyTailPayload, options: Pick<ReplyMessage, 'id' | 'sortKey' | 'createdAt'>): boolean;
+    nekoReplyTail?: {
+        version: 1;
+        changed(): void;
+        enqueue(payload: ReplyTailPayload): boolean;
+        reset(): void;
+    };
+}
+
+export function init(): void {
     'use strict';
-    var requests = new Map();
-    var captions = new Map();
-    var pending = new Map();
-    var seen = new Set();
+    const hostWindow = window as unknown as ReplyTailHost;
+    const requests = new Map<string, ReplyRequest>();
+    const captions = new Map<string, boolean>();
+    const pending = new Map<string, PendingTail>();
+    const seen = new Set<string>();
     var compact = false;
     var currentCaptionTurn = '';
     var scheduled = false;
     var MAX_ENTRIES = 128;
     var REPLY_TAIL_EXPIRY_MS = 120000;
 
-    function trim(map) {
-        while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value);
+    function trim(map: Map<string, ReplyRequest> | Map<string, boolean> | Set<string>) {
+        while (map.size > MAX_ENTRIES) map.delete(map.keys().next().value!);
     }
 
-    function dropPending(key, entry) {
+    function dropPending(key: string, entry: PendingTail) {
         window.clearTimeout(entry.expiryTimer);
         pending.delete(key);
     }
 
-    function expire(key, entry) {
+    function expire(key: string, entry: PendingTail) {
         if (Date.now() - entry.created < REPLY_TAIL_EXPIRY_MS) return false;
         console.warn('[ReplyTail] pending image expired, dropping');
         dropPending(key, entry);
         return true;
     }
 
-    function scheduleExpiry(key, entry) {
+    function scheduleExpiry(key: string, entry: PendingTail) {
         entry.expiryTimer = window.setTimeout(function () {
             if (pending.get(key) !== entry) return;
             // Timers reclaim memory even when background RAF is suspended.
@@ -44,10 +87,10 @@
         });
     }
 
-    function remember(detail, ended) {
+    function remember(detail: TurnDetail | undefined, ended: boolean) {
         if (!detail || !detail.requestId || !detail.turnId) return;
         var key = String(detail.requestId);
-        var state = requests.get(key) || { turns: new Set(), ended: false };
+        const state = requests.get(key) || { turns: new Set<string>(), ended: false };
         state.turns.add(String(detail.turnId));
         state.ended = ended;
         requests.set(key, state);
@@ -55,7 +98,7 @@
         changed();
     }
 
-    function rendered(messageId, caption) {
+    function rendered(messageId: string, caption: boolean) {
         var nodes = document.querySelectorAll(caption
             ? '[data-reply-tail-caption-turn-id]'
             : '[data-message-id], [data-compact-export-history-message-id]');
@@ -84,14 +127,14 @@
 
     function drain() {
         pending.forEach(function (entry, key) { expire(key, entry); });
-        var host = window.reactChatWindowHost;
+        const host = hostWindow.reactChatWindowHost;
         if (!host || typeof host.getState !== 'function') return;
         var messages = host.getState().messages || [];
         pending.forEach(function (entry, key) {
             var tail = entry.payload.reply_tail;
-            var state = requests.get(String(tail.request_id));
+            const state = requests.get(String(tail.request_id));
             if (!state || !state.ended) return;
-            var queue = window._realisticGeminiQueue || [];
+            var queue = hostWindow._realisticGeminiQueue || [];
             if (queue.some(function (item) { return item && state.turns.has(String(item.turnId)); })) return;
             var anchors = messages.filter(function (message) {
                 return message.role === 'assistant' && state.turns.has(String(message.turnId));
@@ -120,7 +163,7 @@
             var sortKey = floor + state.tailStep;
             if (!Number.isFinite(sortKey) || sortKey <= floor
                     || (next && sortKey >= next.sortKey)) return;
-            var accepted = window.appendReactChatBlocks(entry.payload, {
+            var accepted = hostWindow.appendReactChatBlocks(entry.payload, {
                 id: 'reply-tail:' + key,
                 sortKey: sortKey,
                 createdAt: anchor.createdAt,
@@ -135,7 +178,7 @@
         });
     }
 
-    window.nekoReplyTail = {
+    hostWindow.nekoReplyTail = {
         version: 1,
         changed: changed,
         enqueue: function (payload) {
@@ -145,7 +188,7 @@
             var key = JSON.stringify([tail.reply_id, tail.invocation_id || tail.call_id || '', tail.registration_id]);
             if (seen.has(key) || pending.has(key)) return true;
             if (pending.size >= MAX_ENTRIES) return false;
-            var entry = { payload: payload, created: Date.now() };
+            const entry: PendingTail = { payload, created: Date.now() };
             pending.set(key, entry);
             scheduleExpiry(key, entry);
             changed();
@@ -159,10 +202,10 @@
             currentCaptionTurn = '';
         },
     };
-    window.addEventListener('neko-assistant-turn-start', function (event) { remember(event.detail, false); });
-    window.addEventListener('neko-assistant-turn-end', function (event) { remember(event.detail, true); });
+    window.addEventListener('neko-assistant-turn-start', function (event) { remember((event as CustomEvent<TurnDetail>).detail, false); });
+    window.addEventListener('neko-assistant-turn-end', function (event) { remember((event as CustomEvent<TurnDetail>).detail, true); });
     window.addEventListener('neko-reply-tail-presentation', function (event) {
-        var detail = event.detail || {};
+        var detail = (event as CustomEvent<PresentationDetail>).detail || {};
         compact = detail.compact === true;
         currentCaptionTurn = String(detail.turnId || '');
         if (currentCaptionTurn) {
@@ -171,4 +214,4 @@
         }
         changed();
     });
-})();
+}

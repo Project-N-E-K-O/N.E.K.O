@@ -250,13 +250,14 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     };
   }
 
-  it('emits all 5 expected IIFE bundles', () => {
+  it('emits all expected IIFE bundles', () => {
     const fileNames = buildMod.APP_SHELL_ENTRIES.map((spec) => spec.fileName);
     expect(fileNames).toEqual([
       'neko-pet-shell.iife.js',
       'neko-chat-shell.iife.js',
       'neko-avatar-buttons-base.iife.js',
       'neko-minimized-preview.iife.js',
+      'neko-chat-sync.iife.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -271,6 +272,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-chat-shell.iife.js',
     'neko-avatar-buttons-base.iife.js',
     'neko-minimized-preview.iife.js',
+    'neko-chat-sync.iife.js',
   ])(
     '%s evaluates in a bare window={} with 0 DOM/network/timer/global side effects',
     (fileName) => {
@@ -295,6 +297,67 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(typeof registry.initDomain).toBe('function');
     },
   );
+
+  it.each([
+    ['neko-pet-shell.iife.js', 'index.html'],
+    ['neko-chat-shell.iife.js', 'chat.html'],
+    ['neko-chat-sync.iife.js', 'character_card_manager.html'],
+  ])('%s installs the chat domains at the synchronous slots in %s', (fileName, template) => {
+    const globalByDomain = {
+      'app-chat-text-utils': 'appChatTextUtils',
+      'app-chat-avatar-image': 'appChatAvatarImage',
+      'app-chat-avatar-state': 'appChatAvatarState',
+      'app-chat-avatar-editor': 'appChatAvatarEditor',
+      'app-chat-avatar': 'appChatAvatar',
+      'app-chat-adapter': 'AssistantTurnPipeline',
+      'app-reply-tail': 'nekoReplyTail',
+      'app-chat-export': 'appChatExport',
+      'app-chat-sync': 'nekoChatSync',
+    };
+    type Domain = keyof typeof globalByDomain;
+    const isChatDomain = (name: string): name is Domain => Object.prototype.hasOwnProperty.call(globalByDomain, name);
+    const expected = template === 'character_card_manager.html'
+      ? ['app-chat-sync'] : Object.keys(globalByDomain);
+    const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const html = fs.readFileSync(path.join(repo, 'templates', template), 'utf8');
+    const slots = Array.from(html.matchAll(/<script\b[^>]*data-init-domain="([^"]+)"[^>]*>/g))
+      .flatMap(match => match[1].split(',').map(name => name.trim()))
+      .filter(isChatDomain);
+    expect(slots).toEqual(expected);
+    const listeners: string[] = [];
+    const subscribe = (name: string) => { listeners.push(name); };
+    const currentScript = { dataset: { initDomain: '' }, src: '/static/dist/app-shell/init.js?v=slot' };
+    const host: Record<string, unknown> = {
+      appState: {},
+      location: { href: 'http://localhost/', pathname: '/' },
+      addEventListener: subscribe,
+    };
+    const context = vm.createContext({
+      window: host,
+      document: { currentScript, readyState: 'loading', addEventListener: subscribe },
+      URL, setTimeout: () => 0,
+    });
+    vm.runInContext(fs.readFileSync(path.join(tempOutDir, fileName), 'utf8'), context);
+    const registry = host[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(registry.listRegisteredDomains().filter(isChatDomain).sort()).toEqual([...expected].sort());
+    const activate = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
+    for (const name of slots) {
+      expect(host[globalByDomain[name]]).toBeUndefined();
+      currentScript.dataset.initDomain = name;
+      vm.runInContext(activate, context);
+      const installed = host[globalByDomain[name]];
+      expect(installed).toBeDefined();
+      const count = listeners.length;
+      vm.runInContext(activate, context);
+      expect(host[globalByDomain[name]]).toBe(installed);
+      expect(listeners).toHaveLength(count);
+    }
+    expect(registry.listInitializedDomains()).toEqual(expected);
+    if (template === 'character_card_manager.html') {
+      expect(host.AssistantTurnPipeline).toBeUndefined();
+      expect(host.appChatExport).toBeUndefined();
+    }
+  });
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {
     const petBundlePath = path.join(tempOutDir, 'neko-pet-shell.iife.js');

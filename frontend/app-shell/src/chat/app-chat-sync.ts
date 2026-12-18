@@ -1,25 +1,104 @@
 /* Opt-in sync controls and foreground wake; chat history stays with the chat host. */
-(function () {
+type SyncChannel = { lastError?: string; status?: string; lastSuccessAt?: number };
+type SyncBinding = {
+    enabled?: boolean;
+    writerRecoveryRequired?: boolean;
+    localMemoryDiagnostics?: string[];
+    channelStatus?: Record<string, SyncChannel>;
+    profile?: { conflict?: boolean; dirty?: boolean; pending?: boolean; apply_pending?: boolean };
+    pendingOriginals?: number;
+    pendingDeletions?: number;
+    lastSyncError?: string;
+};
+type SyncStatus = {
+    writerRecoveryRequired?: boolean;
+    characters: Array<{
+        displayName: string;
+        characterSyncId: string;
+        binding?: SyncBinding;
+        syncSetupError?: string;
+        syncSetupDiagnostic?: string;
+        syncEnabled?: boolean;
+        syncPending?: boolean;
+    }>;
+};
+type ModelStatus = {
+    candidate?: { name: string; path: string; token: string };
+    pending?: boolean;
+    conflict?: boolean;
+    failed?: boolean;
+};
+type StatusFlight = { name: string; epoch: number; promise: Promise<boolean> };
+type ChatHost = { getState(): { messages?: Array<{ status?: string; turnId?: string }> } };
+interface SyncHost {
+    t(key: string, values?: Record<string, unknown>): string;
+    lanlan_config?: { lanlan_name?: string };
+    _currentCatgirl?: string;
+    appState?: {
+        isSwitchingCatgirl?: boolean;
+        _switchAttemptCounter?: number;
+        assistantTurnCompletedId?: string;
+        assistantTurnSettledId?: string;
+        assistantTurnId?: string;
+        assistantTurnAwaitingBubble?: boolean;
+        isPlaying?: boolean;
+        isRecording?: boolean;
+        voiceChatActive?: boolean;
+        voiceStartPending?: boolean;
+        userRecentSpeechTime?: number;
+        pendingTextTurnSubmitAt?: number;
+    };
+    __nekoTemporaryAvatarOverrideActive?: boolean;
+    __nekoTemporaryAvatarOverrideToken?: number;
+    _isProcessingRealisticQueue?: boolean;
+    NekoSpeechPlaybackState?: { active?: boolean };
+    reactChatWindowHost?: ChatHost;
+    appInterpage?: { handleMemoryEdited(name: string, options: { silent: boolean }): unknown };
+    isMicStarting?: boolean;
+    live2dManager?: {
+        _lastLoadedModelPath?: string;
+        _modelLoadState?: string;
+        getCurrentModel?(): unknown;
+    };
+    handleModelReload?(name: string, options: {
+        suppressToast: boolean;
+        throwOnError?: boolean;
+        preservePreviousUntilLoaded?: boolean;
+        temporaryConfig?: { model_type: 'live2d'; live3d_sub_type: ''; model_path: string };
+    }): Promise<boolean | void>;
+    showStatusToast?(message: string, duration: number): void;
+    nekoChatSync?: {
+        openSettings(name?: string): Promise<void>;
+        describeError(error: unknown): string;
+        notifyMediaChanged(): Promise<void>;
+        requestMemoryRefresh(name: string): void;
+    };
+}
+
+export function init(): void {
     'use strict';
-    var activeUid = null;
-    var modelFlight = null;
-    var dialog = null;
-    var settingsCharacterName = null;
-    var statusNode = null;
+    const syncHost = window as unknown as SyncHost;
+    let activeUid: string | null = null;
+    let modelFlight: boolean | null = null;
+    let dialog: HTMLDialogElement;
+    let settingsCharacterName: string | null = null;
+    let statusNode: HTMLElement;
     var operationRunning = false;
     var writerRecoveryRequired = false;
     var foregroundWakeRunning = false;
-    var settingsEpoch = 0, statusFlight = null, settingsTimer = null;
+    let settingsEpoch = 0;
+    let statusFlight: StatusFlight | null = null;
+    let settingsTimer: number | null = null;
     var modelActionRunning = false, recoveryNotice = '', actionError = '';
 
-    function text(key, values) {
+    function text(key: string, values?: Record<string, unknown>) {
         // All visible labels use the same eight-locale namespace.
-        return window.t ? window.t('chatSync.' + key, values || {}) : key;
+        return syncHost.t ? syncHost.t('chatSync.' + key, values || {}) : key;
     }
 
-    function describeError(error) {
+    function describeError(error: unknown) {
         // Only fixed adapter codes reach diagnostics; arbitrary errors may contain credentials.
-        var messages = {
+        const messages: Record<string, string> = {
             chat_sync_account_mismatch: 'errorAccountMismatch',
             chat_sync_writer_recovery_required: 'errorWriterRecovery',
             chat_sync_login_required: 'loginRequired',
@@ -54,21 +133,21 @@
             character_profile_conflict: 'profileConflict',
             profile_revision_conflict: 'profileConflict'
         };
-        var code = typeof error === 'string' ? error : error && error.message;
-        if (!Object.prototype.hasOwnProperty.call(messages, code)) return text('errorUnknown');
+        const code = typeof error === 'string' ? error : (error as Error | null)?.message;
+        if (!code || !Object.prototype.hasOwnProperty.call(messages, code)) return text('errorUnknown');
         return text('errorDetail', { message: text(messages[code]), code: code });
     }
 
     // Local diagnostics that report something done, not something wrong: shown as they
     // are, without the error wording and code.
-    var notices = { long_term_memory_evidence_trimmed: 'noticeLongTermEvidenceTrimmed' };
+    const notices: Record<string, string> = { long_term_memory_evidence_trimmed: 'noticeLongTermEvidenceTrimmed' };
 
     function characterName() {
         // Resolve the current local profile, then use its persisted UID from the API.
-        return settingsCharacterName || window.lanlan_config && window.lanlan_config.lanlan_name || window._currentCatgirl || '';
+        return settingsCharacterName || syncHost.lanlan_config && syncHost.lanlan_config.lanlan_name || syncHost._currentCatgirl || '';
     }
 
-    async function api(path, method, body) {
+    async function api<T = unknown>(path: string, method?: string, body?: unknown): Promise<T> {
         // Only the local backend handles OAuth; the browser never receives its bearer.
         var response;
         try { response = await fetch('/api/chat-sync' + path, {
@@ -80,7 +159,7 @@
         try { result = await response.json(); }
         catch (error) {
             // A fresh body may fail in transit after fetch has received its headers.
-            var interrupted = error && (error.name === 'TypeError' || error.name === 'AbortError');
+            var interrupted = error && ((error as Error).name === 'TypeError' || (error as Error).name === 'AbortError');
             throw new Error(interrupted ? 'chat_sync_network_unavailable' : 'chat_sync_internal_error');
         }
         if (!response.ok) throw new Error(result && typeof result.detail === 'string' ? result.detail : 'chat_sync_internal_error');
@@ -88,16 +167,16 @@
     }
 
     function updateControls() {
-        var recover = dialog.querySelector('[data-sync-action="recover"]');
+        const recover = dialog.querySelector<HTMLButtonElement>('[data-sync-action="recover"]')!;
         recover.disabled = operationRunning || !writerRecoveryRequired || !activeUid;
         recover.setAttribute('aria-busy', String(operationRunning));
     }
 
-    function currentSettings(name, epoch) {
+    function currentSettings(name: string, epoch: number) {
         return dialog && dialog.open && settingsEpoch === epoch && characterName() === name;
     }
 
-    function refreshStatus(afterWrite) {
+    function refreshStatus(afterWrite?: boolean): Promise<boolean> {
         var name = characterName(), epoch = settingsEpoch;
         if (statusFlight && statusFlight.epoch === epoch && statusFlight.name === name) {
             if (!afterWrite) return statusFlight.promise;
@@ -107,38 +186,38 @@
                 return refreshStatus();
             });
         }
-        var flight = {epoch: epoch, name: name};
-        flight.promise = readStatus(name, epoch).finally(function () {
+        const flight: StatusFlight = { epoch, name, promise: readStatus(name, epoch).finally(function () {
             if (statusFlight === flight) statusFlight = null;
-        });
+        }) };
         statusFlight = flight;
         return flight.promise;
     }
 
-    async function readStatus(name, epoch) {
-        var state = await api('/status');
+    async function readStatus(name: string, epoch: number): Promise<boolean> {
+        var state = await api<SyncStatus>('/status');
         if (!currentSettings(name, epoch)) return false;
-        var role = state.characters.find(function (item) { return item.displayName === name; });
+        const role = state.characters.find(function (item) { return item.displayName === name; });
         if (activeUid !== (role ? role.characterSyncId : null)) actionError = '';
         activeUid = role ? role.characterSyncId : null;
-        var binding = role && role.binding;
+        const binding = role && role.binding;
         writerRecoveryRequired = !!(state.writerRecoveryRequired || (binding && binding.writerRecoveryRequired));
         if (writerRecoveryRequired) recoveryNotice = '';
-        var modelPanel = dialog.querySelector('[data-sync-model]'), modelStatus = {}, modelReadError = null;
+        const modelPanel = dialog.querySelector<HTMLElement & { _syncStatus?: string }>('[data-sync-model]');
+        let modelStatus: ModelStatus = {};
+        let modelReadError: Error | null = null;
         if (modelPanel && activeUid && binding && binding.enabled) {
-            modelStatus = await api('/characters/' + activeUid + '/model-sync').catch(function (error) {
-                modelReadError = error; return {};
-            });
+            try { modelStatus = await api<ModelStatus>('/characters/' + activeUid + '/model-sync'); }
+            catch (error) { modelReadError = error as Error; }
             if (!currentSettings(name, epoch)) return false;
         }
         var diagnostics = binding && binding.localMemoryDiagnostics || [];
-        var isNotice = function (code) { return Object.prototype.hasOwnProperty.call(notices, code); };
-        var channels = binding && binding.channelStatus;
-        var lines = [], channelErrors = new Set(), assignedDiagnostics = new Set();
-        if (channels) {
+        var isNotice = function (code: string) { return Object.prototype.hasOwnProperty.call(notices, code); };
+        const channels = binding && binding.channelStatus;
+        const lines: string[] = [], channelErrors = new Set<string | undefined>(), assignedDiagnostics = new Set<string>();
+        if (channels && binding && role) {
             [['pull', 'channelRecent'], ['long_term', 'channelLongTerm'], ['profile', 'channelProfile'], ['model', 'channelModel']]
                 .forEach(function (entry) {
-                    var channel = channels[entry[0]] || {}, localErrors = [];
+                    const channel = channels[entry[0]] || {}, localErrors: string[] = [];
                     var incomingPending = entry[0] === 'long_term' && diagnostics.includes('long_term_memory_incoming_pending');
                     diagnostics.filter(function (code) {
                         return !isNotice(code) && (entry[0] === 'pull' ? code.startsWith('recent_')
@@ -195,11 +274,11 @@
             modelPanel.replaceChildren();
             if (activeUid && binding && binding.enabled) {
                 var modelUid = activeUid;
-                function modelButton(key, action) {
+                function modelButton(key: string, action: 'local' | 'cloud' | 'retry') {
                     var button = document.createElement('button');
                     button.type = 'button';
                     button.className = 'chat-sync-button' + (action === 'local' ? ' chat-sync-secondary' : '');
-                    button.textContent = window.t('cloudModel.' + key);
+                    button.textContent = syncHost.t('cloudModel.' + key);
                     button.addEventListener('click', async function () {
                         if (!currentSettings(name, epoch) || activeUid !== modelUid || modelActionRunning) return;
                         modelActionRunning = true;
@@ -221,13 +300,13 @@
                         }
                         finally { button.disabled = false; modelActionRunning = false; }
                     });
-                    modelPanel.appendChild(button);
+                    modelPanel!.appendChild(button);
                 }
                 if (modelStatus.conflict) {
-                    var description = document.createElement('p'); description.textContent = window.t('cloudModel.conflict'); modelPanel.appendChild(description);
+                    var description = document.createElement('p'); description.textContent = syncHost.t('cloudModel.conflict'); modelPanel.appendChild(description);
                     modelButton('useCloud', 'cloud'); modelButton('keepLocal', 'local');
                 } else if (modelStatus.failed) {
-                    var failure = document.createElement('p'); failure.textContent = window.t('cloudModel.failed'); modelPanel.appendChild(failure);
+                    var failure = document.createElement('p'); failure.textContent = syncHost.t('cloudModel.failed'); modelPanel.appendChild(failure);
                     modelButton('retry', 'retry');
                 }
             }
@@ -263,7 +342,7 @@
                     || activeUid !== requestedUid || !writerRecoveryRequired) return;
             statusNode.textContent = text('working');
             var path = '/characters/' + requestedUid;
-            var recovered = await api(path + '/recovery/preview', 'POST');
+            var recovered = await api<{ deletions: { count: number } }>(path + '/recovery/preview', 'POST');
             if (!currentSettings(requestedName, epoch) || activeUid !== requestedUid) return;
             var statusReadError = null;
             await refreshStatus(true).catch(function (error) { statusReadError = error; });
@@ -351,7 +430,7 @@
         document.body.appendChild(dialog);
     }
 
-    window.nekoChatSync = {
+    syncHost.nekoChatSync = {
         openSettings: async function (name) {
             var epoch = ++settingsEpoch;
             recoveryNotice = '';
@@ -360,7 +439,7 @@
             if (!dialog) buildDialog();
             dialog.showModal();
             statusNode.textContent = text('working');
-            dialog.querySelector('[data-sync-action="recover"]').disabled = true;
+            dialog.querySelector<HTMLButtonElement>('[data-sync-action="recover"]')!.disabled = true;
             startSettingsRefresh();
             try { await refreshStatus(); } catch (error) {
                 if (dialog.open && settingsEpoch === epoch) statusNode.textContent = describeError(error);
@@ -371,112 +450,112 @@
         requestMemoryRefresh: requestMemoryRefresh
     };
 
-    async function applyReadyModel(uid, name) {
-        if (modelFlight || window.appState?.isSwitchingCatgirl || !document.getElementById('live2d-container') || typeof window.handleModelReload !== 'function') return;
-        var switchAttempt = window.appState?._switchAttemptCounter || 0;
+    async function applyReadyModel(uid: string, name: string) {
+        if (modelFlight || syncHost.appState?.isSwitchingCatgirl || !document.getElementById('live2d-container') || typeof syncHost.handleModelReload !== 'function') return;
+        var switchAttempt = syncHost.appState?._switchAttemptCounter || 0;
         function isCurrentRole() {
-            return characterName() === name && !window.appState?.isSwitchingCatgirl &&
-                (window.appState?._switchAttemptCounter || 0) === switchAttempt;
+            return characterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
+                (syncHost.appState?._switchAttemptCounter || 0) === switchAttempt;
         }
         modelFlight = true;
-        var candidate;
+        let candidate: ModelStatus['candidate'];
         var failed = false;
         var loaded = false;
         var prevTemporaryOverride = false;
         var prevTemporaryOverrideToken = 0;
-        var ownedTemporaryOverrideToken = null;
+        let ownedTemporaryOverrideToken: number | null = null;
         var enteredTemporaryReload = false;
         function ownsCurrentTemporaryOverride() {
             return isCurrentRole()
                 && ownedTemporaryOverrideToken !== null
-                && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === ownedTemporaryOverrideToken;
+                && (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) === ownedTemporaryOverrideToken;
         }
         try {
             var value;
-            try { value = await api('/characters/' + uid + '/model-sync'); }
+            try { value = await api<ModelStatus>('/characters/' + uid + '/model-sync'); }
             catch (_) { return; }
             candidate = value && value.candidate;
             if (!candidate || !isCurrentRole() || candidate.name !== name) return;
             // 在真正发起临时重载的时刻快照覆盖状态与令牌，避免候选请求等待期间
             // 已结束的教程覆盖把旧的 true 重新写回。
-            prevTemporaryOverride = Boolean(window.__nekoTemporaryAvatarOverrideActive);
-            prevTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+            prevTemporaryOverride = Boolean(syncHost.__nekoTemporaryAvatarOverrideActive);
+            prevTemporaryOverrideToken = Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0;
             enteredTemporaryReload = true;
-            await window.handleModelReload(name, { temporaryConfig: {
+            await syncHost.handleModelReload(name, { temporaryConfig: {
                 model_type: 'live2d', live3d_sub_type: '', model_path: candidate.path
             }, suppressToast: true, throwOnError: true, preservePreviousUntilLoaded: true });
             if (!isCurrentRole()) return;
-            if (window.__nekoTemporaryAvatarOverrideActive === true
-                && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === prevTemporaryOverrideToken) {
-                window.__nekoTemporaryAvatarOverrideToken = prevTemporaryOverrideToken + 1;
+            if (syncHost.__nekoTemporaryAvatarOverrideActive === true
+                && (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) === prevTemporaryOverrideToken) {
+                syncHost.__nekoTemporaryAvatarOverrideToken = prevTemporaryOverrideToken + 1;
             }
-            ownedTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
-            var manager = window.live2dManager;
+            ownedTemporaryOverrideToken = Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0;
+            var manager = syncHost.live2dManager;
             loaded = !!(manager && manager._lastLoadedModelPath === candidate.path && manager._modelLoadState === 'ready'
                 && typeof manager.getCurrentModel === 'function' && manager.getCurrentModel());
-            var receipt = await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: loaded });
+            var receipt = await api<{ applied: boolean }>('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: loaded });
             if (receipt.applied && isCurrentRole()) {
                 // 候选模型已被服务端正式提交，仅在仍持有同一覆盖所有权时清除临时形象标记，
                 // 避免覆盖同角色新发起的教程/同步临时覆盖。
                 if (ownsCurrentTemporaryOverride()) {
-                    window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
-                    window.__nekoTemporaryAvatarOverrideActive = false;
+                    syncHost.__nekoTemporaryAvatarOverrideToken = (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                    syncHost.__nekoTemporaryAvatarOverrideActive = false;
                 }
             } else if (!receipt.applied && isCurrentRole()) {
                 failed = true;
-                var syncedRollbackOk = await window.handleModelReload(name, { suppressToast: true });
+                var syncedRollbackOk = await syncHost.handleModelReload(name, { suppressToast: true });
                 if (syncedRollbackOk === false && ownsCurrentTemporaryOverride()) {
-                    window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
-                    window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
+                    syncHost.__nekoTemporaryAvatarOverrideToken = (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                    syncHost.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
                 }
             }
         } catch (_) {
             failed = true;
             if (isCurrentRole()) {
-                if (!loaded) await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: false }).catch(function () {});
+                if (!loaded && candidate) await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: false }).catch(function () {});
                 if (isCurrentRole()) {
                     var rolledBack = false;
-                    await window.handleModelReload(name, { suppressToast: true })
+                    await syncHost.handleModelReload(name, { suppressToast: true })
                         .then(function (ok) { rolledBack = ok !== false; })
                         .catch(function () {});
                     var expectedTokenBeforeRollback = ownedTemporaryOverrideToken !== null
                         ? ownedTemporaryOverrideToken
                         : prevTemporaryOverrideToken;
                     if (!rolledBack && enteredTemporaryReload && isCurrentRole()
-                        && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === expectedTokenBeforeRollback) {
-                        window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
-                        window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
+                        && (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) === expectedTokenBeforeRollback) {
+                        syncHost.__nekoTemporaryAvatarOverrideToken = (Number(syncHost.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                        syncHost.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
                     }
                 }
             }
         } finally {
             modelFlight = null;
-            if (failed && isCurrentRole() && typeof window.showStatusToast === 'function') {
-                window.showStatusToast(window.t ? window.t('app.modelSwitchFailed') : 'Model switch failed', 3000);
+            if (failed && isCurrentRole() && typeof syncHost.showStatusToast === 'function') {
+                syncHost.showStatusToast(syncHost.t ? syncHost.t('app.modelSwitchFailed') : 'Model switch failed', 3000);
             }
         }
     }
 
     async function refreshReadyModel() {
-        if (!window.live2dManager || typeof window.handleModelReload !== 'function') return;
+        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
         var name = characterName();
-        var state = await api('/status');
-        var role = state.characters.find(function (item) { return item.displayName === name; });
+        var state = await api<SyncStatus>('/status');
+        const role = state.characters.find(function (item) { return item.displayName === name; });
         if (role && characterName() === name) await applyReadyModel(role.characterSyncId, name);
     }
 
-    var pendingMemoryName = null;
+    let pendingMemoryName: string | null = null;
     var memoryRefreshFlight = false;
 
     function liveCharacterName() {
-        return window.lanlan_config && window.lanlan_config.lanlan_name || window._currentCatgirl || '';
+        return syncHost.lanlan_config && syncHost.lanlan_config.lanlan_name || syncHost._currentCatgirl || '';
     }
 
-    function liveChatBusy(host) {
-        var state = window.appState || {};
+    function liveChatBusy(host?: ChatHost) {
+        var state = syncHost.appState || {};
         var completed = new Set([state.assistantTurnCompletedId, state.assistantTurnSettledId]);
-        return !!state.assistantTurnAwaitingBubble || !!window._isProcessingRealisticQueue
-            || !!state.isPlaying || !!(window.NekoSpeechPlaybackState && window.NekoSpeechPlaybackState.active)
+        return !!state.assistantTurnAwaitingBubble || !!syncHost._isProcessingRealisticQueue
+            || !!state.isPlaying || !!(syncHost.NekoSpeechPlaybackState && syncHost.NekoSpeechPlaybackState.active)
             || !!(state.assistantTurnId && !completed.has(state.assistantTurnId))
             || !!(state.isRecording && state.userRecentSpeechTime && Date.now() - state.userRecentSpeechTime < 700)
             || (state.pendingTextTurnSubmitAt && Date.now() - state.pendingTextTurnSubmitAt < 15000)
@@ -485,23 +564,23 @@
             });
     }
 
-    function requestMemoryRefresh(name) {
+    function requestMemoryRefresh(name: string) {
         if (typeof name !== 'string' || name !== liveCharacterName()) return;
         pendingMemoryName = name;
         flushMemoryRefresh();
     }
 
     function flushMemoryRefresh() {
-        var state = window.appState || {};
+        var state = syncHost.appState || {};
         // Sync must not restart an open voice session or cancel microphone startup.
-        if (state.isRecording || state.voiceChatActive || state.voiceStartPending || window.isMicStarting) return;
-        if (!pendingMemoryName || memoryRefreshFlight || liveChatBusy(window.reactChatWindowHost)) return;
+        if (state.isRecording || state.voiceChatActive || state.voiceStartPending || syncHost.isMicStarting) return;
+        if (!pendingMemoryName || memoryRefreshFlight || liveChatBusy(syncHost.reactChatWindowHost)) return;
         var name = pendingMemoryName;
         if (name !== liveCharacterName()) { pendingMemoryName = null; return; }
-        if (!window.appInterpage || typeof window.appInterpage.handleMemoryEdited !== 'function') return;
+        if (!syncHost.appInterpage || typeof syncHost.appInterpage.handleMemoryEdited !== 'function') return;
         pendingMemoryName = null;
         memoryRefreshFlight = true;
-        Promise.resolve(window.appInterpage.handleMemoryEdited(name, { silent: true })).catch(function () {
+        Promise.resolve(syncHost.appInterpage.handleMemoryEdited(name, { silent: true })).catch(function () {
             if (liveCharacterName() === name && !pendingMemoryName) pendingMemoryName = name;
         }).finally(function () { memoryRefreshFlight = false; });
     }
@@ -528,7 +607,7 @@
     document.addEventListener('DOMContentLoaded', function () {
         flushMemoryRefresh();
         window.setInterval(flushMemoryRefresh, 30000);
-        if (!window.live2dManager || typeof window.handleModelReload !== 'function') return;
+        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
         refreshReadyModel().catch(function () {});
         window.setInterval(function () {
             if (document.visibilityState !== 'hidden') refreshReadyModel().catch(function () {});
@@ -539,4 +618,4 @@
         startSettingsRefresh(); refreshOpenSettings(); return foregroundCatchup();
     });
     window.addEventListener('pagehide', function () { settingsEpoch++; stopSettingsRefresh(); });
-})();
+}

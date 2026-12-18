@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -335,7 +336,8 @@ function createHostVm(scripts, winExtra = {}, sandboxExtra = {}) {
 
     const ctx = vm.createContext(sandbox);
     for (const relPath of scripts) {
-        vm.runInContext(readRepoFile(relPath), ctx, { filename: path.join(REPO_ROOT, relPath) });
+        const script = relPath === 'static/app/app-chat-sync.js' ? flatDomainScript(relPath) : readRepoFile(relPath);
+        vm.runInContext(script, ctx, { filename: path.join(REPO_ROOT, relPath) });
     }
     return { win, doc, ctx, sandbox, cleanup };
 }

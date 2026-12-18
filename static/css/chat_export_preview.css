@@ -1,5 +1,5 @@
 /* 聊天导出预览窗口的底样式：标题栏、标题字、关闭按钮。
-   这个窗口是 static/app/app-chat-export.js 用脚本写出来的，以前借 AI 服务页（api_key_settings.css）的旧样式。
+   这个窗口是 frontend/app-shell/src/chat/app-chat-export.js 用脚本写出来的，以前借 AI 服务页（api_key_settings.css）的旧样式。
    那一页换了新样子，这里把当时真正用到的规则原样留一份，窗口的样子不变。
    加载顺序也照旧：排在 index.css、window_controls.css、dark-mode.css 前面，后面几份会盖掉其中一部分。 */
 :root {
