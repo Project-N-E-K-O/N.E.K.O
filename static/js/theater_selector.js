@@ -227,6 +227,9 @@
     // 读取世代：保存开始和结束时递增，此前或期间发出的读取结果一律作废，
     // 避免晚于用户提交返回的旧读取把开关改回旧值。
     var castOptionsEpoch = 0;
+    // 读取序号：并发的两次读取（例如首次加载与 catgirl_switched 各一次）只有最后发出的一次生效，
+    // 先发出、后返回的那次不得把新角色的结果改回旧值。
+    var castOptionsReadSeq = 0;
     // 保存进行中发起的读取同样作废：它们可能在写入落盘前完成，带回来的仍是旧值。
     var castSaveInFlight = false;
     // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
@@ -235,10 +238,12 @@
     var storiesPublishedCastId = null;
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
     async function loadCastOptions() {
+        castOptionsReadSeq += 1;
+        var readSeq = castOptionsReadSeq;
         var requestEpoch = castOptionsEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || readSeq !== castOptionsReadSeq) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
@@ -1480,6 +1485,9 @@
         if (!receipt.archive_request_id) receipt.archive_request_id = createId('theater_archive_');
         state.memoryPromptActive = true;
         var archiveFailed = false;
+        // 完成提示属于弹出询问时的角色与剧本：处理期间切换了页面绑定，这条提示不能盖掉新页面的反馈。
+        var promptCharacterEpoch = characterEpoch;
+        var promptStoryId = state.storyId;
         try {
             while (state.pendingEnd === receipt) {
                 var remember = await showModal({
@@ -1524,7 +1532,9 @@
                 hideModal();
                 if (remember) {
                     await loadMemoryArchives(receipt.story_id);
-                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+                    if (promptCharacterEpoch === characterEpoch && state.storyId === promptStoryId) {
+                        setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+                    }
                 }
                 break;
             }

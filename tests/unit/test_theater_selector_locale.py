@@ -408,6 +408,36 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_READ_ORDER_SCENARIO = r"""async function run() {
+  // 两次读取都按 URL 相同发出：后发出的那次才算数，先发出、后返回的那次必须作废。
+  function castReadIndexes() {
+    return requests.map((request, index) => (/\/cast\/options$/.test(request.url) ? index : -1))
+      .filter(index => index >= 0);
+  }
+  function resolveAt(index, data) {
+    const [request] = requests.splice(index, 1);
+    request.resolve({ status: 200, ok: true, json: async () => data });
+    return tick().then(() => tick()).then(() => tick());
+  }
+  docListeners.DOMContentLoaded();
+  await tick(); await tick();
+  window.dispatchEvent({ type: 'message', origin: 'https://local.test', data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(castReadIndexes().length, 2, '首次读取与切换后的读取都应在途');
+  // 后发出的读取先返回：开关打开并记住 cast_b。
+  await resolveAt(castReadIndexes()[1], { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(element('#theater-cast-toggle').checked, true, '后发出的读取应当生效');
+  // 先发出的读取随后返回，内容仍是关闭：不得把页面改回旧值。
+  await resolveAt(castReadIndexes()[0], { ok: true, enabled: false, character_id: '', characters: [] });
+  assert.equal(element('#theater-cast-toggle').checked, true, '晚到的旧读取不得把开关改回关闭');
+  assert.equal(element('#theater-cast-select').value, 'cast_b', '晚到的旧读取不得清空已记住的登台角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -451,3 +481,7 @@ def test_selector_unlocks_the_cast_controls_after_the_end_receipt_is_handled():
 
 def test_selector_names_the_cast_character_in_the_forget_confirmation():
     _run_node(_OPTIONS_HARNESS + _CAST_FORGET_CONFIRM_SCENARIO)
+
+
+def test_selector_applies_only_the_latest_cast_options_read():
+    _run_node(_OPTIONS_HARNESS + _CAST_READ_ORDER_SCENARIO)
