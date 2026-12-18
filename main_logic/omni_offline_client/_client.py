@@ -30,7 +30,7 @@ from ._shared import (
     create_chat_llm,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _should_use_genai_sdk,
 )
 
