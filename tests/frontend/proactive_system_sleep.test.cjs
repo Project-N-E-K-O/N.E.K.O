@@ -1,13 +1,8 @@
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-// The pytest wrapper copies this file to a temp path, so __dirname may not be the repo.
-const fileRoot = path.resolve(__dirname, '..', '..');
-const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
 const source = flatDomainScript('static/app/app-proactive.js');
 const clock = { now: 1_000_000 };
 const channels = [];

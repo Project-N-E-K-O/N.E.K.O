@@ -18,7 +18,7 @@ const WEB_PR_2B_FILES = Object.freeze([
   'static/avatar/avatar-drop-intake.js',
   'static/tutorial/yui-guide/director/chat-performance.js',
   'static/tutorial/yui-guide/director/director-core.js',
-  'frontend/app-shell/src/features/app-proactive.js',
+  'frontend/app-shell/src/features/app-proactive.ts',
 ]);
 
 // Templates/chat.html retains the deferred WEB-PR-4 standalone inline script

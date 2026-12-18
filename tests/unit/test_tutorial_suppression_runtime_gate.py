@@ -348,7 +348,7 @@ def test_final_lock_release_rearms_scheduler():
     )[1].split("});", 1)[0]
     # Recognize locked→unlocked transitions only: module initialization's locked:false is not tutorial
     # release; early arming consumes startup grace and installs timers before WebSocket initialization.
-    assert "var _homeTutorialLockObserved = null;" in proactive
+    assert "var _homeTutorialLockObserved: boolean | null = null;" in proactive
     assert "var wasLocked = _homeTutorialLockObserved === true;" in lock_listener
     assert "if (locked || !wasLocked) return;" in lock_listener
     # First-launch pending-lock timeout precedes scheduler initialization; never arm before initialization,

@@ -1,3 +1,4 @@
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Guard tests: while in a voice call, the speech-time vision heartbeat may only
 // capture the screen while canProactiveVisionRunDuringSpeech() allows it. Every
@@ -12,6 +13,7 @@ const vm = require('node:vm');
 const repo = path.join(__dirname, '../..');
 const read = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 const proactiveSource = flatDomainScript('static/app/app-proactive.js');
+const proactiveText = readMigratedPartSource('static/app/app-proactive.js', { transpile: false });
 const screenSource = read('static/app/app-screen.js');
 const buttonsSource = read('static/app/app-buttons.js');
 const audioCaptureSource = read('static/app/app-audio-capture.js');
@@ -839,8 +841,8 @@ test('a stream that arrives after a switch was turned off elsewhere is released'
 });
 
 test('the voice nudge asks for vision only while the speech gate allows it', () => {
-    const proactive = flatDomainScript('static/app/app-proactive.js');
-    const block = proactive.slice(proactive.indexOf('var voiceModes = [];'), proactive.indexOf("voiceModes.push('vision');"));
+    const proactive = proactiveText;
+    const block = proactive.slice(proactive.indexOf('var voiceModes: ProactiveMode[] = [];'), proactive.indexOf("voiceModes.push('vision');"));
     assert.match(block, /if \(canProactiveVisionRunDuringSpeech\(\)\) \{\s*$/);
 });
 
@@ -1021,7 +1023,7 @@ test('accepting the "watch the screen with me" prompt acquires the stream after 
 });
 
 test('text-chat vision modes use the shared keep-the-stream rule', () => {
-    const proactive = flatDomainScript('static/app/app-proactive.js');
+    const proactive = proactiveText;
     assert.equal((proactive.match(/if \(holdsProactiveVisionStream\(\)\) \{\s*(availableModes\.push\('vision'\)|latestModes\.push\('vision', 'window'\))/g) || []).length, 2);
     assert.doesNotMatch(proactive, /S\.proactiveVisionChatEnabled && S\.proactiveChatEnabled && isProactiveVisionEnabledNow\(\)/);
 });
@@ -1145,7 +1147,7 @@ test('the first switch-off after the heartbeat started without any sync still en
 });
 
 test('a proactive round that asks for vision records that vision is in use', () => {
-    const proactive = flatDomainScript('static/app/app-proactive.js');
+    const proactive = proactiveText;
     assert.match(proactive, /voiceModes\.push\('vision'\);\s*noteProactiveVisionInUse\(\);/);
     assert.match(proactive, /availableModes\.push\('window'\);\s*noteProactiveVisionInUse\(\);/);
 });

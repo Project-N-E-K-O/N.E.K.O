@@ -342,7 +342,7 @@
     "static/app/app-music-dispatch.js": "frontend/app-shell/src/features/app-music-dispatch.ts",
     "static/app/app-nekopower-ask.js": "frontend/app-shell/src/features/app-nekopower-ask.js",
     "static/app/app-plugin-views.js": "frontend/app-shell/src/features/app-plugin-views.ts",
-    "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.js",
+    "static/app/app-proactive.js": "frontend/app-shell/src/features/app-proactive.ts",
     "static/app/app-prompt-shared.js": "frontend/app-shell/src/features/app-prompt-shared.ts",
     "static/app/app-recommendations.js": "frontend/app-shell/src/features/app-recommendations.ts",
     "static/app/app-theater-runtime.js": "frontend/app-shell/src/features/app-theater-runtime.js"

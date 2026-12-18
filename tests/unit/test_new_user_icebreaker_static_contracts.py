@@ -1588,7 +1588,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
         assert "NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1'" in source
         assert "NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000" in source
         assert "function isNewUserIcebreakerPeriodActive()" in source
-        assert "function isRecentNewUserIcebreakerEntry(entry)" in source
+        assert re.search(r"function isRecentNewUserIcebreakerEntry\(entry(?:\?: IcebreakerDay)?\)", source)
         assert "Date.now() - latest <= NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS" in source
         assert "isRecentNewUserIcebreakerEntry(entry)" in source
         assert "days['7']" in source
@@ -1631,7 +1631,7 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
             assert "state.isPeriodActive()" in period_body
             assert "isNewUserIcebreakerEntryBlocking(entry)" in period_body
             entry_body = re.search(
-                r"function isNewUserIcebreakerEntryBlocking\(entry\) \{(?P<body>.*?)\n    \}",
+                r"function isNewUserIcebreakerEntryBlocking\(entry\?: IcebreakerDay\) \{(?P<body>.*?)\n    \}",
                 source,
                 flags=re.S,
             ).group("body")

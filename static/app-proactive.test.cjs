@@ -1,3 +1,4 @@
+const { readMigratedPartSource } = require('./app-part-test-utils.cjs');
 const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -412,6 +413,7 @@ test('proactive scheduler re-arms after new-user icebreaker suppression', () => 
 });
 
 test('youtube login does not enable the unrelated personal dynamics mode', () => {
+    const source = readMigratedPartSource('static/app/app-proactive.js', { transpile: false });
     assert.match(
         source,
         /new Set\(\['bilibili', 'douyin', 'kuaishou', 'weibo', 'reddit', 'twitter'\]\)/

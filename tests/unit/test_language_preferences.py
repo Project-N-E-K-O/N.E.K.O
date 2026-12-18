@@ -861,8 +861,8 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     assert "payload.render_language = renderConversationLanguage;" in proactive_source
     proactive_language_block = _slice_between(
         proactive_source,
-        "function _applyProactiveLanguagePayload(payload, lanlanName) {",
-        "function _isChatInputElement(element) {",
+        "function _applyProactiveLanguagePayload(payload: LanguagePayload, lanlanName: string) {",
+        "function _isChatInputElement(element: HTMLTextAreaElement | null) {",
         "主动搭话语言参数",
     )
     assert "window.getConversationLanguagePreference" in proactive_language_block
@@ -878,7 +878,7 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     ) == 1
     voice_payload = _slice_between(
         proactive_source,
-        "var voiceProactivePayload = {",
+        "var voiceProactivePayload: VoicePayload = {",
         "var resp = await _sendVoiceProactive();",
         "语音主动搭话语言参数",
     )
