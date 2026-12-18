@@ -132,7 +132,7 @@ EXPECTED_COMPAT_IMPORTS = frozenset({
     "read_waits",
 })
 
-_PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch", "object", "multiple"})
+_PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch"})
 _PATCH_MULTIPLE_CONTROL_KWARGS = frozenset(
     {"target", "spec", "create", "spec_set", "autospec", "new_callable"}
 )
@@ -314,21 +314,30 @@ def _harvest_facade_patch_targets(
                     return True
             return False
 
+        def _is_patch_receiver(expr: ast.AST) -> bool:
+            if isinstance(expr, ast.Name):
+                return expr.id == "patch" or expr.id in patch_aliases
+            if isinstance(expr, ast.Attribute):
+                return expr.attr == "patch"
+            return False
+
         def _is_patch_call(call: ast.Call) -> bool:
             if isinstance(call.func, ast.Attribute):
                 if call.func.attr in _PATCH_CALL_NAMES:
                     return True
-                if isinstance(call.func.value, ast.Name) and call.func.value.id in patch_aliases:
-                    return call.func.attr in ("object", "multiple")
+                if call.func.attr in ("object", "multiple") and _is_patch_receiver(call.func.value):
+                    return True
                 return False
             if isinstance(call.func, ast.Name):
                 return call.func.id in _PATCH_CALL_NAMES or call.func.id in patch_aliases
             return False
 
         def _is_patch_multiple_call(call: ast.Call) -> bool:
-            if isinstance(call.func, ast.Attribute):
-                return call.func.attr == "multiple"
-            return isinstance(call.func, ast.Name) and call.func.id == "multiple"
+            return (
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr == "multiple"
+                and _is_patch_receiver(call.func.value)
+            )
 
         rel = path.relative_to(tests_root).as_posix()
         for node, params in _calls_with_params(tree):
@@ -452,6 +461,19 @@ def _check_patch_routing_in_tree(
                 bound.add(n.name)
                 continue
             if isinstance(n, ast.Lambda):
+                continue
+            if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                # In Python 3, comprehension loop targets are scoped to the comprehension
+                # (handled separately in ``_visit_body``); only walrus targets (``:=``)
+                # bind in the enclosing function scope (PEP 572).
+                comp_stack: list[ast.AST] = list(ast.iter_child_nodes(n))
+                while comp_stack:
+                    cn = comp_stack.pop()
+                    if isinstance(cn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(cn, ast.NamedExpr) and isinstance(cn.target, ast.Name):
+                        bound.add(cn.target.id)
+                    comp_stack.extend(ast.iter_child_nodes(cn))
                 continue
             if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
                 bound.add(n.id)
@@ -1251,23 +1273,34 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
     """Self-test: AST harvester collects ``patch.multiple`` (kwargs + ``**dict``) and guard catches in-function & dotted owner reads."""
     sample_test = tmp_path / "test_sample_multiple.py"
     sample_test.write_text(
-        "from unittest.mock import patch\n"
+        "from unittest.mock import patch, patch as mock_patch\n"
+        "import unittest.mock as mock_mod\n"
         "import nekopower.host.ledger as ledger_mod\n"
+        "class Helper:\n"
+        "    def multiple(self, target, **kw): return target, kw\n"
         "def test_demo():\n"
         "    with patch.multiple('nekopower.host.ledger', sqlite3=1, **{'body_hash': 2, 'nonexistent_opt': 3, 'create': True}):\n"
         "        pass\n"
-        "    with patch.multiple(ledger_mod, new_commission_id=lambda: 'c1'):\n"
-        "        pass\n",
+        "    with mock_patch.multiple(ledger_mod, new_commission_id=lambda: 'c1'):\n"
+        "        pass\n"
+        "    with mock_mod.patch.multiple(ledger_mod, new_session_id=lambda: 's1'):\n"
+        "        pass\n"
+        "    Helper().multiple(ledger_mod, unrelated_from_ctor=1)\n"
+        "    helper = Helper()\n"
+        "    helper.multiple(ledger_mod, unrelated_from_var=1)\n",
         encoding="utf-8",
     )
     harvested, scanned = _harvest_facade_patch_targets(tmp_path)
     assert scanned == 1
-    assert {"sqlite3", "body_hash", "new_commission_id"}.issubset(harvested)
+    assert {"sqlite3", "body_hash", "new_commission_id", "new_session_id"}.issubset(harvested)
     assert "create" not in harvested
     assert "nonexistent_opt" not in harvested
+    assert "unrelated_from_ctor" not in harvested
+    assert "unrelated_from_var" not in harvested
 
     bad_submodule = ast.parse(
         "import nekopower.host.ledger.schema\n"
+        "from . import schema as mod_s\n"
         "def f():\n"
         "    return nekopower.host.ledger.schema.sqlite3\n"
         "def g(x=nekopower.host.ledger.schema.sqlite3):\n"
@@ -1279,7 +1312,10 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         "    import nekopower.host.ledger.schema\n"
         "    return nekopower.host.ledger.schema.sqlite3\n"
         "def shadowed(nekopower):\n"
-        "    return nekopower.host.ledger.schema.sqlite3\n",
+        "    return nekopower.host.ledger.schema.sqlite3\n"
+        "def after_comp(items):\n"
+        "    _ = [mod_s.sqlite3 for mod_s in items]\n"
+        "    return mod_s.sqlite3\n",
         filename="bad_dotted.py",
     )
     violations = _check_patch_routing_in_tree(
@@ -1287,8 +1323,10 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         filename="bad_dotted.py",
         patched_symbols=frozenset({"sqlite3"}),
     )
-    assert any("bad_dotted.py:3:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
-    assert any("bad_dotted.py:4:" in v and "def-time owner read nekopower.host.ledger.schema.sqlite3" in v for v in violations), violations
-    assert any("bad_dotted.py:8:" in v and "through owner module 's'" in v for v in violations), violations
-    assert any("bad_dotted.py:11:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
-    assert not any("bad_dotted.py:13:" in v for v in violations), violations
+    assert any("bad_dotted.py:4:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
+    assert any("bad_dotted.py:5:" in v and "def-time owner read nekopower.host.ledger.schema.sqlite3" in v for v in violations), violations
+    assert any("bad_dotted.py:9:" in v and "through owner module 's'" in v for v in violations), violations
+    assert any("bad_dotted.py:12:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
+    assert not any("bad_dotted.py:14:" in v for v in violations), violations
+    assert not any("bad_dotted.py:16:" in v for v in violations), violations
+    assert any("bad_dotted.py:17:" in v and "through owner module 'mod_s'" in v for v in violations), violations
