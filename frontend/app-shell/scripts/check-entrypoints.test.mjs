@@ -106,6 +106,7 @@ test('app-shell entry guard accepts grouped slots, independent hosts, lazy ES an
   await check();
 
   const cases = [
+    ['flat JS fallback', manifest, s => s.replace('/app-state.ts', '/app-state.js'), /TypeScript implementation/],
     ['classic src', chat, s => s + '<script src="/static/app/app-new.js?v=2"></script>', /classic script/],
     ['unlisted subpage', 'templates/new.html', () => '<script src="/static/app/new/legacy.js"></script>', /classic script/],
     ['relative classic src', 'static/native.html', () => '<script src="app/app.js"></script>', /classic script/],

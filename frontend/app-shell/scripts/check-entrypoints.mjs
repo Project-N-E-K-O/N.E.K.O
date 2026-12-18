@@ -80,7 +80,7 @@ function checkFiles(root, files) {
   assert.deepEqual(keys.sort(), flatPaths());
   for (const key of keys) {
     const source = files[key];
-    assert.match(source, /^frontend\/app-shell\/src\/[\w/-]+\.[jt]s$/, key);
+    assert.match(source, /^frontend\/app-shell\/src\/[\w/-]+\.ts$/, key + ' must resolve to a TypeScript implementation');
     if (key.endsWith('/app-websocket.js')) assert.equal(source, SHELL + 'src/websocket/index.ts');
     else assert.equal(path.parse(source).name, path.parse(key).name, key);
     const stat = fs.statSync(path.join(root, source));
