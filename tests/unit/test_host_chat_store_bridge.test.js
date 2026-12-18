@@ -26,7 +26,6 @@ const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-dra
 const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
-const GEOMETRY_SRC = readMigratedPartSource(GEOMETRY_PATH, { repoRoot: ROOT });
 const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
 const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
 const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
