@@ -1,3 +1,17 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """The host selects and authorizes a runtime through the provider contract."""
 
 from __future__ import annotations
@@ -151,7 +165,7 @@ def test_host_resolves_optional_code_through_runtime_drivers():
     assert list(_provider_imports("from ...dsh import profile", "nekopower.host.task_agents")) == [1]
     assert list(_provider_imports("from nekopower import dsh as alias", "nekopower.host")) == [1]
     assert list(_provider_imports("import nekopower.dsh.forward", "nekopower.host")) == [1]
-    targets = [host / "runtimes.py", host / "reports.py", *(host / "task_agents").rglob("*.py")]
+    targets = host.rglob("*.py")
     violations = []
     for path in targets:
         package = ".".join(path.parent.relative_to(root).parts)
@@ -199,3 +213,111 @@ def test_recorded_provider_policy_is_lightweight_and_does_not_inspect_an_install
         assert _registry(driver).driver_for(RUNTIME_DSH) is driver
         installation.installed.assert_not_called()
         installation.wanted.assert_not_called()
+
+
+async def test_provider_holds_install_changes_under_retirement_and_never_starts_a_runtime():
+    plugins = SimpleNamespace(
+        bind=Mock(), aclose=AsyncMock(), look=AsyncMock(), overview=Mock(return_value={"plugins": []}),
+    )
+    installation = SimpleNamespace(
+        installed=Mock(return_value=False), install=AsyncMock(), uninstall=AsyncMock(),
+        plugin_manager=plugins, status=Mock(return_value={"installed": False}),
+        set_preference=Mock(), forget_session=Mock(return_value=True),
+    )
+    factory = Mock()
+    provider = installation_driver(installation, factory)
+    events = []
+
+    async def retire(work=None, *, clear=None):
+        events.append("lock")
+        if clear is not None:
+            await clear()
+        if work is not None:
+            await work()
+        events.append("release")
+        return True
+
+    async def install(progress):
+        events.append(("install", progress))
+
+    async def uninstall(*, purge):
+        events.append(("uninstall", purge))
+
+    installation.install.side_effect = install
+    installation.uninstall.side_effect = uninstall
+    assert await provider.status() == {"installed": False}
+    assert await provider.plugins(None) == {"plugins": []}
+    plugins.look.assert_not_awaited()
+    await provider.install(retire, "callback")
+    installation.installed.return_value = True
+    await provider.install(retire, "ignored")
+    await provider.uninstall(retire, purge=True)
+    assert events == ["lock", ("install", "callback"), "release", "lock", ("uninstall", True), "release"]
+    await provider.set_preference("auto")
+    installation.set_preference.assert_called_once_with("auto")
+    assert await provider.plugins(SimpleNamespace(running_plugins=["local"])) == {"plugins": []}
+    plugins.look.assert_awaited_once()
+    plugins.overview.assert_called_with(["local"])
+    await provider.close_plugins()
+    plugins.aclose.assert_awaited_once()
+    factory.assert_not_called()
+
+
+async def test_service_uses_one_provider_for_the_console_and_commissions(monkeypatch, tmp_path):
+    from nekopower import runtime_drivers
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    driver, _ = _driver()
+    driver.name = RUNTIME_DSH
+    driver.installation = object()
+    driver.bind_plugin_restart = Mock()
+    driver.forget_session = Mock()
+    driver.status = AsyncMock(return_value={"installed": True})
+    driver.plugins = AsyncMock(return_value={"plugins": []})
+    driver.close_plugins = AsyncMock()
+    register = Mock(return_value=driver)
+    monkeypatch.setattr(runtime_drivers, "installation_driver", register)
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False)
+    try:
+        register.assert_called_once()
+        assert host.dsh is driver.installation
+        assert host.task_agents._runtimes.installed_driver is driver
+        assert await host.dsh_status() == {"installed": True, "sessions": 0, "fallback_reason": None}
+        assert await host.dsh_plugins() == {"plugins": []}
+        driver.bind_plugin_restart.assert_called_once()
+        driver.plugins.assert_awaited_once_with(None)
+        driver.create.assert_not_called()
+    finally:
+        await host.shutdown()
+    driver.close_plugins.assert_awaited_once()
+
+
+async def test_retirement_uses_the_registered_owner_and_cannot_replace_a_busy_runtime():
+    from nekopower.host.task_agents import TaskAgentManager
+
+    driver, instance = _driver()
+    registry = _registry(driver)
+    await registry.choose("model")
+    owner = SimpleNamespace(_runtimes=registry, sessions_in=Mock(return_value=["busy"]))
+    work = AsyncMock()
+    assert not await TaskAgentManager.stop_dsh(owner, work)
+    owner.sessions_in.assert_called_once_with(driver.name)
+    work.assert_not_awaited()
+    instance.shutdown.assert_not_awaited()
+    owner.sessions_in.return_value = []
+    assert await TaskAgentManager.stop_dsh(owner, work)
+    instance.shutdown.assert_awaited_once()
+    work.assert_awaited_once()
+
+
+async def test_native_callback_uses_the_registered_profile_and_releases_only_its_session_receipt():
+    from nekopower.host.task_agents.callbacks import CallbacksMixin
+
+    driver, _ = _driver()
+    driver.capabilities = recorded_capabilities(RUNTIME_DSH)
+    session = SimpleNamespace(session_id="s", runtime_name=driver.name, closing=False, job_sources={"ours": 1, "other": 2})
+    manager = SimpleNamespace(_runtimes=_registry(driver), _held_by={"s": "c"}, _sessions={"c": session})
+    reply = await CallbacksMixin._cb_execution_action(
+        manager, "s", {"phase": "release", "receipt": "ours"}, native=True,
+    )
+    assert reply == {"allow": False} and session.job_sources == {"other": 2}

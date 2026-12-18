@@ -57,11 +57,7 @@ from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import Reporter
 from nekopower.runtime_drivers import InstalledRuntimeDriver
-from nekopower.host.runtimes import (
-    RUNTIME_BUILTIN,
-    RUNTIME_DSH,
-    Runtimes,
-)
+from nekopower.host.runtimes import RUNTIME_BUILTIN, Runtimes
 from nekopower.host.tree_work import TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import RefCountFence
@@ -924,7 +920,7 @@ class TaskAgentManager(
     @property
     def dsh_runtime(self) -> Any:
         """The dsh runtime, if it was created and not ended since."""
-        return self._runtimes.get(RUNTIME_DSH)
+        return self._runtimes.get(self._runtimes.optional_name)
 
     async def stop_dsh(self, then: Any = None, *, clear: Any = None) -> bool:
         """End the dsh runtime and its process, unless a session is in it. Returns whether it is stopped.
@@ -935,7 +931,8 @@ class TaskAgentManager(
         well, which stops what is at work in dsh) it is ended whoever is in
         it: their sessions are closed, and go on when they are taken up again.
         """
-        return await self._runtimes.retire(lambda: bool(self.sessions_in(RUNTIME_DSH)), then, clear=clear)
+        name = self._runtimes.optional_name
+        return await self._runtimes.retire(lambda: bool(self.sessions_in(name)), then, clear=clear)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.

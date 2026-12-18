@@ -1,3 +1,17 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Host/runtime contracts and the two shipped runtime registrations.
 
 Only this composition boundary resolves the optional provider. A profile is
@@ -6,12 +20,10 @@ also available for an older ledger entry when no driver is installed.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
-
-if TYPE_CHECKING:
-    from nekopower.dsh.provider import DshDriver
+from pathlib import Path
+from typing import Any, Protocol
 
 RUNTIME_BUILTIN = "builtin"
 RUNTIME_DSH = "dsh"
@@ -72,6 +84,33 @@ class InstalledRuntimeDriver(RuntimeDriverSPI, Protocol):
     async def prepare(self, runtime: Any, model: Any) -> None: ...
 
 
+class StopRuntime(Protocol):
+    """The host serializes changes to an installation with live session selection."""
+
+    def __call__(
+        self, then: Callable[[], Awaitable[Any]] | None = None, *,
+        clear: Callable[[], Awaitable[Any]] | None = None,
+    ) -> Awaitable[bool]: ...
+
+
+class ManagedRuntimeDriver(InstalledRuntimeDriver, Protocol):
+    """The additional interface of the runtime console. No runtime is started to inspect it."""
+
+    installation: Any
+
+    def bind_plugin_restart(self, restart: Callable[[bool], Awaitable[bool]]) -> None: ...
+    def forget_session(self, session_dir: Path) -> bool: ...
+    async def status(self) -> dict[str, Any]: ...
+    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None: ...
+    async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None: ...
+    async def set_preference(self, preference: str) -> None: ...
+    async def plugins(self, runtime: Any) -> dict[str, Any]: ...
+    async def restart_for_plugins(
+        self, now: bool, stop: StopRuntime, interrupt: Callable[[str, str], Awaitable[Any]],
+    ) -> bool: ...
+    async def close_plugins(self) -> None: ...
+
+
 class BuiltinDriver:
     name = RUNTIME_BUILTIN
     capabilities = BUILTIN_CAPABILITIES
@@ -97,7 +136,7 @@ def recorded_capabilities(name: str | None) -> RuntimeCapabilities:
 
 def installation_driver(
     installation: Any = None, factory: InstalledRuntimeFactory | None = None, *, root: Any = None,
-) -> DshDriver:
+) -> ManagedRuntimeDriver:
     """Register the shipped provider, keeping construction injectable for tests."""
     from nekopower.dsh.provider import DshDriver
 

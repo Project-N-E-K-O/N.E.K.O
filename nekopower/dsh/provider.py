@@ -1,8 +1,24 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """dsh's host-side adapter. Importing it must not import the heavy ACP driver."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import asyncio
+from collections.abc import Awaitable, Callable, Collection
+from pathlib import Path
 from typing import Any
 
 from nekopower.runtime_drivers import (
@@ -11,6 +27,7 @@ from nekopower.runtime_drivers import (
     InstalledRuntimeFactory,
     NativeActions,
     RuntimeCapabilities,
+    StopRuntime,
 )
 
 
@@ -98,3 +115,52 @@ class DshDriver:
     async def prepare(self, runtime: Any, model: Any) -> None:
         # This checks that the process loaded its permission guard.
         await runtime.prepare(model)
+
+    # Installation and plugin changes belong to this provider. The host
+    # supplies the lifecycle callbacks because it owns the live sessions.
+
+    def bind_plugin_restart(self, restart: Callable[[bool], Awaitable[bool]]) -> None:
+        self.installation.plugin_manager.bind(restart)
+
+    def forget_session(self, session_dir: Path) -> bool:
+        return self.installation.forget_session(session_dir)
+
+    async def status(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self.installation.status)
+
+    @staticmethod
+    async def _while_stopped(stop: StopRuntime, work: Callable[[], Awaitable[Any]]) -> None:
+        if not await stop(work):
+            from nekopower.dsh import DshUnavailable
+
+            raise DshUnavailable("dsh is in use: a commission is running in it")
+
+    async def install(self, stop: StopRuntime, on_progress: Any = None) -> None:
+        # An installation already at the requested version needs no restart.
+        if not await asyncio.to_thread(self.installed):
+            await self._while_stopped(stop, lambda: self.installation.install(on_progress))
+
+    async def uninstall(self, stop: StopRuntime, *, purge: bool = False) -> None:
+        await self._while_stopped(stop, lambda: self.installation.uninstall(purge=purge))
+
+    async def set_preference(self, preference: str) -> None:
+        await asyncio.to_thread(self.installation.set_preference, preference)
+
+    async def plugins(self, runtime: Any) -> dict[str, Any]:
+        running = list(runtime.running_plugins) if runtime is not None else []
+        manager = self.installation.plugin_manager
+        if await asyncio.to_thread(self.installed):
+            await manager.look()
+        return await asyncio.to_thread(manager.overview, running)
+
+    async def restart_for_plugins(
+        self, now: bool, stop: StopRuntime, interrupt: Callable[[str, str], Awaitable[Any]],
+    ) -> bool:
+        async def clear() -> None:
+            await interrupt(self.name, "dsh was ended to start it again with other plugins")
+
+        # Interrupt commissions only when the user explicitly requests it.
+        return await stop(clear=clear if now else None)
+
+    async def close_plugins(self) -> None:
+        await self.installation.plugin_manager.aclose()

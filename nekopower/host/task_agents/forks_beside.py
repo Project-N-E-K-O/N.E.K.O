@@ -413,7 +413,10 @@ class ForksBesideMixin:
         if not self._waits_for(commission_id, main):
             return
         kept = await self._ledger.get_session(main)
-        if kept is None or kept.kind not in PROJECT_KINDS or recorded_capabilities(kept.runtime).owns_transcript or kept.status == "cleared":
+        if (
+            kept is None or kept.kind not in PROJECT_KINDS
+            or recorded_capabilities(kept.runtime).owns_transcript or kept.status == "cleared"
+        ):
             return
         holder = self._held_by.get(main)
         stands = await self._ledger.get(holder) if holder is not None else None
