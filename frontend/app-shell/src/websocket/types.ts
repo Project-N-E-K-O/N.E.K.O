@@ -1,4 +1,4 @@
-import type { WsEventType as RegisteredEvent } from '@neko/shared-contracts/ws-events';
+import type { WsEventType as RegisteredEvent } from '../../../shared-contracts/ws-events';
 
 /**
  * The renderer progressively installs its classic-script APIs on window. Keep the
