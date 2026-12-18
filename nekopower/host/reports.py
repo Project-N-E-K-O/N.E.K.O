@@ -146,12 +146,13 @@ def _wording(question: dict[str, Any]) -> str:
     if category == "managed_delivery" and detail.get("direction") in ("arguments", "result", "value", "content"):
         return f"{category}_{detail['direction']}"
     if category == "run_command":
-        from nekopower.dsh.plugin_command import adds_plugin
+        from nekopower.runtime_drivers import plugin_permission_category
 
         # Told when a plugin is added, never asked about when it is used: the
         # question says what a plugin may do, around the whole command.
-        if adds_plugin(str(detail.get("command") or "")):
-            return "dsh_plugin_add"
+        wording = plugin_permission_category(str(detail.get("command") or ""))
+        if wording is not None:
+            return wording
     if category == "staffing":
         # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
         return f"staffing_{detail.get('action')}"

@@ -1,0 +1,100 @@
+"""dsh's host-side adapter. Importing it must not import the heavy ACP driver."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from typing import Any
+
+from nekopower.runtime_drivers import (
+    RUNTIME_DSH,
+    EventSink,
+    InstalledRuntimeFactory,
+    NativeActions,
+    RuntimeCapabilities,
+)
+
+
+def _gated_tools() -> Collection[str]:
+    from .profile import GATED_TOOLS
+
+    return GATED_TOOLS
+
+
+CAPABILITIES = RuntimeCapabilities(
+    owns_transcript=True,
+    counts_requests=False,
+    per_session_model=False,
+    compaction_is_activity=True,
+    native_actions=NativeActions("dsh_native", "dsh-stock", _gated_tools),
+)
+
+
+def plugin_permission_category(command: str) -> str | None:
+    from .plugin_command import adds_plugin
+
+    return "dsh_plugin_add" if adds_plugin(command) else None
+
+
+class DshDriver:
+    """The installation belongs to the host. Runtime instances belong to Runtimes."""
+
+    name = RUNTIME_DSH
+    capabilities = CAPABILITIES
+
+    def __init__(
+        self, installation: Any, factory: InstalledRuntimeFactory | None = None, *, root: Any = None,
+    ) -> None:
+        if installation is None:
+            from .install import DshInstallation
+
+            installation = DshInstallation(root)
+        self.installation = installation
+        self._factory = factory
+
+    def create(self, on_event: EventSink, host: Any) -> Any:
+        if self._factory is not None:
+            return self._factory(on_event, host, self.installation)
+        from nekopower.dsh import DshRuntime
+
+        return DshRuntime(
+            on_event, host, launch=self.installation.launch,
+            plugin_command=self.installation.plugin_manager.serve_command,
+        )
+
+    def installed(self) -> bool:
+        return self.installation.installed()
+
+    def wanted(self) -> bool:
+        return self.installation.wanted()
+
+    def unsupported_reason(self, model: Any) -> str | None:
+        from .forward import unsupported_reason
+
+        return unsupported_reason(model)
+
+    def retry_seconds(self) -> float:
+        from config.nekopower_settings import DSH_RETRY_SECONDS
+
+        return DSH_RETRY_SECONDS
+
+    def is_unavailable(self, error: Exception) -> bool:
+        from nekopower.dsh import DshUnavailable
+
+        return isinstance(error, DshUnavailable)
+
+    def approve_plugin(self, command: str, directory: str) -> None:
+        self.installation.plugin_manager.approve(command, directory)
+
+    def supports_device_schemas(self, runtime: Any, model: Any) -> bool:
+        supports = getattr(runtime, "supports_device_schemas", None)
+        return supports is not None and supports(model)
+
+    def opened(self, runtime: Any, session_id: str) -> bool:
+        return session_id in runtime.session_ids
+
+    def resumed(self, runtime: Any, session_id: str) -> bool:
+        return runtime.resumed(session_id)
+
+    async def prepare(self, runtime: Any, model: Any) -> None:
+        # This checks that the process loaded its permission guard.
+        await runtime.prepare(model)
