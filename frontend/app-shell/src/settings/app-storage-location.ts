@@ -129,7 +129,10 @@ interface StorageController {
     STORAGE_RESTART_CHANNEL: string;
 }
 
-declare const window: Window & {
+declare const window: Pick<Window,
+    'addEventListener' | 'localStorage' | 'location' | 'innerHeight' | 'innerWidth'
+    | 'confirm' | 'close' | 'setTimeout' | 'clearTimeout'
+> & {
     appStorageLocation?: StorageController;
     __nekoStorageLocationPageId?: string;
     __nekoStorageLocationStartupBarrier?: Promise<StartupDecision>;
@@ -949,7 +952,7 @@ export function init(): void {
     }
 
     async function waitForSystemStatus() {
-        var lastError = null;
+        var lastError: unknown = null;
 
         for (var attempt = 0; attempt < 20; attempt += 1) {
             try {
