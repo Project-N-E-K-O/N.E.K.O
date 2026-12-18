@@ -1,3 +1,4 @@
+import BrowserPairing, { openBrowserPairing } from './BrowserPairing';
 import { ChatScreenVisibilityProvider, useChatScreenVisibility } from './ChatScreenVisibility';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
 import { PowerDetailContext } from './PowerDetailContext';
@@ -262,6 +263,7 @@ export default function ChatWindowRoot(props: ChatWindowProps) {
           onChange={props.onNekoPowerAskWaitingChange} />
         <MinimizedChatMessageReport messages={props.messages || defaultMessages}
           onChange={props.onMinimizedChatMessageChange} />
+        <BrowserPairing />
         <NekoTooltipLayer />
       </ChatScreenVisibilityProvider>
     </PowerDetailContext.Provider>
@@ -700,6 +702,7 @@ export function StoreChatWindowRoot({
     <>
       <StoreSurfaceDispatcher store={store} captionManagedByStore={captionManagedByStore} />
       <StoreMessageReportsHost store={store} />
+      <BrowserPairing />
       <NekoTooltipLayer />
     </>
   ), [store, captionManagedByStore]);
@@ -1757,6 +1760,10 @@ function CompactChatApp({
     if (!text && (theaterActive || catLocalTextOnly || composerAttachments.length === 0)) return;
     // 小剧场激活时不能回退到普通聊天；宿主回调尚未就绪时保留草稿等待重试。
     if (theaterActive && !onTheaterSubmit) return;
+    if (!theaterActive && !catLocalTextOnly && !composerAttachments.length && openBrowserPairing(text)) {
+      setDraft('');
+      return;
+    }
     submittingRef.current = true;
     let shouldRefocusCompactInput = false;
     try {
@@ -1778,7 +1785,7 @@ function CompactChatApp({
         setDraft('');
       }
       restoreCompactExportHistoryToBottomForOutgoingMessage();
-      noteCompactSubmit({ stamp: true, hostResult });
+      noteCompactSubmit({ stamp: true, hostResult, watch: text === '/neko watch' });
       shouldRefocusCompactInput = refocusCompactInput
         && isCompactSurface
         && effectiveCompactChatState === 'input'

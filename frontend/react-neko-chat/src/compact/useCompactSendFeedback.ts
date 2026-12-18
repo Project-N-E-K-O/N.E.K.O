@@ -35,8 +35,14 @@ export function useCompactSendFeedback({
   // 等她回复：发出去时记下当时条上是哪一轮（baselineTurn）。
   // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
   // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean; watch?: boolean } | null>(null);
   const compactAwaitingReplySeqRef = useRef(0);
+  useEffect(() => {
+    // Only an unpaired watch request ends at the setup panel instead of opening a turn.
+    const settleWatch = () => setCompactAwaitingReply(current => current?.watch ? null : current);
+    window.addEventListener('neko:browser-pairing-prompt', settleWatch);
+    return () => window.removeEventListener('neko:browser-pairing-prompt', settleWatch);
+  }, []);
   // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
   const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
     && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
@@ -68,7 +74,7 @@ export function useCompactSendFeedback({
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
   // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
-  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean; hostResult?: unknown }) => {
+  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean; hostResult?: unknown; watch?: boolean }) => {
     if (!isCompactSurface) return;
     guardCompactPointerHard();
     if (options?.stamp) startCompactSendStamp();
@@ -78,7 +84,12 @@ export function useCompactSendFeedback({
     const hostResult = options?.hostResult;
     if (hostResult === false) return;
     compactAwaitingReplySeqRef.current += 1;
-    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: getCompactPreviewTurnKey(compactMessagePreview), since: Date.now() };
+    const awaiting = {
+      id: compactAwaitingReplySeqRef.current,
+      baselineTurn: getCompactPreviewTurnKey(compactMessagePreview),
+      since: Date.now(),
+      watch: options?.watch,
+    };
     setCompactAwaitingReply(awaiting);
     if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
       // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动

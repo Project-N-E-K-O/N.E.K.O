@@ -761,7 +761,15 @@ app.add_middleware(
 from utils.instance_access import InstanceAccessMiddleware
 from main_routers.card_drop_router import authorize_community_handoff
 app.add_middleware(InstanceAccessMiddleware, community_handoff_authorizer=authorize_community_handoff)
-app.add_middleware(HostOriginGuardMiddleware)
+
+
+def _paired_caption_extension(scope):
+    from main_routers.browser_viewing import paired_caption_extension
+
+    return paired_caption_extension(scope)
+
+
+app.add_middleware(HostOriginGuardMiddleware, paired_extension=_paired_caption_extension)
 
 
 @app.exception_handler(MaintenanceModeError)

@@ -4564,6 +4564,17 @@
         var lastTurnRequestId = '';   // 最近一句开了普通回复轮（置了 pendingTextTurnSubmitAt）的请求
         var lastSessionStartRequestId = '';   // 最近一次顺带开文本会话的那句（当前会话归它）
 
+        // An unpaired /neko watch was handled by the setup panel. Only end this
+        // request's pending indicator; a later message may be awaiting its own reply.
+        mod.finishPairingPrompt = function (requestId) {
+            const id = String(requestId || '');
+            if (!id || id !== lastTurnRequestId) return;
+            lastTurnRequestId = '';
+            S.pendingTextTurnSubmitAt = 0;
+            window.dispatchEvent(new Event('neko:browser-pairing-prompt'));
+            window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+        };
+
         function rememberSentTextSubmission(requestId, messageId, opensTurn, startedSession) {
             if (!requestId) return;
             if (opensTurn) lastTurnRequestId = String(requestId);
