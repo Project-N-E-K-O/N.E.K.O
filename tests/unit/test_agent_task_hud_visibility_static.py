@@ -98,7 +98,7 @@ def test_floating_window_label_is_localized_in_all_supported_locales():
 @pytest.mark.unit
 def test_status_refresh_does_not_overwrite_cross_window_hud_preference():
     source = read_path_or_parts(APP_AGENT_PATH)
-    check_start = source.index("function checkAndToggleTaskHUD(event)")
+    check_start = source.index("function checkAndToggleTaskHUD(")
     check_end = source.index("window.checkAndToggleTaskHUD =", check_start)
     check_block = source[check_start:check_end]
 

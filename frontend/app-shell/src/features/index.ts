@@ -1,5 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { init as initAgent } from './app-agent.js';
+import { init as initAgent } from './app-agent';
 import { init as initAutoGoodbye } from './app-auto-goodbye';
 import { init as initAutostartPrompt } from './app-autostart-prompt';
 import { init as initAutostartProvider } from './app-autostart-provider';
