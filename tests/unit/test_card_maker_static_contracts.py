@@ -37,6 +37,10 @@ MODEL_MANAGER_PART_NAMES = (
     "vrm-emotion-source.js",
     # Optional workshop UI must load before the page controller mounts it.
     "model-workshop.js",
+    "delete-modal-focus.js",
+    "mmd-delete-modals.js",
+    "vrm-expression-controls.js",
+    "lighting-mmd-controls.js",
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
