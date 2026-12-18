@@ -144,6 +144,8 @@ class ProactiveContextAssembler(SessionCollaborator):
         also forbids desktop fallback if the frontend fails to answer.
         Neither path draws the avatar annotation; the caller owns that step.
         """
+        from . import proactive as bridge
+
         host = self._host
         # Service callers pass their own round ID, never borrow the shared ID.
         # Standalone callers get a fresh ID on each request and own only that
@@ -154,8 +156,8 @@ class ProactiveContextAssembler(SessionCollaborator):
             request_id = uuid4().hex
         records: list[_PendingScreenshot] = []
         try:
-            return await self._capture_fresh_screenshot(
-                timeout, allow_backend_fallback=allow_backend_fallback,
+            return await bridge.ProactiveMixin._capture_fresh_screenshot(
+                host, timeout, allow_backend_fallback=allow_backend_fallback,
                 request_id=request_id, scoped=scoped, records=records,
             )
         finally:
@@ -193,7 +195,7 @@ class ProactiveContextAssembler(SessionCollaborator):
 
         if not still_owned():
             return FreshScreenshot(declined=True)
-        if await self._proactive_screenshot_declined() or not still_owned():
+        if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
             return FreshScreenshot(declined=True)
 
         # Strategy 1: frontend WebSocket screenshot.
@@ -239,7 +241,7 @@ class ProactiveContextAssembler(SessionCollaborator):
                             host.lanlan_name, comp_err,
                         )
                     # Privacy may be enabled while waiting for the frontend or compressing; legacy clients must honor it too.
-                    if await self._proactive_screenshot_declined() or not still_owned():
+                    if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
                         return FreshScreenshot(declined=True)
                     return FreshScreenshot(
                         b64=b64, source="websocket", avatar_position=ws_av_pos,
@@ -253,7 +255,7 @@ class ProactiveContextAssembler(SessionCollaborator):
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():
             return FreshScreenshot(declined=True)
-        if await self._proactive_screenshot_declined() or not still_owned():
+        if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
             return FreshScreenshot(declined=True)
         if not allow_backend_fallback:
             # No new desktop capture; an ordinary timeout may still reuse the
@@ -293,7 +295,7 @@ class ProactiveContextAssembler(SessionCollaborator):
                     )
 
                 jpg_bytes = await asyncio.to_thread(_capture_and_compress)
-                if await self._proactive_screenshot_declined() or not still_owned():
+                if await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned():
                     return FreshScreenshot(declined=True)
                 b64_str = b64mod.b64encode(jpg_bytes).decode('utf-8')
                 logger.info("[%s] request_fresh_screenshot: 后端 pyautogui 兜底成功 (%dKB)", host.lanlan_name, len(jpg_bytes) // 1024)
@@ -305,7 +307,7 @@ class ProactiveContextAssembler(SessionCollaborator):
 
         # Recheck privacy after capture errors so a refusal is not treated as an ordinary failure that permits reusing an old image.
         return FreshScreenshot(declined=(
-            await self._proactive_screenshot_declined() or not still_owned()
+            await bridge.ProactiveMixin._proactive_screenshot_declined(host) or not still_owned()
         ))
 
     def resolve_screenshot_request(

@@ -86,7 +86,9 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             )
 
         def _round_owned() -> bool:
-            return self._proactive_round_owned(round_id)
+            # Keep the original class lookup for late patches and unbound
+            # calls on partial managers, including checks after an await.
+            return bridge.ProactiveMixin._proactive_round_owned(host, round_id)
 
         if not _round_owned():
             return False
@@ -219,17 +221,19 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         expected_round_id: when supplied, drop if the proactive round was retired
         (e.g. by a session restart) while this call waited for the TTS lock.
         """
+        from . import proactive as bridge
+
         host = self._host
         if getattr(host, "_takeover_active", False):
             return False
-        if not self._proactive_round_owned(expected_round_id):
+        if not bridge.ProactiveMixin._proactive_round_owned(host, expected_round_id):
             return False
         if not host.use_tts:
             return True
         async with host.tts_cache_lock:
             if getattr(host, "_takeover_active", False):
                 return False
-            if not self._proactive_round_owned(expected_round_id):
+            if not bridge.ProactiveMixin._proactive_round_owned(host, expected_round_id):
                 logger.debug("feed_tts_chunk drop: proactive round retired len=%d", len(text))
                 return False
             if expected_speech_id is not None and host.current_speech_id != expected_speech_id:
@@ -335,6 +339,8 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         (_record_proactive_chat / topic usage / surfaced reflection etc.), so
         undelivered content is never recorded as "delivered".
         """
+        from . import proactive as bridge
+
         host = self._host
         async with host._proactive_write_lock:
             if expected_speech_id is not None and host.current_speech_id != expected_speech_id:
@@ -343,7 +349,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                     host.lanlan_name, expected_speech_id, host.current_speech_id,
                 )
                 return False
-            if not self._proactive_round_owned(expected_round_id):
+            if not bridge.ProactiveMixin._proactive_round_owned(host, expected_round_id):
                 logger.info(
                     "[%s] finish_proactive_delivery skip: proactive round retired",
                     host.lanlan_name,
@@ -395,7 +401,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             }
 
             def may_publish() -> bool:
-                if not self._proactive_round_owned(expected_round_id):
+                if not bridge.ProactiveMixin._proactive_round_owned(host, expected_round_id):
                     return False
                 # Only the caller knows whether text is the first output:
                 # enabling TTS does not mean it accepted the first chunk.
