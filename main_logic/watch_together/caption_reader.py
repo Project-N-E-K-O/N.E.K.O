@@ -31,15 +31,16 @@ One JSON object with exactly these fields if reacting:
 setup: zero-based earlier cue index.
 earlier, now: distinct verbatim 2-64 character quotes from setup and LAST.
 relation: one English literal, no explanation: {','.join(map(json.dumps, _RELATIONS))}.
-changes: indices strictly between setup and LAST altering this premise in order,
-negative to withdraw, positive to reinstate. Empty array if none.
-facts: start an array with one exact span of either quote. Append the names
-supported by the cited cues in participant order, prefixed + for the established
-role/outcome or - for its opposite.
+changes: array, one integer per intervening cue in order, excluding both cited cues.
+0 unchanged, -1 withdrawn, 1 reinstated. Only statements can change a premise.
+facts: array starting with a literal detail from either quote. Append exact participant
+names in order, prefixed + for the established outcome, - for its opposite, ~ for a neutral mention.
 line: personal spoken reaction in character, requested language, at most %d characters.
-claims: start an array with the exact span in line reacting to that detail.
-Independently append names asserted by line in the same signed format.
-Use exact names. For no named roles keep just the span. Do not reverse participants."""
+claims: array starting with the corresponding span in line. Independently append names
+mentioned in line in order, with the same signs. For a translated name, write
+the sign followed by original=translation using exact spans. Omit names if none.
+For a paraphrase without a shared detail or participant, start both arrays with a
+pair of spans instead: one per quote in order, then their distinct counterparts in line."""
 
 
 _DISTANT_QUOTE = """
@@ -141,53 +142,107 @@ def _cited_row(caption: str, quote: str) -> str:
     return cited
 
 
-def _live_premise(changes, start: int, last: int) -> bool:
-    """A revision must be an observed, later cue. Never accept a withdrawn basis."""
-    if not isinstance(changes, list) or len(changes) > last - start - 1:
+def _live_premise(changes, intervening) -> bool:
+    """Require an explicit disposition even for unchanged intermediate cues."""
+    if not isinstance(changes, list) or len(changes) != len(intervening):
         return False
-    for change in changes:
-        if type(change) is not int or not start < abs(change) < last:
+    active = True
+    for change, cue in zip(changes, intervening):
+        if type(change) is not int or change not in (-1, 0, 1):
             return False
-        start = abs(change)
-    return not changes or changes[-1] > 0
+        if change:
+            rows = cue.splitlines()
+            if (not any(sentence_end(row) == "statement" for row in rows)
+                    or any(sentence_end(row) == "question" for row in rows)):
+                return False
+            active = change > 0
+    return active
 
 
-def _roles(values, *rows):
+def _roles(values, *rows, translated=False):
     """Signed, ordered roles use literal names. Do not infer facts from surface wording."""
     if not isinstance(values, list) or len(values) > 6:
         return None
     roles = {}
+    displayed = set()
     for item in values:
-        if not isinstance(item, str) or not 2 <= len(item) <= 65 or item[0] not in "+-":
+        if not isinstance(item, str) or not 2 <= len(item) <= 130 or item[0] not in "+-~":
             return None
-        name = item[1:]
-        if (name.strip() != name or not _words(name) or name in roles
-                or not any(_quoted(name, row) for row in rows)):
+        name, separator, alias = item[1:].partition("=")
+        if separator and (not translated or "=" in alias):
             return None
-        roles[name] = item[0]
+        label = alias if separator else name
+        if (not _span(name) or not _span(label) or name in roles or label.casefold() in displayed
+                or not any(_quoted(label, row) for row in rows)):
+            return None
+        roles[name] = item[0], label
+        displayed.add(label.casefold())
     return roles
+
+
+def _span(value) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 64
+            and bool(_words(value)) and value.strip() == value)
+
+
+def _links(evidence, reaction, quotes, line, named):
+    """A single shared detail, or two separately verifiable links for a paraphrase."""
+    if _span(evidence) and _span(reaction):
+        if not any(_quoted(evidence, quote) for quote in quotes) or not _quoted(reaction, line):
+            return False
+        spoken = line.casefold()
+        return (named or any(_quoted(part.casefold(), spoken) for part in (evidence, *quotes))
+                or any(_quoted(reaction.casefold(), quote.casefold()) for quote in quotes))
+    if not all(isinstance(spans, list) and len(spans) == 2
+               and all(_span(part) for part in spans) for spans in (evidence, reaction)):
+        return False
+    if (not all(_quoted(part, quote) for part, quote in zip(evidence, quotes))
+            or not all(_quoted(part, line) for part in reaction)):
+        return False
+    # Do not turn one occurrence or the same detail repeated twice into two links.
+    for left, right in (evidence, reaction):
+        if _words(left) in _words(right) or _words(right) in _words(left):
+            return False
+    a, b = reaction
+    return line.find(a) + len(a) <= line.rfind(b) or line.find(b) + len(b) <= line.rfind(a)
 
 
 def _consistent(value, pair) -> bool:
     """The model labels meaning once. Verify its claims against independent source spans."""
     line = value["line"]
     evidence, reaction = value["facts"], value["claims"]
-    for parts in (evidence, reaction):
-        if not isinstance(parts, list) or not parts:
-            return False
-        span = parts[0]
-        if not isinstance(span, str) or not 1 <= len(span) <= 64 or not _words(span) or span.strip() != span:
-            return False
-    if (not any(_quoted(evidence[0], quote) for quote in (value["earlier"], value["now"]))
-            or not _quoted(reaction[0], line)):
+    if not all(isinstance(parts, list) and parts for parts in (evidence, reaction)):
         return False
     facts = _roles(evidence[1:], *pair)
-    claims = _roles(reaction[1:], line)
+    claims = _roles(reaction[1:], line, translated=True)
     if facts is None or claims is None:
         return False
-    # A comment may mention fewer participants, never invent one, reverse
-    # their roles, or swap the sign of a resolved outcome.
-    return [(name, sign) for name, sign in facts.items() if name in claims] == list(claims.items())
+    quotes = value["earlier"], value["now"]
+    if not _links(evidence[0], reaction[0], quotes, line, bool(claims)):
+        return False
+    asserted = [(name, sign) for name, (sign, _) in claims.items()]
+    if [(name, sign) for name, (sign, _) in facts.items() if name in claims] != asserted:
+        return False
+    if not facts or sentence_end(line) == "question":
+        return True
+    # Verify actual mentions, not just the order of the submitted labels.
+    # Compare the source identities, but find their offsets in the spoken language.
+    labels = {name: label for name, (_, label) in claims.items()}
+    if any(_quoted(name, line) and labels.get(name) != name for name in facts):
+        return False
+    if sorted(labels, key=lambda name: line.index(labels[name])) != list(claims):
+        return False
+    if not claims and not isinstance(evidence[0], list):
+        return False
+    # A resolved role plus the other cue's distinct quoted subject needs
+    # explicit attribution even if the selected excerpt spans the whole line.
+    # Neutral references carry a separate sign, never an asserted outcome.
+    earlier = quotes[0]
+    if (_quoted(earlier, line) and not _quoted(earlier, pair[1])
+            and any(_quoted(name, pair[1]) and sign != "~" for name, (sign, _) in facts.items())
+            and not any(name in earlier or earlier in name for name in claims)):
+        return False
+    return True
 
 
 def _valid(value, lines, limit):
@@ -213,7 +268,7 @@ def _valid(value, lines, limit):
 
     first, last, spoken = map(_words, (earlier, now, line))
 
-    if not _live_premise(value["changes"], index, len(lines) - 1):
+    if not _live_premise(value["changes"], lines[index + 1:-1]):
         return False
     rows = _cited_row(lines[index], earlier), _cited_row(lines[-1], now)
     if not _consistent(value, rows):
@@ -282,7 +337,7 @@ async def review(
         if all(_words(caption) == ending for caption in lines[:-1]):
             return None
         def field(text):
-            return text.replace("======", "===\u200b===")
+            return text.replace("=", "=\u200b")
 
         system = WATCH_TOGETHER_CAPTION_DIRECTOR.format(
             character=field(character), language=field(language), persona=await atruncate_to_tokens(field(persona), 512)

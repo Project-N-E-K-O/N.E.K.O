@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 _LINES = ("他说这回绝不加班。", "灯还亮着。", "结果又是凌晨两点。")
 _RESULT = {
     "setup": 0, "earlier": "绝不加班", "now": "凌晨两点", "relation": "reversal",
-    "line": "加班倒挺守时的。", "facts": ["加班"], "claims": ["加班"], "changes": [],
+    "line": "加班倒挺守时的。", "facts": ["加班"], "claims": ["加班"], "changes": [0],
 }
 _RAW = json.dumps(_RESULT, ensure_ascii=False)
 _BASE = {
@@ -44,7 +44,7 @@ async def _run(**override):
 async def test_same_ending_keeps_the_submitted_premise_and_its_angle(monkeypatch):
     second = ("钟表师保证这座钟修好了。", *_LINES[1:])
     other = {**_RESULT, "earlier": "钟修好了", "line": "钟修好了，时间还没修好。",
-             "facts": ["钟"], "claims": ["钟"]}
+             "facts": ["钟修好"], "claims": ["钟修好"]}
     for lines, reply in [(_LINES, _RESULT), (second, other)]:
         factory, client = _stub(monkeypatch, json.dumps(reply))
         job = {"unrelated": "unshared"}
@@ -90,7 +90,8 @@ async def test_same_ending_cannot_swap_the_named_actor_behind_valid_quotes(monke
 
 
 async def test_translation_keeps_source_quotes_but_does_not_require_latin_in_han(monkeypatch):
-    reply = {**_RESULT, "line": "Overtime again!", "claims": ["Overtime"]}
+    reply = {**_RESULT, "line": "Overtime again!", "facts": [["加班", "凌晨两点"]],
+             "claims": [["Overtime", "again"]]}
     _stub(monkeypatch, json.dumps(reply))
     assert await _run(language="en") == reply
 
@@ -299,12 +300,12 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
     ("Ann never wins.", "Ann", "Noteworthy.", "worthy", "Ann wins by a whisker!", ["+Ann"], ["+Ann"], False),
     ("Ann never wins.", "Ann", "Rank 212.", "12", "Ann wins by a whisker!", ["+Ann"], ["+Ann"], False),
     ("Ann never wins.", "Ann", "Rank 12.", "12", "Ann won a dozen places!", ["+Ann"], ["+Ann"], True),
-    ("Котик пришёл.", "Кот", "Уже съел!", "съел", "У кота свой план!", [], [], False),
-    ("Кот не хочет.", "Кот", "Уже съел!", "съел", "У кота свой план!", [], [], True),
+    ("Котик пришёл.", "Кот", "Уже съел!", "съел", "У кота свой план!", [["Кот", "съел"]], [["кота", "план"]], False),
+    ("Кот не хочет.", "Кот", "Уже съел!", "съел", "У кота свой план!", [["Кот", "съел"]], [["кота", "план"]], True),
     ("只点和牛。", "和牛", "最后一份没了。", "最后一份", "和牛也得抢号啊！", [], [], True),
     ("はなは少食だ。", "はな", "もう完食？", "完食", "はな、もう完食？", [], [], True),
     ("猫の本を買った。", "猫の本", "猫が書いた。", "猫が", "猫が作者だった！", [], [], True),
-    ("按A计划来。", "A计划", "马上换方案！", "换方案", "Plan A lasted a second!", [], [], True),
+    ("按A计划来。", "A计划", "马上换方案！", "换方案", "Plan A lasted a second!", [["A计划", "换方案"]], [["Plan A", "lasted"]], True),
     ("Will went last.", "Will", "First place!", "First place", "Will finally wins!", ["+Will"], ["+Will"], True),
     ("민지는 안 먹는대.", "민지", "벌써 다 먹었어.", "다 먹었어", "민수의 빈 접시 마술!", ["+민지"], ["+민수"], False),
     ("민지는 안 먹는대.", "민지", "벌써 다 먹었어.", "다 먹었어", "민지의 빈 접시 마술!", ["+민지"], ["+민지"], True),
@@ -314,8 +315,10 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
 async def test_check_both_source_spans_and_final_line_once(
     monkeypatch, caption, focus, ending, payoff, quip, facts, claims, keep,
 ):
+    paired = facts and isinstance(facts[0], list)
     reply = {"setup": 0, "earlier": focus, "now": payoff, "relation": "callback", "line": quip,
-             "changes": [], "facts": [focus, *facts], "claims": [quip, *claims]}
+             "changes": [], "facts": facts if paired else [focus, *facts],
+             "claims": claims if paired else [quip, *claims]}
     _, client = _stub(monkeypatch, json.dumps(reply))
     job = {}
     actual = await _run(lines=(caption, ending), length="natural", job=job)
@@ -380,12 +383,12 @@ async def test_check_both_source_spans_and_final_line_once(
     ("冠军是小林。", "冠军", "小林赢啦！", ["+小林"], ["+小林"], True),
     ("冠军是小林和小乔。", "小乔", "小林赢啦！", ["+小林", "+小乔"], ["+小林"], True),
     ("结果小乔赢了。", "赢了", "小林赢了吗？", ["+小乔"], [], True),
-    ("结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔"], [], True),
+    ("结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔", "~小林"], ["~小林"], True),
     ("结果小乔赢了。", "赢了", "小林输了喵！", ["+小乔", "-小林"], ["-小林"], True),
     ("结果小乔没赢。", "没赢", "小林赢啦！", ["-小乔", "+小林"], ["+小林"], True),
     ("结果小乔赢了。", "小乔", "小林赢了吗？", ["+小乔"], [], True),
     ("结果，小乔夺冠了。", "小乔", "小林夺冠了喵！", ["+小乔"], ["+小林"], False),
-    ("然而小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔"], [], True),
+    ("然而小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔", "~小林"], ["~小林"], True),
     ("结果小林没通关。", "通关", "小林通关了吗？", ["-小林"], [], True),
     ("小林没赢。", "没赢", "小林赢啦！", ["-小林"], ["+小林"], False),
     ("小林输了。", "小林输", "小林没有输呀！", ["-小林"], ["+小林"], False),
@@ -401,14 +404,14 @@ async def test_check_both_source_spans_and_final_line_once(
     ("冠军是小乔。", "小乔", "冠军是小林喵！", ["+小乔"], ["+小林"], False),
     ("小乔夺冠了。", "小乔", "小林夺冠了喵！", ["+小乔"], ["+小林"], False),
     ("小乔夺冠了。", "小乔", "小林夺冠了吗？", ["+小乔"], [], True),
-    ("小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔"], [], True),
+    ("小乔夺冠了。", "小乔", "小林的冠军梦要延期啦！", ["+小乔", "~小林"], ["~小林"], True),
 ])
 async def test_exact_quotes_cannot_license_an_invented_figure_or_flipped_assertion(
     monkeypatch, payoff, quote, quip, facts, claims, keep,
 ):
     lines = ("小林担心只得10分。", "旁边的答题者得了99分。", payoff)
     reply = {"setup": 0, "earlier": "小林", "now": quote, "relation": "answer", "line": quip,
-             "changes": [], "facts": ["小林", *facts], "claims": [quip, *claims]}
+             "changes": [0], "facts": ["小林", *facts], "claims": [quip, *claims]}
     _, client = _stub(monkeypatch, json.dumps(reply))
     job = {}
     result = await _run(lines=lines, job=job)
@@ -439,9 +442,12 @@ async def test_exact_quotes_cannot_license_an_invented_figure_or_flipped_asserti
 ])
 async def test_played_withdrawal_breaks_a_prior_premise(monkeypatch, between, setup, changes, keep):
     lines = ("低分的人今天洗碗。", "围裙挂在门后。", *between, "这轮比分是多少？", "阿桃九分，小谷三分。")
+    # Preserve the old sparse annotations as the independent source of
+    # expected withdrawal and restoration positions for these fixtures.
+    timeline = [int(i in changes) - int(-i in changes) for i in range(setup + 1, len(lines) - 1)]
     answer = {"setup": setup, "earlier": lines[setup], "now": lines[-1],
               "relation": "callback", "line": "小谷要洗碗咯，快去围裙！",
-              "changes": changes, "facts": ["洗碗", "+小谷"], "claims": ["洗碗", "+小谷"]}
+              "changes": timeline, "facts": ["洗碗", "+小谷"], "claims": ["洗碗", "+小谷"]}
     _, client = _stub(monkeypatch, json.dumps(answer))
     job = {}
     result = await _run(lines=lines, job=job, length="natural")
@@ -501,15 +507,15 @@ async def test_numeric_label_does_not_supply_a_second_language_for_a_reveal():
     ("結果小喬贏了。", "贏了", "小林贏啦！", ["+小喬"], ["+小林"], False),
     ("冠军是小乔。", "冠军", "冠军是小林喵！", ["+小乔"], ["+小林"], False),
     ("主持人：结果小乔赢了。", "赢了", "小林赢了吗？", ["+小乔"], [], True),
-    ("主持人：结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔"], [], True),
+    ("主持人：结果小乔赢了。", "赢了", "小林这回碰上克星啦！", ["+小乔", "~小林"], ["~小林"], True),
     ("结果小乔赢了。", "赢了", "小林最怕决赛，结果小乔赢了。", ["+小乔"], ["+小乔"], False),
     ("结果小乔赢了。", "赢了", "结果小乔赢了！小林最怕决赛。", ["+小乔"], ["+小乔"], False),
-    ("结果小乔赢了。", "赢了", "小林最怕决赛，结果碰上克星！", ["+小乔"], [], True),
+    ("结果小乔赢了。", "赢了", "小林最怕决赛，结果碰上克星！", ["+小乔", "~小林"], ["~小林"], True),
 ])
 async def test_full_setup_quote_still_needs_a_grounded_reaction(monkeypatch, payoff, quote, quip, facts, claims, keep):
     lines = ("小林最怕决赛。", "这次谁赢了？", payoff)
     reply = {"setup": 0, "earlier": "小林最怕决赛", "now": quote, "relation": "answer", "line": quip,
-             "changes": [], "facts": ["小林", *facts], "claims": [quip, *claims]}
+             "changes": [0], "facts": ["小林", *facts], "claims": [quip, *claims]}
     _, client = _stub(monkeypatch, json.dumps(reply))
     assert await _run(lines=lines, job={}) == (reply if keep else None)
     client.ainvoke.assert_awaited_once()
@@ -517,6 +523,7 @@ async def test_full_setup_quote_still_needs_a_grounded_reaction(monkeypatch, pay
 
 @pytest.mark.parametrize("candidate,claimed,keep", [
     ("小蓝赢了。", ["+小蓝"], False),
+    ("小蓝赢了。", [], False),
     ("小蓝果然赢了！", ["+小蓝"], False),
     ("夺冠的是小黄，猜错啦。", ["+小黄"], True),
     ("小蓝夺冠了！", ["+小黄"], False),
@@ -536,7 +543,7 @@ async def test_result_role_and_sign_are_independent_of_adjacent_wording(monkeypa
     {"claims": ["+加班"]}, {"claims": "加班"}, {"claims": [True]},
     {"facts": ["不在引文"]}, {"claims": ["没说过"]}, {"facts": []}, {"claims": []},
     {"facts": [], "claims": [], "changes": []},
-    {"changes": [1, -1]}, {"changes": [2]}, {"changes": [True]}, {"changes": [0]},
+    {"changes": [1, -1]}, {"changes": [2]}, {"changes": [True]}, {"changes": []},
 ])
 async def test_evidence_schema_fails_closed(monkeypatch, patch):
     _, client = _stub(monkeypatch, json.dumps({**_RESULT, **patch}))
@@ -556,7 +563,7 @@ async def test_old_incomplete_shape_is_not_retried_or_forwarded(monkeypatch):
 async def test_reaction_can_paraphrase_without_sharing_a_trigger_word(monkeypatch):
     lines = ("我不饿。", "再来两碗。")
     verdict = dict(setup=0, earlier="不饿", now="两碗", relation="reversal", line="饭量比嘴诚实。",
-                   facts=["不饿"], claims=["嘴诚实"], changes=[])
+                   facts=[["不饿", "两碗"]], claims=[["嘴诚实", "饭量"]], changes=[])
     _, client = _stub(monkeypatch, json.dumps(verdict))
     assert await _run(lines=lines) == verdict
     client.ainvoke.assert_awaited_once()
@@ -565,7 +572,7 @@ async def test_reaction_can_paraphrase_without_sharing_a_trigger_word(monkeypatc
 async def test_caption_envelope_preserves_literal_data_for_both_messages(monkeypatch):
     lines = ("原来======这是字幕", "后来竟然换了场地")
     _, client = _stub(monkeypatch, "{}")
-    assert await _run(lines=lines, character="a======b", persona="c======d") is None
+    assert await _run(lines=lines, character="a======b", persona="c============d") is None
     messages, = client.ainvoke.await_args.args
     assert messages[0]["content"].count("======") == 4
     raw = messages[1]["content"][0]["text"]
@@ -591,3 +598,114 @@ async def test_non_named_ellipsis_and_unfamiliar_quote_lead_are_structural():
         assert _indices((start, (other, 42.0))) == ()
     assert _indices((start, ("小萤：现在改主意了。", 8.0), repeat)) == ()
     assert _indices((start, ("小北：谁也不准抢我的花盆。", 8.0), repeat)) == ()
+
+
+@pytest.mark.parametrize("timeline,accept", [
+    ([], False), ([-1, 1], False), ([-1, 0], False), ([0, -1], False),
+])
+async def test_review_all_intervening_cues_and_questions_are_not_reinstatements(monkeypatch, timeline, accept):
+    lines = ("低分的人今天洗碗。", "刚才的玩法不算。", "这轮比分是多少？", "阿桃九分，小谷三分。")
+    reply = dict(setup=0, earlier=lines[0], now=lines[-1], relation="callback",
+                 line="小谷要洗碗咯。", changes=timeline, facts=["洗碗", "+小谷"], claims=["洗碗", "+小谷"])
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines) == (reply if accept else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("middle,changes,accept", [
+    (("Cancelled.", "Reinstated."), [-1, 1], True),
+    (("Cancelled.", "Reinstated?"), [-1, 1], False),
+    (("Cancelled.", "Are we back?\nWieder da."), [-1, 1], False),
+    (("Cancelled.", "Reinstated.", "Cut to black."), [-1, 1, 0], True),
+    (("Cancelled.", "Reinstated."), [-1], False),
+    (("Cancelled.", "Reinstated."), [-1, True], False),
+    (("Cancelled.", "Reinstated."), [-1, 0.5], False),
+])
+async def test_review_reinstatement_requires_an_observed_statement(monkeypatch, middle, changes, accept):
+    lines = ("No dessert tonight.", *middle, "Last slice gone!")
+    reply = dict(setup=0, earlier="dessert", now="slice", relation="callback", line="Dessert on cue!",
+                 facts=["dessert"], claims=["Dessert"], changes=changes)
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines) == (reply if accept else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("premise,ending,earlier,now,line,facts,claims,accept", [
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["赢了"], False),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["小蓝"], False),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄"], ["小蓝赢了。"], False),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝好遗憾。", ["小黄", "+小黄", "~小蓝"], ["小蓝", "~小蓝"], True),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了。", ["小黄", "+小黄", "~小蓝"], ["小蓝", "+小蓝"], False),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝果然赢了！", ["小黄", "+小黄"], ["赢了"], False),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小蓝赢了吗？", ["小黄", "+小黄"], ["赢了"], True),
+    ("小蓝稳赢？", "冠军是小黄。", "小蓝", "小黄", "小黄赢了。", ["小黄", "+小黄"], ["赢了", "+小黄"], True),
+    ("小林：以后不吃小蛋糕了。", "小乔：我刚才说的「以后不吃小蛋糕了」，其实是明天。",
+     "小林", "明天", "小林又改口了！", ["小林", "+小乔"], ["改口"], False),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it!",
+     ["gave", "+Lila", "+Mira"], ["gave"], False),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it!",
+     ["gave", "+Lila", "+Mira"], ["gave", "+Lila", "+Mira"], False),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Mira gave Lila it?",
+     ["gave", "+Lila", "+Mira"], ["gave"], True),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave", "Lila gave Mira a lifeline!",
+     ["gave", "+Lila", "+Mira"], ["gave", "+Lila", "+Mira"], True),
+])
+async def test_review_participants_match_the_displayed_claim(monkeypatch, premise, ending, earlier, now,
+                                                             line, facts, claims, accept):
+    reply = dict(setup=0, earlier=earlier, now=now, relation="answer", line=line, facts=facts,
+                 claims=claims, changes=[])
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=(premise, ending), length="natural") == (reply if accept else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("facts,claims,line,accept", [
+    (["加班"], ["芭蕾舞"], "楼下的芭蕾舞真好看。", False),
+    (["加班"], ["加班"], "加班也太准时了。", True),
+    ([["加班", "凌晨两点"]], [["下班", "天亮"]], "下班就快天亮了。", True),
+    ([["加班", "凌晨两点"]], [["天亮", "天亮了"]], "下班就快天亮了。", False),
+    ([["加班", "绝不"]], [["下班", "天亮"]], "下班就快天亮了。", False),
+    ([["加班", "凌晨两点"]], ["芭蕾舞"], "楼下的芭蕾舞真好看。", False),
+    ([["加班", "凌晨两点"]], [["下班", "无关"]], "下班就快天亮了。", False),
+])
+async def test_review_unrelated_literal_spans_or_paired_rephrasing(monkeypatch, facts, claims, line, accept):
+    reply = {**_RESULT, "line": line, "facts": facts, "claims": claims, "changes": []}
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=(_LINES[0], _LINES[-1])) == (reply if accept else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("line,role,keep", [
+    ("The shopkeeper took the fish!", "+店主=shopkeeper", True),
+    ("The shopkeeper took the fish!", "", False),
+    ("Xiaoju took the fish away!", "", False),
+    ("Xiaoju took the fish away!", "+小橘=Xiaoju", False),
+    ("Xiaoju took the fish away!", "+店主=shopkeeper", False),
+    ("The shopkeeper took the fish!", "-店主=shopkeeper", False),
+    ("The shopkeeper took the fish!", "+店主=shop", False),
+    ("The shopkeeper took the fish!", "+=shopkeeper", False),
+    ("The shopkeeper took the fish!", "+店主=", False),
+])
+async def test_translated_role_ties_source_name_to_spoken_span(monkeypatch, line, role, keep):
+    lines = ("老板说店主会把鱼留给小橘。", "结果店主把鱼端走了。")
+    reply = dict(setup=0, earlier="留给小橘", now="店主把鱼端走了", relation="contrast", line=line,
+                 facts=["店主把鱼端走了", "+店主"], claims=["took the fish"] + ([role] if role else []), changes=[])
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines, length="expanded", language="en") == (reply if keep else None)
+    client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("roles,keep", [
+    (["+Mae=梅", "+Lou=露"], True),
+    (["+Mae=露", "+Lou=梅"], False),
+    (["+Mae=露", "+Lou=露"], False),
+    (["+Mae=梅", "+Lou=海"], False),
+    (["+Lou=露", "+Mae=梅"], False),
+])
+async def test_translated_roles_preserve_participant_order(monkeypatch, roles, keep):
+    lines = ("Whose little boat?", "Mae lent Lou her boat.")
+    reply = dict(setup=0, earlier="little boat", now="lent", relation="answer", line="梅把小船借给露啦。",
+                 facts=["lent", "+Mae", "+Lou"], claims=["借给", *roles], changes=[])
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=lines) == (reply if keep else None)
+    client.ainvoke.assert_awaited_once()

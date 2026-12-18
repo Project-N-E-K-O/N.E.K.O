@@ -489,3 +489,70 @@ async def test_context_and_highlights_share_spend_across_a_burst_and_window(monk
     now += 3600
     assert small.spend()
     assert not small.spend(context=True)
+
+
+@pytest.mark.parametrize("veto", ["preflight", "reserve", "no_dispatch", "sent", "interrupted"])
+async def test_only_an_unsent_native_context_can_review_a_fresh_edit(player, monkeypatch, veto):
+    p = player
+    p.release.set()
+    original = caption_reader.review
+    reader = None
+
+    async def initial(**kw):
+        if veto == "reserve":
+            # The first version cannot leave enough time for display.
+            with monkeypatch.context() as local:
+                local.setattr(reader, "_reserve", 8)
+                assert not kw["before_request"]()
+        elif veto == "sent":
+            assert kw["before_request"]()
+        elif veto == "preflight":
+            pytest.fail("preflight should prevent model preparation")
+
+    monkeypatch.setattr(caption_reader, "review", initial)
+    if veto == "preflight":
+        monkeypatch.setattr(resources.inference_budget, "preflight_external", lambda *_: "busy")
+    p.send(0, dict(p.a, text="纸箱放好了。"), "resume")
+    reader = p.host._reader
+    first = dict(p.b, text="门铃响了。")
+    p.send(0.5, first)
+    await reader._task
+    assert p.budget.attempts == int(veto == "sent")
+    if veto == "preflight":
+        monkeypatch.delattr(resources.inference_budget, "preflight_external")
+    monkeypatch.setattr(caption_reader, "review", original)
+
+    # Advancing with no revision must not retry the first version.
+    p.send(0.6, first)
+    if veto == "interrupted":
+        p.manager.last_user_engagement_time = 1
+    revised = dict(first, text="结果送来一只猫。")
+    p.send(0.7, revised)
+    await asyncio.sleep(0)
+    assert not p.calls
+    p.send(0.8, revised)
+    await asyncio.sleep(0)
+    p.send(0.9, revised)
+    await asyncio.sleep(0)
+    if veto in ("sent", "interrupted"):
+        assert not p.calls
+    else:
+        assert p.calls == [("纸箱放好了。", revised["text"])]
+    assert p.budget.attempts == int(veto != "interrupted")
+
+
+@pytest.mark.parametrize("question,unfinished,answer,admit", [
+    ("盒里是什么？", "我想想……", "原来是南瓜。\nIt was a pumpkin.", True),
+    ("谁来了？\nWho called?", "这位是……\nThis is...", "王琳。\nLin.", True),
+    ("谁来了？\nWho called?", "这位是……\nThis is...", "Lin.\n王琳。", False),
+])
+async def test_only_parallel_subtitles_require_a_paired_reveal(player, question, unfinished, answer, admit):
+    p = player
+    p.release.set()
+    p.send(0, dict(p.a, text=question), "resume")
+    p.send(0.5, dict(p.b, text=unfinished))
+    await asyncio.sleep(0)
+    assert not p.calls
+    p.send(1, dict(key="3", start=1, end=1.5, text=answer))
+    await asyncio.sleep(0)
+    assert p.calls == ([(question, unfinished, answer)] if admit else [])

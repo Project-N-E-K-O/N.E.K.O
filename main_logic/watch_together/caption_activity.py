@@ -23,7 +23,7 @@ from main_logic.role_runtime import resources
 from main_logic.role_runtime.sessions import cancel_on_change
 
 from .caption_text import (
-    NEARBY_SECONDS, callback_index, paired_reveal, sentence_end, suspended_answer,
+    NEARBY_SECONDS, callback_index, paired_reveal, sentence_end, separate_rows, suspended_answer,
 )
 
 _PIVOT = re.compile(
@@ -81,9 +81,9 @@ def _candidate(
                 c.end_s is not None and 0 <= d.start_s - c.end_s <= 0.5
                 for c, d in zip(lines[-3:-1], lines[-2:])
             )
-            if any("\n" in cue.text for cue in lines[-3:]):
-                # A repeated name is not an alternative way to establish
-                # alignment after a row swap, partial reveal or scene break.
+            if separate_rows(lines[-3].text) and separate_rows(previous):
+                # Only a parallel setup establishes two rows to align. A
+                # translation appearing on the answer alone is still one cue.
                 return "highlight" if adjacent and paired_reveal(lines[-3].text, previous, now) else None
             if (adjacent and sentence_end(now) == "statement" and not now.endswith("...")
                     and not re.search(r"[:：]", now)):
@@ -238,7 +238,7 @@ def _indices(rows: PlayedRows) -> tuple[int, ...]:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class _Draft:
-    """A local miss, including whether the previous cue was also a local miss."""
+    """An editable native cue with no dispatched request."""
 
     key: str
     start_s: float
@@ -456,7 +456,12 @@ class CaptionActivity:
         if not self._budget.available():
             self._budget.suppressed += 1
             return None
-        self._last = (result.key, result.start_s)
+        if kind == "context" and result.end_s is not None:
+            # Admission is speculative. Only a stable edit can resubmit
+            # this cue if the request never makes it past preflight.
+            self._draft = _Draft(result.key, result.start_s, activity_stamp(self._manager), continuation)
+        else:
+            self._last = (result.key, result.start_s)
         return self._start(_Reading(
             tuple(c.text for c in lines), lines, until_s, context=kind == "context",
         ))
@@ -589,6 +594,9 @@ class CaptionActivity:
             spend = partial(self._budget.spend, context=reading.context)
             sent = stack.enter_context(pool.attempt(role, "caption_review", spend=spend))
             if sent:
+                cue = reading.cues[-1]
+                self._last = (cue.key, cue.start_s)
+                self._draft = None
                 stack.callback(self._budget.account, job)
             else:
                 self._budget.suppressed += 1
