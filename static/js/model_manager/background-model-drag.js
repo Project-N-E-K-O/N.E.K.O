@@ -61,8 +61,8 @@
             canvas,
             x: (clientX - rect.left) * (rendererWidth / rect.width),
             y: (clientY - rect.top) * (rendererHeight / rect.height),
-            scaleX: rendererWidth / rect.width,
-            scaleY: rendererHeight / rect.height
+            scaleX: rendererWidth / rect.width / (manager.pixi_app.stage?.scale?.x || 1),
+            scaleY: rendererHeight / rect.height / (manager.pixi_app.stage?.scale?.y || 1)
         };
     }
 

@@ -7,6 +7,14 @@
         expandedCharacterNames: new Set(),
     };
     const inflightActions = new Set();
+    const hostFrame = window.frameElement?.id === 'card-cloudsave-frame' ? window.frameElement : null;
+
+    function updateEmbeddedClose() {
+        if (!hostFrame) return;
+        const busy = inflightActions.size > 0;
+        hostFrame.toggleAttribute('data-busy', busy);
+        document.getElementById('back-to-chara-manager-btn').disabled = busy;
+    }
 
     const CLOUDSAVE_CHARACTER_SYNC_EVENT_KEY = 'neko_cloudsave_character_sync';
     const CLOUDSAVE_CHARACTER_SYNC_MESSAGE_TYPE = 'cloudsave_character_changed';
@@ -1356,6 +1364,7 @@
             return;
         }
         inflightActions.add(actionKey);
+        updateEmbeddedClose();
 
         try {
             let latestDetail;
@@ -1478,6 +1487,7 @@
             }
         } finally {
             inflightActions.delete(actionKey);
+            updateEmbeddedClose();
         }
     }
 
@@ -2068,8 +2078,20 @@
         }
 
         const backButton = document.getElementById('back-to-chara-manager-btn');
+        if (hostFrame && backButton) {
+            document.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+                if (document.querySelector('.modal-overlay, dialog[open]')) return;
+                event.preventDefault();
+                if (!inflightActions.size) backButton.click();
+            });
+        }
         if (backButton) {
             backButton.addEventListener('click', () => {
+                if (hostFrame) {
+                    hostFrame.dispatchEvent(new CustomEvent('cloudsave-dismiss'));
+                    return;
+                }
                 if (window.opener && !window.opener.closed) {
                     window.close();
                     return;

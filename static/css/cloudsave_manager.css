@@ -822,3 +822,16 @@ body.nk-standalone-page .cloudsave-guidance-summary:focus-visible {
     transition: none !important;
   }
 }
+
+/* Only the host window owns desktop controls and draggable chrome. */
+.cloudsave-embedded .neko-window-controls .neko-window-control-btn {display:none}
+.cloudsave-embedded body.nk-standalone-page .nk-page-header {
+  -webkit-app-region:no-drag;background:var(--nk-glass-ice);border-bottom:1px solid var(--nk-line);
+  padding-inline:var(--nk-s-6);box-shadow:none;
+}
+.cloudsave-embedded .nk-page-header .nk-page-header__title {
+  font:var(--nk-type-card);letter-spacing:var(--nk-type-card-track);color:var(--nk-ink);
+}
+.cloudsave-embedded #back-to-chara-manager-btn:disabled {opacity:.45;cursor:wait}
+
+.cloudsave-embedded body.nk-standalone-page .nk-page-header__title::before {display:none}

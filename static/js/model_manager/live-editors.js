@@ -1,0 +1,342 @@
+// The model stays mounted while the side panel switches editors.
+window.createLiveEditors = function (panel, chinese, framePreview) {
+    const t = (zh, en) => chinese ? zh : en;
+    const root = panel.querySelector('#live-editor');
+    const body = root.querySelector('.le-body');
+    const zoom = root.querySelector('.le-zoom');
+    function closeup(enabled) {
+        panel.toggleAttribute('data-closeup',enabled);
+        zoom.textContent = enabled ? t('全身','Full') : t('面部特写','Close-up');
+        framePreview();
+    }
+    zoom.onclick = () => closeup(!panel.hasAttribute('data-closeup'));
+    const reset = root.querySelector('.le-reset');
+    const save = panel.querySelector('.le-save');
+    const note = text => root.querySelector('.le-note').textContent = text;
+    const drafts = new Map();
+    const pending = new Map();
+    let session;
+    const current = s => session === s && window.getWardrobeLiveModel()?.model === s.model;
+    const node = (tag, cls, text) => {
+        const el = document.createElement(tag);
+        el.className = cls;
+        if (text != null) el.textContent = text;
+        return el;
+    };
+    function button(label, fn, cls = '') {
+        const el = node('button', cls, label);
+        el.type = 'button';
+        el.onclick = fn;
+        return el;
+    }
+    function close() {
+        if (panel.hasAttribute('data-closeup')) closeup(false);
+        session?.cleanup?.();
+        session = null;
+        root.hidden = save.hidden = true;
+        delete panel.dataset.editor;
+        body.replaceChildren();
+        reset.onclick = save.onclick = null;
+    }
+    async function request(url, payload) {
+        const data = await RequestHelper.fetchJson(url, payload ? {
+            method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+        } : {});
+        if (!data?.success) throw new Error(data?.error || t('请求失败','Request failed'));
+        return data;
+    }
+    async function open(kind) {
+        close();
+        const s = session = {...window.getWardrobeLiveModel(), kind};
+        const face = kind === 'face';
+        panel.dataset.editor = kind;
+        zoom.hidden = !face;
+        zoom.textContent = t('面部特写','Close-up');
+        root.querySelector('small').hidden = face;
+        root.hidden = save.hidden = false;
+        root.querySelector('strong').textContent = face ? t('捏脸','Face') : t('情感映射','Emotions');
+        root.querySelector('.le-meta span').textContent = s.name || '—';
+        reset.textContent = face ? t('↺　重置全部','↺ Reset all') : t('↺　撤销修改','↺ Revert');
+        save.textContent = face ? t('保存参数','Save face') : t('保存映射','Save mapping');
+        save.disabled = reset.disabled = true;
+        body.inert = false;
+        note(t('加载中…','Loading…'));
+        if (!s.model) return note(t('请先加载 Live2D 模型','Load a model first'));
+        s.key = kind + ':' + s.path;
+        try {
+            await pending.get(s.key)?.catch(() => {});
+            if (!current(s)) return;
+            if (face) await parameters(s);
+            else await emotions(s);
+            if (!current(s)) return;
+            reset.disabled = false;
+            save.disabled = !drafts.has(s.key);
+            save.onclick = async () => {
+                if (!current(s) || save.disabled) return;
+                save.disabled = reset.disabled = body.inert = true;
+                note(t('正在保存…','Saving…'));
+                try {
+                    const task = s.persist();
+                    pending.set(s.key,task);
+                    const message = await task;
+                    if (drafts.get(s.key) === s.draft) drafts.delete(s.key);
+                    if (current(s)) s.draft = {};
+                    if (current(s)) note(message || t('已保存','Saved'));
+                } catch (err) {
+                    if (current(s)) {
+                        note(err.message);
+                        save.disabled = false;
+                    }
+                } finally {
+                    pending.delete(s.key);
+                    if (current(s)) reset.disabled = body.inert = false;
+                }
+            };
+        } catch (err) {
+            if (current(s)) note(err.message);
+        }
+    }
+    function changed(s) {
+        drafts.set(s.key, s.draft);
+        save.disabled = false;
+        note(t('未保存','Unsaved'));
+    }
+    const names = ['happy','sad','angry','neutral','surprised','Idle'];
+    const zh = ['开心','悲伤','生气','平静','惊讶','待机'];
+    const faces = ['M8 14q4 6 8 0','M8 17q4-5 8 0','M9 16q3-3 6 0','M9 15h6','M10 15a2 2 0 1 0 4 0a2 2 0 1 0-4 0','M10 15q2 2 4 0'];
+    function files(config, key, mood) {
+        const list = config[key]?.[mood] ?? config[mood]?.[key.slice(0,-1)];
+        return Array.isArray(list) ? list : list ? [list] : [];
+    }
+    async function emotions(s) {
+        const data = await request(s.mappingUrl);
+        if (!current(s)) return;
+        if (!data.config) throw new Error(t('无法读取映射','Missing mapping'));
+        let base = data.config;
+        s.draft = structuredClone(drafts.get(s.key) || {});
+        let index = 0;
+        const mood = () => names[index];
+        const selected = key => s.draft[key]?.[mood()] ?? files(base,key,mood());
+        const spelling = file => s.workshop ? Live2DManager.workshopExpressionFile(file) : file;
+        const title = file => file.split('/').pop().replace(/\.(motion3|exp3)\.json$/i,'');
+        function preview() {
+            if (!current(s)) return;
+            for (const key of ['motions','expressions']) {
+                const type = key.slice(0,-1);
+                const select = document.getElementById(type + '-select');
+                const file = s[key].find(f => selected(key).includes(spelling(f)) || selected(key).includes(f));
+                const value = file || '_no_' + type + '_';
+                if (![...select.options].some(o => o.value === value)) continue;
+                select.value = value;
+                select.dispatchEvent(new Event('change',{bubbles:true}));
+                if (file && type === 'expression') document.getElementById('play-expression-btn').click();
+            }
+        }
+        function render() {
+            const grid = node('div','le-moods');
+            names.forEach((name,i) => {
+                const btn = button(t(zh[i],name), () => { index = i; render(); });
+                btn.setAttribute('aria-pressed',String(index === i));
+                const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
+                icon.setAttribute('viewBox','0 0 24 24');
+                const eyes = i===5 ? 'M6 10q2 2 4 0m4 0q2 2 4 0' : i===2 ? 'M6 8l4 2m4 0 4-2M9 11v1m6 0v-1' : 'M8 9v1m8 0V9';
+                icon.innerHTML = '<circle cx="12" cy="12" r="9.5"/><path d="'+eyes+faces[i]+'"/>';
+                btn.prepend(icon);
+                grid.append(btn);
+            });
+            body.replaceChildren(node('div','',t('选择情感','Emotion')),grid);
+            const play = button(t('▷　预览'+zh[index]+'效果','▷ Preview'),preview,'le-play');
+            function syncPlay() {
+                play.disabled = !['motions','expressions'].some(k => s[k].some(f => selected(k).includes(spelling(f)) || selected(k).includes(f)));
+            }
+            for (const key of ['motions','expressions']) {
+                const label = key==='motions' ? t('动作','Motion') : t('表情','Expression');
+                const group = node('details','le-select');
+                const heading = node('summary','');
+                const choices = node('div','le-choices');
+                const values = new Set(selected(key));
+                const options = [...new Set([...s[key].map(spelling),...values])];
+                function update() {
+                    heading.textContent = !options.length ? t('此模型暂无'+label,'No '+label) :
+                        values.size ? [...values].map(title).join('、') : t('选择'+label,'Select '+label);
+                    syncPlay();
+                }
+                update();
+                if (!options.length) {
+                    heading.onclick = () => false;
+                    heading.setAttribute('aria-disabled','true');
+                }
+                for (const file of options) {
+                    const line = node('label','', title(file));
+                    line.title = file;
+                    const box = node('input','');
+                    box.type = 'checkbox';
+                    box.checked = values.has(file);
+                    box.onchange = () => {
+                        if (box.checked) values.add(file); else values.delete(file);
+                        s.draft[key] ||= {};
+                        s.draft[key][mood()] = [...values];
+                        changed(s);
+                        update();
+                    };
+                    line.prepend(box);
+                    choices.append(line);
+                }
+                group.append(heading,choices);
+                body.append(node('div','',t('绑定','')+label),group);
+            }
+            body.append(play);
+        }
+        reset.onclick = () => {
+            s.draft = {};
+            drafts.delete(s.key);
+            save.disabled = true;
+            note('');
+            render();
+        };
+        s.persist = async () => {
+            const {config} = await request(s.mappingUrl);
+            if (!config) throw new Error(t('无法读取映射','Missing mapping'));
+            for (const [key, changes] of Object.entries(s.draft)) {
+                config[key] ||= {};
+                for (const [name, list] of Object.entries(changes)) {
+                    if (list.length) config[key][name] = list;
+                    else delete config[key][name];
+                    if (config[name]) delete config[name][key.slice(0,-1)];
+                }
+            }
+            await request(s.mappingUrl,config);
+            base = config;
+            if (current(s)) await s.reloadMapping();
+        };
+        render();
+        note(drafts.has(s.key) ? t('未保存','Unsaved') : '');
+    }
+    async function parameters(s) {
+        const manager = window.live2dManager;
+        const internal = s.model.internalModel;
+        const core = internal.coreModel;
+        const id = encodeURIComponent(s.name);
+        const data = await request('/api/live2d/model_parameters/'+id).catch(() => ({}));
+        if (!current(s)) return;
+        const labels = new Map((data.parameters || []).map(p => [p.id,p.name]));
+        const catalog = manager._buildModelParameterCatalog(core);
+        const saved = manager._normalizeModelParameters(core, manager.effectiveModelParameters || {});
+        const groups = [[],[],[],[]];
+        const tabs = [t('眼睛','Eyes'),t('眉毛','Brows'),t('嘴巴','Mouth'),t('更多','More')];
+        s.draft = {...drafts.get(s.key)};
+        const overrides = new Map();
+        for (const p of catalog) {
+            const i = p.index;
+            const name = labels.get(p.id) || p.id || p.key;
+            const min = core._parameterMinimumValues[i], max = core._parameterMaximumValues[i];
+            if (!(max > min) || /^\*+$/.test(name)) continue;
+            const blink = manager._isEyeBlinkParamId(p.key) || manager._isEyeBlinkParamId('param_'+i);
+            const key = p.id + ' ' + name;
+            const group = /brow|眉/i.test(key) ? 1 : /mouth|嘴|口型/i.test(key) ? 2 : /eye|眼|瞳/i.test(key) ? 0 : 3;
+            const item = {...p, min, max, name, blink};
+            if (/^Param(Eye|Brow|Mouth)/.test(p.id)) groups[group].unshift(item);
+            else groups[group].push(item);
+            if (Object.hasOwn(s.draft,p.key)) overrides.set(i,s.draft[p.key] ?? p.defaultValue ?? 0);
+        }
+        const preview = () => {
+            for (const [index,value] of overrides) core.setParameterValueByIndex(index,value);
+        };
+        manager.setTemporaryPoseOverride('wardrobe-face', model => {
+            if (model === core) preview();
+        });
+        s.cleanup = () => manager.clearTemporaryPoseOverride('wardrobe-face');
+        const order = ['ParamEyeLOpen','ParamEyeROpen','ParamEyeLSmile','ParamEyeRSmile','ParamEyeBallX','ParamEyeBallY'];
+        const rank = p => order.includes(p.id) ? order.indexOf(p.id) : order.length;
+        groups[0].sort((a,b) => rank(a)-rank(b));
+        let active = groups.findIndex(group => group.length);
+        if (active < 0) throw new Error(t('无可用参数','No parameters'));
+        const tabBar = node('div','le-tabs');
+        const list = node('div','le-list');
+        function render() {
+            tabBar.replaceChildren();
+            tabs.forEach((name,i) => {
+                const btn = button(name, () => { active = i; render(); });
+                btn.disabled = !groups[i].length;
+                btn.setAttribute('aria-pressed',String(active === i));
+                tabBar.append(btn);
+            });
+            list.replaceChildren();
+            list.scrollTop = 0;
+            for (const p of groups[active]) {
+                const row = node('div','le-row');
+                const line = node('div','le-line');
+                const label = node('span','',p.name + (p.blink ? t(' · 仅预览',' · preview') : ''));
+                label.title = p.key;
+                const number = node('input','le-value');
+                const slider = node('input','le-range');
+                slider.type = 'range';
+                number.type = 'number';
+                for (const input of [number,slider]) {
+                    input.min = p.min;
+                    input.max = p.max;
+                    input.step = 'any';
+                    input.setAttribute('aria-label',p.name);
+                }
+                const refresh = value => {
+                    number.value = value.toFixed(2);
+                    slider.value = value;
+                    slider.style.setProperty('--fill',100*(value-p.min)/(p.max-p.min)+'%');
+                };
+                refresh(overrides.get(p.index) ?? saved[p.key] ?? core.getParameterValueByIndex(p.index));
+                function apply(value) {
+                    const next = Math.min(p.max,Math.max(p.min,value));
+                    refresh(next);
+                    overrides.set(p.index,next);
+                    if (!p.blink) {
+                        s.draft[p.key] = next;
+                        changed(s);
+                    }
+                }
+                slider.oninput = () => apply(slider.valueAsNumber);
+                number.onchange = () => Number.isFinite(number.valueAsNumber) ? apply(number.valueAsNumber) : refresh(slider.valueAsNumber);
+                line.append(label,number);
+                row.append(line,slider);
+                list.append(row);
+            }
+        }
+        body.replaceChildren(tabBar,list);
+        render();
+        note(drafts.has(s.key) ? t('未保存','Unsaved') : '');
+        reset.onclick = () => {
+            overrides.clear();
+            s.draft = {};
+            for (const p of groups.flat()) {
+                if (Object.hasOwn(saved,p.key)) {
+                    s.draft[p.key] = null;
+                    overrides.set(p.index,p.defaultValue ?? 0);
+                }
+            }
+            changed(s);
+            render();
+        };
+        s.persist = async () => {
+            const values = {...saved};
+            for (const [key,val] of Object.entries(s.draft)) {
+                if (val == null) delete values[key];
+                else values[key] = val;
+            }
+            for (const p of groups.flat()) if (p.blink) delete values[p.key];
+            const ok = await manager.saveUserPreferences(s.path,{x:s.model.x,y:s.model.y},
+                {x:s.model.scale.x,y:s.model.scale.y},values,undefined,undefined,'replace');
+            if (!ok) throw new Error(t('参数保存失败','Could not save parameters'));
+            const mirror = !s.workshop && await request('/api/live2d/save_model_parameters/'+id,{parameters:values}).catch(() => null);
+            if (window.getWardrobeLiveModel()?.model === s.model) {
+                manager._applyEffectiveModelParameters(s.model,{},values,null,'replace');
+                for (const key of Object.keys(saved)) delete saved[key];
+                Object.assign(saved,values);
+            }
+            sendMessageToMainPage('reload_model_parameters',{lanlan_name:window._modelManagerLanlanName || '',model_name:s.name,model_path:s.path});
+            if (!s.workshop && !mirror) return t('偏好已保存，模型目录同步失败','Saved preferences only');
+        };
+    }
+    window.addEventListener('wardrobe:model-ready', () => {
+        if (session) open(session.kind);
+    });
+    return {open, close};
+};

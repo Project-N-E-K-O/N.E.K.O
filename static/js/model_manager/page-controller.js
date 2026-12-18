@@ -663,6 +663,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 selectId: 'model-select',
                 dropdownId: 'live2d-model-dropdown',
                 textSpanId: 'live2d-model-select-text',
+                // Let the responsive selector truncate at its actual width.
+                maxVisualWidth: Infinity,
                 iconClass: 'live2d-model-select-icon',
                 iconSrc: '/static/icons/live2d_model_select_icon.png?v=1',
                 defaultText: window.i18next?.t('live2d.selectModel') || '选择模型',
@@ -1923,13 +1925,23 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const modelName = selectedOption.getAttribute('data-folder') || selectedOption.value || selectedOption.textContent || '';
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
-        return await previewPNGTuberConfig(pngtuberConfig, {
+        const loaded = await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
             label: selectedOption.dataset.optionalName || selectedOption.textContent || modelName,
             folder: selectedOption.getAttribute('data-folder') || modelName,
             path: selectedOption.getAttribute('data-url') || '',
             url: selectedOption.getAttribute('data-url') || '',
         }, options);
+        if (loaded && selectedOption === modelSelect.selectedOptions[0]) {
+            reportWardrobePreview(selectedOption, options.markDirty);
+        }
+        return loaded;
+    }
+
+    function reportWardrobePreview(option, manual) {
+        if (option) window.dispatchEvent(new CustomEvent('wardrobe:preview-loaded', {
+            detail: {option, manual: !!manual}
+        }));
     }
 
     function findPNGTuberOptionByConfig(pngtuberConfig) {
@@ -1996,7 +2008,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         };
 
         let selectedOption = modelSelect.selectedOptions && modelSelect.selectedOptions[0];
-        const preferredOption = findPNGTuberOptionByConfig(preferredConfig);
+        const preferredOption = findPNGTuberOptionByConfig(preferredConfig)
+            || window.wardrobePreferredOption?.('pngtuber');
         const rememberedOption = findRememberedOption();
         if (preferredOption) {
             selectedOption = preferredOption;
@@ -2149,6 +2162,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.hasUnsavedChanges = true;
         if (savePositionBtn) savePositionBtn.disabled = false;
         markModelChangedForCardFacePrompt();
+        window.dispatchEvent(new CustomEvent('wardrobe:png-placement'));
         return true;
     }
 
@@ -3423,6 +3437,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             //（switchModelDisplay 会重建 PIXI，但不会自动触发 model-select 的 change）
             if (type === 'live2d') {
                 try {
+                    const preferred = window.wardrobePreferredOption?.(type);
+                    if (preferred && !preferred.selected) {
+                        modelSelect.selectedIndex = preferred.index;
+                        dispatchModelManagerChange(modelSelect);
+                        return;
+                    }
                     const hasModelLoaded = !!(window.live2dManager && window.live2dManager.currentModel);
                     if (!hasModelLoaded && modelSelect) {
                         // 优先使用当前下拉框选中项；没有则选择第一个可用模型
@@ -3508,7 +3528,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     }
                     if (!matched) {
-                        selectDefaultLive3DModel();
+                        const preferred = window.wardrobePreferredOption?.(type);
+                        if (preferred) {
+                            vrmModelSelect.selectedIndex = preferred.index;
+                            dispatchModelManagerChange(vrmModelSelect);
+                        } else selectDefaultLive3DModel();
                     }
                 } catch (autoLoadError) {
                     console.warn('[模型管理] 切到 Live3D 自动加载模型失败:', autoLoadError);
@@ -4379,6 +4403,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await loadCharacterLighting();
                 if (!isCurrentSelection()) return;
 
+                window.dispatchEvent(new Event('wardrobe:3d-ready'));
+                if (vrmModelSelect.value === modelPath) {
+                    reportWardrobePreview(vrmModelSelect.selectedOptions[0], !isSuppressedModelManagerChangeEvent(e));
+                }
                 showStatus(t('live2d.vrmModelLoaded', `VRM 模型 ${modelPath} 加载成功`, { model: modelPath }));
             } catch (error) {
                 if (!isCurrentSelection()) return;
@@ -5917,6 +5945,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (isMmdLoadSuperseded(true)) {
                     abortSupersededMmdLoad();
                     return;
+                }
+                window.dispatchEvent(new Event('wardrobe:3d-ready'));
+                if (vrmModelSelect.value === modelPath) {
+                    reportWardrobePreview(vrmModelSelect.selectedOptions[0], !isSuppressedModelManagerChangeEvent(e));
                 }
                 showStatusForMMDLoadingSession(mmdCanvas, loadingSessionId, t('mmd.modelLoaded', 'MMD模型加载成功'), 2000);
 
@@ -7465,11 +7497,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (e) { /* ignore */ }
     }
 
-    function loadMmdSettingsToUI() {
+    document.getElementById('vrm-reset-lighting')?.addEventListener('click', () => {
+        if (currentModelType !== 'live3d' || currentLive3dSubType === 'mmd') return;
+        applyLightingValues(window.VRM_DEFAULT_LIGHTING);
+        window.hasUnsavedChanges = true;
+    });
+
+    document.getElementById('mmd-reset-lighting')?.addEventListener('click', () => {
+        if (currentModelType !== 'live3d' || currentLive3dSubType !== 'mmd') return;
+        // 使用模板初始值，只更新预览，保留待机动作及其他模型设置。
+        const defaults = {
+            lighting: {
+                ambientIntensity: Number(mmdAmbientIntensitySlider.defaultValue),
+                ambientColor: mmdAmbientColorPicker.defaultValue,
+                directionalIntensity: Number(mmdDirectionalIntensitySlider.defaultValue),
+                directionalColor: mmdDirectionalColorPicker.defaultValue
+            },
+            rendering: {
+                toneMapping: Number(mmdTonemappingSelect.querySelector('option[selected]').value),
+                exposure: Number(mmdExposureSlider.defaultValue),
+                outline: mmdOutlineToggle.defaultChecked
+            }
+        };
+        loadMmdSettingsToUI(defaults);
+        window.mmdManager?.applySettings?.(defaults);
+        window.hasUnsavedChanges = true;
+    });
+
+    function loadMmdSettingsToUI(settings) {
         try {
-            const saved = localStorage.getItem('mmdSettings');
-            if (!saved) return;
-            const s = JSON.parse(saved);
+            const s = settings ?? JSON.parse(localStorage.getItem('mmdSettings') || 'null');
+            if (!s) return;
             if (s.lighting) {
                 if (mmdAmbientIntensitySlider && s.lighting.ambientIntensity != null) {
                     mmdAmbientIntensitySlider.value = s.lighting.ambientIntensity;
@@ -7900,7 +7958,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         rememberLive2DSelection(remembered, '', {
             keepEmptyItemId: restoringExactEntry,
         });
-        await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
+        const loaded = await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
+        if (loaded && !isSuppressedModelManagerChangeEvent(e) && selectedOption === modelSelect.selectedOptions[0]) {
+            window.dispatchEvent(new CustomEvent('wardrobe:model-chosen', {detail: {option: selectedOption, change: e}}));
+        }
         if (currentModelType !== 'live2d') return;
 
         // 不自动保存模型到角色，改为标记为有未保存更改，用户需手动点击"保存设置"
@@ -8030,6 +8091,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 throw new Error('The selected Live2D preview did not load');
             }
             live2dModel = window.live2dManager.getCurrentModel();
+            window.dispatchEvent(new Event('wardrobe:model-ready'));
 
             // 添加模型交互监听器，跟踪位置和缩放变化
             if (live2dModel && live2dModel.internalModel) {
@@ -8587,6 +8649,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
+        if (window.wardrobeCanSave) {
+            const allowed = window.wardrobeCanSave(currentModelType);
+            if (allowed == null) showStatus(t('live2d.pleaseSelectModel', '请先选择模型'), 2000);
+            if (allowed !== true) return;
+        }
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
             showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
             return;
@@ -9094,9 +9161,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         menu.className = 'model-type-dropdown';
         menu.style.display = 'block';
         menu.style.position = 'absolute';
-        menu.style.left = `${rect.left + window.scrollX}px`;
+        const menuWidth = Math.min(Math.max(rect.width, 270), window.innerWidth - 24);
+        const rightEdge = Math.min(window.innerWidth, uploadBtn.closest('.mm-section')?.getBoundingClientRect().right ?? window.innerWidth);
+        const left = Math.max(12, Math.min(rect.left, rightEdge - menuWidth - 12));
+        menu.style.left = `${left + window.scrollX}px`;
         menu.style.top = `${rect.bottom + window.scrollY + 4}px`;
-        menu.style.minWidth = `${Math.max(rect.width, 270)}px`;
+        menu.style.width = `${menuWidth}px`;
         menu.style.zIndex = '3000';
         menu.addEventListener('keydown', handlePNGTuberUploadChoiceKeydown);
         menu.addEventListener('focusout', handlePNGTuberUploadChoiceFocusout);
@@ -10435,6 +10505,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // Keep each edit's read and write on the file actually loaded by the renderer.
+    // Resolve only the committed model. The selector can already point at a pending load.
+    window.getWardrobeLiveModel = () => {
+        if (currentModelType !== 'live2d' || !live2dModel || !currentModelInfo ||
+            live2dModel !== window.live2dManager?.getCurrentModel()) return null;
+        return {
+            model: live2dModel, name: currentModelInfo.name, path: live2DPreferencePath(currentModelInfo),
+            mappingUrl: emotionMappingUrl(), workshop: workshopPreviewLoaded(),
+            motions: currentModelFiles.motion_files || [], expressions: currentModelFiles.expression_files || [],
+            reloadMapping: () => loadEmotionMappingForModel(currentModelInfo.name)
+        };
+    };
+
     function emotionMappingUrl(modelName = currentModelInfo.name) {
         return Live2DManager.emotionMappingUrl(modelName, window.live2dManager?._lastLoadedModelPath);
     }
@@ -10454,10 +10536,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const data = await RequestHelper.fetchJson(mappingUrl);
             if (!live2dPreviewStillCurrent(loadGeneration)) return;
 
+            persistentList.replaceChildren();
             if (data && data.success && data.config && data.config.expressions && data.config.expressions['常驻']) {
                 const persistentExpressions = data.config.expressions['常驻'];
                 if (persistentExpressions && persistentExpressions.length > 0) {
-                    persistentList.innerHTML = '';
                     const workshop = workshopPreviewLoaded();
                     persistentExpressions.forEach(file => {
                         const item = document.createElement('div');
@@ -10771,6 +10853,40 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
     // 加载当前角色模型的函数
+    // Keep the model manager mounted while selecting a different editing target.
+    window.wardrobeSavedOptions = (config, type, liveName) => {
+        const avatar = config?._reserved?.avatar ?? config?.avatar ?? {};
+        if (type === 'pngtuber') return [findPNGTuberOptionByConfig(avatar.pngtuber || config?.pngtuber)];
+        const path = key => {
+            const entry = avatar[key] ?? config?.[key];
+            return typeof entry === 'string' ? entry : entry?.model_path;
+        };
+        if (type === 'live2d') return [findLive2DOptionForSelection({name:liveName, path:path('live2d')})];
+        return ['vrm','mmd'].map(key => {
+            if (!path(key)) return null;
+            return key === 'mmd' ? ModelPathHelper.findMmdOption(vrmModelSelect.options, path(key))
+                : ModelPathHelper.findVrmOption(vrmModelSelect.options, path(key));
+        });
+    };
+    window.wardrobeSaving = () => savingInProgress;
+    window.previewWardrobeCharacter = async function (name, keepPreview = false) {
+        if (savingInProgress) return false;
+        const url = new URL(location.href);
+        url.searchParams.set('lanlan_name', name);
+        history.replaceState(history.state, '', url);
+        window._modelManagerLanlanName = name;
+        window._modelManagerHasSaved = false;
+        rememberModelManagerLanlanNameFallback(name);
+        const link = document.getElementById('parameter-editor-btn');
+        if (link) link.href = '/live2d_parameter_editor?lanlan_name=' + encodeURIComponent(name);
+        if (keepPreview) {
+            window._savedModelSnapshot = null;
+            window.hasUnsavedChanges = true;
+            markModelChangedForCardFacePrompt();
+        } else await loadCurrentCharacterModel();
+        return true;
+    };
+
     async function loadCurrentCharacterModel() {
         try {
             window._modelManagerLoadedFallbackModel = false;
@@ -11051,28 +11167,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // Live2D 模型
                 if (currentModelType !== 'live2d'
                     || selectionGenerationAtStart !== userModelSelectionGeneration) return;
-                // 构建API URL，支持可选的item_id参数
-                let apiUrl = '/api/characters/current_live2d_model';
-                const params = new URLSearchParams();
-
-                if (lanlanName) {
-                    params.append('catgirl_name', lanlanName);
-                }
-
-                // 如果有item_id，添加到参数中
-                const itemId = currentModelInfo ? currentModelInfo.item_id : null;
-                if (itemId) {
-                    params.append('item_id', itemId);
-                }
-
-                // 添加参数到URL
-                const paramsString = params.toString();
-                if (paramsString) {
-                    apiUrl += `?${paramsString}`;
-                }
-
-                // 使用 RequestHelper 确保统一的错误处理和超时
-                const currentModelData = await RequestHelper.fetchJson(apiUrl);
+                // Let the backend resolve this character's saved workshop item and nested
+                // model path. An explicit item_id would override the character binding.
+                const params = new URLSearchParams({catgirl_name: lanlanName});
+                const currentModelData = await RequestHelper.fetchJson('/api/characters/current_live2d_model?' + params);
                 if (currentModelType !== 'live2d'
                     || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 

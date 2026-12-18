@@ -824,8 +824,11 @@ async function openModelManagerForCharacterForm(form, fallbackName) {
     }
     delete window._openSettingsWindows[url];
 
-    const modelManagerFeatures =
-        'toolbar=no,location=no,status=no,menubar=no,scrollbars=yes,resizable=yes,width=' + screen.availWidth + ',height=' + screen.availHeight + ',top=0,left=0';
+    const width = Math.min(1200, Math.max(720, screen.availWidth - 80));
+    const height = Math.min(760, Math.max(560, screen.availHeight - 80));
+    const modelManagerFeatures = typeof window.buildCenteredPopupFeatures === 'function'
+        ? window.buildCenteredPopupFeatures(width, height)
+        : `width=${width},height=${height},resizable=yes,scrollbars=yes`;
     let reusedModelManagerWindow = false;
     const popup = typeof window.openOrFocusWindow === 'function'
         ? window.openOrFocusWindow(url, 'neko_model_manager_singleton', modelManagerFeatures, {
