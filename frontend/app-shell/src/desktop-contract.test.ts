@@ -15,11 +15,24 @@ import {
 } from '@neko/shared-contracts/chat-surface-protocol';
 
 const hostNames = new Set(['window', 'win', 'w', 'global', 'globalThis', 'root']);
-function isHost(node: ts.Node): boolean {
-  if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
-    return isHost(node.expression);
+const protocolFile = repoPath('frontend/app-shell/src/chat-host/bootstrap-01-surface-protocol.ts');
+
+function unwrap(node: ts.Expression): ts.Expression {
+  while (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)
+    || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) {
+    node = node.expression;
   }
-  return ts.isIdentifier(node) && hostNames.has(node.text);
+  return node;
+}
+
+function member(node: ts.Node) {
+  if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return;
+  const receiver = unwrap(node.expression);
+  if (!ts.isIdentifier(receiver)) return;
+  if (ts.isPropertyAccessExpression(node)) return { receiver: receiver.text, name: node.name.text };
+  if (ts.isStringLiteralLike(node.argumentExpression)) {
+    return { receiver: receiver.text, name: node.argumentExpression.text };
+  }
 }
 
 // Only inspect executable files. Declarations, comments, sample strings and
@@ -36,25 +49,48 @@ function* pageFiles(): Generator<string> {
   yield repoPath('static/tutorial/yui-guide/common.js');
 }
 
-function scanBindings() {
+function* pageSources() {
+  for (const file of pageFiles()) yield [file, readFileSync(file, 'utf8')] as const;
+}
+
+function scanBindings(sources: Iterable<readonly [string, string]> = pageSources()) {
   const writes = new Set<string>();
   const reads = new Set<string>();
-  const surfaceCalls = new Map<string, number>();
+  const surfaceCalls = new Map<string, Set<number>>();
   const names = [...contract.windows.page, ...contract.windows.preload, ...Object.values(contract.surface.petHotkeys)];
-  for (const file of pageFiles()) {
-    const source = readFileSync(file, 'utf8');
-    if (!names.some(name => source.includes(name))) continue;
+  for (const [file, source] of sources) {
+    if (file !== protocolFile && !names.some(name => source.includes(name))) continue;
     const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
-    function visit(node: ts.Node) {
-      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          ts.isPropertyAccessExpression(node.left) && isHost(node.left.expression)) {
-        writes.add(node.left.name.text);
+    function visit(node: ts.Node, access: 'read' | 'write' | 'update' | 'delete' = 'read') {
+      if (ts.isBinaryExpression(node)) {
+        const op = node.operatorToken.kind;
+        if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) {
+          // Only the immediate target of '=' is write-only. Its receiver and the RHS are reads.
+          visit(unwrap(node.left), op === ts.SyntaxKind.EqualsToken ? 'write' : 'update');
+          visit(node.right);
+          return;
+        }
       }
-      if (ts.isPropertyAccessExpression(node) && isHost(node.expression)) reads.add(node.name.text);
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-        const target = node.expression.expression;
-        if (ts.isIdentifier(target) && target.text === 'surface' && file.endsWith('bootstrap-01-surface-protocol.ts')) {
-          surfaceCalls.set(node.expression.name.text, node.arguments.length);
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+          && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+        visit(unwrap(node.operand), 'update');
+        return;
+      }
+      if (ts.isDeleteExpression(node)) {
+        visit(unwrap(node.expression), 'delete');
+        return;
+      }
+      const binding = member(node);
+      if (binding && hostNames.has(binding.receiver)) {
+        if (access === 'write' || access === 'update') writes.add(binding.name);
+        if (access === 'read' || access === 'update') reads.add(binding.name);
+      }
+      if (file === protocolFile && ts.isCallExpression(node)) {
+        const callee = member(unwrap(node.expression));
+        if (callee?.receiver === 'surface') {
+          const arities = surfaceCalls.get(callee.name) ?? new Set<number>();
+          arities.add(node.arguments.length);
+          surfaceCalls.set(callee.name, arities);
         }
       }
       ts.forEachChild(node, visit);
@@ -99,13 +135,44 @@ describe('desktop contract v1', () => {
     expect(isValidMinimizedImplementation('unknown-carrier')).toBe(false);
   });
 
+  it('distinguishes installations from reads, including nested targets and read-modify-write', () => {
+    const { reads, writes } = scanBindings([[protocolFile, `
+      window.nekoPet = api;
+      ((win as Window).nekoAgentHud!) = root.nekoDesktopHost;
+      globalThis['nekoPetDrag'] = window.nekoSubtitleWindow = factory();
+      window.nekoWindowControl.enabled = true;
+      window.nekoSpatialAudio ??= fallback;
+      w.counter++;
+      delete window.nekoPetPowerSave;
+    `]]);
+    expect(writes).toEqual(new Set([
+      'nekoPet', 'nekoAgentHud', 'nekoPetDrag', 'nekoSubtitleWindow', 'nekoSpatialAudio', 'counter',
+    ]));
+    expect(reads).toEqual(new Set(['nekoDesktopHost', 'nekoWindowControl', 'nekoSpatialAudio', 'counter']));
+  });
+
+  it('retains an earlier wrong arity and ignores calls on other receivers or in other files', () => {
+    const { surfaceCalls } = scanBindings([
+      [protocolFile, `
+        surface.getGeometry(unexpected);
+        surface.getGeometry();
+        (surface!).getGeometry?.();
+        sameWindowApi.getGeometry(x, y);
+        sameWindowApi.syncBounds(bounds, options);
+        const method = surface.dispatchCommand;
+      `],
+      ['elsewhere.ts', 'window.nekoPet; surface.dispatchCommand(payload);'],
+    ]);
+    expect(surfaceCalls).toEqual(new Map([['getGeometry', new Set([1, 0])]]));
+  });
+
   it('keeps page exports, preload consumers and surface calls connected', () => {
     const { writes, reads, surfaceCalls } = scanBindings();
     expect(Object.values(contract.surface.petHotkeys).filter(name => !writes.has(name))).toEqual([]);
     expect(contract.windows.page.filter(name => !writes.has(name))).toEqual([]);
     expect(contract.windows.preload.filter(name => !reads.has(name))).toEqual([]);
     for (const [method, arity] of Object.entries(contract.surface.methods)) {
-      expect(surfaceCalls.get(method), method).toBe(arity);
+      expect(surfaceCalls.get(method), method).toEqual(new Set([arity]));
     }
   }, 30_000);
 });
