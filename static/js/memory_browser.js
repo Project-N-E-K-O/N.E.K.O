@@ -122,8 +122,8 @@
     let memoryExportLogsStatusTimer = 0;
     const MEMORY_EXPORT_LOGS_SUCCESS_MS = 2600;
     const MEMORY_EXPORT_LOGS_ERROR_MS = 5200;
-    // 单一来源：app-storage-location.js 在 memory_browser.html 里先于本文件加载并把常量
-    // 挂到 window.appStorageLocation 上；这里直接复用，避免两份字面量随时间漂移。
+    // memory_browser.html 会先初始化 app-storage-location 域。复用它在
+    // window.appStorageLocation 上公开的常量，保留独立加载时的默认值。
     const STORAGE_RESTART_MESSAGE_TYPE = (window.appStorageLocation && window.appStorageLocation.STORAGE_RESTART_MESSAGE_TYPE)
         || 'storage_location_restart_initiated';
     const STORAGE_RESTART_CHANNEL = (window.appStorageLocation && window.appStorageLocation.STORAGE_RESTART_CHANNEL)
@@ -4062,10 +4062,17 @@
     // Concurrent maintenance notifications share both script loads. A failed
     // request must remain retryable, including failure of the second script.
     let standaloneStorageLoad = null;
+    // Save only the entry version now. Maintenance can run long after
+    // memory_browser.js is no longer the current script.
+    const storageAssetVersion = document.currentScript?.src
+        ? new URL(document.currentScript.src, document.baseURI).searchParams.get('v')
+        : null;
+    const storageAssetSuffix = storageAssetVersion ? '?v=' + encodeURIComponent(storageAssetVersion) : '';
+
     function loadStorageScript(src, configureScript) {
         return new Promise(function (resolve, reject) {
             const script = document.createElement('script');
-            script.src = src;
+            script.src = src + storageAssetSuffix;
             if (configureScript) configureScript(script);
             script.onload = function () { resolve(); };
             script.onerror = function () {
@@ -4094,7 +4101,7 @@
 
     async function showStandaloneStorageMaintenanceOverlay(payload) {
         try {
-            ensureStylesheet('/static/css/storage-location.css');
+            ensureStylesheet('/static/css/storage-location.css' + storageAssetSuffix);
             await ensureStandaloneStorage();
             if (
                 window.appStorageLocation

@@ -562,9 +562,14 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     await inspection.handleScreenInspection({ operation: 'overview' }, { socket: null }, socket);
     expect(sent).toEqual([]);
   });
-  it.each([0, 1, 2])(
-    'loads storage once in the memory browser, retrying failed request %i without auto-start',
-    async (failAt) => {
+  it.each([
+    { failAt: 0, src: '', query: '' },
+    { failAt: 0, src: '/static/js/memory_browser.js?lang=ja', query: '' },
+    { failAt: 1, src: '/static/js/memory_browser.js?lang=ja&v=build-1#ignored', query: '?v=build-1' },
+    { failAt: 2, src: '/static/js/memory_browser.js?v=build%262&lang=en', query: '?v=build%262' },
+  ])(
+    'loads storage once in the memory browser for $src, retrying failed request $failAt without auto-start',
+    async ({ failAt, src, query }) => {
       const memoryBrowser = fs.readFileSync(
         repoPath('static/js/memory_browser.js'),
         'utf8',
@@ -591,7 +596,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       type Script = ReturnType<typeof createScript>;
       const window: Record<string, unknown> = { addEventListener() {} };
       const document = {
-        currentScript: null as Script | null,
+        baseURI: 'https://neko.test/memory_browser',
+        currentScript: (src ? { ...createScript(), src } : null) as Script | null,
         createElement: createScript,
         body: {
           appendChild(script: Script) {
@@ -600,7 +606,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
               if (loaded.length === failAt) return script.onerror();
               document.currentScript = script;
               try {
-                const fileName = path.basename(script.src);
+                const fileName = path.basename(new URL(script.src, document.baseURI).pathname);
                 vm.runInContext(fs.readFileSync(path.join(tempOutDir, fileName), 'utf8'), context);
                 script.onload();
               } finally {
@@ -610,11 +616,13 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
           },
         },
       };
-      const context = vm.createContext({ window, document });
+      const context = vm.createContext({ window, document, URL });
       const load: () => Promise<void> = vm.runInContext(
         memoryBrowser.slice(start, end) + '\nensureStandaloneStorage;',
         context,
       );
+      // Maintenance runs after the page script has finished evaluating.
+      document.currentScript = null;
       const results = await Promise.allSettled([load(), load()]);
       expect(results.map((result) => result.status)).toEqual(
         failAt ? ['rejected', 'rejected'] : ['fulfilled', 'fulfilled'],
@@ -624,7 +632,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(window).not.toHaveProperty('__nekoStorageLocationStartupBarrier');
       expect(window).not.toHaveProperty('waitForStorageLocationStartupBarrier');
       await load();
-      const expected = [bundle, init];
+      const expected = [bundle + query, init + query];
       if (failAt) expected.splice(failAt, 0, expected[failAt - 1]);
       expect(loaded).toEqual(expected);
     },
