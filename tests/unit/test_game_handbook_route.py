@@ -383,31 +383,43 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         f"const failure = {json.dumps(failure)}, locale = {json.dumps(locale)};\n"
         + """
         const assert = require('node:assert/strict');
-        const strings = require(process.cwd() + '/static/locales/' + locale + '.json');
+        const i18n = require(process.cwd() + '/static/libs/i18next.min.js').createInstance();
+        const resources = {};
+        for (const lang of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
+            resources[lang] = { translation: require(process.cwd() + '/static/locales/' + lang + '.json') };
+        }
+        i18n.init({ lng: locale, fallbackLng: 'zh-CN', resources });
         const toasts = [];
         const window = {
-            t: key => key.split('.').reduce((value, part) => value[part], strings),
+            i18n,
+            t: (key, options) => i18n.t(key, options),
             showStatusToast: message => toasts.push(message),
         };
         function dispatch(response, statusCode = null) {
         """ + source[start:end] + """
         }
         dispatch(failure);
-        assert.deepEqual(toasts, [strings.companionSession.gameHandbook.hintNotSaved]);
-        dispatch({ ...failure, message_key: 'unknown' });
+        assert.deepEqual(toasts.splice(0), [resources[locale].translation.companionSession.gameHandbook.hintNotSaved]);
+        dispatch({ ...failure, message_key: 'companionSession.gameHandbook.hintChoice' });
         dispatch({ ...failure, message_key: undefined });
-        delete window.t;
+        // Both a missing bundle and a loaded but incomplete bundle can fall back to Chinese.
+        i18n.removeResourceBundle(locale, 'translation');
         dispatch(failure);
-        window.t = () => '';
+        i18n.addResourceBundle(locale, 'translation', {});
         dispatch(failure);
-        window.t = key => key;
+        assert.deepEqual(toasts.splice(0), Array(4).fill(failure.message));
+        delete window.i18n;
         dispatch(failure);
-        window.t = () => { throw new Error('translations not ready'); };
+        window.i18n = { language: locale, getResource: () => '' };
+        dispatch(failure);
+        window.i18n.getResource = () => failure.message_key;
+        dispatch(failure);
+        window.i18n.getResource = () => { throw new Error('translations not ready'); };
         dispatch(failure);
         window.translateStatusMessage = () => 'existing translation';
-        window.t = () => 'wrong status';
+        window.i18n.getResource = () => 'wrong status';
         dispatch(failure, 'MEMORY_SUMMARY_CONFIG_ERROR');
-        assert.deepEqual(toasts.slice(1), [...Array(6).fill(failure.message), 'existing translation']);
+        assert.deepEqual(toasts, [...Array(4).fill(failure.message), 'existing translation']);
         """
     )
     assert result.returncode == 0, result.stderr

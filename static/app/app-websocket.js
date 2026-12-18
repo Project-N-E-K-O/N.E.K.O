@@ -5147,14 +5147,13 @@
                     }
 
                     var translatedMessage = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
-                    // The display language may have changed while this socket was handling the command.
-                    if (!statusCode && response.message_key === 'companionSession.gameHandbook.hintNotSaved'
-                        && typeof window.t === 'function') {
+                    if (!statusCode && response.message_key === 'companionSession.gameHandbook.hintNotSaved') {
                         try {
-                            var retryText = window.t(response.message_key, {
-                                defaultValue: response.message,
-                                fallbackLng: false
-                            });
+                            // Read only the active locale. The global translator may fall back to
+                            // Chinese when this window's bundle or key is missing.
+                            const locale = window.i18n;
+                            const retryText = locale?.language
+                                && locale.getResource?.(locale.language, 'translation', response.message_key);
                             if (typeof retryText === 'string' && retryText.trim() && retryText !== response.message_key) {
                                 translatedMessage = retryText;
                             }
