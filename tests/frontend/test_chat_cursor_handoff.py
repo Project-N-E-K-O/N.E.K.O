@@ -110,6 +110,50 @@ def test_ineligible_handoffs_do_not_introduce_motion(chat: Page, scenario: str):
         assert move["effect"] == "click" and move["effectDurationMs"] == 420
 
 
+@pytest.mark.parametrize("first_placement", [{}, {"durationMs": 0}])
+def test_distinct_handoffs_within_one_clock_tick(chat: Page, first_placement: dict):
+    durations = chat.evaluate("""async firstPlacement => {
+        const realNow = Date.now;
+        const tick = realNow();
+        Date.now = () => tick;
+        try {
+            const moves = [];
+            handoff();
+            moves.push((await relayCursor(firstPlacement)).durationMs);
+            await relayCursor({ kind: '' });
+            moves.push((await relayCursor()).durationMs);
+            await relayCursor({ kind: '' });
+            handoff({ x: -2000 });
+            moves.push((await relayCursor()).durationMs);
+            await relayCursor({ kind: '' });
+            moves.push((await relayCursor()).durationMs);
+            return moves;
+        } finally {
+            Date.now = realNow;
+        }
+    }""", first_placement)
+    assert durations == [first_placement.get("durationMs", 1290), 0, 1600, 0]
+
+
+def test_handoff_consumed_on_previous_tick_cannot_replay_after_hide(chat: Page):
+    durations = chat.evaluate("""async () => {
+        const realNow = Date.now;
+        let tick = realNow();
+        Date.now = () => tick;
+        try {
+            handoff();
+            const first = await relayCursor();
+            await relayCursor({ kind: '' });
+            tick += 1;
+            const stale = await relayCursor();
+            return [first.durationMs, stale.durationMs];
+        } finally {
+            Date.now = realNow;
+        }
+    }""")
+    assert durations == [1290, 0]
+
+
 def test_replacing_a_run_ignores_its_predecessors_unused_anchor(chat: Page):
     durations = chat.evaluate("""async () => {
         await relayCursor({ action: 'yui_guide_tutorial_lifecycle_started' });

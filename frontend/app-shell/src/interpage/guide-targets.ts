@@ -435,19 +435,30 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     // animate. Hiding the cursor clears its local position but must not make
     // the same handoff eligible again. Other windows still need the shared key.
     let lastPcCursorPlacementAt = 0;
+    const handoffsThisTick = new Set<string>();
 
-    function handoffMoveDuration(point: InterpagePoint, options: Record<string, unknown>): number {
-        if (rt.yuiGuideChatCursorPoint || options.freezePoint
-            || (options.effect !== 'move' && options.effect !== 'wobble')) return 0;
+    function consumePcCursorHandoff(point: InterpagePoint, options: Record<string, unknown>): number {
+        const previousPlacement = lastPcCursorPlacementAt;
+        const now = Date.now();
+        lastPcCursorPlacementAt = now;
         try {
+            // The director can publish another point in the same millisecond.
+            // Consume the actual snapshot even when an explicit duration wins.
+            const raw = window.localStorage.getItem(rt.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY);
+            // Test the previous tick before rotating it. The cursor may have
+            // been hidden immediately after a placement on the anchor tick.
+            const alreadyPlaced = raw !== null && handoffsThisTick.has(raw);
+            if (now !== previousPlacement) handoffsThisTick.clear();
+            if (!raw || alreadyPlaced) return 0;
+            handoffsThisTick.add(raw);
+            if (options.durationMs !== null || rt.yuiGuideChatCursorPoint || options.freezePoint
+                || (options.effect !== 'move' && options.effect !== 'wobble')) return 0;
             if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
                 || window.nekoTerminalControl?.isReadonly?.()) return 0;
-            const raw = window.localStorage.getItem(rt.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY);
-            const anchor = raw ? JSON.parse(raw) : null;
-            const now = Date.now();
+            const anchor = JSON.parse(raw);
             if (!anchor || anchor.source !== 'home-director-handoff'
                 || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.at)
-                || anchor.at <= lastPcCursorPlacementAt || anchor.at > now || now - anchor.at > 30_000
+                || anchor.at < previousPlacement || anchor.at > now || now - anchor.at > 30_000
                 || (typeof options.timestamp === 'number' && anchor.at > options.timestamp)
                 || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentLanlanName())
                 || window.nekoTerminalControl?.fromOtherTerminal?.(anchor)) return 0;
@@ -504,12 +515,12 @@ export function initGuideTargets(rt: InterpageRuntime): void {
                 rt.yuiGuideChatCursorFrozenScreenPoints[freezeKey] = screenPoint;
             }
             // The relay uses null for omitted durations. Never override an explicit zero.
+            const handoffDuration = consumePcCursorHandoff(screenPoint, normalizedOptions);
             const duration = normalizedOptions.durationMs === null
-                ? handoffMoveDuration(screenPoint, normalizedOptions)
+                ? handoffDuration
                 : Number.isFinite(Number(normalizedOptions.durationMs))
                     ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
                     : 240;
-            lastPcCursorPlacementAt = Date.now();
             if (targetPoint) {
                 rt.yuiGuideChatCursorPoint = { x: targetPoint.x, y: targetPoint.y };
             }
