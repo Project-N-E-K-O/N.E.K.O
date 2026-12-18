@@ -3553,10 +3553,14 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
                 </section>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day4-companion-guide.js",
+        ),
     )
 
-    result = mock_page.evaluate(
+    runs = mock_page.evaluate(
         """
         async () => {
             const director = window.createYuiGuideDirector({ page: 'home' });
@@ -3596,19 +3600,23 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
             };
             director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
 
-            await director.playAvatarFloatingScene({
-                id: 'day4_gaze_follow',
-                text: '开启这个功能后，无论你的鼠标移动到哪里，人家的目光都会紧紧跟随着你哟！是不是有种被时刻关注的幸福感呢？',
-                voiceKey: 'avatar_floating_day4_gaze_follow',
-                target: 'settings-sidepanel:animation-settings',
-                cursorAction: 'tour',
-                operation: 'show-settings-sidepanel:animation-settings',
-            }, 4, 3, 8);
-            return calls;
+            const row = document.getElementById('mouse-tracking-row');
+            const checkbox = document.getElementById('live2d-mouse-tracking-toggle');
+            row.addEventListener('click', () => {
+                checkbox.checked = !checkbox.checked;
+                calls.push({ type: 'toggle', checked: checkbox.checked });
+            });
+            const scenes = window.YuiGuideDailyGuides[4].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day4_gaze_follow');
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
+            const initial = calls.splice(0);
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
+            return { initial, enabled: calls, checked: checkbox.checked };
         }
         """
     )
 
+    result = runs["initial"]
     assert {
         "type": "message",
         "text": "开启这个功能后，无论你的鼠标移动到哪里，人家的目光都会紧紧跟随着你哟！是不是有种被时刻关注的幸福感呢？",
@@ -3624,7 +3632,12 @@ def test_day4_gaze_follow_highlights_mouse_tracking_toggle(mock_page: Page):
         "id": "mouse-tracking-row",
         "durationMs": 620,
     } in result
-    assert {"type": "click"} not in result
+    assert result.count({"type": "click"}) == 1
+    assert next(i for i, call in enumerate(result) if call["type"] == "move") < result.index({"type": "click"})
+    assert result.index({"type": "click"}) < result.index({"type": "toggle", "checked": True})
+    assert runs["enabled"].count({"type": "click"}) == 1
+    assert not any(call["type"] == "toggle" for call in runs["enabled"])
+    assert runs["checked"] is True
 
 
 @pytest.mark.frontend
@@ -3771,14 +3784,12 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
                 <button id="live2d-lock-icon" style="display:none; position:absolute; left:80px; top:30px; width:44px; height:44px;"></button>
                 <section id="privacy-panel" data-neko-sidepanel data-neko-sidepanel-type="interval-proactive-vision" style="display:flex; opacity:1; position:absolute; left:260px; top:70px; width:260px; height:240px;"></section>
             `;
-            const privacyPanel = document.getElementById('privacy-panel');
-            privacyPanel._collapse = () => {
-                window.__calls.push({ type: 'collapse', id: 'privacy-panel' });
-                privacyPanel.style.display = 'none';
-                privacyPanel.style.opacity = '0';
-            };
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day4-companion-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -3793,6 +3804,13 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
             director.waitForSceneDelay = async () => true;
             director.closeSettingsPanel = async () => calls.push({ type: 'api:closeSettingsPanel' });
             director.applyGuideHighlights = (config) => {
+                const privacy = getComputedStyle(document.getElementById('privacy-panel'));
+                calls.push({
+                    type: 'privacy-before-lock',
+                    display: privacy.display,
+                    opacity: privacy.opacity,
+                    pointerEvents: privacy.pointerEvents,
+                });
                 calls.push({
                     type: 'highlight',
                     key: config.key,
@@ -3825,23 +3843,23 @@ def test_day4_model_lock_highlights_lock_during_model_lock_line(mock_page: Page)
             };
             director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
 
-            await director.playAvatarFloatingScene({
-                id: 'day4_model_lock',
-                text: '总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~',
-                voiceKey: 'avatar_floating_day4_model_lock',
-                target: '#${p}-lock-icon',
-                cursorAction: 'move',
-                cleanupBefore: true,
-            }, 4, 5, 8);
+            const scenes = window.YuiGuideDailyGuides[4].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day4_model_lock');
+            await director.playAvatarFloatingScene(scenes[index], 4, index, scenes.length);
             return calls;
         }
         """
     )
 
-    assert {"type": "collapse", "id": "privacy-panel"} in result
+    assert result.index({"type": "api:closeSettingsPanel"}) < result.index({
+        "type": "privacy-before-lock",
+        "display": "none",
+        "opacity": "0",
+        "pointerEvents": "none",
+    })
     assert {
         "type": "message",
-        "text": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~",
+        "text": "总是不小心触碰到、把我点歪吗？那就快把我牢牢固定在当前的位置吧！开启锁定后，我就哪儿也不去，乖乖在原地陪着你~解锁后把鼠标移动到我身上，滚动滚轮就能把我放大缩小，长按还能给我换个位置。",
     } in result
     assert {
         "type": "highlight",
@@ -4105,7 +4123,11 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
             `;
             document.getElementById('character-settings-panel')._anchorElement = document.getElementById('character-settings-button');
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4151,6 +4173,7 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
                 hasPosition: () => true,
                 runPauseAwareEllipse: async (x, y, radiusX, radiusY) => {
                     calls.push({ type: 'ellipse', x, y, radiusX, radiusY });
+                    if (releaseNarration) releaseNarration();
                     return true;
                 },
                 cancel: () => calls.push({ type: 'cancel' }),
@@ -4162,21 +4185,18 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
                     releaseNarration = null;
                     resolve();
                 };
+                // Release at the first ellipse, with a fallback if the tour never starts.
                 window.setTimeout(() => {
                     if (releaseNarration) {
                         releaseNarration();
                     }
-                }, 20);
+                }, 1000);
             });
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_personalization_detail',
-                text: '不管是说话的温度、相处的小脾气，还是我每天那些细腻的小心思，都可以一点一点调成你喜欢的样子。',
-                voiceKey: 'takeover_settings_peek_detail',
-                target: '#${p}-menu-character',
-                cursorAction: 'click',
-                operation: 'day2-settings-detail',
-            }, 2, 2, 7);
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_personalization_detail');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
@@ -4188,8 +4208,8 @@ def test_day2_personalization_detail_clicks_character_settings_then_ellipses_sid
         if call["type"] == "highlight"
     ]
     assert highlights[:2] == [
-        ("day2_personalization_detail-character-settings-button", "character-settings-button"),
-        ("day2_personalization_detail-character-settings-panel", "character-settings-panel"),
+        ("day3_personalization_detail-character-settings-button", "character-settings-button"),
+        ("day3_personalization_detail-character-settings-panel", "character-settings-panel"),
     ]
     assert result.index({"type": "move", "id": "character-settings-button", "durationMs": 620}) < result.index({
         "type": "click:start",
@@ -4290,7 +4310,11 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
                 <button id="proactive-toggle" style="position:absolute; left:280px; top:180px; width:150px; height:42px;"></button>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4302,7 +4326,10 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
             director.resolveAvatarFloatingPersistent = async () => null;
             director.resolveAvatarFloatingTarget = async () => document.getElementById('proactive-toggle');
             director.resolveAvatarFloatingSceneText = (scene) => scene.text || '';
-            director.speakGuideLine = async () => calls.push({ type: 'narration:done' });
+            director.speakGuideLine = async () => {
+                await new Promise(resolve => window.setTimeout(resolve, 0));
+                calls.push({ type: 'narration:done' });
+            };
             director.waitForSceneDelay = async () => true;
             director.appendGuideChatMessage = () => {};
             director.applyGuideEmotion = () => {};
@@ -4314,14 +4341,10 @@ def test_day2_proactive_chat_closes_settings_panel_after_line(mock_page: Page):
                 hasPanel: !!panel,
             });
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_proactive_chat',
-                text: '这个小按钮也很重要哦，只要你轻轻点一下，我就能在合适的时候跑过去找你啦。',
-                voiceKey: 'takeover_settings_peek_detail_part_2',
-                target: '#${p}-toggle-proactive-chat',
-                cursorAction: 'move',
-            }, 2, 3, 7);
-
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_proactive_chat');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
@@ -4347,7 +4370,11 @@ def test_day2_personalization_space_opens_settings_on_cursor_click_without_chara
                 <button id="live2d-btn-settings" style="position:absolute; left:20px; top:30px; width:44px; height:44px;"></button>
             `;
         """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+        script_names=(
+            "tutorial/yui-guide/overlay.js",
+            *_YUI_DIRECTOR_SCRIPTS,
+            "tutorial/yui-guide/days/day3-interaction-guide.js",
+        ),
     )
 
     result = mock_page.evaluate(
@@ -4368,33 +4395,32 @@ def test_day2_personalization_space_opens_settings_on_cursor_click_without_chara
             director.appendGuideChatMessage = () => calls.push({ type: 'message' });
             director.applyGuideEmotion = () => {};
             director.applyGuideHighlights = () => {};
-            director.moveAvatarFloatingCursor = async (scene, target, secondary, previousSceneId, options) => {
-                calls.push({ type: 'cursor:move', id: target && target.id });
+            director.moveCursorToElement = async (target) => {
+                calls.push({ type: 'cursor:move', id: target.id });
+                return true;
+            };
+            director.clickCursorAndWait = async () => {
                 calls.push({ type: 'cursor:click:start' });
-                const operationPromise = options && typeof options.onClickStart === 'function'
-                    ? options.onClickStart()
-                    : Promise.resolve();
+                await new Promise(resolve => window.setTimeout(resolve, 0));
                 calls.push({ type: 'cursor:click:done' });
-                await operationPromise;
+                return true;
             };
 
-            await director.playAvatarFloatingScene({
-                id: 'day2_personalization_space',
-                text: '在这个只属于我们的小空间里，你可以由着自己的心意，慢慢描绘出最希望能一直陪着你的那个我。',
-                voiceKey: 'takeover_settings_peek_intro',
-                target: '#${p}-btn-settings',
-                cursorAction: 'click',
-                operation: 'day2-open-settings-personalization',
-            }, 2, 1, 7);
+            // The personalization and proactive chat scenes moved to Day 3.
+            const scenes = window.YuiGuideDailyGuides[3].round.scenes;
+            const index = scenes.findIndex(scene => scene.id === 'day3_personalization_space');
+            await director.playAvatarFloatingScene(scenes[index], 3, index, scenes.length);
             return calls;
         }
         """
     )
 
-    assert {"type": "api:openSettingsPanel"} in result
+    assert result.count({"type": "api:openSettingsPanel"}) == 1
     assert {"type": "api:ensureCharacterSettingsSidePanelVisible"} not in result
     assert result.index({"type": "message"}) < result.index({"type": "cursor:click:start"})
     assert result.index({"type": "cursor:click:start"}) < result.index({"type": "api:openSettingsPanel"})
+    assert result.index({"type": "cursor:move", "id": "live2d-btn-settings"}) < result.index({"type": "cursor:click:start"})
+    assert result.index({"type": "api:openSettingsPanel"}) < result.index({"type": "cursor:click:done"})
 
 
 @pytest.mark.frontend
