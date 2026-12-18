@@ -98,3 +98,24 @@ async def test_late_timeout_patch_reaches_existing_pipeline(monkeypatch):
     timeout.assert_called_once_with(0)
     runtime.discard_interrupt_ack_waiter.assert_called_once_with(2, waiter)
     assert not waiter.is_set()
+
+
+def test_worker_start_uses_the_same_late_bound_queue_factory_as_preloading(monkeypatch):
+    manager = core.LLMSessionManager.__new__(core.LLMSessionManager)
+    manager._tts_runtimes = []
+    manager._tts_runtime = None
+    manager._resolve_tts_worker_spec = lambda: (lambda *_: None, "", "voice", None, False, {})
+    manager._cancel_tts_soft_flush = Mock()
+    manager._build_tts_runtime_key = Mock(return_value=())
+    # Binding the collaborator must not freeze either factory.
+    pipeline = manager.tts_pipeline_coordinator
+    queues = Mock(side_effect=[Queue(), RuntimeError("response queue unavailable")])
+    thread = Mock()
+    monkeypatch.setattr(tts_runtime, "Queue", queues)
+    monkeypatch.setattr(tts_runtime, "Thread", thread)
+    with pytest.raises(RuntimeError, match="response queue unavailable"):
+        manager._start_tts_thread()
+    assert manager.tts_pipeline_coordinator is pipeline
+    assert queues.call_count == 2
+    thread.assert_not_called()
+    assert not manager._tts_runtimes

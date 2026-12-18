@@ -30,7 +30,6 @@ from main_logic.session_state import (
     set_manager_hot_swap_imminent,
     set_manager_voice_turn_wrap_up_hold,
 )
-from main_logic.toolkit.turn_check import carry_user_turn_serial
 
 from ._collaborator import SessionCollaborator
 from ._shared import _ReplyTurn, _taken_over_reply_turn, logger
@@ -100,7 +99,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
             return False
         # Every caller starts its reply only after this returns, after its
         # user_activity, so the frontend notice lands before anything newer.
-        # No TTS done: the interrupting path clears the pipeline ithost.
+        # No TTS done: the interrupting path clears the pipeline itself.
         frontend_send = host._close_taken_over_offline_reply(kind, displaced=False)
         if frontend_send is not None:
             await frontend_send()
@@ -465,6 +464,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
             remember("_tool_continued_from", str(host.current_speech_id), str(previous_speech_id))
         # And the same user turn: its turn end carries that turn's serial
         # under the new id (_note_turn_toolkit_state).
+        from main_logic.toolkit.turn_check import carry_user_turn_serial
+
         # An old id never noted is pinned only for a reply still under way
         # (``reply_in_progress``: a truncation recovery re-speaking it; or the
         # open reply moved here). An idle hot swap leaves the new id unnoted,
@@ -748,7 +749,9 @@ class ReplyTurnCoordinator(SessionCollaborator):
         if previous and previous in call_owners:
             host._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
             # The continuation answers the same user turn (as _carry_reply_turn).
-            carry_user_turn_serial(
+            from . import tool_calling as bridge
+
+            bridge.carry_user_turn_serial(
                 host, previous, new_turn_id, pin_unknown=call_owners.get(previous) == "user",
             )
 

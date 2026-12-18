@@ -32,6 +32,7 @@ from main_logic.core._shared import (
     _tool_call_fallback_turn_id,
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
+from main_logic.toolkit.turn_check import carry_user_turn_serial  # noqa: F401 - late-bound by reply_turn
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_BUDGET_MS,

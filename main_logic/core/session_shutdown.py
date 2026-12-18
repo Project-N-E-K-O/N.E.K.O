@@ -358,7 +358,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
     async def _teardown_pending_session_from_lifecycle_callback(self, expected_session, message=None):
         """Handle lifecycle callback (connection_error / silence_timeout) fired
-        by a pending_session that has NOT yet been promoted to self.session.
+        by a pending_session that has NOT yet been promoted to host.session.
 
         This avoids routing through the main session cleanup flow which would
         incorrectly kill the active main session.
