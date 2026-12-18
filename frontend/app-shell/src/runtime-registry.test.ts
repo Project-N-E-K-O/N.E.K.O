@@ -27,6 +27,8 @@ interface BuildModule {
   }): Promise<string[]>;
 }
 
+const terminalDomains = ['app-readonly-lock', 'app-terminal-control', 'session-control-store'];
+
 describe('runtime-registry contract', () => {
   it('registers and initializes domains idempotently', () => {
     const host: Record<string, unknown> = {};
@@ -262,6 +264,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       'neko-chat-sync.iife.js',
       'neko-drawing-guess.iife.js',
       'neko-visit-persona.iife.js',
+      'neko-terminal-boot.iife.js',
       'neko-prompt-shared.iife.js',
       'neko-agent-hud.iife.js',
       'neko-crop-overlay.iife.js',
@@ -285,6 +288,7 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-chat-sync.iife.js',
     'neko-drawing-guess.iife.js',
     'neko-visit-persona.iife.js',
+    'neko-terminal-boot.iife.js',
     'neko-prompt-shared.iife.js',
     'neko-agent-hud.iife.js',
     'neko-settings-window.iife.js',
@@ -311,6 +315,9 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(registry).toBeDefined();
       expect(typeof registry.registerDomain).toBe('function');
       expect(typeof registry.initDomain).toBe('function');
+      for (const name of terminalDomains) {
+        expect(registry.hasDomain(name)).toBe(fileName === 'neko-terminal-boot.iife.js');
+      }
     },
   );
 
@@ -406,20 +413,34 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
         addEventListener: (name: string) => listeners.push('window:' + name),
       },
     });
+    const boot = fs.readFileSync(path.join(tempOutDir, 'neko-terminal-boot.iife.js'), 'utf8');
     const bundle = fs.readFileSync(path.join(tempOutDir, 'neko-' + shell + '-shell.iife.js'), 'utf8');
     const init = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
-    vm.runInContext(bundle, env.context);
+    vm.runInContext(boot, env.context);
     const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
     expect(listeners).toEqual([]);
     expect(registry.listInitializedDomains()).toEqual([]);
-    expect(registry.hasDomain('app-widget-mode')).toBe(shell === 'pet');
-    doc.currentScript.dataset.initDomain = 'app-readonly-lock,app-terminal-control,session-control-store';
-    vm.runInContext(init, env.context);
+    expect(registry.listRegisteredDomains()).toEqual(terminalDomains);
+    for (const name of terminalDomains) {
+      doc.currentScript.dataset.initDomain = name;
+      vm.runInContext(init, env.context);
+    }
+    expect(registry.listInitializedDomains()).toEqual(terminalDomains);
     expect(listeners[0]).toBe('window:pointerdown');
     expect(listeners.indexOf('window:voice-input-socket-open')).toBeGreaterThan(listeners.indexOf('window:click'));
     expect(env.backing.nekoReadonlyLock).toBeDefined();
     expect(env.backing.nekoTerminalControl).toBeDefined();
     expect(env.backing.nekoSessionControl).toBeDefined();
+    const terminalListeners = [...listeners];
+    const session = env.backing.nekoSessionControl;
+    vm.runInContext(bundle, env.context);
+    expect(env.backing[APP_SHELL_REGISTRY_GLOBAL]).toBe(registry);
+    expect(registry.hasDomain('app-widget-mode')).toBe(shell === 'pet');
+    expect(registry.listInitializedDomains()).toEqual(terminalDomains);
+    doc.currentScript.dataset.initDomain = terminalDomains.join(',');
+    vm.runInContext(init, env.context);
+    expect(listeners).toEqual(terminalListeners);
+    expect(env.backing.nekoSessionControl).toBe(session);
     expect(env.backing.appState).toBeUndefined();
     expect(env.backing.init_app).toBeUndefined();
 

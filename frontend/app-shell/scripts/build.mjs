@@ -67,6 +67,12 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     fileName: 'neko-visit-persona.iife.js',
   }),
   Object.freeze({
+    id: 'terminal-boot',
+    entry: 'src/entries/terminal-boot.ts',
+    globalName: '__NEKO_APP_SHELL_TERMINAL_BOOT_BUNDLE__',
+    fileName: 'neko-terminal-boot.iife.js',
+  }),
+  Object.freeze({
     id: 'prompt-shared',
     entry: 'src/entries/prompt-shared.ts',
     globalName: '__NEKO_APP_SHELL_PROMPT_SHARED_BUNDLE__',

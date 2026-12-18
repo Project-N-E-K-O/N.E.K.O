@@ -194,19 +194,17 @@
       "requiresGlobals": []
     },
     "app-readonly-lock": {
-      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
       "bundles": [
-        "static/dist/app-shell/neko-pet-shell.iife.js",
-        "static/dist/app-shell/neko-chat-shell.iife.js"
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
     },
     "app-terminal-control": {
-      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
       "bundles": [
-        "static/dist/app-shell/neko-pet-shell.iife.js",
-        "static/dist/app-shell/neko-chat-shell.iife.js"
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
@@ -258,10 +256,9 @@
       "requiresGlobals": []
     },
     "session-control-store": {
-      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundle": "static/dist/app-shell/neko-terminal-boot.iife.js",
       "bundles": [
-        "static/dist/app-shell/neko-pet-shell.iife.js",
-        "static/dist/app-shell/neko-chat-shell.iife.js"
+        "static/dist/app-shell/neko-terminal-boot.iife.js"
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []

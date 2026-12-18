@@ -39,12 +39,7 @@ def _frontend_sources() -> dict[str, str]:
         relative = path.relative_to(ROOT).as_posix()
         if relative.startswith("static/dist/") or "/libs/" in relative or ".min." in relative:
             continue
-        sources[relative] = path.read_text(encoding="utf-8", errors="replace")
-    for path in sorted((ROOT / "frontend/app-shell/src").rglob("*.ts")):
-        if path.name.endswith(".test.ts"):
-            continue
-        relative = path.relative_to(ROOT).as_posix()
-        sources[mapped.get(relative, relative)] = path.read_text(encoding="utf-8")
+        sources[mapped.get(relative, relative)] = path.read_text(encoding="utf-8", errors="replace")
     return sources
 
 
@@ -144,8 +139,8 @@ def test_typed_text_is_sent_from_one_place() -> None:
         if _STREAM_DATA_SEND_RE.search(text)
     }
     assert sends == {
-        "frontend/app-shell/src/media/app-buttons.js": 3,
-        "frontend/app-shell/src/media/app-screen.js": 1,
+        "static/app/app-buttons.js": 3,
+        "static/app/app-screen.js": 1,
     }
 
     buttons = _read("static/app/app-buttons.js")
@@ -458,10 +453,7 @@ _ROUTE_RE = re.compile(r"@router\.get\(\s*['\"]([^'\"]+)['\"]")
 
 
 def _socket_url_sources() -> dict[str, str]:
-    sources = {p: text for p, text in _frontend_sources().items() if not p.startswith("static/dist/")}
-    for path in sorted((ROOT / "frontend/app-shell/src").rglob("*.ts")):
-        if not path.name.endswith(".test.ts"):
-            sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8")
+    sources = _frontend_sources()
     for path in sorted((ROOT / "templates").rglob("*.html")):
         sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
     react_src = ROOT / "frontend" / "react-neko-chat" / "src"

@@ -104,6 +104,7 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-chat-sync.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-drawing-guess.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-visit-persona.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-terminal-boot.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-prompt-shared.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-agent-hud.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-crop-overlay.iife.js",
