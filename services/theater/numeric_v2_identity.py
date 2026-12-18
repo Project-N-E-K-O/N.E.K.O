@@ -119,6 +119,16 @@ def numeric_v2_cast_choices(config_manager: Any) -> list[dict[str, str]]:
     return sorted(choices, key=lambda choice: choice["name"])
 
 
+def _numeric_v2_cast_options(config_manager: Any) -> dict[str, Any]:
+    """Read the switch file once; an unreadable or malformed file reads as switched off."""
+
+    try:
+        payload = read_json(numeric_v2_cast_options_path(config_manager))
+    except Exception:  # noqa: BLE001
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
     """Read the casting switch once and report both fields from that one snapshot.
 
@@ -127,17 +137,33 @@ def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
     Off, unreadable and malformed states all mean off, and switched off never names a character.
     """
 
-    try:
-        payload = read_json(numeric_v2_cast_options_path(config_manager))
-    except Exception:  # noqa: BLE001
-        return {"enabled": False, "character_id": ""}
-    if not isinstance(payload, dict) or payload.get("cast_enabled") is not True:
+    payload = _numeric_v2_cast_options(config_manager)
+    if payload.get("cast_enabled") is not True:
         return {"enabled": False, "character_id": ""}
     character_id = payload.get("cast_character_id")
     if not isinstance(character_id, str) or not character_id:
         return {"enabled": True, "character_id": ""}
     installed = {choice["character_id"] for choice in numeric_v2_cast_choices(config_manager)}
     return {"enabled": True, "character_id": character_id if character_id in installed else ""}
+
+
+def numeric_v2_cast_view(config_manager: Any) -> dict[str, Any]:
+    """Report the switch, the remembered character and the candidates from one roster snapshot.
+
+    The remembered id is validated against the very list returned to the page: validating it
+    against an earlier read could confirm a character the list no longer contains, which the
+    dropdown cannot display while later requests still address it.
+    """
+
+    payload = _numeric_v2_cast_options(config_manager)
+    enabled = payload.get("cast_enabled") is True
+    choices = numeric_v2_cast_choices(config_manager)
+    remembered = payload.get("cast_character_id") if enabled else ""
+    if not isinstance(remembered, str) or remembered not in {
+        choice["character_id"] for choice in choices
+    }:
+        remembered = ""
+    return {"enabled": enabled, "character_id": remembered, "characters": choices}
 
 
 def numeric_v2_cast_selection(config_manager: Any) -> str:
@@ -179,4 +205,5 @@ __all__ = [
     "numeric_v2_cast_options_path",
     "numeric_v2_cast_selection",
     "numeric_v2_cast_state",
+    "numeric_v2_cast_view",
 ]
