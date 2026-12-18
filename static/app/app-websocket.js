@@ -3438,6 +3438,7 @@
         S._modelReady = false;
 
         console.log(window.t('console.websocketConnecting'), currentLanlanName, window.t('console.websocketUrl'), wsUrl);
+        window.nekoBrowserPairing?.reset();
         S.socket = new WebSocket(wsUrl);
         if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.reset();
         attachStartSessionHandshake(S.socket);
@@ -3760,9 +3761,21 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // Local management frames never become chat, status toasts or model input.
+                if (response.type === 'browser_pairing') {
+                    if (response.prompt && response.request_id) {
+                        window.appButtons?.finishPairingPrompt?.(response.request_id);
+                        clearPendingRollbackForRequest(response.request_id);
+                    }
+                    window.nekoBrowserPairing?.receive(response);
+                    return;
+                }
                 // Multi-terminal input control; never sent to a single terminal.
                 if (response.type === 'terminal_control') {
                     if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+                    if (window.nekoTerminalControl?.isReadonly() || response.event === 'handover_pending') {
+                        window.nekoBrowserPairing?.reset();
+                    }
                     return;
                 }
                 // Read-only terminals skip their own emotion analysis and get the
@@ -7055,6 +7068,7 @@
             window._agentBuiltinActivities = Object.create(null);
             window._agentBuiltinActivitySeen = Object.create(null);
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
+            window.nekoBrowserPairing?.reset();
             console.log(window.t('console.websocketClosed'));
             if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.disconnected();
             removeExternalAsrPreview();
@@ -7177,6 +7191,17 @@
     mod.clearPendingAssistantTurnStart = clearPendingAssistantTurnStart;
 
     // ========================  Exported methods  ========================
+
+    mod.sendBrowserPairing = function (op) {
+        if (!S.socket || S.socket.readyState !== WebSocket.OPEN
+                || window.nekoTerminalControl?.isReadonly()) return false;
+        try {
+            S.socket.send(JSON.stringify({ action: 'browser_pairing', op: op }));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    };
 
     /** Send raw JSON action over WebSocket */
     mod.send = function (payload) {

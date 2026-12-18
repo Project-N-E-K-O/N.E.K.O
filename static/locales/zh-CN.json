@@ -876,6 +876,25 @@
             "anti_slack": "回来专注一会儿吧。"
         }
     },
+    "browserPairing": {
+        "title": "配对浏览器扩展",
+        "intro": "点击下方按钮生成配对码。每个浏览器只需配对一次。",
+        "begin": "生成配对码",
+        "instructions": "请在 5 分钟内把配对码粘贴到 N.E.K.O. 共看扩展，点击「配对」。不要把配对码发给他人。",
+        "code": "配对码",
+        "copy": "复制配对码",
+        "copied": "已复制",
+        "manualCopy": "请选中配对码并手动复制。",
+        "paired": "已配对。在聊天框输入 /neko watch 邀请当前角色一起看。",
+        "forget": "解除配对",
+        "confirmForget": "解除配对后会停止共享。下次共看需要重新配对。",
+        "expired": "配对码已过期，请重新生成。",
+        "error": "无法配对。请确认当前窗口已连接并可输入，再重试。",
+        "disabled": "请先启用浏览器共看并配置扩展 ID。",
+        "cancel": "取消",
+        "close": "关闭",
+        "connecting": "正在确认配对状态…"
+    },
     "chat": {
         "noCompletedJournal": "她还没写完第一篇短篇。",
         "noCompletedCover": "她还没做好第一张歌单封面。",

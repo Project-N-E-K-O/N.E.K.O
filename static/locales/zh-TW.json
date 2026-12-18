@@ -876,6 +876,25 @@
             "anti_slack": "回來專注一會兒吧。"
         }
     },
+    "browserPairing": {
+        "title": "配對瀏覽器擴充功能",
+        "intro": "按下方按鈕產生配對碼。每個瀏覽器只需配對一次。",
+        "begin": "產生配對碼",
+        "instructions": "請在 5 分鐘內將配對碼貼到 N.E.K.O. 共看擴充功能，點選「配對」。請勿將配對碼提供給他人。",
+        "code": "配對碼",
+        "copy": "複製配對碼",
+        "copied": "已複製",
+        "manualCopy": "請選取配對碼並手動複製。",
+        "paired": "已配對。在聊天框輸入 /neko watch 邀請目前的角色一起看。",
+        "forget": "解除配對",
+        "confirmForget": "解除配對後會停止分享。下次共看需要重新配對。",
+        "expired": "配對碼已過期，請重新產生。",
+        "error": "無法配對。請確認目前的視窗已連線且可輸入，再試一次。",
+        "disabled": "請先啟用瀏覽器共看並設定擴充功能 ID。",
+        "cancel": "取消",
+        "close": "關閉",
+        "connecting": "正在確認配對狀態…"
+    },
     "chat": {
         "noCompletedJournal": "她還沒寫完第一篇短篇。",
         "noCompletedCover": "她還沒做好第一張歌單封面。",

@@ -876,6 +876,25 @@
             "anti_slack": "Vamos nos concentrar um pouco."
         }
     },
+    "browserPairing": {
+        "title": "Emparelhar extensão do navegador",
+        "intro": "Use o botão abaixo para gerar um código. Basta emparelhar este navegador uma vez.",
+        "begin": "Gerar código",
+        "instructions": "Em até 5 minutos, cole o código na extensão do N.E.K.O. para assistir juntos e clique em “Emparelhar”. Não compartilhe o código com ninguém.",
+        "code": "Código de emparelhamento",
+        "copy": "Copiar código",
+        "copied": "Copiado",
+        "manualCopy": "Selecione o código e copie-o manualmente.",
+        "paired": "Navegador emparelhado. Digite /neko watch no chat para convidar o personagem atual para assistir com você.",
+        "forget": "Desemparelhar",
+        "confirmForget": "Ao desemparelhar, o compartilhamento será interrompido. Para assistir juntos de novo, será preciso refazer o emparelhamento.",
+        "expired": "O código expirou. Gere outro.",
+        "error": "Não foi possível emparelhar. Verifique se esta janela está conectada e permite digitar, depois tente de novo.",
+        "disabled": "Primeiro, ative a opção de assistir juntos no navegador e configure o ID da extensão.",
+        "cancel": "Cancelar",
+        "close": "Fechar",
+        "connecting": "Verificando o emparelhamento…"
+    },
     "chat": {
         "noCompletedJournal": "Ela ainda não terminou nenhum conto.",
         "noCompletedCover": "Ela ainda não terminou nenhuma capa de playlist.",
