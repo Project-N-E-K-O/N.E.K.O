@@ -133,6 +133,7 @@ def test_new_chat_host_ts_modules_are_strictly_erasable_and_uphold_host_invarian
         [
             *(ts_rel for _, ts_rel in ALL_MIGRATED_FILES_ORDERED),
             *VISIT_MODULES,
+            "frontend/app-shell/src/chat-host/visit-chat-types.ts",
             "frontend/app-shell/src/chat-host/context.ts",
             "frontend/app-shell/src/chat-host/interactions.ts",
             "frontend/app-shell/src/chat-host/index.ts",

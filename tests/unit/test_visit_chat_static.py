@@ -741,7 +741,7 @@ def test_visit_dialog_owns_compact_input_until_it_closes():
     assert "var releaseInteractive = acquireForceInteractiveLease();" in body
     close = body[body.index("close: function (value)"):body.index("setLines: function (lines)")]
     assert "releaseInteractive();" in close
-    lease = _function_body(source, "acquireForceInteractiveLease")
+    lease = _function_body(source, "acquireForceInteractiveLease").replace("state!.", "state.")
     assert "window.__nekoAcquireForceInteractiveLease" in lease
     assert "window.__nekoForceInteractiveLeaseState" in lease
     assert "state.count += 1;" in lease and "state.count = Math.max(0, state.count - 1);" in lease

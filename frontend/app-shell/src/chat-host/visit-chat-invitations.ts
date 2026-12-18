@@ -1,16 +1,59 @@
 /** Invitation setup, preview, delivery, reconciliation and reception. */
-import type { DialogButton, DialogLine, VisitDialog, VisitPorts, VisitResponse } from './visit-chat';
+import type { DialogButton, DialogLine, VisitDialog, VisitPorts } from './visit-chat';
+import type {
+    ChatAction, ChatMessage, EndedFrame, HostRoom, IncomingInvitation, InvitationPayload,
+    InvitationBridge, InvitationReceipt, InvitationSnapshot, PendingInvitation, RealtimeInvitation, VisitInviteFrame, VisitMode,
+    VisitResponse, VisitSnapshot, VisitStateFrame, VisitStatusDetails,
+} from './visit-chat-types';
+
+type RoomRequest = () => Promise<VisitResponse<HostRoom>>;
+
+interface CreateRoom {
+    catgirl: string;
+    crop: 'upper' | 'full';
+    cat_asset: 'dev_neko' | 'yui_neko';
+    visit_mode: VisitMode;
+    target_user_id?: string;
+}
+
+interface RoomPreview {
+    visit_id: string;
+    host_display_name?: string;
+    host_short_code?: string;
+    cross_region?: boolean;
+    locally_blocked?: boolean;
+    expires_at?: number;
+}
+
+interface InvitationInbox {
+    incoming_invite?: IncomingInvitation;
+    incoming_invite_ids?: string[];
+    notifications_ok?: boolean;
+}
+
+interface QuestionDelivery {
+    ok?: boolean;
+    delivered?: boolean;
+}
+
+interface ReadyRoom {
+    visit_id: string | null;
+    expires_at: number | null;
+    phase: 'pending' | 'invite_ready';
+}
+type InviteCode = ReadyRoom & { invite_code: string };
+type DirectInvitation = ReadyRoom & { target_user_id: string; visit_mode: VisitMode };
 
 interface InvitationPorts extends VisitPorts {
     startFailures: Map<string, { code: string; details: { reason?: string } }>;
-    onStateChange(frame: any): void;
-    applyState(state: any, stale?: boolean): void;
+    onStateChange(frame: VisitStateFrame): void;
+    applyState(state: VisitSnapshot, stale?: boolean): void;
     cancelDirectInvitation(visitId: string): Promise<boolean>;
     endRoute(reason: string): Promise<VisitResponse | null>;
     refreshCompactGeometry(): void;
     userSwitchOn(): boolean;
     inVisit(): boolean;
-    onEnded(frame: any): void;
+    onEnded(frame: EndedFrame): void;
     startNewVisit(visitId: string): void;
 }
 
@@ -23,13 +66,13 @@ export function createVisitInvitations(ports: InvitationPorts) {
     } = ports;
     var INVITE_CODE_RE = /^[A-Z2-7]{10}$/;
     var starting = false;
-    var directInvitationPresenting = new Set();
-    var resolvedDirectInvitationIds = new Set();
+    var directInvitationPresenting = new Set<string>();
+    var resolvedDirectInvitationIds = new Set<string>();
     let inviteDialog: { visitId: string; handle: VisitDialog; timer: ReturnType<typeof setInterval> | 0 } | null = null;
 
     // ── 发起：邀请客人（host）/ 去别人家（guest）──────────────────────────
 
-    async function withPersonaRetry(request: any, catgirl: string) {
+    async function withPersonaRetry(request: RoomRequest, catgirl: string) {
         var result = await request();
         if (result.status === 409 && bodyCode(result) === 'VISIT_PERSONA_UNREVIEWED') {
             if (typeof window.openVisitPersonaPreview !== 'function') {
@@ -46,7 +89,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         return result;
     }
 
-    function startErrorText(result: any) {
+    function startErrorText(result: VisitResponse) {
         var code = bodyCode(result);
         var body = result.body || {};
         if (result.status === 0) return t('visit.error.unreachable', '连不上本机服务');
@@ -79,14 +122,14 @@ export function createVisitInvitations(ports: InvitationPorts) {
         return t('visit.error.generic', '操作失败，请重试');
     }
 
-    function rememberStartFailure(visitId: string, code: string, details: any) {
+    function rememberStartFailure(visitId: string | undefined, code: string, details: VisitStatusDetails) {
         if (!VISIT_ID_RE.test(visitId || '')) return;
-        startFailures.set(visitId, { code: code, details: { reason: details && details.reason } });
+        startFailures.set(visitId!, { code: code, details: { reason: details && details.reason } });
         while (startFailures.size > 20) startFailures.delete(startFailures.keys().next().value!);
     }
 
-    function startFailureResult(visitId: string) {
-        var failure = startFailures.get(visitId);
+    function startFailureResult(visitId: string | null | undefined) {
+        var failure = startFailures.get(visitId!);
         if (!failure) return null;
         return {
             ok: false, visit_id: visitId, code: failure.code,
@@ -96,7 +139,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     // 构图偏好由设置分组（visit-settings.js，只在 index.html）写进 localStorage；chat.html 直接读同一个键
-    function readCrop() {
+    function readCrop(): CreateRoom['crop'] {
         if (window.nekoVisitSettings && typeof window.nekoVisitSettings.getCrop === 'function') {
             return window.nekoVisitSettings.getCrop();
         }
@@ -107,14 +150,14 @@ export function createVisitInvitations(ports: InvitationPorts) {
         return 'full';
     }
 
-    function readCatAsset() {
+    function readCatAsset(): CreateRoom['cat_asset'] {
         var registry = window.NekoCatResourceRegistry;
         var selected = registry && registry.selectedAppearanceGroupId;
         return selected === 'yui_neko' ? 'yui_neko' : 'dev_neko';
     }
 
     // 建房 / 入房请求在途时换了角色：后端照样收下了那位，这一页却已不管她——立刻把那一场硬结束，免得空占角色与邀请码
-    async function abandonIfCharacterSwitched(result: any, catgirl: string) {
+    async function abandonIfCharacterSwitched(result: VisitResponse<HostRoom>, catgirl: string) {
         var visitId = result && result.status === 202 && result.body ? String(result.body.visit_id || '') : '';
         if (!visitId || currentCatgirl() === catgirl) return false;
         await api('POST', '/api/visit/route/end', { lanlan_name: catgirl, visit_id: visitId, reason: 'route_end' });
@@ -126,7 +169,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     /** 把恢复接口 / 建房响应变成本页的权威阶段；返回恢复到的场次，格式不对则 null。 */
-    function applyHostRoomResponse(result: any, catgirl: string, seqAtSend: number) {
+    function applyHostRoomResponse(result: VisitResponse<HostRoom>, catgirl: string, seqAtSend: number) {
         if (!result || (result.status !== 200 && result.status !== 202) || currentCatgirl() !== catgirl) return null;
         // HTTP 恢复/建房响应没有服务端帧序号；请求期间只要收到过更新帧，页面状态就比它新，绝不能倒退。
         if (typeof seqAtSend === 'number' && session.stateFrameSeq !== seqAtSend) return null;
@@ -134,7 +177,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         var visitId = typeof body.visit_id === 'string' ? body.visit_id : '';
         var phase = body.phase === 'invite_ready' ? 'invite_ready' : (body.phase === 'pending' ? 'pending' : '');
         if (!VISIT_ID_RE.test(visitId) || !phase) return null;
-        var frame: Record<string, any> = { type: 'visit_state_change', action: phase, side: 'host', visit_id: visitId };
+        var frame: VisitStateFrame = { type: 'visit_state_change', action: phase, side: 'host', visit_id: visitId };
         if (phase === 'invite_ready' && typeof body.invite_code === 'string') frame.invite_code = body.invite_code;
         if (typeof body.invite_expires_at === 'number') frame.invite_expires_at = body.invite_expires_at;
         if (typeof body.target_user_id === 'string') frame.target_user_id = body.target_user_id;
@@ -157,7 +200,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             if (currentCatgirl() !== catgirl || session.visit.visitId !== visitId
                     || (session.visit.phase !== 'pending' && session.visit.phase !== 'invite_ready') || session.visit.inviteCode) return;
             var seqAtSend = session.stateFrameSeq;
-            var current = await api('GET', currentHostRoomUrl(catgirl));
+            var current: VisitResponse<HostRoom> = await api('GET', currentHostRoomUrl(catgirl));
             if (currentCatgirl() !== catgirl || session.visit.visitId !== visitId) return;
             if (session.stateFrameSeq !== seqAtSend) {
                 if (session.visit.phase === 'pending' && !session.visit.inviteCode) {
@@ -169,7 +212,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 // /rooms/current only covers pending host invitations.  A 404
                 // may mean the visit ended or advanced, so reconcile against
                 // the authoritative state instead of leaving stale controls.
-                var stateResult = await api('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
+                var stateResult = await api<VisitSnapshot>('GET', '/api/visit/state?catgirl=' + encodeURIComponent(catgirl));
                 if (currentCatgirl() !== catgirl || session.visit.visitId !== visitId || session.stateFrameSeq !== seqAtSend) return;
                 if (stateResult.status === 200 && stateResult.body && typeof stateResult.body === 'object') {
                     applyState(stateResult.body, false);
@@ -205,7 +248,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         try {
             // 页面错过 invite_ready 或重新载入时，先恢复仍有效的原房间；绝不为同一场再建一个。
             var currentSeq = session.stateFrameSeq;
-            var current = await api('GET', currentHostRoomUrl(catgirl));
+            var current: VisitResponse<HostRoom> = await api('GET', currentHostRoomUrl(catgirl));
             if (currentCatgirl() !== catgirl) {
                 return { ok: false, error: t('visit.error.characterSwitched', '角色已切换，请重新邀请') };
             }
@@ -241,12 +284,12 @@ export function createVisitInvitations(ports: InvitationPorts) {
             var crop = readCrop();
             var createSeq = session.stateFrameSeq;
             var result = await withPersonaRetry(function () {
-                var room: Record<string, any> = {
+                var room: CreateRoom = {
                     catgirl: catgirl, crop: crop, cat_asset: readCatAsset(),
-                    visit_mode: requestedMode
+                    visit_mode: requestedMode as VisitMode
                 };
                 if (targetUserId) room.target_user_id = targetUserId;
-                return api('POST', '/api/visit/rooms', room);
+                return api<HostRoom>('POST', '/api/visit/rooms', room);
             }, catgirl);
             if (await abandonIfCharacterSwitched(result, catgirl)) {
                 return { ok: false, error: t('visit.error.characterSwitched', '角色已切换，请重新邀请') };
@@ -277,7 +320,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             // GET 与 POST 之间另一窗口可能刚建好房间：再恢复一次，而不是停在 already_visiting。
             if (result.status === 409 && ((result.body || {}).reason === 'already_visiting')) {
                 var raceSeq = session.stateFrameSeq;
-                var raced = await api('GET', currentHostRoomUrl(catgirl));
+                var raced: VisitResponse<HostRoom> = await api('GET', currentHostRoomUrl(catgirl));
                 var racedFailure = startFailureResult(raced.body && raced.body.visit_id);
                 if (racedFailure) return racedFailure;
                 if (session.stateFrameSeq !== raceSeq) {
@@ -312,7 +355,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     /** 独立串门浮窗使用：创建或恢复本角色的邀请码，并等待异步建房完成。 */
-    async function createInviteCode() {
+    async function createInviteCode(): Promise<InviteCode> {
         if (session.visit.inviteCode && (session.visit.phase === 'pending' || session.visit.phase === 'invite_ready')) {
             return {
                 invite_code: session.visit.inviteCode, expires_at: session.visit.inviteExpiresAt || null,
@@ -324,7 +367,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             throw new Error((started && started.error) || '没能创建串门房间，请稍后再试');
         }
         var expectedVisitId = started.visit_id || session.visit.visitId;
-        return new Promise(function (resolve, reject) {
+        return new Promise<InviteCode>(function (resolve, reject) {
             var deadline = now() + 15000;
             var timer = setInterval(function () {
                 var failure = startFailureResult(expectedVisitId);
@@ -351,7 +394,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     /** 好友面板使用：房间直接绑定接收账号，不生成、传递或兑换邀请码。 */
-    async function createDirectInvitation(targetUserId: string, requestedMode: string) {
+    async function createDirectInvitation(targetUserId: string, requestedMode: string): Promise<DirectInvitation> {
         // Phase-one outgoing invitations are desktop-only: friendRow and
         // inviteFriend require nekoSocial. Browser HTTP receive fallback does
         // not enable an outgoing invitation entry point.
@@ -362,7 +405,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 && session.visit.visitId && session.visit.phase === 'invite_ready') {
             return {
                 target_user_id: targetUserId, expires_at: session.visit.inviteExpiresAt || null,
-                visit_id: session.visit.visitId, phase: session.visit.phase, visit_mode: requestedMode
+                visit_id: session.visit.visitId, phase: session.visit.phase, visit_mode: requestedMode as VisitMode
             };
         }
         var started = await startInvite(targetUserId, requestedMode);
@@ -371,7 +414,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         }
         var expectedVisitId = started.visit_id || session.visit.visitId;
         try {
-            return await new Promise(function (resolve, reject) {
+            return await new Promise<DirectInvitation>(function (resolve, reject) {
                 var deadline = now() + 15000;
                 var timer = setInterval(function () {
                     var failure = startFailureResult(expectedVisitId);
@@ -385,7 +428,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
                         clearInterval(timer);
                         resolve({
                             target_user_id: targetUserId, expires_at: session.visit.inviteExpiresAt || null,
-                            visit_id: session.visit.visitId, phase: session.visit.phase, visit_mode: requestedMode
+                            visit_id: session.visit.visitId, phase: session.visit.phase, visit_mode: requestedMode as VisitMode
                         });
                         return;
                     }
@@ -396,7 +439,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 }, 120);
             });
         } catch (error) {
-            var cleanupNeeded = !startFailures.has(expectedVisitId) && session.visit.visitId === expectedVisitId
+            var cleanupNeeded = !startFailures.has(expectedVisitId!) && session.visit.visitId === expectedVisitId
                 && session.visit.targetUserId === targetUserId && WAITING_PHASES.indexOf(session.visit.phase) !== -1;
             // The local room may have been created even if its invite_ready frame
             // missed the 15 s UI deadline. Retire that room before unlocking the hub.
@@ -407,11 +450,11 @@ export function createVisitInvitations(ports: InvitationPorts) {
         }
     }
 
-    function normalizeInviteCode(raw: any) {
+    function normalizeInviteCode(raw: unknown) {
         return String(raw || '').toUpperCase().replace(/[^A-Z2-7]/g, '').slice(0, 10);
     }
 
-    function previewErrorText(result: any) {
+    function previewErrorText(result: VisitResponse) {
         var code = bodyCode(result);
         if (result.status === 404 || code === 'invite_invalid') return t('visit.preview.invalid', '邀请码无效');
         if (result.status === 410 || code === 'invite_expired') return t('visit.preview.expired', '邀请码已过期');
@@ -426,11 +469,11 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     /** 先预览（只读、不消耗邀请码），预览失败不弹确认框、不发 join。 */
-    async function previewThenConfirm(inviteCode: string, catgirl: string, directVisitId?: any) {
+    async function previewThenConfirm(inviteCode: string, catgirl: string, directVisitId?: string) {
         var previewUrl = directVisitId
             ? '/api/visit/direct/' + encodeURIComponent(directVisitId) + '/preview'
             : '/api/visit/invites/' + encodeURIComponent(inviteCode) + '/preview';
-        var preview = await api('GET', previewUrl);
+        var preview = await api<RoomPreview>('GET', previewUrl);
         // 预览期间别的窗口换了角色：确认框与 join 都钉在发起时那位，已不是当前角色就作罢
         if (currentCatgirl() !== catgirl) return null;
         if (preview.status !== 200 || !preview.body || !VISIT_ID_RE.test(String(preview.body.visit_id || ''))) {
@@ -468,7 +511,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
-            return api('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join', {
+            return api<HostRoom>('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join', {
                 catgirl: catgirl, invite_code: inviteCode, confirm: true, crop: readCrop(),
                 cat_asset: readCatAsset()
             });
@@ -478,15 +521,15 @@ export function createVisitInvitations(ports: InvitationPorts) {
         return result;
     }
 
-    async function joinDirect(visitId: string, alreadyConfirmed: boolean, requestedMode: string) {
+    async function joinDirect(visitId: string, alreadyConfirmed: boolean, requestedMode?: string) {
         visitId = String(visitId || '');
         requestedMode = requestedMode === 'cat' ? 'cat' : 'model';
         if (!VISIT_ID_RE.test(visitId)) throw new Error('定向串门邀请格式无效');
         var catgirl = currentCatgirl();
         if (!catgirl) return null;
-        var data;
+        var data: RoomPreview | null;
         if (alreadyConfirmed === true) {
-            var preview = await api('GET', '/api/visit/direct/' + encodeURIComponent(visitId) + '/preview');
+            var preview = await api<RoomPreview>('GET', '/api/visit/direct/' + encodeURIComponent(visitId) + '/preview');
             if (currentCatgirl() !== catgirl) return null;
             if (preview.status !== 200 || !preview.body || String(preview.body.visit_id || '') !== visitId) {
                 toast(previewErrorText(preview), 6000);
@@ -507,9 +550,9 @@ export function createVisitInvitations(ports: InvitationPorts) {
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
-            return api('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join-direct', {
+            return api<HostRoom>('POST', '/api/visit/rooms/' + encodeURIComponent(visitId) + '/join-direct', {
                 catgirl: catgirl, confirm: true, crop: readCrop(), cat_asset: readCatAsset(),
-                visit_mode: requestedMode
+                visit_mode: requestedMode as VisitMode
             });
         }, catgirl);
         if (await abandonIfCharacterSwitched(result, catgirl)) return null;
@@ -528,7 +571,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         } catch (_) { /* 已读同步失败不应阻断用户接受或拒绝 */ }
     }
 
-    function notifyDirectInviteResolved(payload: any, accepted: boolean) {
+    function notifyDirectInviteResolved(payload: InvitationPayload, accepted: boolean) {
         try {
             window.dispatchEvent(new CustomEvent('neko-social-incoming-resolved', {
                 detail: {
@@ -542,11 +585,11 @@ export function createVisitInvitations(ports: InvitationPorts) {
         } catch (_) { /* noop */ }
     }
 
-    async function reportDirectInviteDecision(payload: any, accepted: boolean) {
+    async function reportDirectInviteDecision(payload: InvitationPayload, accepted: boolean) {
         if (payload.invitation_id) {
-            var snapshot = await window.nekoSocial.getInvitations();
+            var snapshot = await window.nekoSocial!.getInvitations();
             if (snapshot.accountKey !== payload.account_key) return { status: 409, body: {} };
-            var queued = await window.nekoSocial.reportInvitationDecision(payload.invitation_id, accepted === true, snapshot.generation);
+            var queued = await window.nekoSocial!.reportInvitationDecision(payload.invitation_id, accepted === true, snapshot.generation);
             return { status: queued && queued.ok ? 200 : 503, body: queued };
         }
         var notificationId = String(payload.notification_id || '');
@@ -555,13 +598,13 @@ export function createVisitInvitations(ports: InvitationPorts) {
             + encodeURIComponent(notificationId) + '/respond', { accepted: accepted === true });
     }
 
-    function clearPendingDirectInvitation(payload: any, accepted: boolean) {
+    function clearPendingDirectInvitation(payload: InvitationPayload, accepted: boolean) {
         if (!session.pendingDirectInvitation || session.pendingDirectInvitation.payload !== payload) return;
         var notificationId = String(payload.notification_id || '');
         if (notificationId) {
             resolvedDirectInvitationIds.add(notificationId);
             while (resolvedDirectInvitationIds.size > 128) {
-                resolvedDirectInvitationIds.delete(resolvedDirectInvitationIds.values().next().value);
+                resolvedDirectInvitationIds.delete(resolvedDirectInvitationIds.values().next().value!);
             }
         }
         session.pendingDirectInvitation = null;
@@ -570,11 +613,11 @@ export function createVisitInvitations(ports: InvitationPorts) {
         refreshCompactGeometry();
     }
 
-    function directInvitationExpired(payload: any) {
+    function directInvitationExpired(payload: InvitationPayload) {
         var expiresAt = Number(payload && payload.expires_at) || 0;
         return expiresAt > 0 && expiresAt <= now() / 1000;
     }
-    function connectInvitationInvalid(result: any) {
+    function connectInvitationInvalid(result: VisitResponse | null) {
         if (!result) return false;
         if (result.status === 404 || result.status === 410) return true;
         var body = result.body || {};
@@ -633,7 +676,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             clearPendingDirectInvitation(payload, false);
             return;
         }
-        var result;
+        var result: Awaited<ReturnType<typeof joinDirect>>;
         try {
             result = await joinDirect(visitId, true, payload.visit_mode);
         } catch (_) {
@@ -666,7 +709,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         toast(t('visit.directInvite.unavailable', '现在还出不了门，可以再试一次'), 5000);
     }
 
-    async function onDirectInviteAction(_message: any, action: any) {
+    async function onDirectInviteAction(_message: ChatMessage, action: ChatAction) {
         // Compatibility for a persisted bubble produced by an earlier build:
         // transfer its payload to the floating bar and handle the same decision.
         var payload = action && action.payload && typeof action.payload === 'object' ? action.payload : {};
@@ -674,11 +717,11 @@ export function createVisitInvitations(ports: InvitationPorts) {
         await decideDirectInvitation(String(payload.decision || ''));
     }
 
-    async function deliverLegacyInvitationQuestion(presentation: any, visitId: string, catgirl: string) {
+    async function deliverLegacyInvitationQuestion(presentation: PendingInvitation, visitId: string, catgirl: string) {
         presentation.questionAttempted = true;
         presentation.deliveryInFlight = true;
         try {
-            var delivered = await api('POST', '/api/visit/direct/' + encodeURIComponent(visitId) + '/deliver-question', {
+            var delivered = await api<QuestionDelivery>('POST', '/api/visit/direct/' + encodeURIComponent(visitId) + '/deliver-question', {
                 catgirl: catgirl
             });
             presentation.questionDelivered = delivered.status === 200 && delivered.body && delivered.body.delivered === true;
@@ -687,7 +730,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             var body = delivered.body || {};
             var refusedBeforeWrite = delivered.status >= 400 && delivered.status < 500 && body.ok === false
                 && ['visit_id_format', 'catgirl_required', 'VISIT_E_UNAUTHORIZED', 'VISIT_DISABLED',
-                    'VISIT_LOGIN_REQUIRED', 'direct_invite_question_not_ready'].indexOf(body.code) !== -1;
+                    'VISIT_LOGIN_REQUIRED', 'direct_invite_question_not_ready'].indexOf(body.code!) !== -1;
             if (refusedBeforeWrite || delivered.status === 200 && body.delivered === false
                     && body.reason === 'project_tts_unavailable') presentation.questionAttempted = false;
         } finally {
@@ -697,7 +740,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
     }
 
     /** 把喵宇宙定向邀请变成当前猫娘的一条聊天提问，而不是悬浮窗卡片。 */
-    async function presentDirectInvitation(incoming: any) {
+    async function presentDirectInvitation(incoming: IncomingInvitation) {
         if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) {
             await reconcileRealtimeInvitations();
             return true;
@@ -747,13 +790,13 @@ export function createVisitInvitations(ports: InvitationPorts) {
         directInvitationPresenting.add(messageId);
         try {
             // 先由 Connect 用当前登录账号核验定向房间；聊天里不展示伪造或已失效的通知。
-            var preview = await api('GET', '/api/visit/direct/' + encodeURIComponent(visitId) + '/preview');
+            var preview = await api<RoomPreview>('GET', '/api/visit/direct/' + encodeURIComponent(visitId) + '/preview');
             if (currentCatgirl() !== catgirl || !stillLegacyOwner()) return false;
             if (preview.status !== 200 || !preview.body || String(preview.body.visit_id || '') !== visitId) {
                 if (preview.status === 410) await markDirectInviteRead(notificationId);
                 return false;
             }
-            var payload = {
+            var payload: InvitationPayload = {
                 notification_id: notificationId,
                 account_key: accountAtStart,
                 actor_id: String(incoming.actor_id || incoming.actorId || ''),
@@ -764,7 +807,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             };
             // 先把最终问句生成好，再交给标准助手回复链路；该链路统一负责
             // 气泡、语音、口型、自动展开与 turn 生命周期。
-            var generated = await api('GET', '/api/visit/direct/' + encodeURIComponent(visitId)
+            var generated = await api<{ question?: string }>('GET', '/api/visit/direct/' + encodeURIComponent(visitId)
                 + '/question?catgirl=' + encodeURIComponent(catgirl));
             if (generated.status !== 200 || !generated.body || !String(generated.body.question || '').trim()) {
                 return false;
@@ -794,12 +837,12 @@ export function createVisitInvitations(ports: InvitationPorts) {
         if (!isUiWindow() || !session.releaseEnabled || !userSwitchOn() || directInvitationPollInFlight) return false;
         directInvitationPollInFlight = true;
         try {
-            var result = await api('GET', '/api/community/visit-invitations');
+            var result = await api<InvitationInbox>('GET', '/api/community/visit-invitations');
             // A cached chat page can meet an older local host during an upgrade.
             // Older hosts have POST on this path, so GET can return 405 as well
             // as 404. Other failures must not look like invitation withdrawal.
             if (result.status === 404 || result.status === 405) {
-                result = await api('GET', '/api/community/visit-hub');
+                result = await api<InvitationInbox>('GET', '/api/community/visit-hub');
             }
             var incoming = result.status === 200 && result.body && result.body.incoming_invite;
             if (realtimeInvitationState && realtimeInvitationState.realtimeEnabled) return false;
@@ -831,7 +874,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
 
     // The main process is the only invitation replica and delivery arbiter. Renderer
     // retries only request an existing pending row; they never read cloud invitations.
-    var realtimeInvitationState: any = null;
+    var realtimeInvitationState: InvitationSnapshot | null = null;
     var realtimeInvitationFlight = false;
     var realtimeInvitationWake = false;
     let legacyInvitationTimer: ReturnType<typeof setInterval> | 0 = 0;
@@ -846,32 +889,32 @@ export function createVisitInvitations(ports: InvitationPorts) {
         void pollDirectInvitations();
     }
 
-    function realtimePayload(item: any, snapshot: any) {
+    function realtimePayload(item: RealtimeInvitation, snapshot: InvitationSnapshot): InvitationPayload {
         return { invitation_id: item.id, notification_id: item.notification_id || '',
             actor_id: item.sender_id, visit_id: item.visit_id,
             visit_mode: item.visit_mode === 'cat' ? 'cat' : 'model',
             expires_at: new Date(item.expires_at).getTime() / 1000,
             catgirl: currentCatgirl(), account_key: snapshot.accountKey, generation: snapshot.generation };
     }
-    async function realtimeInvitationApi(method: string, path: string, item: any, body?: any) {
+    async function realtimeInvitationApi<T extends object>(method: string, path: string, item: RealtimeInvitation, body?: unknown) {
         var controller = typeof AbortController === 'function' ? new AbortController() : null;
-        var timer;
-        var timeout = new Promise<VisitResponse>(function (resolve) {
+        var timer: ReturnType<typeof setTimeout> | undefined;
+        var timeout = new Promise<VisitResponse<Partial<T>>>(function (resolve) {
             timer = setTimeout(function () {
                 if (controller) controller.abort();
                 resolve({ status: 0, body: {} });
             }, Math.max(0, Math.min(15000, new Date(item.expires_at).getTime() - now())));
         });
-        try { return await Promise.race([api(method, path, body, controller?.signal), timeout]); }
+        try { return await Promise.race([api<T>(method, path, body, controller?.signal), timeout]); }
         finally { clearTimeout(timer); }
     }
-    async function invalidateRealtimeInvitation(payload: any) {
-        var snapshot = await window.nekoSocial.getInvitations();
+    async function invalidateRealtimeInvitation(payload: InvitationPayload) {
+        var snapshot = await window.nekoSocial!.getInvitations();
         if (snapshot.accountKey === payload.account_key) {
-            await window.nekoSocial.markInvitationInvalid(payload.invitation_id, snapshot.generation);
+            await window.nekoSocial!.markInvitationInvalid(payload.invitation_id!, snapshot.generation);
         }
     }
-    function receiveRealtimeInvitations(snapshot: any) {
+    function receiveRealtimeInvitations(snapshot: InvitationSnapshot) {
         if (!snapshot || !Number.isSafeInteger(snapshot.generation)
                 || realtimeInvitationState && snapshot.generation < realtimeInvitationState.generation) return;
         realtimeInvitationState = snapshot;
@@ -886,16 +929,19 @@ export function createVisitInvitations(ports: InvitationPorts) {
             void reconcileRealtimeInvitations();
         }
     }
-    async function confirmLegacyInvitationDelivery(presentation: any, snapshot: any) {
-        var confirmation = presentation.legacyDelivery;
-        if (confirmation.nextAt > now()) return false;
+    async function confirmLegacyInvitationDelivery(presentation: PendingInvitation, snapshot: InvitationSnapshot) {
+        // Both callers already hold a delivery token for this invitation.
+        // Before the first attempt there is no deadline, so the JS comparison
+        // with undefined intentionally falls through to the first request.
+        var confirmation = presentation.legacyDelivery!;
+        if (confirmation.nextAt! > now()) return false;
         var delay = Math.min(30000, 1000 * Math.pow(2, Math.min(confirmation.attempts || 0, 5)));
         confirmation.attempts = (confirmation.attempts || 0) + 1;
         confirmation.nextAt = now() + delay;
-        var result;
+        var result: InvitationReceipt | undefined;
         try {
-            result = await window.nekoSocial.completeInvitationDelivery(presentation.payload.invitation_id,
-                confirmation.token, snapshot.generation);
+            result = await window.nekoSocial!.completeInvitationDelivery(presentation.payload.invitation_id!,
+                confirmation.token!, snapshot.generation);
         } catch (_) { /* retain this claim for a bounded completion-only retry */ }
         if (result && (result.ok || result.error === 'stale_claim' || result.error === 'not_delivering')) {
             clearTimeout(confirmation.timer);
@@ -916,10 +962,10 @@ export function createVisitInvitations(ports: InvitationPorts) {
         var snapshot = realtimeInvitationState;
         if (!snapshot) return false;
         var items = Array.isArray(snapshot.items) ? snapshot.items : [];
-        var legacyItem = null, legacyAttempted = false, legacyConfirmed = false;
+        var legacyItem: RealtimeInvitation | null | false | undefined = null, legacyAttempted = false, legacyConfirmed = false;
         if (session.pendingDirectInvitation && session.pendingDirectInvitation.payload.invitation_id) {
             var old = session.pendingDirectInvitation.payload;
-            var stillPending = snapshot.accountKey === old.account_key && items.some(function (i: any) {
+            var stillPending = snapshot.accountKey === old.account_key && items.some(function (i) {
                 return i.id === old.invitation_id && i.actionable;
             });
             if (!stillPending) { session.pendingDirectInvitation = null; render(); refreshCompactGeometry(); }
@@ -928,7 +974,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             var legacy = session.pendingDirectInvitation;
             var sameAccount = !legacy.payload.account_key || legacy.payload.account_key === snapshot.accountKey;
             if (snapshot.realtimeEnabled) {
-                legacyItem = sameAccount && items.find(function (i: any) {
+                legacyItem = sameAccount && items.find(function (i) {
                     return i.actionable && i.notification_id === legacy.payload.notification_id
                         && i.visit_id === legacy.payload.visit_id;
                 });
@@ -946,8 +992,8 @@ export function createVisitInvitations(ports: InvitationPorts) {
         }
         if (!snapshot.realtimeEnabled || !session.releaseEnabled || !userSwitchOn() || inVisit()) return false;
         var handoff = session.pendingDirectInvitation && session.pendingDirectInvitation.legacyDelivery
-            && items.find(function (i: any) { return i.id === session.pendingDirectInvitation.payload.invitation_id && i.actionable; });
-        var item = legacyItem || handoff || items.find(function (i: any) { return i.actionable; });
+            && items.find(function (i) { return i.id === session.pendingDirectInvitation!.payload.invitation_id && i.actionable; });
+        var item = legacyItem || handoff || items.find(function (i) { return i.actionable; });
         var catgirl = currentCatgirl();
         if (!item || !catgirl || !getHost()) return false;
         // A delivered/delivering question still leaves a decision in the toolbar,
@@ -967,15 +1013,15 @@ export function createVisitInvitations(ports: InvitationPorts) {
         var confirmation = session.pendingDirectInvitation.legacyDelivery;
         if (!item.promptEligible && !(confirmation && confirmation.token)) return true;
         realtimeInvitationFlight = true;
-        var bridge = window.nekoSocial;
-        var claim;
+        var bridge = window.nekoSocial!;
+        var claim: Awaited<ReturnType<InvitationBridge['claimInvitation']>> | undefined;
         var delivering = false;
         function current() {
             return realtimeInvitationState && realtimeInvitationState.realtimeEnabled
-                && realtimeInvitationState.accountKey === snapshot.accountKey
-                && realtimeInvitationState.generation === snapshot.generation
+                && realtimeInvitationState.accountKey === snapshot!.accountKey
+                && realtimeInvitationState.generation === snapshot!.generation
                 && currentCatgirl() === catgirl && !inVisit() && userSwitchOn()
-                && realtimeInvitationState.items.some(function (i: any) { return i.id === item.id && i.actionable; });
+                && realtimeInvitationState.items.some(function (i) { return i.id === item!.id && i.actionable; });
         }
         try {
             if (confirmation && confirmation.token) {
@@ -999,8 +1045,8 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 if (legacyConfirmed) {
                     // A character switch may retire this invocation after begin.
                     // Retain the original claim on its captured card before fencing.
-                    adoptedPresentation.legacyDelivery.token = claim.token;
-                    adoptedPresentation.legacyDelivery.generation = snapshot.generation;
+                    adoptedPresentation.legacyDelivery!.token = claim.token;
+                    adoptedPresentation.legacyDelivery!.generation = snapshot.generation;
                 }
                 if (!current()) return false;
                 if (legacyConfirmed) {
@@ -1009,13 +1055,13 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 adoptedPresentation.legacyDelivery = null;
                 return true;
             }
-            var preview = await realtimeInvitationApi('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/preview', item);
+            var preview = await realtimeInvitationApi<RoomPreview>('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/preview', item);
             if (!current()) return false;
             if (connectInvitationInvalid(preview)) {
                 await invalidateRealtimeInvitation(realtimePayload(item, snapshot)); return false;
             }
             if (preview.status !== 200 || !preview.body || preview.body.visit_id !== item.visit_id) return false;
-            var generated = await realtimeInvitationApi('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id)
+            var generated = await realtimeInvitationApi<{ question?: string }>('GET', '/api/visit/direct/' + encodeURIComponent(item.visit_id)
                 + '/question?catgirl=' + encodeURIComponent(catgirl), item);
             if (!current() || generated.status !== 200 || !generated.body || !String(generated.body.question || '').trim()) return false;
             var permission = await bridge.beginInvitationDelivery(item.id, claim.token, snapshot.generation);
@@ -1024,7 +1070,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
             if (!current()) return false;
             // Durable 'delivering' precedes the side effect; an uncertain POST is
             // never retried automatically, even when its response is lost.
-            var delivered = await realtimeInvitationApi('POST', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/deliver-question', item, { catgirl: catgirl });
+            var delivered = await realtimeInvitationApi<QuestionDelivery>('POST', '/api/visit/direct/' + encodeURIComponent(item.visit_id) + '/deliver-question', item, { catgirl: catgirl });
             if (delivered.status === 200 && delivered.body && delivered.body.delivered === true) {
                 await bridge.completeInvitationDelivery(item.id, claim.token, snapshot.generation);
             }
@@ -1057,7 +1103,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         return result;
     }
 
-    function onInvite(frame: any) {
+    function onInvite(frame: VisitInviteFrame) {
         var visitId = String(frame.visit_id || '');
         if (!visitId || !isUiWindow()) return;
         // 已结束的那一场的邀请（迟到 / 重放）：不复活、不弹框
@@ -1095,13 +1141,13 @@ export function createVisitInvitations(ports: InvitationPorts) {
         };
         var inviteButtons = function (busy: boolean) {
             return [
-                { id: 'decline', label: t('visit.invite.decline', '婉拒'), disabled: busy, onClick: function (h: any) { answer(h, false); } },
-                { id: 'accept', label: t('visit.invite.accept', '接待'), variant: 'primary', disabled: busy, onClick: function (h: any) { answer(h, true); } }
+                { id: 'decline', label: t('visit.invite.decline', '婉拒'), disabled: busy, onClick: function (h: VisitDialog) { answer(h, false); } },
+                { id: 'accept', label: t('visit.invite.accept', '接待'), variant: 'primary', disabled: busy, onClick: function (h: VisitDialog) { answer(h, true); } }
             ];
         };
         var failed = false;
         var failedText = '';
-        var answer = async function (h: any, accept: boolean) {
+        var answer = async function (h: VisitDialog, accept: boolean) {
             h.setButtons(inviteButtons(true));
             var result = await answerInvite(visitId, accept);
             if (h.closed) return;
@@ -1151,7 +1197,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
                 && typeof socialNotifications.getInvitations === 'function') {
             socialNotifications.onInvitationsChanged(receiveRealtimeInvitations);
             invitationBridgeTimer = setTimeout(recoverLegacyInvitationRead, 3000);
-            Promise.resolve().then(function () { return socialNotifications.getInvitations(); })
+            Promise.resolve().then(function () { return socialNotifications!.getInvitations(); })
                 .then(function (snapshot) {
                     receiveRealtimeInvitations(snapshot);
                     if (!invitationBridgeReady) recoverLegacyInvitationRead();
@@ -1162,7 +1208,7 @@ export function createVisitInvitations(ports: InvitationPorts) {
         window.addEventListener('neko-visit-status-change', function () { void reconcileRealtimeInvitations(); });
         window.addEventListener('neko-visit-bound', function () { void reconcileRealtimeInvitations(); });
         if (socialNotifications && typeof socialNotifications.onNotifyIncoming === 'function') {
-            socialNotifications.onNotifyIncoming(function (notification: any) {
+            socialNotifications.onNotifyIncoming(function (notification) {
                 var payload = notification && notification.payload;
                 if (notification && (notification.kind === 'visit_invite'
                         || payload && payload.type === 'visit_invite')) {
