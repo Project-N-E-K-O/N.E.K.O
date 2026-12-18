@@ -23,6 +23,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from config import SESSION_ARCHIVE_TRIGGER_TOKENS, SESSION_TURN_THRESHOLD
+from config.ws_events import WsEventType
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import (
     set_manager_assistant_turn_speech_id,
@@ -184,7 +185,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
         host = self._host
         try:
             if host._has_connected_websocket():
-                await host.websocket.send_json({'type': 'system', 'data': 'turn abandoned', 'request_id': request_id})
+                await host.websocket.send_json(WsEventType.SYSTEM.frame(
+                    data='turn abandoned',
+                    request_id=request_id,
+                ))
         except Exception as e:
             logger.debug("[%s] turn abandoned not sent: %s", host.lanlan_name, e)
 

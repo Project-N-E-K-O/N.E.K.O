@@ -42,6 +42,7 @@ from config.prompts.prompts_self_settings import (
     loc_self_settings,
     setting_human_label,
 )
+from config.ws_events import WsEventType
 from main_logic.self_settings.registry import value_matches
 from utils.logger_config import get_module_logger
 
@@ -277,16 +278,15 @@ def get_card(task_id: str) -> PendingSettingCard | None:
 
 def card_frame(card: PendingSettingCard) -> dict[str, Any]:
     """Build the ``nekopower_question`` WebSocket frame for a waiting card."""
-    return {
-        "type": "nekopower_question",
-        "task_id": card.task_id,
-        "title": CARD_TITLE_FALLBACK,
-        "title_key": CARD_TITLE_KEY,
-        "route": None,
-        "lanlan_name": card.lanlan_name,
-        "question": dict(card.question),
-        "question_id": card.question_id,
-    }
+    return WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=card.task_id,
+        title=CARD_TITLE_FALLBACK,
+        title_key=CARD_TITLE_KEY,
+        route=None,
+        lanlan_name=card.lanlan_name,
+        question=dict(card.question),
+        question_id=card.question_id,
+    )
 
 
 def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
@@ -303,15 +303,14 @@ def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[
 
 def closed_frame(lanlan_name: str, question_id: str) -> dict[str, Any]:
     """Build the WebSocket frame that withdraws a card from every open page."""
-    return {
-        "type": "nekopower_question",
-        "task_id": make_task_id(lanlan_name or "", question_id),
-        "title": "",
-        "route": None,
-        "lanlan_name": lanlan_name or "",
-        "question": None,
-        "question_id": question_id,
-    }
+    return WsEventType.NEKOPOWER_QUESTION.frame(
+        task_id=make_task_id(lanlan_name or "", question_id),
+        title="",
+        route=None,
+        lanlan_name=lanlan_name or "",
+        question=None,
+        question_id=question_id,
+    )
 
 
 def waiting_rows(*, now: float | None = None) -> list[dict[str, Any]]:

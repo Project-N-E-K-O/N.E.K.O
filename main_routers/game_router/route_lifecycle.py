@@ -60,6 +60,7 @@ import re
 import time
 import uuid
 from typing import Any
+from config.ws_events import WsEventType
 from ..shared_state import get_session_manager
 from utils import game_route_state
 from utils.game_route_state import (
@@ -201,12 +202,11 @@ async def _push_game_window_state_change(
     """
     if not mgr or not lanlan_name:
         return
-    payload: dict[str, Any] = {
-        "type": "game_window_state_change",
-        "action": action,
-        "lanlan_name": lanlan_name,
-        "game_type": game_type,
-    }
+    payload: dict[str, Any] = WsEventType.GAME_WINDOW_STATE_CHANGE.frame(
+        action=action,
+        lanlan_name=lanlan_name,
+        game_type=game_type,
+    )
     if session_id:
         payload["session_id"] = session_id
     if route_instance_id:
@@ -245,13 +245,12 @@ async def _push_game_speech_cancel(
     correlation_id = str(speech_correlation_id or "").strip()[:128]
     if not mgr or not lanlan_name or not correlation_id:
         return
-    payload: dict[str, Any] = {
-        "type": "game_route_speech_cancel",
-        "lanlan_name": lanlan_name,
-        "game_type": game_type,
-        "session_id": session_id,
-        "sdk_speech_correlation_id": correlation_id,
-    }
+    payload: dict[str, Any] = WsEventType.GAME_ROUTE_SPEECH_CANCEL.frame(
+        lanlan_name=lanlan_name,
+        game_type=game_type,
+        session_id=session_id,
+        sdk_speech_correlation_id=correlation_id,
+    )
     if route_instance_id:
         payload["sdk_route_instance_id"] = route_instance_id
     try:
