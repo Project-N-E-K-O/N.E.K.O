@@ -285,6 +285,11 @@ def test_router_forget_after_archive_timeout_fences_the_late_write(tmp_path, mon
     monkeypatch.setattr(memory_server.runtime, "_settle_locks", {})
     monkeypatch.setattr(memory_server.runtime, "recent_history_manager", mgr)
     monkeypatch.setattr(memory_server.runtime, "time_manager", fake_time)
+    fake_memory_config = MagicMock()
+    fake_memory_config.aload_characters = AsyncMock(return_value={
+        "猫娘": {"测试猫娘": {"_reserved": {"character_id": "character_" + "1" * 32}}},
+    })
+    monkeypatch.setattr(memory_server.runtime, "_config_manager", fake_memory_config)
     monkeypatch.setattr(memory_server.post_turn, "_spawn_outbox_post_turn_signals", AsyncMock())
     calls = []
     in_flight = []
@@ -334,6 +339,7 @@ def test_router_forget_after_archive_timeout_fences_the_late_write(tmp_path, mon
             "archive_through_revision": 0,
             "archive_request_id": payload["archive_request_id"],
             "archive_attempt": 1,
+            "theater_character_id": "character_" + "1" * 32,
         }]
 
         # A new run of the story, archived after the forget, is remembered.
@@ -378,6 +384,11 @@ def test_router_forget_interrupted_before_persisting_the_marker_recovers_on_retr
     monkeypatch.setattr(memory_server.runtime, "_settle_locks", {})
     monkeypatch.setattr(memory_server.runtime, "recent_history_manager", mgr)
     monkeypatch.setattr(memory_server.runtime, "time_manager", fake_time)
+    fake_memory_config = MagicMock()
+    fake_memory_config.aload_characters = AsyncMock(return_value={
+        "猫娘": {"测试猫娘": {"_reserved": {"character_id": "character_" + "1" * 32}}},
+    })
+    monkeypatch.setattr(memory_server.runtime, "_config_manager", fake_memory_config)
     monkeypatch.setattr(memory_server.post_turn, "_spawn_outbox_post_turn_signals", AsyncMock())
     in_flight = []
     markers = []

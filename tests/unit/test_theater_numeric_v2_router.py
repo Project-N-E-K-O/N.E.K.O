@@ -5115,7 +5115,10 @@ def test_numeric_story_memory_can_be_forgotten_after_package_deletion(
         "removed_archives": 0,
         "removed_receipts": 0,
     }
-    assert captured["payload"] == {"story_id": "numeric_v2_contract"}
+    assert captured["payload"] == {
+        "story_id": "numeric_v2_contract",
+        "theater_character_id": "character_" + "1" * 32,
+    }
     assert captured["character_lock_held"] is False
 
 
@@ -6374,6 +6377,7 @@ def test_skip_after_archive_timeout_retracts_possibly_committed_summary(tmp_path
         "archive_through_revision": 0,
         "archive_request_id": payload["archive_request_id"],
         "archive_attempt": 1,
+        "theater_character_id": "character_" + "1" * 32,
     }
     # The memory round trip runs without the global character lock.
     assert observed_lock["character"] is False
@@ -6566,6 +6570,7 @@ def test_timed_out_archive_retraction_survives_resume_and_new_end_receipt(
         "archive_through_revision": 0,
         "archive_request_id": first["archive_request_id"],
         "archive_attempt": 1,
+        "theater_character_id": "character_" + "1" * 32,
     }]
     if final_choice == "archive":
         # The replaced range is taken back before the wider range is written.
@@ -6699,6 +6704,7 @@ def test_restart_queues_the_retraction_of_a_timed_out_archive_and_skip_drains_it
         "archive_through_revision": 0,
         "archive_request_id": first["archive_request_id"],
         "archive_attempt": 1,
+        "theater_character_id": "character_" + "1" * 32,
     }]
     assert store.pending_retract_intents(character_id="character_" + "1" * 32) == []
 

@@ -2470,6 +2470,9 @@ async def archive_numeric_session(request: Request):
                         # A forget completed later issues a new marker, so this
                         # write is dropped even when it lands after that forget.
                         "theater_forget_marker": forget_marker or None,
+                        # The name below is only a route; the receiver verifies it
+                        # still belongs to this id before writing into its memory.
+                        **_theater_character_identity_fields(retraction_binding),
                     },
                     timeout=8.0,
                 )
@@ -2733,6 +2736,13 @@ def _receipt_archive_attempt(receipt: Mapping[str, Any]) -> int:
     return 0
 
 
+def _theater_character_identity_fields(binding: Mapping[str, Any]) -> dict[str, str]:
+    """Carry the authorized character id beside a by-name theater memory request."""
+
+    character_id = str(binding.get("character_id") or "").strip()
+    return {"theater_character_id": character_id} if character_id else {}
+
+
 async def _retract_archived_episode(
     binding: Mapping[str, str],
     receipt: Mapping[str, Any],
@@ -2757,6 +2767,7 @@ async def _retract_archived_episode(
                 # archive of this receipt uses a higher attempt number and still lands.
                 "archive_request_id": str(receipt.get("archive_request_id") or ""),
                 "archive_attempt": _receipt_archive_attempt(receipt),
+                **_theater_character_identity_fields(binding),
             },
             timeout=8.0,
         )
@@ -2783,26 +2794,50 @@ async def _retract_carried_episodes(
     right before every attempt: a rename that lands while an earlier attempt
     waits must not send the next one under the old name.
 
+    After every successful attempt the character is resolved by id again too.
+    The memory service is keyed by name, so a capsule renamed away from the
+    name this request used can answer with a zero-delete success while the
+    capsule itself still exists in the new namespace; retry the same attempt
+    (bounded) under the new name before moving on to the next attempt.
+
     Returns the binding the last attempt used, ``False`` when the memory
     service refused an attempt, or ``None`` once the character no longer
-    resolves: its old name may belong to someone else, so nothing further may
-    be addressed with it.
+    resolves (or keeps being renamed past the retry bound): its old name may
+    belong to someone else, so nothing further may be addressed with it.
     """
 
     settled: Mapping[str, str] = binding
     for entry in NumericV2ArchiveStore.pending_retractions(receipt):
-        if guard is not None:
-            guard()
-        refreshed = _refreshed_retraction_binding(config_manager, settled)
-        if refreshed is None:
-            return None
-        settled = refreshed
-        if not await _retract_archived_episode(settled, {
+        payload = {
             "story_id": receipt.get("story_id"),
             "session_id": receipt.get("session_id"),
             **entry,
-        }):
-            return False
+        }
+        for _ in range(3):
+            if guard is not None:
+                guard()
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                return None
+            settled = refreshed
+            if not await _retract_archived_episode(settled, payload):
+                return False
+            renamed = None
+            if str(settled.get("character_id") or ""):
+                renamed = _resolved_retraction_binding(
+                    config_manager, {"character_id": settled["character_id"]}
+                )
+                if renamed is None:
+                    return None
+            if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                break
+            settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+        else:
+            logger.warning(
+                "Numeric v2 stops retracting carried attempts while the character keeps being renamed: %s",
+                entry.get("archive_request_id"),
+            )
+            return None
     return dict(settled)
 
 
@@ -2929,21 +2964,45 @@ async def _retract_forgotten_attempts(
     forget still proceeds, and nothing is lost by retrying the forget later.
     Each attempt is sent under the character's name resolved by id right before
     it; once the character resolves to no name the remaining attempts are left
-    to the tombstone and the caller's identity check.
+    to the tombstone and the caller's identity check. After a successful
+    attempt the character is resolved by id again, and a rename that landed
+    while that request waited retries the same attempt (bounded) under the new
+    name so a zero-delete success against the old name cannot leave its capsule
+    behind when the attempt itself is already done.
     """
 
     settled: Mapping[str, str] = binding
     for obligation in obligations:
-        refreshed = _refreshed_retraction_binding(config_manager, settled)
-        if refreshed is None:
+        for _ in range(3):
+            refreshed = _refreshed_retraction_binding(config_manager, settled)
+            if refreshed is None:
+                logger.warning(
+                    "Numeric v2 forget stops retracting attempts while its character has no name"
+                )
+                return
+            settled = refreshed
+            if not await _retract_archived_episode(settled, obligation):
+                logger.warning(
+                    "Numeric v2 forget could not retract an in-flight archive attempt: %s",
+                    obligation.get("archive_request_id"),
+                )
+                break
+            renamed = None
+            if str(settled.get("character_id") or ""):
+                renamed = _resolved_retraction_binding(
+                    config_manager, {"character_id": settled["character_id"]}
+                )
+                if renamed is None:
+                    logger.warning(
+                        "Numeric v2 forget stops retracting attempts while its character has no name"
+                    )
+                    return
+            if renamed is None or renamed["catgirl_name"] == settled["catgirl_name"]:
+                break
+            settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+        else:
             logger.warning(
-                "Numeric v2 forget stops retracting attempts while its character has no name"
-            )
-            return
-        settled = refreshed
-        if not await _retract_archived_episode(settled, obligation):
-            logger.warning(
-                "Numeric v2 forget could not retract an in-flight archive attempt: %s",
+                "Numeric v2 forget leaves an attempt to the story tombstone while its character keeps being renamed: %s",
                 obligation.get("archive_request_id"),
             )
 
@@ -3180,7 +3239,10 @@ async def forget_numeric_story_memory(request: Request):
             response = await get_internal_http_client().post(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
                 f"{quote(retraction_binding['catgirl_name'], safe='')}/theater/forget",
-                json={"story_id": story_id},
+                json={
+                    "story_id": story_id,
+                    **_theater_character_identity_fields(retraction_binding),
+                },
                 timeout=8.0,
             )
             data = response.json() if response.content else {}

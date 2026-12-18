@@ -634,16 +634,20 @@ def test_archiving_retracts_carried_attempts_again_under_the_renamed_cast_charac
 
     manager, client = _cast_client(tmp_path, monkeypatch)
     retractions: list[str] = []
+    retraction_payloads: list[dict] = []
     writes: list[str] = []
+    write_payloads: list[dict] = []
 
     async def post(url, **kwargs):
         if url.endswith("/theater/retract"):
             retractions.append(unquote(url))
+            retraction_payloads.append(kwargs["json"])
             if len(retractions) == 1:
                 # The rename lands while the carried attempt is retracted under the old name.
                 manager.cast_name = "改后的猫娘"
             return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
         writes.append(unquote(url))
+        write_payloads.append(kwargs["json"])
         return SimpleNamespace(
             is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
         )
@@ -683,12 +687,19 @@ def test_archiving_retracts_carried_attempts_again_under_the_renamed_cast_charac
         archived = client.post(f"{_BASE}/session/archive", json=body)
 
     assert archived.status_code == 200, archived.text
-    # The carried attempt is retracted again under the name the character answers to now.
+    # The carried attempt is retracted under the old name, then retracted again because the
+    # character moved to a new name while that request was in flight.
     assert len(retractions) == 2, retractions
     assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
     assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    assert [payload["archive_request_id"] for payload in retraction_payloads] == [
+        "theater_archive_earlier",
+        "theater_archive_earlier",
+    ]
+    assert all(payload["theater_character_id"] == _CAST_ID for payload in retraction_payloads)
     # The new summary follows the same rename instead of landing in the old namespace.
     assert writes and "/cache/改后的猫娘" in writes[0], writes
+    assert write_payloads[0]["theater_character_id"] == _CAST_ID
 
 
 def _carry_a_pending_retraction(tmp_path, ended) -> None:
@@ -1840,11 +1851,13 @@ def test_forget_follows_a_rename_that_lands_while_retracting_its_attempts(tmp_pa
     manager = _RenamableCurrentManager(tmp_path)
     client = _client(tmp_path, monkeypatch, config_manager=manager)
     posted: list[str] = []
+    posted_payloads: list[dict] = []
     retractions = 0
 
     async def post(url, **kwargs):
         nonlocal retractions
         posted.append(unquote(url))
+        posted_payloads.append(kwargs["json"])
         if url.endswith("/theater/retract"):
             retractions += 1
             if retractions == 1:
@@ -1878,11 +1891,20 @@ def test_forget_follows_a_rename_that_lands_while_retracting_its_attempts(tmp_pa
         )
 
     assert forgotten.status_code == 200, forgotten.text
-    # The old name is never addressed again after the rename, and the forget is not refused with it.
-    assert len(posted) == 3, posted
+    # The first attempt is retried under the new name before the second attempt and the forget
+    # are sent; every obligation is settled by archive_request_id.
+    assert len(posted) == 4, posted
     assert posted[0].endswith("/internal/memory/测试猫娘/theater/retract"), posted
     assert posted[1].endswith("/internal/memory/改后的猫娘/theater/retract"), posted
-    assert posted[2].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
+    assert posted[2].endswith("/internal/memory/改后的猫娘/theater/retract"), posted
+    assert posted[3].endswith("/internal/memory/改后的猫娘/theater/forget"), posted
+    assert [payload["archive_request_id"] for payload in posted_payloads[:3]] == [
+        "theater_archive_earlier",
+        "theater_archive_earlier",
+        "theater_archive_earlier_second",
+    ]
+    assert posted_payloads[3]["story_id"] == _STORY_ID
+    assert all(payload["theater_character_id"] == _CURRENT_ID for payload in posted_payloads)
 
 
 def test_forget_stops_retracting_attempts_once_the_character_no_longer_resolves(tmp_path, monkeypatch):
@@ -1945,10 +1967,12 @@ def test_carried_and_staged_retractions_follow_a_rename_between_attempts(tmp_pat
 
     manager, client = _cast_client(tmp_path, monkeypatch)
     retractions: list[str] = []
+    retraction_payloads: list[dict] = []
 
     async def post(url, **kwargs):
         if url.endswith("/theater/retract"):
             retractions.append(unquote(url))
+            retraction_payloads.append(kwargs["json"])
             if len(retractions) == 1:
                 # The rename lands while the first carried attempt is retracted.
                 manager.cast_name = "改后的猫娘"
@@ -1974,6 +1998,7 @@ def test_carried_and_staged_retractions_follow_a_rename_between_attempts(tmp_pat
         ).json()
         body["end_receipt_id"] = ended["end_receipt_id"]
         body["archive_request_id"] = ended["archive_request_id"]
+        staged_archive_request_id = ended["archive_request_id"]
         assert client.post(f"{_BASE}/session/archive", json=body).status_code == 502
         receipt_path = (
             tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
@@ -1996,12 +2021,21 @@ def test_carried_and_staged_retractions_follow_a_rename_between_attempts(tmp_pat
         skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
 
     assert skipped.status_code == 200, skipped.text
-    # First carried attempt under the old name, then the second attempt and the staged archive
-    # retract under the name the character answers to after the rename.
-    assert len(retractions) == 3, retractions
+    # The first carried attempt is retried under the new name after the rename, then the
+    # second carried attempt and the staged archive retract follow; every obligation is
+    # identified by archive_request_id.
+    assert len(retractions) == 4, retractions
     assert "/internal/memory/新猫娘/theater/retract" in retractions[0], retractions
     assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1], retractions
     assert "/internal/memory/改后的猫娘/theater/retract" in retractions[2], retractions
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[3], retractions
+    assert [payload["archive_request_id"] for payload in retraction_payloads] == [
+        "theater_archive_earlier_first",
+        "theater_archive_earlier_first",
+        "theater_archive_earlier_second",
+        staged_archive_request_id,
+    ]
+    assert all(payload["theater_character_id"] == _CAST_ID for payload in retraction_payloads)
 
 
 def test_carried_retractions_stop_when_the_character_is_removed_between_attempts(tmp_path, monkeypatch):
@@ -2097,12 +2131,28 @@ def test_a_failed_last_queued_retraction_still_hands_back_the_current_name(tmp_p
             ],
         }
         assert store.queue_retractions(queued_receipt) == 1
+        real_drain = numeric_theater_router._drain_queued_retractions
+        drained_bindings: list[dict[str, str] | None] = []
+
+        async def recording_drain(*args, **kwargs):
+            result = await real_drain(*args, **kwargs)
+            drained_bindings.append(result)
+            return result
+
+        monkeypatch.setattr(
+            numeric_theater_router, "_drain_queued_retractions", recording_drain
+        )
         forgotten = client.post(
             f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
         )
         remaining = store.pending_retract_intents(character_id=_CURRENT_ID)
 
     assert forgotten.status_code == 200, forgotten.text
+    # The drain itself hands back the name the character answers to now, so the forget's
+    # later refresh cannot hide a stale return value.
+    assert len(drained_bindings) == 1, drained_bindings
+    assert drained_bindings[0] is not None
+    assert drained_bindings[0]["catgirl_name"] == "改后的猫娘"
     # The failed intent stays queued, while the forget itself follows the renamed character.
     assert len(remaining) == 1, remaining
     assert len(posted) == 2, posted
