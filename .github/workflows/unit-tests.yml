@@ -567,31 +567,5 @@ jobs:
         run: npm test
 
   app-shell-checks:
-    name: App shell typecheck, vitest & build
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/app-shell/package-lock.json
-
-      - name: Install dependencies
-        working-directory: frontend/app-shell
-        run: npm ci
-
-      - name: Typecheck
-        working-directory: frontend/app-shell
-        run: npm run typecheck
-
-      - name: Run app-shell unit suite
-        working-directory: frontend/app-shell
-        run: npm test
-
-      - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: npm run build
+    uses: ./.github/workflows/frontend-app-shell.yml

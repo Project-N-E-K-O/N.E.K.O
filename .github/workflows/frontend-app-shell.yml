@@ -21,12 +21,13 @@ on:
       - 'static/tutorial/yui-guide/common.js'
       - '.github/workflows/frontend-app-shell.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: frontend-app-shell-${{ github.ref }}
+  group: frontend-app-shell-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

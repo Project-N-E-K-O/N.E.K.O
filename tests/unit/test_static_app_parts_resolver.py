@@ -570,14 +570,24 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     unit_wf = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "unit-tests.yml").read_text(encoding="utf-8")
     )
-    assert "app-shell-checks" in unit_wf["jobs"]
-    assert unit_wf["jobs"]["app-shell-checks"]["if"] == "github.event_name != 'pull_request'"
+    post_merge = unit_wf["jobs"]["app-shell-checks"]
+    assert post_merge["if"] == "github.event_name != 'pull_request'"
+    assert post_merge["uses"] == "./.github/workflows/frontend-app-shell.yml"
 
     pr_wf = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "frontend-app-shell.yml").read_text(encoding="utf-8")
     )
-    assert "app-shell-checks" in pr_wf["jobs"]
     on_cfg = pr_wf.get("on", pr_wf.get(True))
+    assert "workflow_call" in on_cfg
+    steps = pr_wf["jobs"]["app-shell-checks"]["steps"]
+    commands = [step["run"] for step in steps if step.get("working-directory") == "frontend/app-shell"]
+    assert commands == [
+        "npm ci", "npm run typecheck", "npm run check:playground", "npm test",
+        "node --test scripts/check-entrypoints.test.mjs", "npm run build", "node scripts/check-entrypoints.mjs",
+    ]
+    emitted = next(step["run"] for step in steps if "static/dist/app-shell/$file" in step.get("run", ""))
+    for filename in EXPECTED_APP_SHELL_BUNDLES:
+        assert filename in emitted
     assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-yui-guide/**" in on_cfg["pull_request"]["paths"]
