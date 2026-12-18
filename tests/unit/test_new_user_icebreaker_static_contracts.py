@@ -1526,7 +1526,11 @@ def test_icebreaker_start_dedupes_pending_tutorial_end_triggers():
 
 def test_home_tutorial_reset_also_resets_day1_icebreaker_state():
     reset_source = (ROOT / "static" / "tutorial" / "avatar" / "floating-guide-reset.js").read_text(encoding="utf-8")
-    memory_browser_source = (ROOT / "static" / "js" / "memory_browser.js").read_text(encoding="utf-8")
+    browser = ROOT / "static" / "js" / "memory_browser"
+    memory_browser_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [browser.with_suffix(".js"), *sorted(browser.glob("*.js"))]
+    )
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
 
     assert "neko.new_user_icebreaker.v1" in reset_source
