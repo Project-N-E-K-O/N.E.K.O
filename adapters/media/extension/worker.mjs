@@ -33,7 +33,6 @@ function stop(run, next = "idle") {
     if (active !== run) return;
     active = null;
     clearTimeout(run.timeout);
-    clearInterval(run.idle);
     run.port?.disconnect();
     (run.socket || run.transport)?.close();
     announce(next);
@@ -80,10 +79,14 @@ async function receive(run, data) {
             run.saving = true;
             try { await savePairing(run.newKey); }
             catch { return stop(run, "storageError"); }
-            if (active !== run) return;
             run.newKey = null;
             run.saving = false;
             paired = true;
+            // Storage completion survives the preview's timeout, consent does not.
+            if (active !== run) {
+                if (!active) announce("reselect");
+                return;
+            }
         }
         if (reselect || run.closed || Date.now() >= expires) return stop(run, "reselect");
         run.role = reply.role;
@@ -97,12 +100,8 @@ async function receive(run, data) {
         if (!run.requested || reply.kind !== "ready" || Object.keys(reply).length !== 1 ||
                 Date.now() >= run.deadline) return stop(run, "reselect");
         run.ready = true;
-        clearTimeout(run.timeout);
+        // Leave the startup deadline armed until the player actually observes.
         run.port.postMessage({ kind: "begin" });
-        announce("sharing");
-        run.idle = setInterval(() => {
-            if (run.paused) send(run, { kind: "idle" });
-        }, 10000);
         return;
     }
     if (!Number.isSafeInteger(reply.seq) || reply.seq < 1 || reply.seq > run.seq) return stop(run, "offline");
@@ -161,14 +160,25 @@ function forward(run, frame) {
         run.requested = true;
         return send(run, { kind: "start", invitation: run.invitation, captions: true, analysis: true });
     }
-    const age = Date.now() - frame.at;
-    if (!run.ready || !Number.isSafeInteger(frame.at) || age < 0 || age > 300) {
+    const now = Date.now();
+    const age = now - frame.at;
+    if (!run.ready || now >= run.deadline || !Number.isSafeInteger(frame.at) || age < 0 || age >= 300) {
         return stop(run, "offline");
+    }
+    if (frame.kind === "observing") {
+        // A live player reports every ten seconds, even while paused.
+        deadline(run, 15000, "offline");
+        if (status === "connecting") return announce("sharing");
+        if (run.paused) send(run, { kind: "idle" });
+        return;
     }
     if (frame.kind === "shown") return send(run, frame);
     if (!["resume", "frame", "pause"].includes(frame.kind) || frame.seq !== run.seq + 1) {
         return stop(run, "offline");
     }
+    // The first resume transfers ownership from built-in viewing. Never
+    // enqueue it behind an earlier write that hasn't drained yet.
+    if (!run.seq && frame.kind === "resume" && run.socket.bufferedAmount) return stop(run, "offline");
     run.seq = frame.seq;
     run.paused = frame.kind === "pause";
     send(run, frame);

@@ -245,7 +245,16 @@ function accept(connection) {
         try {
             if (message.kind === "begin" && !stopObserver && current()) {
                 clearTimeout(expire);
-                stopObserver = observeVisibleCues(video, track, sample, current);
+                // Piggyback on the existing observer. A stalled page must
+                // not look like a paused player just because the worker runs.
+                let nextPulse = 0;
+                stopObserver = observeVisibleCues(video, track, sample, current, () => {
+                    const now = Date.now();
+                    if (now >= nextPulse) {
+                        nextPulse = now + 10000;
+                        port.postMessage({ kind: "observing", at: now });
+                    }
+                });
                 if (lifetime.signal.aborted) stopObserver();
             } else if (message.kind === "cancel") {
                 ticks.delete(message.seq);

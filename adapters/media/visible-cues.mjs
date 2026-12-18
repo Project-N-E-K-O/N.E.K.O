@@ -18,7 +18,7 @@ function currentCue(track, position) {
     return match; // null means no caption (never proof of silence), undefined means unknown.
 }
 
-export function observeVisibleCues(video, track, emit, checkSource = null) {
+export function observeVisibleCues(video, track, emit, checkSource = null, observed = null) {
     if (typeof HTMLVideoElement === "undefined" || !(video instanceof HTMLVideoElement)
         || typeof emit !== "function") {
         throw new TypeError("A selected video and a synchronous sink are required");
@@ -129,7 +129,14 @@ export function observeVisibleCues(video, track, emit, checkSource = null) {
     on(doc, "visibilitychange", sample);
     on(doc.defaultView, "pagehide", stop);
 
-    timer = setInterval(sample, 125);
-    sample();
+    function poll() {
+        // Publish clock changes first. A resumed player must not send
+        // a heartbeat for the previous pause ahead of its first frame.
+        sample();
+        if (!lifetime.signal.aborted) observed?.();
+    }
+
+    timer = setInterval(poll, 125);
+    poll();
     return stop;
 }

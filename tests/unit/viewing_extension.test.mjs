@@ -93,7 +93,7 @@ class Element extends EventTarget {
     remove() { this.isConnected = false; }
 }
 
-function fixture({ incognito = false, count = 1, mode = "showing", paused = false, paired = true, refuse = false, failedSave = false } = {}) {
+function fixture({ incognito = false, count = 1, mode = "showing", paused = false, paired = true, refuse = false, failedSave = false, pending, blockedBegin = false } = {}) {
     const id = "test-extension", badge = [], messages = [], sockets = [], overlays = [];
     const workerPort = new Signal(), playerPort = new Signal();
     const scripts = [];
@@ -169,6 +169,7 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
                 assert.equal(tab, 5);
                 assert.equal(documentId, "selected-document");
                 const [local, remote] = portPair();
+                if (blockedBegin) local.postMessage = () => {};
                 queueMicrotask(() => playerPort.emit(Object.assign(remote, { name, sender: { id } })));
                 return local;
             },
@@ -192,6 +193,7 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
         loadPairing: async () => remembered,
         savePairing: async key => {
             if (failedSave) throw Error("storage unavailable");
+            if (pending) await pending;
             remembered = key;
         },
         forgetPairing: async () => { remembered = null; },
@@ -316,18 +318,21 @@ test("only after ready, fresh sequence, idle only while paused, stop detaches", 
     assert.equal(app.reads, 0);
     assert.deepEqual(app.scripts, ["observe.js"]);
     ws.receive({ kind: "ready" });
-    app.tick(10000);
+    app.paint(10000);
+    app.tick(125);
     assert.deepEqual(ws.sent.at(-1), { kind: "idle" });
     app.video.paused = false;
     app.video.dispatchEvent(new Event("playing"));
+    app.paint(10000);
     app.tick(125);
-    app.tick(10000);
+    app.video.seeking = true;
     app.video.dispatchEvent(new Event("seeking"));
-    app.tick(10000);
+    app.paint(10000);
+    app.tick(125);
     assert.deepEqual(ws.sent.map(x => x.kind), ["start", "idle", "resume", "frame", "pause", "idle"]);
     assert.deepEqual(ws.sent.slice(2, 5).map(x => x.seq), [1, 2, 3]);
     assert.equal(ws.sent[2].cue.text, "already displayed");
-    assert.equal(ws.sent[2].at, 10000);
+    assert.equal(ws.sent[2].at, 20000);
     assert.equal(app.badge.at(-1), "●");
     app.stop();
     const reads = app.reads;
@@ -923,4 +928,74 @@ test("host rechecks the invitation after consent and before first caption", asyn
     assert.equal(app.state().role, undefined);
     assert.equal(app.reads, 0);
     assert.equal(ws.readyState, 3);
+});
+
+test("a queued first resume never starts sharing over a backed-up channel", async () => {
+    const app = fixture({ paused: true });
+    const ws = await app.ready();
+    ws.bufferedAmount = 12;
+    app.video.paused = false;
+    app.video.dispatchEvent(new Event("playing"));
+    assert.deepEqual(ws.sent, [consent]);
+    assert.equal(ws.readyState, 3);
+});
+
+test("ready cannot claim a stalled video or keep it alive", async () => {
+    const app = fixture({ blockedBegin: true });
+    const ws = await app.ready();
+    assert.equal(app.state().status, "connecting");
+    assert.equal(app.reads, 0);
+    app.tick(10000);
+    assert.equal(ws.readyState, 3);
+    assert.deepEqual(ws.sent, [consent]);
+});
+
+test("the worker alone cannot keep a frozen paused player alive", async () => {
+    const app = fixture({ paused: true });
+    const ws = await app.ready();
+    assert.equal(app.state().status, "sharing");
+    // Only the worker can run. No more 125 ms observer callbacks arrive.
+    app.tick(10000);
+    app.tick(15000);
+    assert.deepEqual(ws.sent, [consent]);
+    assert.equal(ws.readyState, 3);
+});
+
+test("pairing can commit after the preview expired without restoring that invitation", async () => {
+    let complete;
+    const pending = new Promise(resolve => { complete = resolve; });
+    const app = fixture({ paired: false, pending });
+    await flush();
+    app.post({ kind: "pair", code: "test-code" });
+    await flush();
+    const ws = app.sockets[0];
+    ws.receive(preview);
+    app.tick(10000);
+    assert.equal(ws.readyState, 3);
+    assert.equal(app.state().paired, false);
+    complete();
+    await flush();
+    assert.equal(app.claimed(), "new");
+    assert.equal(app.state().paired, true);
+    assert.equal(app.state().status, "reselect");
+    assert.equal(app.state().invitation, undefined);
+    app.post(consent);
+    assert.equal(app.injections + app.reads, 0);
+    app.post({ kind: "forget" });
+    await flush();
+    assert.equal(app.claimed(), null);
+    assert.equal(app.state().status, "unpaired");
+});
+
+
+test("resuming after a long pause does not queue an idle ahead of the first frame", async () => {
+    const app = fixture({ paused: true });
+    const ws = await app.ready();
+    app.paint(10000);
+    app.video.paused = false;
+    app.video.dispatchEvent(new Event("playing"));
+    app.tick(125);
+    assert.deepEqual(ws.sent.map(row => row.kind), ["start", "resume", "frame"]);
+    assert.equal(ws.readyState, 1);
+    app.stop();
 });
