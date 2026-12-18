@@ -793,6 +793,85 @@ async def test_first_watch_guidance_stays_local_and_next_chat_is_ordinary(monkey
         terminal_control.reset_for_tests()
 
 
+@pytest.mark.parametrize("stage", ["preview", "paused"])
+@pytest.mark.parametrize("leave", ["close", "handover"])
+async def test_natural_watch_invitation_releases_its_window_without_another_frame(
+    monkeypatch, tmp_path, stage, leave,
+):
+    from tests.unit.test_terminal_control import _close, _hand_over, _two_terminals
+
+    _local_browser_environment(monkeypatch)
+    terminal_control.reset_for_tests()
+    host = browser.BrowserHost(state_dir=tmp_path, pair=paired)
+    host._book._paired = Pairing(_ID, bytes(32))
+    monkeypatch.setattr(browser, "browser_host", host)
+    manager, _, first, first_task, second, second_task = await _two_terminals(monkeypatch)
+    manager.lanlan_name = "Lan"
+    manager.session = SimpleNamespace(_is_responding=False)
+    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": uuid.uuid4().hex}}}
+    manager._config_manager = SimpleNamespace(aget_model_api_config=AsyncMock(return_value={"model": "stub"}))
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Lan": manager})
+    connection = HTTPConnection(scope(path="/ws/Lan", origin="http://127.0.0.1:48911"))
+    for window in first, second:
+        window.client, window.url, window.headers = connection.client, connection.url, connection.headers
+    owner = runtime.get_runtime(manager)
+    view = owner.component("viewing")
+
+    sock = Socket()
+    sharing = None
+    try:
+        say(owner, "陪我看视频吧")
+        assert view.invitation.controller is first
+        if stage == "preview":
+            sharing, _ = await sock.preview(host)
+        else:
+            sharing = await sock.start(host)
+            assert host.active.paused
+        assert not sharing.done()
+        if leave == "handover":
+            await _hand_over(first, second)
+        else:
+            await _close((first, first_task))
+        # No new browser input, neither a heartbeat nor another playback sample.
+        done, _ = await asyncio.wait({sharing}, timeout=1)
+        assert sharing in done
+        assert view.invitation is None and host.active is None
+        if stage == "preview":
+            await sock.next("reselect")
+        if leave == "handover":
+            say(owner, "陪我看视频吧")
+            assert view.invitation.controller is second
+            if stage == "paused":
+                sock = Socket()
+                sharing = await sock.start(host)
+            await _close((first, first_task))
+            if stage == "paused":
+                assert host.active.current() and not sharing.done()
+            else:
+                assert view.invitation.controller is second
+    finally:
+        if sharing:
+            sock.inbox.put_nowait({"kind": "revoke"})
+            await asyncio.gather(sharing, return_exceptions=True)
+        await _close((second, second_task), (first, first_task))
+        owner.revoke()
+        terminal_control.reset_for_tests()
+
+
+async def test_chat_window_exit_does_not_load_the_optional_viewer(monkeypatch):
+    import sys
+    from tests.unit.test_terminal_control import _close, _two_terminals
+
+    terminal_control.reset_for_tests()
+    _, _, first, first_task, second, second_task = await _two_terminals(monkeypatch)
+    monkeypatch.delitem(sys.modules, browser.__name__, raising=False)
+    try:
+        await _close((second, second_task), (first, first_task))
+        assert browser.__name__ not in sys.modules
+    finally:
+        terminal_control.reset_for_tests()
+
+
 async def test_second_invitation_withdraws_preview_without_a_click(desk):
     alice, bob, host = desk
     say(alice, "/neko watch")

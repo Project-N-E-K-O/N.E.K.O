@@ -799,7 +799,20 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     
     this_session_id = uuid.uuid4()
 
-    browser_host = None  # Lazy: ordinary sessions never load the optional viewer.
+    def _depart_viewing() -> None:
+        # A natural invitation can exist before the optional viewer is loaded.
+        # Withdraw only this window's invitation, never its successor's.
+        manager = session_manager.get(lanlan_name)
+        owner = getattr(manager, "_role_runtime", None)
+        view = owner and owner.component("viewing")
+        if view and view.invitation and view.invitation.controller is websocket:
+            view.withdraw_invitation()
+
+        # The extension can have opened the viewer on a different connection.
+        # Ordinary chat teardown must not import or construct that host.
+        host = getattr(sys.modules.get(f"{__package__}.browser_viewing"), "browser_host", None)
+        if host is not None:
+            host.depart(websocket)
 
     async def _on_terminal_demoted() -> None:
         # This socket just handed input control to another terminal: drop the
@@ -822,8 +835,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # session. Later frames and attached screenshots are kept. Done before
         # the first await below: the next controller is told its role once
         # this callback yields, and its own frames must come after this point.
-        if browser_host is not None:
-            browser_host.depart(websocket)
+        _depart_viewing()
         demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
         stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
         if callable(stop_share):
@@ -2178,8 +2190,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # Synchronous, before any await: no frame is copied to this socket and
         # no handover picks it once it is closing.
         _terminal_departure = _terminals.depart(_terminal)
-        if browser_host is not None:
-            browser_host.depart(websocket)
+        _depart_viewing()
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
         activity_task = reviewed_input_activity.get("task")

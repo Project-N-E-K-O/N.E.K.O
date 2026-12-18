@@ -483,11 +483,6 @@ class BrowserHost:
         self._book.depart(socket)
         if self.active and self.active.invitation.controller is socket:
             self.active.close()
-        for manager in shared_state.get_session_manager().values():
-            owner = getattr(manager, "_role_runtime", None)
-            view = owner and owner.component("viewing")
-            if view and view.invitation and view.invitation.controller is socket:
-                view.withdraw_invitation()
 
     async def guide(self, manager, socket, request_id=None) -> bool:
         """Intercept only an unpaired /neko watch before chat submission."""
