@@ -1877,7 +1877,16 @@ function jsPartPaths(directory, options = {}) {
 
 function readJsParts(directory, options = {}) {
     const source = domainSourcePaths(directory, options)
-        .map((partPath) => fs.readFileSync(partPath, 'utf8'))
+        .map((partPath) => {
+            const text = fs.readFileSync(partPath, 'utf8');
+            if (!options.stripTypes || !isTypeScriptPath(partPath)) return text;
+            // Slices executed by node:vm need JS with the original comments and
+            // marker positions, even when esbuild is available in node_modules.
+            return transpileTsWithNodeBuiltin(text, partPath, {
+                format: 'esm', loader: 'ts',
+                esbuildError: new Error('Reading typed source fragments requires node:module.stripTypeScriptTypes'),
+            });
+        })
         .join('\n');
     if (options.contractView === false) return source;
     return source

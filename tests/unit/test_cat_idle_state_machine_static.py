@@ -6,13 +6,13 @@ from pathlib import Path
 
 from tests.node_harness import run_node_script
 from tests.static_app_parts import read_path_or_parts
+from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CAT_MIND_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind.js"
 CAT_MIND_DEBUG_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind-debug.js"
 APP_AUTO_GOODBYE_PATH = PROJECT_ROOT / "static" / "app" / "app-auto-goodbye.js"
-APP_WEBSOCKET_PATH = PROJECT_ROOT / "static" / "app" / "app-websocket.js"
 RETURN_SURFACE_PATH = PROJECT_ROOT / "static" / "app" / "app-ui" / "surface-floating-controls.js"
 RETURN_TRANSITIONS_PATH = PROJECT_ROOT / "static" / "app" / "app-ui" / "return-transitions.js"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
@@ -60,8 +60,8 @@ def test_cat_mind_contract_script_loads_before_behavior_modules():
     ui_domain_init = 'data-init-domain="ui"'
     assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(ui_domain_init)
     assert index_source.index(ui_domain_init) < index_source.index('/static/app/app-chat-text-utils.js')
-    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-websocket.js')
-    assert index_source.index('/static/app/app-websocket.js') < index_source.index('/static/app/app-auto-goodbye.js')
+    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('data-init-domain="websocket"')
+    assert index_source.index('data-init-domain="websocket"') < index_source.index('/static/app/app-auto-goodbye.js')
     assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
     assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
     assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(ui_domain_init)
@@ -4466,11 +4466,11 @@ def test_cat_mind_phase4_return_attaches_once_then_preserves_existing_silent_fal
         const assert = require('node:assert/strict');
         const catMindSource = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
         const autoGoodbyeSource = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE_PATH))}, 'utf8');
-        const websocketSource = fs.readFileSync({json.dumps(str(APP_WEBSOCKET_PATH))}, 'utf8');
+        const websocketSource = require({json.dumps(str(SOCKET_SOURCE_HELPER))}).readWebSocketSource();
         const websocketGateStart = websocketSource.indexOf('const CAT_GREETING_SILENT_BELOW_SECONDS');
         const websocketGateEnd = websocketSource.indexOf('\\n', websocketGateStart) + 1;
         const websocketStart = websocketSource.indexOf("window.addEventListener('neko:cat-greeting-check'");
-        const websocketEnd = websocketSource.indexOf('// ========================  Export module', websocketStart);
+        const websocketEnd = websocketSource.indexOf('\\n    return {{', websocketStart);
         assert.ok(websocketGateStart >= 0 && websocketGateEnd > websocketGateStart);
         assert.ok(websocketStart >= 0 && websocketEnd > websocketStart);
         class EventTargetLike {{

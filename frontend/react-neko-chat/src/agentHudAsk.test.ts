@@ -1,4 +1,6 @@
 // @ts-nocheck -- runs the page's own scripts from disk with Node's modules, which this package's types leave out
+import { createAgentTaskSync } from '../../app-shell/src/websocket/agent-task-sync';
+import { createAgentTasksHandlers } from '../../app-shell/src/websocket/handlers/agent-tasks';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,24 +16,15 @@ const uiSource = read('static/neko-ui.js');
 const viewSource = read('static/agent-hud/agent-hud-view.js');
 const hudSource = read('static/common-ui-hud.js');
 const askSource = read('static/app/app-nekopower-ask.js');
-// The page's own check of the tasks against the server (in `app-websocket.js`), cut out of its file:
-// from where its state is declared to the next function after it.
-const socketSource = read('static/app/app-websocket.js');
-const reconcileStart = socketSource.indexOf('    let _agentTaskReconcileTimer = null;');
-const reconcileEnd = socketSource.indexOf('}, 5000);', reconcileStart);
-const reconcileSource = socketSource.slice(reconcileStart, socketSource.indexOf('}', reconcileEnd + 9) + 1);
-// The page's helpers for the tasks it keeps (in `app-websocket.js`), cut out of its file: from the time an ended
-// task stays shown to the check of the tasks against the server.
-const helpersStart = socketSource.indexOf('    const AGENT_TASK_TERMINAL_LINGER_MS = 25000;');
-const helpersSource = socketSource.slice(helpersStart, socketSource.indexOf('    function scheduleAgentTaskReconciliation()', helpersStart));
-const taskHelpers = () => new Function(`${helpersSource}
- return { isLateWordOfDismissedTask, mergeActiveTasksSnapshot };`)();
-// The page's handling of one `agent_task_update` push (in `app-websocket.js`), cut out of its file: from the task
-// it brings to where the HUD is told about all the tasks.
-const updateStart = socketSource.indexOf('                        var task = response.task || {};');
-const updateSource = socketSource.slice(updateStart, socketSource.indexOf('                        var tasks3 = Array.from(window._agentTaskMap.values());', updateStart));
-const onTaskUpdate = (pushed) => new Function('response', 'isStickyTerminalAgentTask', 'AGENT_TASK_TERMINAL_LINGER_MS', 'emitAgentTasksUpdated', 'isLateWordOfDismissedTask', updateSource)(
-  { type: 'agent_task_update', task: pushed }, () => false, 25000, () => {}, taskHelpers().isLateWordOfDismissedTask);
+// Exercise the same task reconciler and WebSocket table used by the renderer.
+const taskHelpers = () => createAgentTaskSync({ window });
+const onTaskUpdate = (task) => createAgentTasksHandlers({
+  window,
+  agentTasks: { ...taskHelpers(), scheduleAgentTaskReconciliation() {} },
+  assistant: {},
+  computerUse: {},
+  controls: { isGoodbyeUiSuppressed: () => false },
+}).agent_task_update({ type: 'agent_task_update', task });
 
 const permission = (id = 'q1', command = 'npm test') => ({
   kind: 'permission', id, category: 'run_command', options: ['always', 'session', 'once', 'deny'],
@@ -156,8 +149,7 @@ describe('the task HUD and what a task asks', () => {
 
   it('takes what a task asks from the server when the word of it was missed', async () => {
     vi.useFakeTimers();
-    const schedule = new Function(`${reconcileSource}
- return scheduleAgentTaskReconciliation;`)();
+    const schedule = taskHelpers().scheduleAgentTaskReconciliation;
     const told = vi.fn();
     const hudUpdate = window.AgentHUD.updateAgentTaskHUD;
     window.AgentHUD.updateAgentTaskHUD = told;
@@ -197,8 +189,7 @@ describe('the task HUD and what a task asks', () => {
 
   it('does not go by what the server said of a task that the connection updated while it was asked', async () => {
     vi.useFakeTimers();
-    const schedule = new Function(`${reconcileSource}
- return scheduleAgentTaskReconciliation;`)();
+    const schedule = taskHelpers().scheduleAgentTaskReconciliation;
     const hudUpdate = window.AgentHUD.updateAgentTaskHUD;
     window.AgentHUD.updateAgentTaskHUD = vi.fn();
     window._agentTaskMap = new Map([['c1', task('c1')], ['c2', task('c2')]]);
@@ -515,8 +506,7 @@ describe('what the task agents a task agent started ask', () => {
 
   it('takes what they ask from the server when the word of it was missed, the task above unchanged', async () => {
     vi.useFakeTimers();
-    const schedule = new Function(`${reconcileSource}
- return scheduleAgentTaskReconciliation;`)();
+    const schedule = taskHelpers().scheduleAgentTaskReconciliation;
     const told = vi.fn();
     const hudUpdate = window.AgentHUD.updateAgentTaskHUD;
     window.AgentHUD.updateAgentTaskHUD = told;

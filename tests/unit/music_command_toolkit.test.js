@@ -3,13 +3,14 @@
 // a play goes through music_play_url's cross-window arbitration with its own
 // source, and a stop stops the owner, voids a play still waiting for that
 // arbitration, and voids a play already inside the player's start pipeline.
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const WS_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'app-websocket.js'), 'utf8');
+const WS_SOURCE = readWebSocketSource();
 
 function slice(startMarker, endMarker) {
     const start = WS_SOURCE.indexOf(startMarker);
@@ -98,7 +99,8 @@ test('a toolkit play carries its request id in the cross-window claim key', () =
 test('a new connection voids a toolkit play still waiting for the arbitration timers', () => {
     const body = slice('    function connectWebSocket() {', 'S._conversationLanguageHydration = hydrateConversationLanguage(');
     const cancelAt = body.indexOf('window.cancelQueuedMusicDispatch();');
-    const voidAt = body.indexOf('_musicCommandStopGeneration++;');
+    const voidAt = body.indexOf('cancelPendingMusicCommand();');
+    assert.match(WS_SOURCE, /function cancelPendingMusicCommand\(\) \{\s*_musicCommandStopGeneration\+\+;/);
     assert.ok(cancelAt > 0 && voidAt > cancelAt, 'the connection switch bumps the toolkit play generation');
     // The bump is what the arrival check compares against.
     const { handle, calls } = commandHarness();
@@ -355,7 +357,7 @@ test('a stop cancelled on arrival restores the idle pose once, after the queued 
 });
 
 test('a stop that went to the owner window settles an idle restore left owed locally', async () => {
-    const source = slice('    function handleJukeboxControlResponse(response) {', '    function readNewUserIcebreakerStore(');
+    const source = slice('    function handleJukeboxControlResponse(response) {', '    function cancelPendingMusicCommand(');
     let settled = 0;
     const cancels = [];
     const win = {

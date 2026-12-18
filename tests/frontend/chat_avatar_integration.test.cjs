@@ -1,3 +1,4 @@
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -621,7 +622,7 @@ test('WebSocket catgirl_switched forwards authoritative switch revision', () => 
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     h.window.appState.socket.onmessage({ data: JSON.stringify({
         type: 'catgirl_switched', new_catgirl: 'B', old_catgirl: 'A', switch_revision: 500
@@ -640,7 +641,7 @@ test('WS-only newer B-to-B notification reaches a frontend still on A before del
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-character.js'); h.load('static/app/app-websocket.js');
+    h.load('static/app/app-character.js'); initWebSocketInContext(h.context);
     w.connectWebSocket();
     const original = w.appState.socket;
     const receipt = (socket, previous, revision) => socket.onmessage({ data: JSON.stringify({
@@ -681,7 +682,7 @@ for (const pathname of ['/chat', '/chat/', '/chat_full', '/chat_full/']) {
         };
 
         h.load('static/app/app-character.js');
-        h.load('static/app/app-websocket.js');
+        initWebSocketInContext(h.context);
         h.window.connectWebSocket();
         const socket = h.window.appState.socket;
         const initialSocketCount = socketCount;
@@ -851,7 +852,7 @@ test('raw socket invalidation is independent of assistant stream gating and igno
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     const message = { type: 'chat_avatar_changed', character_uid: UID_A, revision: 'rev1' };
@@ -882,7 +883,7 @@ test('session-end suppression still renders authenticated visit assistant messag
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
@@ -933,7 +934,7 @@ test('socket reopen re-reads persistent avatars after missed notifications', asy
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const original = h.window.appState.socket;
     original.readyState = 1;
@@ -3240,7 +3241,7 @@ test('retired websocket still forwards stamped character-switch control frames',
         send() {}
         close() { this.readyState = 3; }
     };
-    h.load('static/app/app-websocket.js');
+    initWebSocketInContext(h.context);
     h.window.connectWebSocket();
     const retired = h.window.appState.socket;
     h.window.connectWebSocket();

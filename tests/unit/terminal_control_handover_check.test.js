@@ -6,6 +6,7 @@
 // static/app/app-websocket.js: what a read-only page does at the end of a
 // turn, and the language it sends when it gains control.
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -380,7 +381,7 @@ test('losing control cancels a microphone that is still starting', () => {
 
 // ---- app-websocket.js: read-only turn end, promotion handshake -------------
 
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+const WS_SOURCE = readWebSocketSource();
 
 // The source from startMarker up to endMarker (included when keepEnd).
 function wsFunction(startMarker, endMarker, name, globals, keepEnd = false) {

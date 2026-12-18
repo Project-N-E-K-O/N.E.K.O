@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +15,6 @@ MUSIC_UI_PATH = ROOT / "static" / "jukebox" / "music_ui.js"
 MUSIC_UI_CSS_PATH = ROOT / "static" / "css" / "music_ui.css"
 PROACTIVE_UI_PATH = ROOT / "static" / "app" / "app-proactive.js"
 APP_CHAT_PATH = ROOT / "static" / "app" / "app-music-dispatch.js"
-APP_WEBSOCKET_PATH = ROOT / "static" / "app" / "app-websocket.js"
 WEBSOCKET_ROUTER_PATH = ROOT / "main_routers" / "websocket_router.py"
 LOCALES_DIR = ROOT / "static" / "locales"
 MUSIC_ROUTER_PATH = ROOT / "main_routers" / "music_router.py"
@@ -179,7 +179,7 @@ def test_plugin_http_allowlist_matches_only_normalized_complete_urls():
 
 def test_exact_http_allowlist_is_carried_without_enabling_http_proxy():
     source = MUSIC_UI_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     schema_source = (ROOT / "plugin" / "sdk" / "shared" / "core" / "push_message_schema.py").read_text(
         encoding="utf-8"
     )
@@ -301,7 +301,7 @@ def test_new_track_cancels_pending_media_readiness_wait():
 def test_websocket_reconnect_invalidates_pending_music_dispatches():
     chat_source = APP_CHAT_PATH.read_text(encoding="utf-8")
     player_source = MUSIC_UI_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     connect_source = websocket_source.split(
         "function connectWebSocket()", 1
     )[1].split("// ---- onopen ----", 1)[0]

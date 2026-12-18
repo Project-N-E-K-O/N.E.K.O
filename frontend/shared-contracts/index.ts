@@ -38,6 +38,7 @@ export type AvatarKind = 'live2d' | 'vrm' | 'mmd' | 'pngtuber';
 export type AppShellDomainName =
   | 'interpage'
   | 'ui'
+  | 'websocket'
   | 'chat-host-core'
   | 'chat-host-surface'
   | 'chat-host'

@@ -6,6 +6,7 @@ import { registerAvatarUiButtonsHomeExtrasDomain } from '../avatar/home-extras';
 import { registerChatHostCoreDomain } from '../chat-host';
 import { registerChatHostSurfaceDomain } from '../chat-host/surface';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
+import { registerWebSocketDomain } from '../websocket';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
 
 // Main desktop/web pet window (`templates/index.html`) shell entry.
@@ -21,3 +22,4 @@ registerChatHostCoreDomain(registry);
 registerChatHostSurfaceDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);
+registerWebSocketDomain(registry);

@@ -5,9 +5,9 @@ import pytest
 
 from tests.support.websocket_source_harness import (
     _run_settings_node_harness,
+    read_websocket_js,
+    read_websocket_source,
 )
-
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
 
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.frontend_contract
 
 
 def test_independent_asr_injection_failure_does_not_show_fallback_toast():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     status_block = source.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)",
@@ -35,7 +35,7 @@ def test_independent_asr_injection_failure_does_not_show_fallback_toast():
 
 
 def test_disabled_independent_asr_is_a_normal_native_status_without_failure_toast():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     status_block = source.split(
         "if (statusCode && statusCode.indexOf('ASR_INDEPENDENT_') === 0)",
@@ -52,14 +52,14 @@ def test_disabled_independent_asr_is_a_normal_native_status_without_failure_toas
 
 
 def test_independent_asr_terminal_status_reports_stopped_voice_input():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert "Independent ASR unavailable; using Omni native recognition" not in source
     assert "Voice input has stopped for this session" in source
 
 
 def test_provider_unavailable_status_names_provider_and_denies_silent_switch():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert "ASR_INDEPENDENT_PROVIDER_UNAVAILABLE" in source
     assert "microphone.independentAsrProviderUnavailable" in source
@@ -68,7 +68,7 @@ def test_provider_unavailable_status_names_provider_and_denies_silent_switch():
 
 
 def test_voice_session_activation_status_is_validated_and_exposed_to_ui():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert "statusCode === 'VOICE_SESSION_ACTIVATION_STATE'" in source
     assert "data-voice-session-activation-state" in source
@@ -81,7 +81,7 @@ def test_voice_session_activation_status_is_validated_and_exposed_to_ui():
 
 
 def test_lease_resync_status_resends_snapshot_only_from_capturing_window():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     resync_branch = source.split(
@@ -101,7 +101,7 @@ def test_lease_resync_status_resends_snapshot_only_from_capturing_window():
 
 
 def test_independent_asr_provider_copy_resolves_via_provider_names():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     assert "{ provider: asrProvider }" not in source
@@ -147,7 +147,7 @@ def test_provider_names_cover_asr_registry_keys_in_all_locales():
 
 
 def test_stale_unsupported_capability_does_not_override_paid_core_preference_harness():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     start = source.index("function attachStartSessionHandshake(ws)")
     end = source.index("function connectWebSocket()", start)
     attach_source = source[start:end]
@@ -180,7 +180,7 @@ def test_stale_unsupported_capability_does_not_override_paid_core_preference_har
 
 
 def test_start_session_stamps_provider_preference_only_when_authoritative_harness():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     start = source.index("function attachStartSessionHandshake(ws)")
     end = source.index("function connectWebSocket()", start)
     attach_source = source[start:end]
@@ -239,7 +239,7 @@ def test_failure_paths_keep_status_provided_asr_provider():
     # Negative counterpart to the teardown reset: failure paths receive the
     # provider from the status event and must keep it for the toasts/hint,
     # so only the normal teardown clears S.independentAsrProvider.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     lifecycle_block = source.split("if (statusCode === 'ASR_LIFECYCLE_STATE')", 1)[1].split(
         "if (statusCode === 'VOICE_INPUT_LEASE_RESYNC_REQUIRED')",
@@ -263,6 +263,6 @@ def test_status_fanout_comment_states_the_real_delivery_contract():
     # rather than app WebSocket connections. The fix routes mic control-plane codes to the lease holder
     # instead, and the comment must say so or the next reader repeats the
     # mistake.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     assert "fans out to every window" not in websocket_source
     assert "_send_to_voice_owner" in websocket_source

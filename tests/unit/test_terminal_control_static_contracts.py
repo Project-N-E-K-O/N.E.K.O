@@ -16,6 +16,8 @@ from pathlib import Path
 
 from main_routers import terminal_control
 
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -41,11 +43,8 @@ def _frontend_sources() -> dict[str, str]:
 # later reaches read-only pages unlisted. Only the exclusions are listed; an
 # exact one that nothing sends or handles any more is stale.
 
-_HANDLED_TYPE_RE = re.compile(r"(?<!typeof )response\.type === '([a-z0-9_]+)'")
-
-
 def _handled_types() -> set[str]:
-    return set(_HANDLED_TYPE_RE.findall(_read("static/app/app-websocket.js")))
+    return set(websocket_handlers())
 
 
 def _backend_sources() -> str:
@@ -103,19 +102,8 @@ COPIED_ACTING_FRAMES = {
 }
 
 
-def _handler_blocks() -> dict[str, str]:
-    source = _read("static/app/app-websocket.js")
-    hits = list(_HANDLED_TYPE_RE.finditer(source))
-    blocks: dict[str, str] = {}
-    for index, match in enumerate(hits):
-        # Up to the next handled type: a long handler is read to its end.
-        end = hits[index + 1].start() if index + 1 < len(hits) else len(source)
-        blocks[match.group(1)] = blocks.get(match.group(1), "") + source[match.start():end]
-    return blocks
-
-
 def test_copied_frames_that_act_on_the_page_are_reviewed() -> None:
-    blocks = _handler_blocks()
+    blocks = websocket_handlers()
     assert len(blocks) > 40, "socket handler not found; update this scan"
     acting = sorted(
         t for t, body in blocks.items()
@@ -225,12 +213,24 @@ def test_readonly_branch_allows_only_the_listed_actions() -> None:
 
 
 _SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"'?#]+)""", re.IGNORECASE)
-_SOCKET_SCRIPT = "/static/app/app-websocket.js"
+_SOCKET_SCRIPT = "/static/dist/app-shell/init.js#websocket"
+_INIT_DOMAIN_RE = re.compile(r"""\bdata-init-domain\s*=\s*["']([^"']+)""", re.I)
 
 
 def _scripts_in(html: str) -> list[str]:
     """The scripts a page really loads, in order (commented-out tags left out)."""
-    return _SCRIPT_SRC_RE.findall(re.sub(r"<!--.*?-->", "", html, flags=re.S))
+    scripts = []
+    uncommented = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    for tag in re.findall(r"<script\b[^>]*>", uncommented, re.I):
+        match = _SCRIPT_SRC_RE.search(tag)
+        if match:
+            src = match.group(1)
+            domains = _INIT_DOMAIN_RE.search(tag)
+            if src == "/static/dist/app-shell/init.js" and domains:
+                scripts.extend(f"{src}#{domain.strip()}" for domain in domains.group(1).split(","))
+            else:
+                scripts.append(src)
+    return scripts
 
 
 def _page_scripts(path: Path) -> list[str]:
@@ -255,7 +255,7 @@ def test_pages_with_the_chat_socket_load_the_lock_first() -> None:
         socket_at = scripts.index(_SOCKET_SCRIPT)
         for module in ("/static/app/app-readonly-lock.js", "/static/app/app-terminal-control.js"):
             assert module in scripts, f"{path.name} opens the chat socket without {module}"
-            assert scripts.index(module) < socket_at, f"{path.name} must load {module} before app-websocket.js"
+            assert scripts.index(module) < socket_at, f"{path.name} must load {module} before the websocket domain"
 
 
 # ---- G5: the shutdown signal still goes through sendBeacon ---------------------
@@ -348,7 +348,7 @@ def test_promotion_reconciles_the_game_route_like_onopen() -> None:
     # a page that was read-only while a game started or ended has a stale game
     # route. It is re-read from /api/game/route/active on connect and again when
     # the page gains control.
-    source = _read("static/app/app-websocket.js")
+    source = read_websocket_source()
     assert re.search(r"(?m)^    function syncGameWindowStateOnWsConnect\(\) \{", source)
     onopen = source[source.index("S.socket.onopen = "):source.index("S.socket.onmessage = ")]
     assert "syncGameWindowStateOnWsConnect();" in onopen
@@ -434,7 +434,7 @@ def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
 
 _CHAT_SOCKET_URL_RE = re.compile(r"/ws/(?:['\"`]|\$\{)")
 _CHAT_SOCKET_OPENERS = {
-    "static/app/app-websocket.js": "the main page's socket",
+    "frontend/app-shell/src/websocket/connection-lifecycle.ts": "the main page's socket",
 }
 _CHAT_SOCKET_PAGES = {"index.html", "chat.html"}
 _CHAT_WINDOW_PATH_JS = r"/^\/chat(?:_full)?(?:\/|$)/"
@@ -443,7 +443,10 @@ _ROUTE_RE = re.compile(r"@router\.get\(\s*['\"]([^'\"]+)['\"]")
 
 
 def _socket_url_sources() -> dict[str, str]:
-    sources = dict(_frontend_sources())
+    sources = {p: text for p, text in _frontend_sources().items() if not p.startswith("static/dist/")}
+    for path in sorted((ROOT / "frontend/app-shell/src").rglob("*.ts")):
+        if not path.name.endswith(".test.ts"):
+            sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8")
     for path in sorted((ROOT / "templates").rglob("*.html")):
         sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
     react_src = ROOT / "frontend" / "react-neko-chat" / "src"

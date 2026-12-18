@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
+from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,10 +29,10 @@ def test_templates_install_desktop_capture_provider_before_consumers() -> None:
         "/static/app/app-screen.js"
     )
     assert index_html.index(provider_script) < index_html.index(
-        "/static/app/app-websocket.js"
+        'data-init-domain="websocket"'
     )
     assert chat_html.index(provider_script) < chat_html.index(
-        "/static/app/app-websocket.js"
+        'data-init-domain="websocket"'
     )
 
 
@@ -215,7 +216,7 @@ def test_native_frame_capture_is_used_by_stream_and_screenshot_paths() -> None:
     screen = read_text("static/app/app-screen.js")
     buttons = read_text("static/app/app-buttons.js")
     proactive = read_text("static/app/app-proactive.js")
-    websocket = read_text("static/app/app-websocket.js")
+    websocket = read_websocket_source()
     avatar_popup = read_text("static/avatar/avatar-ui-popup.js")
 
     assert "nativeFrameCapture" in screen
@@ -306,7 +307,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
     audio = read_text("static/app/app-audio-capture.js")
     settings = read_text("static/app/app-settings.js")
     buttons = read_text("static/app/app-buttons.js")
-    websocket = read_text("static/app/app-websocket.js")
+    websocket = read_websocket_source()
     assert "window.stopScreening = pauseScreenFrameSender;" in screen
     pause = screen.split("function pauseScreenFrameSender()", 1)[1][:600]
     # A start still in flight (native first frame) must survive the pause.
@@ -340,7 +341,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
 
 
 def test_capture_consumers_handle_late_bridges_and_native_failures() -> None:
-    websocket = read_text("static/app/app-websocket.js")
+    websocket = read_websocket_source()
     proactive = read_text("static/app/app-proactive.js")
     screen = read_text("static/app/app-screen.js")
 

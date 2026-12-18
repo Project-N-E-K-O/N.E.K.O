@@ -1,5 +1,6 @@
 'use strict';
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +9,6 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 const APP_SETTINGS_PATH = path.join(ROOT, 'static', 'app', 'app-settings.js');
-const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const POPUP_CONFIG_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
 const I18N_PATH = path.join(ROOT, 'static', 'i18n-i18next.js');
 const SUBTITLE_PATH = path.join(ROOT, 'static', 'subtitle', 'subtitle.js');
@@ -518,23 +518,15 @@ test('app-settings refreshFromServer adopts newer server value over superseded c
 });
 
 test('app-websocket handles conversation_settings_changed before turn gates with strict > ui_language_revision tracking', () => {
-  const wsSource = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
+  const wsSource = readWebSocketSource();
   assert.match(wsSource, /let _lastAppliedUiLanguageRevision = null;/);
   assert.match(wsSource, /let _lastAppliedUiLanguageFallbackRevision = null;/);
 
-  const avatarIdx = wsSource.indexOf("if (response.type === 'chat_avatar_changed')");
-  const settingsIdx = wsSource.indexOf("if (response.type === 'conversation_settings_changed')");
-  const gateIdx = wsSource.indexOf('suppressAssistantStreamUntilNextSession', avatarIdx);
-  assert.ok(avatarIdx > 0, 'chat_avatar_changed handler must exist');
-  assert.ok(settingsIdx > avatarIdx, 'conversation_settings_changed should sit right after chat_avatar_changed');
-  assert.ok(gateIdx > settingsIdx, 'conversation_settings_changed must run before turn gates');
-
-  // Preserve #4374 quad-surface handlers on main.
-  assert.ok(wsSource.includes("if (response.type === 'task_outcome_stage')"), 'quad-surface task_outcome_stage must remain intact');
-  assert.ok(wsSource.includes("if (response.type === 'task_outcome_commit')"), 'quad-surface task_outcome_commit must remain intact');
-
-  const returnIdx = wsSource.indexOf('return;', settingsIdx);
-  const block = wsSource.slice(settingsIdx, wsSource.indexOf('}', returnIdx) + 1);
+  // Settings and display resources must bypass stream suppression on every window.
+  for (const name of ['chat_avatar_changed', 'conversation_settings_changed', 'task_outcome_stage', 'task_outcome_commit']) {
+    assert.doesNotMatch(handlerBody(wsSource, name), /S\.suppressAssistantStreamUntilNextSession/);
+  }
+  const block = handlerBody(wsSource, 'conversation_settings_changed');
   assert.match(block, /Number\.isInteger\(response\.ui_language_revision\)/);
   assert.match(block, /incomingUiLangRev > _lastAppliedUiLanguageRevision/);
 

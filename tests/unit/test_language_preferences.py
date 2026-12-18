@@ -17,6 +17,7 @@ from main_routers.system_router import _shared as system_router_shared
 from main_logic import cross_server
 from main_logic.core.lifecycle import LifecycleMixin
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -26,9 +27,7 @@ HYDRATION_END_ANCHOR = "// Upper bound for the settings-sync gate below"
 LANGUAGE_LISTENERS_START_ANCHOR = (
     "window.addEventListener('neko:conversation-language-changed'"
 )
-LANGUAGE_LISTENERS_END_ANCHOR = (
-    "window.addEventListener('neko:new-user-icebreaker-ended'"
-)
+LANGUAGE_LISTENERS_END_ANCHOR = "\n    return {"
 
 
 def _allow_ui_language_mutation(monkeypatch):
@@ -296,9 +295,7 @@ def test_character_language_control_static_contract():
 
 @pytest.mark.unit
 def test_language_preference_events_are_strictly_character_scoped():
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     assert (
         "if (!detail.character_name || detail.character_name !== currentName) return;"
         in websocket_source
@@ -1540,9 +1537,7 @@ def test_greeting_render_language_stays_out_of_explicit_language_path():
 
 @pytest.mark.unit
 def test_conversation_language_hydration_timeout_and_late_response_runtime(node_path):
-    websocket_source = (
-        PROJECT_ROOT / "static" / "app" / "app-websocket.js"
-    ).read_text(encoding="utf-8")
+    websocket_source = read_websocket_js()
     slices = {
         "RESOLVERS": _slice_between(
             websocket_source, "function getLiveRendererLanguage()",

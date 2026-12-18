@@ -12,6 +12,7 @@
  *    and safe fallback without AssistantTurnPipeline).
  */
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -2513,10 +2514,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
@@ -2560,8 +2558,8 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   );
 
   // Extract real response_discarded handler through production discardCurrentTurn() cleanup
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cleanup block');
@@ -2760,10 +2758,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
@@ -2949,10 +2944,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
@@ -3275,10 +3267,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const backfillAnchor = "            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {";
   const backfillEndAnchor = '            chatUiClearedForSwitch = true;';
@@ -3294,19 +3283,19 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
   assert.ok(restoreStart >= 0 && restoreEnd > restoreStart, 'failed to slice restorePreviousChatUi');
   const restoreFnSlice = APP_CHAR_SRC.slice(restoreStart, restoreEnd);
 
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart);
   const discardSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd + discardEndAnchor.length);
 
-  const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-  const onMsgEndAnchor = '            // Binary audio data';
+  const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+  const onMsgEndAnchor = '        // Binary audio data';
   const onMsgStart = WEBSOCKET_SRC.indexOf(onMsgStartAnchor);
   const onMsgEnd = WEBSOCKET_SRC.indexOf(onMsgEndAnchor, onMsgStart);
   assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
-  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart, onMsgEnd);
+  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
   const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
 
@@ -3385,7 +3374,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     vm.runInNewContext(
       `(function () {
           var _thisSocket = S.socket;
-          ${onMsgGuardSlice}
+          S.socket.onmessage = function (event) { ${onMsgGuardSlice}
           };
       })()`,
       {

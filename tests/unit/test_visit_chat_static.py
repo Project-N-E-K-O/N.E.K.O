@@ -28,9 +28,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 ROOT = Path(__file__).resolve().parents[2]
 DESIGN = ROOT / "docs" / "design" / "visit-infrastructure.md"
-WS = ROOT / "static" / "app" / "app-websocket.js"
 CHAT = ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
 DISPLAY_RELAY = ROOT / "static" / "visit" / "display-relay.js"
 CAT_SCENE = ROOT / "static" / "visit" / "cat-scene.js"
@@ -98,7 +99,7 @@ def _design_status_codes() -> set[str]:
 
 
 def test_onopen_sends_visit_bind_with_the_csrf_token():
-    source = _read(WS)
+    source = read_websocket_source()
     onopen = source[source.index("S.socket.onopen = function"):source.index("S.socket.onmessage = function")]
     assert "_sendVisitBind(_thisSocket)" in onopen
     bind = _function_body(source, "_sendVisitBind")
@@ -111,16 +112,16 @@ def test_onopen_sends_visit_bind_with_the_csrf_token():
 
 
 def test_every_visit_downlink_type_is_dispatched():
-    source = _read(WS)
+    source = read_websocket_source()
     generic = source[source.index("// 串门帧（visit_*）统一再派发一份"):]
-    generic = generic[:generic.index("// Persistent display resources")]
+    generic = generic[:generic.index("Object.prototype.hasOwnProperty.call(handlers, response.type)")]
     assert "response.type.indexOf('visit_') === 0" in generic
     assert "new CustomEvent('neko-visit-frame', { detail: response })" in generic
     downlink = {"visit_line", "visit_line_delta", "visit_line_abort", "visit_typing",
                 "visit_state_change", "visit_invite", "visit_debrief"}
     block = source[source.index("// 串门帧（§4.5 全部 visit_* 下行）"):]
-    block = block[:block.index("return;\n                }") + 1]
-    found = set(re.findall(r"response\.type === '(visit_[a-z_]+)'", block))
+    block = block[:block.index("} satisfies WsHandlers;")]
+    found = set(re.findall(r"^        (visit_[a-z_]+): handleVisitFrame,", block, re.M))
     assert downlink <= found
     assert "nekoVisitChat.handleFrame(response)" in block
     # Cat scenes use the generic visit_* event and do not enter the dialogue state machine.
@@ -136,8 +137,8 @@ def test_chat_surface_handles_every_state_change_action_of_the_design():
 
 
 def test_status_toast_map_keys_are_exactly_the_design_codes():
-    source = _read(WS)
-    block = source[source.index("var VISIT_STATUS_TOAST_KEYS = {"):]
+    source = read_websocket_source()
+    block = source[source.index("var VISIT_STATUS_TOAST_KEYS: Record<string, string> = {"):]
     block = block[:block.index("};")]
     keys = set(re.findall(r"^\s+([A-Za-z_]+):", block, re.M))
     assert keys == _design_status_codes()
@@ -146,7 +147,7 @@ def test_status_toast_map_keys_are_exactly_the_design_codes():
 
 
 def test_blob_branch_is_untouched():
-    source = _read(WS)
+    source = read_websocket_source()
     pinned = (
         "            // Binary audio data\n"
         "            if (event.data instanceof Blob) {\n"
@@ -160,13 +161,13 @@ def test_blob_branch_is_untouched():
         "                return;\n"
         "            }\n"
     )
-    assert pinned in source
+    assert "\n".join(line[4:] for line in pinned.splitlines()) in source
 
 
 def test_chat_window_skips_the_iframe_but_still_renders_lines():
-    source = _read(WS)
+    source = read_websocket_source()
     block = source[source.index("// 串门帧（§4.5 全部 visit_* 下行）"):]
-    block = block[:block.index("return;\n                }") + 1]
+    block = block[:block.index("} satisfies WsHandlers;")]
     bridge = block.index("nekoVisitParentBridge.onStateChange")
     guard = block.rfind("_isVisitChatFollowerWindow()", 0, bridge)
     assert guard != -1 and "!_isVisitChatFollowerWindow()" in block
@@ -647,8 +648,8 @@ def test_every_key_the_chat_surface_uses_exists_in_every_locale():
     used = set()
     for path in (CHAT, PERSONA):
         used |= set(re.findall(r"\bt\('((?:visit|chat)\.[A-Za-z0-9_.]+[A-Za-z0-9_])'", _read(path)))
-    ws = _read(WS)
-    block = ws[ws.index("var VISIT_STATUS_TOAST_KEYS = {"):]
+    ws = read_websocket_source()
+    block = ws[ws.index("var VISIT_STATUS_TOAST_KEYS: Record<string, string> = {"):]
     used |= set(re.findall(r":\s*'(visit\.[^']+)'", block[:block.index("};")]))
     for lang in LOCALES:
         flat = _flatten("", _locale(lang))
@@ -682,7 +683,7 @@ def test_persona_panel_escape_and_failed_first_generation():
 
 
 def test_refused_bind_refreshes_the_token_and_retries_once_per_socket():
-    source = _read(WS)
+    source = read_websocket_source()
     status = _function_body(source, "_showVisitStatus")
     # Recognize only rejection of bind itself (backend reason:bind_refused), and retry using the connection that received this status
     assert "code === 'VISIT_E_UNAUTHORIZED' && details && details.reason === 'bind_refused'" in status

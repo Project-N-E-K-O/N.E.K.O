@@ -1,21 +1,21 @@
-from pathlib import Path
 import pytest
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 pytestmark = pytest.mark.integration_serial
 
 
 def test_startup_greeting_release_event_replaces_home_tutorial_block_state():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert "STARTUP_GREETING_RELEASE_EVENT = 'neko:startup-greeting-release'" in source
     assert "STARTUP_GREETING_RELEASE_FALLBACK_MS" in source
-    assert "function sendStartupGreetingReleaseRequest(reason)" in source
+    assert "function sendStartupGreetingReleaseRequest(reason: string)" in source
     assert "function consumeStartupGreetingReleasedDetail()" in source
     assert "delete window.__NEKO_STARTUP_GREETING_RELEASED__" in source
     assert "const released = consumeStartupGreetingReleasedDetail()" in source
-    assert "function releaseStartupGreetingCheck(reason)" in source
+    assert "function releaseStartupGreetingCheck(reason: string)" in source
     assert "function hasStartupGreetingReleaseProducer()" in source
     assert "function isStartupGreetingHomePage()" not in source
     assert "function isStartupTutorialActiveForGreeting()" in source
@@ -47,7 +47,7 @@ def test_startup_greeting_release_event_replaces_home_tutorial_block_state():
 
 
 def test_blocked_greeting_check_retries_without_home_tutorial_state():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     blocked_branch = source.split("if (_isGreetingCheckBlocked()) {", 1)[1].split(
         "try {",
@@ -58,7 +58,7 @@ def test_blocked_greeting_check_retries_without_home_tutorial_state():
 
 
 def test_greeting_check_defers_until_new_user_icebreaker_ends():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     send_block = source.split("function _sendGreetingCheckIfReady()", 1)[1].split(
         "function _onModelReady()",
@@ -72,8 +72,8 @@ def test_greeting_check_defers_until_new_user_icebreaker_ends():
         "function _sendGreetingCheckIfReady()",
         1,
     )[0]
-    blocking_block = source.split("function isNewUserIcebreakerBlockingGreeting(reason)", 1)[1].split(
-        "function normalizeAssistantTurnId(turnId)",
+    blocking_block = source.split("function isNewUserIcebreakerBlockingGreeting(_reason: string)", 1)[1].split(
+        "function _isElementVisible(",
         1,
     )[0]
     assert "return isNewUserIcebreakerActiveForGreeting();" in blocking_block
@@ -88,7 +88,7 @@ def test_greeting_check_defers_until_new_user_icebreaker_ends():
     assert "return isNewUserIcebreakerStorePeriodActive();" in active_block
     assert "hasRuntimeState" not in active_block
     period_block = source.split("function isNewUserIcebreakerPeriodActive()", 1)[1].split(
-        "function isNewUserIcebreakerBlockingGreeting(reason)",
+        "function isNewUserIcebreakerBlockingGreeting(_reason: string)",
         1,
     )[0]
     assert "isNewUserIcebreakerActiveForGreeting()" in period_block
@@ -100,7 +100,7 @@ def test_greeting_check_defers_until_new_user_icebreaker_ends():
     )[0]
     assert "readNewUserIcebreakerStore()" in store_block
     assert "isNewUserIcebreakerEntryBlocking(entry)" in store_block
-    entry_block = source.split("function isNewUserIcebreakerEntryBlocking(entry)", 1)[1].split(
+    entry_block = source.split("function isNewUserIcebreakerEntryBlocking(entry: Payload)", 1)[1].split(
         "function isNewUserIcebreakerStorePeriodActive()",
         1,
     )[0]
@@ -127,7 +127,7 @@ def test_greeting_check_defers_until_new_user_icebreaker_ends():
 
 
 def test_ws_open_resyncs_goodbye_state_and_defers_regular_greeting_until_release():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     onopen_greeting_block = source.split("// ── 首次连接 / 切换角色：标记 greeting 意图", 1)[1].split(
         "// ── game-window-state 重连兜底",

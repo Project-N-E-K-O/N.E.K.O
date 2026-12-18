@@ -67,6 +67,18 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "websocket": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst"
+      ]
     }
   },
   "directories": {
@@ -168,6 +180,47 @@
         "frontend/app-shell/src/chat-host/same-window-host.ts",
         "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
       ]
+    },
+    "static/app/app-websocket.js": {
+      "domain": "websocket",
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst"
+      ],
+      "sources": [
+        "frontend/app-shell/src/websocket/types.ts",
+        "frontend/app-shell/src/websocket/agent-task-sync.ts",
+        "frontend/app-shell/src/websocket/computer-use-capture-bridge.ts",
+        "frontend/app-shell/src/websocket/capture-bridge-codec.ts",
+        "frontend/app-shell/src/websocket/game-route-guard.ts",
+        "frontend/app-shell/src/websocket/session-controls.ts",
+        "frontend/app-shell/src/websocket/music-playback.ts",
+        "frontend/app-shell/src/websocket/assistant-turn.ts",
+        "frontend/app-shell/src/websocket/voice-route.ts",
+        "frontend/app-shell/src/websocket/visit-bridge.ts",
+        "frontend/app-shell/src/websocket/conversation-settings.ts",
+        "frontend/app-shell/src/websocket/connection-lifecycle.ts",
+        "frontend/app-shell/src/websocket/message-dispatcher.ts",
+        "frontend/app-shell/src/websocket/handlers/visit-and-settings.ts",
+        "frontend/app-shell/src/websocket/handlers/chat-stream.ts",
+        "frontend/app-shell/src/websocket/handlers/voice-and-audio.ts",
+        "frontend/app-shell/src/websocket/handlers/proactive-and-system.ts",
+        "frontend/app-shell/src/websocket/handlers/status.ts",
+        "frontend/app-shell/src/websocket/handlers/agent-tasks.ts",
+        "frontend/app-shell/src/websocket/handlers/capture.ts",
+        "frontend/app-shell/src/websocket/handlers/system-turn.ts",
+        "frontend/app-shell/src/websocket/handlers/session.ts",
+        "frontend/app-shell/src/websocket/handlers/media-and-game.ts",
+        "frontend/app-shell/src/websocket/startup-greeting.ts",
+        "frontend/app-shell/src/websocket/services.ts",
+        "frontend/app-shell/src/websocket/index.ts"
+      ]
     }
   },
   "files": {
@@ -217,6 +270,7 @@
     "static/app/app-react-chat-window/minimized-yarn-ball.js": "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
-    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+    "static/app/app-websocket.js": "frontend/app-shell/src/websocket/index.ts"
   }
 }

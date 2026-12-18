@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js"
 APP_STATE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-state.js"
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js"
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js"
@@ -22,7 +22,7 @@ APP_GAME_VOICE_CONTROL_PATH = (
 )
 
 def test_game_route_close_events_require_matching_generation_when_one_is_active():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     assert re.search(
         r"\(endedRouteInstanceId \|\| currentRouteInstanceId\)\s*"
@@ -38,10 +38,10 @@ def test_game_route_close_events_require_matching_generation_when_one_is_active(
     )
 
 def test_game_route_speech_cancel_is_scoped_to_the_sdk_correlation_id():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     block = _block_after(
         source,
-        "} else if (response.type === 'game_route_speech_cancel') {",
+        "game_route_speech_cancel(response) {",
     )
 
     assert "response.sdk_speech_correlation_id" in block
@@ -49,7 +49,7 @@ def test_game_route_speech_cancel_is_scoped_to_the_sdk_correlation_id():
     assert "applyUserActivityCancel(" in block
 
 def test_reconnect_route_snapshot_cannot_overwrite_a_newer_websocket_route_event():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
     reconnect_block = _block_after(
         source,
@@ -94,7 +94,7 @@ def test_reconnect_route_snapshot_cannot_overwrite_a_newer_websocket_route_event
     assert source.count("advanceGameRouteStateRevision();") >= 4
 
 def test_late_stt_gate_cannot_reactivate_the_most_recently_ended_route():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
     prune_opener = "function pruneRecentlyEndedGameRouteIdentities() {"
     remember_opener = "function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {"
@@ -189,7 +189,7 @@ def test_late_stt_gate_cannot_reactivate_the_most_recently_ended_route():
     )
     window_block = _block_after(
         source,
-        "} else if (response.type === 'game_window_state_change') {",
+        "game_window_state_change(response) {",
     )
     assert "gameRouteRecentlyEndedIdentities: []" in state_source
     assert "GAME_ROUTE_ENDED_IDENTITY_LIMIT = 8" in source
@@ -259,7 +259,7 @@ def test_independent_asr_failure_copy_matches_hard_route_in_all_locales():
         assert microphone["independentAsrProviderUnavailable"] == copy[2]
 
 def test_websocket_has_no_widget_mode_capability_or_lifecycle_protocol():
-    frontend_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    frontend_source = read_websocket_source()
     router_source = WEBSOCKET_ROUTER_PATH.read_text(encoding="utf-8")
 
     assert "widget_mode_capable" not in frontend_source
@@ -271,7 +271,7 @@ def test_every_start_session_send_sits_behind_the_ensure_websocket_gate():
     # The settings-sync gate lives in ensureWebSocketOpen(), so it only closes
     # the toggle-vs-session-start race if every start_session send awaits
     # ensureWebSocketOpen() right before it.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     buttons_source = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
     checked = 0
@@ -294,10 +294,10 @@ def test_start_session_payload_carries_independent_asr_handshake():
     # independentAsrEnabled. The send() wrapper stamps the frontend's
     # authoritative toggle onto every start_session payload so the backend can
     # override that read (websocket_router -> set_independent_asr_handshake).
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     wrapper = websocket_source.split(
-        "function attachStartSessionHandshake(ws)",
+        "function attachStartSessionHandshake(ws: WebSocket)",
         1,
     )[1].split("function connectWebSocket()", 1)[0]
     # Strict-bool stamp taken from live S state at send time — but only once
@@ -318,11 +318,11 @@ def test_start_session_payload_carries_independent_asr_handshake():
     assert 0 < attach_index - creation_index < 200
 
 def test_start_session_payload_carries_resource_optimization_handshake():
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
     wrapper = websocket_source.split(
-        "function attachStartSessionHandshake(ws)",
+        "function attachStartSessionHandshake(ws: WebSocket)",
         1,
     )[1].split("function connectWebSocket()", 1)[0]
 
@@ -349,11 +349,11 @@ def test_start_session_handshake_omitted_until_settings_hydrated():
     # test_start_session_handshake_missing_falls_back_to_persisted). A
     # permanently failing GET keeps the field omitted — persisted value
     # governs, which is the correct fallback.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
 
     wrapper = websocket_source.split(
-        "function attachStartSessionHandshake(ws)",
+        "function attachStartSessionHandshake(ws: WebSocket)",
         1,
     )[1].split("function connectWebSocket()", 1)[0]
 
@@ -379,7 +379,7 @@ def test_normal_teardown_paths_reset_independent_asr_route_flags():
     # server-side session end, and socket close must reset it (and the
     # provider) too, or the mic settings hint keeps claiming independent ASR
     # is active until some later route status arrives.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     stop_block = capture_source.split("function stopRecording(options)", 1)[1].split(
@@ -425,7 +425,7 @@ def test_blocked_route_latch_blocks_game_exit_microphone_resume():
     # microphone, and BLOCKED is never re-sent, so the game-exit resume path
     # would reopen the mic onto a still-fail-closed route. A sticky latch
     # closes that, and is cleared wherever a fresh route can exist again.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     state_source = APP_STATE_PATH.read_text(encoding="utf-8")
 
     assert "voiceInputRouteBlocked: false," in state_source
@@ -462,7 +462,7 @@ def test_session_started_ack_latches_a_blocked_microphone_route():
     # ASR_INDEPENDENT_* status at all -- a fenced start emits none, which is the
     # case the backend's dedupe re-decision (#2539) exists to shrink but cannot
     # remove.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
     buttons_source = APP_BUTTONS_PATH.read_text(encoding="utf-8")
 
     # The clear-on-intent this backstops, in the flow that arms the audio start.
@@ -524,7 +524,7 @@ def test_audio_preprocessing_failure_tears_down_the_voice_route():
     # Codex P2. ASR_AUDIO_PREPROCESSING_FAILED rides neither the BLOCKED
     # lifecycle channel nor the ASR_INDEPENDENT_ prefix, so it was the one
     # status that announced a dead route while the microphone kept running.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     branch = _block_after(
         websocket_source, "if (statusCode === 'ASR_AUDIO_PREPROCESSING_FAILED') {"
@@ -541,7 +541,7 @@ def test_auto_restart_does_not_claim_success_on_a_blocked_route():
     # The rebuilt session can come back fail-closed; startMicCapture then
     # refuses silently, and the handler would still light the floating mic,
     # toast "restart complete", and leave the button row it disabled dead.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     restart = websocket_source.split("await sessionStartPromise;", 1)[1].split(
         "app.restartComplete", 1
@@ -565,14 +565,14 @@ def test_reconnect_reconciliation_repairs_appstate_not_only_the_dom_event():
     reconnects or reloads while a game route is active keeps gameRouteActive
     false for the rest of the round, and the reverse desync survives too.
     """
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     reconnect_block = _block_after(
         source,
         "function syncGameWindowStateOnWsConnect() {",
     )
     repair_block = _block_after(
         source,
-        "function repairGameRouteAppStateFromSnapshot(data, lan, options) {",
+        "function repairGameRouteAppStateFromSnapshot(data: Payload, lan: string, options?: Payload) {",
     )
 
     assert "neko-game-window-state-change" in reconnect_block
@@ -627,10 +627,10 @@ def test_reconnect_reconciliation_tombstones_the_route_the_server_finalized():
     route's real gate -- in browser_fallback mode that means the game never
     receives a transcript.
     """
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     repair_block = _block_after(
         source,
-        "function repairGameRouteAppStateFromSnapshot(data, lan, options) {",
+        "function repairGameRouteAppStateFromSnapshot(data: Payload, lan: string, options?: Payload) {",
     )
     closed_branch = repair_block[repair_block.index("var reconciledWasActive"):]
     assert "advanceGameRouteStateRevision();" in closed_branch, (

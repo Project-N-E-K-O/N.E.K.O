@@ -15,6 +15,8 @@ import pytest
 from utils import memory_summary_alerts as alerts
 from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_to_dict
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCALES_DIR = ROOT / "static" / "locales"
@@ -1508,7 +1510,7 @@ def test_summary_alert_codes_in_all_8_locales_and_websocket_handler():
 
     # Verify app-websocket.js registers summary alert codes outside criticalErrorCodes
     # (behavioral toast duration & non-blocking priority are tested in tests/unit/memory_summary_alert_toast.test.js).
-    ws_source = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    ws_source = read_websocket_source()
     for code in alert_codes:
         assert f"'{code}'" in ws_source
     crit_line = next(line for line in ws_source.splitlines() if "var criticalErrorCodes =" in line)

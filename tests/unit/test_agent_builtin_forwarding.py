@@ -42,9 +42,9 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_source
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
 
 ACTIVITY = {
     "group": "browser",
@@ -150,7 +150,7 @@ async def test_a_page_that_cannot_be_reached_does_not_keep_the_others_from_being
 # The page: what is in use is kept per group, and the window is told
 # ---------------------------------------------------------------------------
 
-BRANCH_OPENER = "} else if (response.type === 'agent_builtin_activity') {"
+BRANCH_OPENER = "agent_builtin_activity(response) {"
 
 
 def _branch_body(source: str) -> str:
@@ -180,7 +180,7 @@ def _branch_body(source: str) -> str:
 
 
 def test_the_page_branch_names_the_event_and_the_record_the_desktop_shell_reads():
-    body = _branch_body(APP_WEBSOCKET_PATH.read_text(encoding="utf-8"))
+    body = _branch_body(read_websocket_source())
 
     # The names are the contract with the desktop shell, which is another repository.
     assert "new CustomEvent('neko-agent-builtin-activity', { detail: activity })" in body
@@ -194,7 +194,7 @@ def _run_branch(scenario: str) -> dict[str, Any]:
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("node is not installed; skipping the page's agent_builtin_activity harness")
-    body = _branch_body(APP_WEBSOCKET_PATH.read_text(encoding="utf-8"))
+    body = _branch_body(read_websocket_source())
     script = textwrap.dedent(
         """
         const events = [];
@@ -214,7 +214,7 @@ def _run_branch(scenario: str) -> dict[str, Any]:
         function handle(response) {
           if (response.type === 'agent_task_update') {
             throw new Error('another message type must not reach this branch');
-          %(opener)s
+          } else if (response.type === 'agent_builtin_activity') {
         %(body)s
           }
         }
@@ -226,7 +226,7 @@ def _run_branch(scenario: str) -> dict[str, Any]:
         out.warnings = warnings;
         process.stdout.write(JSON.stringify(out));
         """
-    ) % {"opener": BRANCH_OPENER, "body": body, "scenario": textwrap.dedent(scenario)}
+    ) % {"body": body, "scenario": textwrap.dedent(scenario)}
     result = run_node_script(
         node_path, script, cwd=str(REPO_ROOT), capture_output=True, text=True, check=False, timeout=60
     )
@@ -314,7 +314,7 @@ def test_the_page_retains_remaining_concurrent_browser_occupant_when_latest_ends
 
 
 def test_websocket_lifecycle_clears_cached_builtin_activities_to_avoid_resurrection():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     onopen_idx = source.index("S.socket.onopen = function () {")
     onclose_idx = source.index("S.socket.onclose = function () {")
     onopen_head = source[onopen_idx : onopen_idx + 1800]

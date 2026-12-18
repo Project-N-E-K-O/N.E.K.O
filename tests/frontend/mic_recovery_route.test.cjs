@@ -1,3 +1,4 @@
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
@@ -5,7 +6,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-audio-capture.js'), 'utf8');
-const websocketSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-websocket.js'), 'utf8');
 const stateSource = fs.readFileSync(path.join(__dirname, '../../static/app/app-state.js'), 'utf8');
 
 async function automaticRecoveryFixture(buffering = true) {
@@ -260,7 +260,7 @@ function loadCapture(active, enabled = active) {
         recoveryTimers: () => [...timers.values()].filter(timer => timer.delay === 4000),
         emit: type => window.dispatchEvent({ type }),
         loadWebsocket() {
-            vm.runInNewContext(websocketSource, context);
+            initWebSocketInContext(context);
             window.appWebSocket.connectWebSocket();
         },
         status(code, details = {}) {

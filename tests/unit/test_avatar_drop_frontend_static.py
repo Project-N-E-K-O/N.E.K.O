@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APP_BUTTONS_PATH = REPO_ROOT / "static" / "app" / "app-buttons.js"
 APP_AUDIO_CAPTURE_PATH = REPO_ROOT / "static" / "app" / "app-audio-capture.js"
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
 CORE_PACKAGE_PATH = REPO_ROOT / "main_logic" / "core"
 CROSS_SERVER_PATH = REPO_ROOT / "main_logic" / "cross_server.py"
 INDEX_TEMPLATE_PATH = REPO_ROOT / "templates" / "index.html"
@@ -185,7 +186,7 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
     send_text_internal = _js_function_block(source, "sendTextPayloadInternal")
     audio_capture_source = _read(APP_AUDIO_CAPTURE_PATH)
     stop_recording = _js_function_block(audio_capture_source, "stopRecording")
-    app_websocket_source = _read(APP_WEBSOCKET_PATH)
+    app_websocket_source = read_websocket_source()
 
     assert "<<<TEXT_FILE_" in build_prompt
     assert "String(item.content || '').trim()" in build_prompt

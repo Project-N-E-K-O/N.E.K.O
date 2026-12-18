@@ -1,5 +1,6 @@
 // Deterministic browser lifecycle tests. Audio nodes and frame delivery are controlled;
 // the app playback, global bridge and Live2D manager methods are production code.
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -310,7 +311,7 @@ async function checkCharacterSwitchCancellation({ paced = false, speechActive = 
 
     // Use the production text-turn and character-switch entry points, not a
     // synthetic cancellation event. Text can advance before old audio drains.
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.S.assistantTurnId = null;
     f.S.assistantPendingTurnServerId = 'text-turn';
     f.S.assistantTurnAwaitingBubble = true;
@@ -392,7 +393,7 @@ for (const termination of ['socket_close', 'session_ended_by_server']) {
             f.window.location.protocol = 'http:';
             f.window.location.host = 'localhost:48911';
             f.window.lanlan_config.lanlan_name = '';
-            f.run('static/app/app-websocket.js');
+            initWebSocketInContext(f.context);
             f.window.appWebSocket.connectWebSocket();
             const source = f.schedule('audio-turn');
             const oldFrame = [...f.frames.values()][0];
@@ -664,7 +665,7 @@ function streamingAudioFixture({ paced = false } = {}) {
         duration: length / sampleRate, sampleRate,
         copyToChannel(data) { this.pcm = [...data]; },
     });
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.window.appWebSocket.connectWebSocket();
     f.window.__YuiGuideDirector = {
         shouldGuideAudioDriveMouth: () => true,

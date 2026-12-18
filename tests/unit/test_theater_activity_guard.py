@@ -31,6 +31,8 @@ from tests.unit.test_websocket_binary_audio import (
 )
 from utils import theater_activity
 
+from tests.support.websocket_source_harness import read_websocket_source
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -522,7 +524,7 @@ async def test_ordinary_text_and_avatar_turns_are_declined_while_theater_is_acti
 
 def test_frontend_maps_the_decline_status_to_the_theater_voice_notice():
     """The client shows the theater notice matching the declined input instead of a raw error token."""
-    source = (ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_source()
     branch = source.index("statusCode === 'THEATER_SESSION_ACTIVE'")
     block = source[branch:source.index("var isGoodbyeActive", branch)]
     assert "theater.voiceUnavailable" in block

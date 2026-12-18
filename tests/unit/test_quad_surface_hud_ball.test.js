@@ -6,6 +6,7 @@
 //   3. Yarn-ball 14px 4-color single-char badge aggregator + hover preview with tasks-only open + goodbye decoupling
 //   4. WebSocket forwarding (task_outcome_stage/commit, gemini_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,7 +20,7 @@ const HUD_SOURCE = fs.readFileSync(path.join(ROOT, 'static/common-ui-hud.js'), '
 const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-plugin-views.js'), 'utf8');
 const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const AGENT_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-agent.js'), 'utf8');
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-websocket.js'), 'utf8');
+const WS_SOURCE = readWebSocketSource();
 const DOCK_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js', { repoRoot: ROOT });
 const PREVIEW_VIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-view.js'), 'utf8');
 const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
@@ -1331,8 +1332,8 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
 
 test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
     assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_stage'/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_commit'/);
+    assert.match(WS_SOURCE, /task_outcome_stage\(response\)/);
+    assert.match(WS_SOURCE, /task_outcome_commit\(response\)/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeStage/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeCommit/);
     assert.match(WS_SOURCE, /response\.ui_enabled === false && response\.tts_enabled === true/);
@@ -1413,7 +1414,7 @@ test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSpli
         attachStartSessionHandshake: () => {},
         _lanlanNameWaitAttempts: 0,
         _lanlanNameWaitLastLogAt: 0,
-        _musicCommandStopGeneration: 0,
+        cancelPendingMusicCommand() {},
     });
     vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });
     vm.runInContext(adapterSource, ctx, { filename: 'app-chat-adapter.js' });
@@ -1734,12 +1735,7 @@ test('HUD row and yarn-ball preview localize task.ui_notice ahead of English out
 });
 
 test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped ui_notice and merges ui_notice onto task by task_id', () => {
-    const startMarker = "                } else if (response.type === 'agent_notification') {";
-    const endMarker = "                // -------- agent_task_update --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    const endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_notification handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
 
     const statusCalls = [];
     const hudSnapshots = [];
@@ -1800,16 +1796,7 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
 });
 
 test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
-    const startMarker = "                } else if (response.type === 'agent_task_update') {";
-    const endMarker = "                // -------- agent_task_progress --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    if (endIdx === -1) {
-        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
-        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
-    }
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_task_update');
 
     const staleNotice = {
         parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],

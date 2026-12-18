@@ -1,3 +1,4 @@
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 const i18nSource = fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8');
-const wsSource = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
+const wsSource = readWebSocketSource();
 const LOCALES = ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'];
 
 function loadTranslateStatusMessage(locale) {
@@ -38,24 +39,24 @@ function buildWebsocketStatusHarness(locale) {
     const helperEnd = wsSource.indexOf('    function clearPendingUserActivityCancel()', helperStart);
     assert.ok(helperStart >= 0 && helperEnd > helperStart, 'Failed to slice partial policy defer helpers');
 
-    const statusStart = wsSource.indexOf("                    var criticalErrorCodes = ['SESSION_START_CRITICAL'");
-    const statusEnd = wsSource.indexOf("                    if (statusCode === 'CHARACTER_DISCONNECTED')", statusStart);
+    const statusStart = wsSource.indexOf("            var criticalErrorCodes = ['SESSION_START_CRITICAL'");
+    const statusEnd = wsSource.indexOf("            if (statusCode === 'CHARACTER_DISCONNECTED')", statusStart);
     assert.ok(statusStart >= 0 && statusEnd > statusStart, 'Failed to slice status handler');
 
-    const discardStart = wsSource.indexOf('                    var _isResponseTooLong = false;');
-    const discardEnd = wsSource.indexOf('                // -------- user_transcript_preview', discardStart);
-    assert.ok(discardStart >= 0 && discardEnd > discardStart, 'Failed to slice response_discarded tail');
+    const discard = handlerBody(wsSource, 'response_discarded');
+    const discardStart = discard.indexOf('var _isResponseTooLong = false;');
+    assert.ok(discardStart >= 0, 'Failed to slice response_discarded tail');
 
-    const turnAbandonedStart = wsSource.indexOf("                } else if (response.type === 'system' && response.data === 'turn abandoned') {");
-    const turnAbandonedEnd = wsSource.indexOf('                // -------- system turn end (agent_callback', turnAbandonedStart);
+    const turnAbandonedStart = wsSource.indexOf("if (response.data === 'turn abandoned') {");
+    const turnAbandonedEnd = wsSource.indexOf('// -------- system turn end (agent_callback', turnAbandonedStart);
     assert.ok(turnAbandonedStart >= 0 && turnAbandonedEnd > turnAbandonedStart, 'Failed to slice turn abandoned handler');
 
     const resolveReqStart = wsSource.indexOf('    function normalizeAssistantTurnId(turnId) {');
     const resolveReqEnd = wsSource.indexOf('    function isVisitAssistantMirrorResponse(response) {', resolveReqStart);
     assert.ok(resolveReqStart >= 0 && resolveReqEnd > resolveReqStart, 'Failed to slice assistant requestId resolvers');
 
-    const geminiReqTrackStart = wsSource.indexOf('                    var assistantResponseRequestId = resolveAssistantRequestId(');
-    const geminiReqTrackEnd = wsSource.indexOf('                    if (!S.assistantTurnId', geminiReqTrackStart);
+    const geminiReqTrackStart = wsSource.indexOf('            var assistantResponseRequestId = resolveAssistantRequestId(');
+    const geminiReqTrackEnd = wsSource.indexOf('            if (!S.assistantTurnId', geminiReqTrackStart);
     assert.ok(geminiReqTrackStart >= 0 && geminiReqTrackEnd > geminiReqTrackStart, 'Failed to slice gemini_response requestId tracking');
 
     const toasts = [];
@@ -192,7 +193,7 @@ function buildWebsocketStatusHarness(locale) {
 
     const discardRunner = vm.runInNewContext(
         `(function(response, S, appendAssistantStatusMessage, chatContainer, clearPendingPartialPolicyStatus) {
-            ${wsSource.slice(discardStart, discardEnd)}
+            ${discard.slice(discardStart)}
         })`,
         {
             window,
@@ -203,7 +204,6 @@ function buildWebsocketStatusHarness(locale) {
 
     const turnAbandonedRunner = vm.runInNewContext(
         `(function(response, clearPendingRollbackForRequest, clearPendingPartialPolicyStatusForRequest) {
-            if (false) {
             ${wsSource.slice(turnAbandonedStart, turnAbandonedEnd)}
             }
         })`,

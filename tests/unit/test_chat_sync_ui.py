@@ -8,6 +8,7 @@ import pytest
 
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -944,12 +945,19 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
         browser.close()
 
 
-def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
-    """Keep the new recent-memory notification and its socket replacement fence."""
+def _history_dispatcher_body() -> str:
+    # Drive the real ownership fence + table lookup in both browser and PC tests.
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
-    body = _block_after(source, "S.socket.onmessage = function (event) {")
+    source = read_websocket_js()
+    dispatch = _block_after(source, "return function dispatchMessage(event, _thisSocket) {")
+    handler = _block_after(source, "chat_sync_history_changed(response) {")
+    return "const handlers = {chat_sync_history_changed(response) {" + handler + "}};\n" + dispatch
+
+
+def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
+    """Keep the new recent-memory notification and its socket replacement fence."""
+    body = _history_dispatcher_body()
     run_script(r"""
         const calls=[], broadcasts=[], socket={}, S={socket}, _thisSocket=socket;
         window.appInterpage={handleMemoryEdited:async (name,options)=>{calls.push({name,options});}};
@@ -1018,7 +1026,7 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
         opener + _block_after(source, opener) + "}"
         for opener in ("function createWindowHarness() {", "function createPetBridgeHarness() {")
     )
-    callback = _block_after((ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8"), "S.socket.onmessage = function (event) {")
+    callback = _history_dispatcher_body()
     run_script(r"""
         const {EventEmitter}=require('node:events'), Module=require('node:module'), pc=PC_ROOT;
         const {createPreloadLifecycle}=require(pc+'/src/preload/shared/lifecycle');
@@ -1178,8 +1186,8 @@ def test_capsule_history_is_not_restored_or_reordered_by_sync_events(trigger, cl
 def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / 'static/app/app-websocket.js').read_text(encoding='utf-8')
-    handler = _block_after(source, "} else if (response.type === 'user_transcript') {")
+    source = read_websocket_source()
+    handler = _block_after(source, "user_transcript(response) {")
     run_script(r"""
         const S={isRecording:true,lastVoiceUserMessage:{textContent:'first ',isConnected:true},lastVoiceUserMessageTime:Date.now()};
         const C={VOICE_TRANSCRIPT_MERGE_WINDOW:1000};
