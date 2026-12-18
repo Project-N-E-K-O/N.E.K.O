@@ -2561,14 +2561,19 @@
                 return false;
             }
             try {
-                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify({
+                const handoff = {
                     x: screenPoint.x,
                     y: screenPoint.y,
                     kind: typeof kind === 'string' ? kind : '',
                     effect: typeof effect === 'string' ? effect : '',
                     source: 'home-director-handoff',
+                    tutorialRunId: this.interactionTakeover?.getExternalizedChatTutorialRunId?.()
+                        || window.localStorage.getItem('yuiGuidePcOverlayRunId') || '',
+                    lanlan_name: this.interactionTakeover?.resolveLanlanName?.() || '',
                     at: Date.now()
-                }));
+                };
+                window.nekoTerminalControl?.stampPage?.(handoff);
+                window.localStorage.setItem(YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY, JSON.stringify(handoff));
                 return true;
             } catch (_) {
                 return false;

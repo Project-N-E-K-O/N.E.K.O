@@ -431,6 +431,43 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         return true;
     }
 
+    // A home handoff is a single starting point, not a standing request to
+    // animate. Hiding the cursor clears its local position but must not make
+    // the same handoff eligible again. Other windows still need the shared key.
+    let lastPcCursorPlacementAt = 0;
+
+    function handoffMoveDuration(point: InterpagePoint, options: Record<string, unknown>): number {
+        if (rt.yuiGuideChatCursorPoint || options.freezePoint
+            || (options.effect !== 'move' && options.effect !== 'wobble')) return 0;
+        try {
+            if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                || window.nekoTerminalControl?.isReadonly?.()) return 0;
+            const raw = window.localStorage.getItem(rt.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY);
+            const anchor = raw ? JSON.parse(raw) : null;
+            const now = Date.now();
+            if (!anchor || anchor.source !== 'home-director-handoff'
+                || !Number.isFinite(anchor.x) || !Number.isFinite(anchor.y) || !Number.isFinite(anchor.at)
+                || anchor.at <= lastPcCursorPlacementAt || anchor.at > now || now - anchor.at > 30_000
+                || (typeof options.timestamp === 'number' && anchor.at > options.timestamp)
+                || (anchor.lanlan_name && anchor.lanlan_name !== rt.getCurrentLanlanName())
+                || window.nekoTerminalControl?.fromOtherTerminal?.(anchor)) return 0;
+
+            const run = rt.getYuiGuidePcOverlayLifecycleRunId();
+            // An older, unscoped producer can only seed an unbound first run.
+            if (anchor.tutorialRunId) {
+                if (anchor.tutorialRunId !== (run || options.pcOverlayRunId)) return 0;
+            } else if (run || rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch() > 0) {
+                return 0;
+            }
+            // Keep the original cross-window timing curve and the PC overlay's 2px dead zone.
+            const distance = Math.hypot(point.x - anchor.x, point.y - anchor.y);
+            if (!Number.isFinite(distance) || distance < 2) return 0;
+            return Math.max(900, Math.min(1600, Math.round(distance * 0.86)));
+        } catch {
+            return 0;
+        }
+    }
+
     function applyYuiGuideChatCursor(kind: string, options?: Record<string, any>): boolean {
         const normalizedOptions = options || {};
         const freezePoint = normalizedOptions.freezePoint === true;
@@ -466,9 +503,13 @@ export function initGuideTargets(rt: InterpageRuntime): void {
             } else if (freezePoint) {
                 rt.yuiGuideChatCursorFrozenScreenPoints[freezeKey] = screenPoint;
             }
-            const duration = Number.isFinite(Number(normalizedOptions.durationMs))
-                ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
-                : 240;
+            // The relay uses null for omitted durations. Never override an explicit zero.
+            const duration = normalizedOptions.durationMs === null
+                ? handoffMoveDuration(screenPoint, normalizedOptions)
+                : Number.isFinite(Number(normalizedOptions.durationMs))
+                    ? Math.max(0, Math.floor(Number(normalizedOptions.durationMs)))
+                    : 240;
+            lastPcCursorPlacementAt = Date.now();
             if (targetPoint) {
                 rt.yuiGuideChatCursorPoint = { x: targetPoint.x, y: targetPoint.y };
             }
