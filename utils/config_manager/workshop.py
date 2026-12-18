@@ -31,6 +31,7 @@ from utils.file_utils import (
 )
 
 from ._shared import logger
+from .mutation_service import get_mutation_service
 
 # Guards the runtime Steam library root registry (register_steam_workshop_library_roots).
 _STEAM_LIBRARY_ROOTS_LOCK = threading.Lock()
@@ -397,39 +398,19 @@ class WorkshopMixin:
     def save_workshop_config(self, config_data):
         """
         Save workshop config
-        
+
         Args:
             config_data: config data to save
         """
-        config_path = str(self.get_runtime_config_path('workshop_config.json'))
-        try:
-            from utils.cloudsave_runtime import assert_cloudsave_writable
+        get_mutation_service(self).save_workshop_config(
+            config_data,
+            writer=atomic_write_json,
+            log=logger,
+        )
 
-            assert_cloudsave_writable(self, operation="save", target="workshop_config.json")
-
-            # Ensure the configuration directory exists
-            self.ensure_config_directory()
-            
-            # Save configuration
-            atomic_write_json(config_path, config_data, indent=4, ensure_ascii=False)
-
-            # Synchronize last-known-good after a successful write. If it were updated only after reads, POST /config
-            # would persist new config while the cache retained the old value it read on entry — a later transient read failure would
-            # fall back to the config **before the change**, which is harder to diagnose than falling back to defaults.
-            if isinstance(config_data, dict):
-                snapshot = dict(config_data)
-                with self._last_good_workshop_config_lock:
-                    self._workshop_config_generation = (
-                        getattr(self, "_workshop_config_generation", 0) + 1
-                    )
-                    self._last_good_workshop_config = snapshot
-
-            logger.info(f"成功保存workshop配置: {config_data}")
-        except Exception as e:
-            error_msg = f"保存workshop配置失败: {e}"
-            logger.error(error_msg)
-            print(error_msg)
-            raise
+    async def asave_workshop_config(self, config_data):
+        """Async dual of ``save_workshop_config`` executed off the event loop under the workshop lock."""
+        await get_mutation_service(self).asave_workshop_config(config_data)
     
     def save_workshop_path(self, workshop_path):
         """
