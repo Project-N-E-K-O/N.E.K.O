@@ -490,6 +490,13 @@ _turn_checks_active: set[str] = set()
 _turn_check_fallbacks_active: set[str] = set()
 
 
+def _remember_turn_check(event_id: str, seen: OrderedDict[str, None]) -> None:
+    seen[event_id] = None
+    seen.move_to_end(event_id)
+    while len(seen) > _TURN_CHECKS_REMEMBERED:
+        seen.popitem(last=False)
+
+
 def _release_turn_check(
     event_id: str, active: set[str], seen: OrderedDict[str, None], *, started: bool,
 ) -> None:
@@ -498,7 +505,11 @@ def _release_turn_check(
     active.discard(event_id)
     if not active:
         active.clear()  # Release the backing table after a burst.
-    if not started:
+    if started:
+        # A slow check may have fallen out of the recent-ID window before
+        # completing. Keep it covered for a delayed retry after it settles.
+        _remember_turn_check(event_id, seen)
+    else:
         # Host acquisition failed before a business operation existed. Let a
         # resend retry it. After dispatch, an error may follow side effects.
         seen.pop(event_id, None)
@@ -516,9 +527,7 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
         if event_id in _turn_checks_seen or event_id in _turn_checks_active:
             return
-        _turn_checks_seen[event_id] = None
-        while len(_turn_checks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_checks_seen.popitem(last=False)
+        _remember_turn_check(event_id, _turn_checks_seen)
     if not nekopower_on() or not lanlan_name:
         return
     user_text = event.get("user_text")
@@ -584,9 +593,7 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
         if event_id in _turn_check_fallbacks_seen or event_id in _turn_check_fallbacks_active:
             return
-        _turn_check_fallbacks_seen[event_id] = None
-        while len(_turn_check_fallbacks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_check_fallbacks_seen.popitem(last=False)
+        _remember_turn_check(event_id, _turn_check_fallbacks_seen)
     if not nekopower_on() or not lanlan_name:
         return
     verdict = str(event.get("verdict") or "").strip()

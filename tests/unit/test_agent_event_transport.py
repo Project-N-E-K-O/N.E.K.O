@@ -479,6 +479,48 @@ async def test_turn_check_inflight_outlives_recent_ids_without_rejecting_new_wor
 
 
 @pytest.mark.parametrize("kind", ["request", "external_fallback"])
+@pytest.mark.parametrize("cancel_before_dispatch", [False, True])
+async def test_slow_turn_check_settles_after_recent_ids_roll_over(monkeypatch, kind, cancel_before_dispatch):
+    from app.agent_server import api_runtime
+
+    monkeypatch.setattr(api_runtime, "_TURN_CHECKS_REMEMBERED", 2)
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def check(**kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready():
+        if not blocked.is_set():
+            blocked.set()
+            await release.wait()
+        return SimpleNamespace(check_turn=check, complete_external_turn_check=check)
+
+    send, acks, seen, active = _turn_lane(monkeypatch, kind, ready)
+    slow = asyncio.create_task(send("slow"))
+    try:
+        await _until(blocked.is_set)
+        await send("next")
+        await send("last")
+        assert "slow" not in seen and active == {"slow"}
+        if cancel_before_dispatch:
+            slow.cancel()
+    finally:
+        release.set()
+        await asyncio.gather(slow, return_exceptions=True)
+
+    assert not active and len(seen) == 2
+    assert ("slow" in seen) is not cancel_before_dispatch
+    assert calls == (2 if cancel_before_dispatch else 3)
+    await send("slow")
+    await _until(lambda: acks.count("slow") == 2)
+    assert calls == 3 and len(seen) == 2 and not active
+
+
+@pytest.mark.parametrize("kind", ["request", "external_fallback"])
 @pytest.mark.parametrize("before_dispatch", [False, True])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_turn_check_inflight_cleanup_preserves_retry_boundary(monkeypatch, kind, before_dispatch, cancel):
