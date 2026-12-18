@@ -67,6 +67,7 @@ REFLECTION_ARCHIVE_DIRNAME = "reflection_archive"
 PERSONA_ARCHIVE_DIRNAME = "persona_archive"
 FACT_ARCHIVE_DIRNAME = "fact_archive"
 FACT_ARCHIVE_LEGACY_FILENAME = "facts_archive.json"
+REFLECTION_ARCHIVE_LEGACY_FILENAME = "reflections_archive.json"
 
 # Shard filename: <YYYY-MM-DD>_<uuid8>.json
 # uuid8 captured for migration uniqueness assertions; date captured to
@@ -112,7 +113,7 @@ def archive_read_paths(archive_dir: str, *, include_legacy_reflections: bool = F
     """
     paths = [os.path.join(archive_dir, name) for name, _, _ in _list_shard_files(archive_dir)]
     if include_legacy_reflections and not os.path.exists(os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)):
-        legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), "reflections_archive.json")
+        legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), REFLECTION_ARCHIVE_LEGACY_FILENAME)
         if os.path.isfile(legacy):
             paths.append(legacy)
     return paths
@@ -615,11 +616,18 @@ def _migration_object(pairs: list[tuple[str, object]]) -> dict:
     return row
 
 
+def _migration_row_key(row: dict) -> bytes:
+    if not isinstance(row, dict):
+        raise ValueError("invalid archive entry")
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
 def _migration_pending_rows(
     rows: list[dict],
     archive_dir: str,
     identity_fn: Callable[[dict], object] | None,
-) -> tuple[list[dict], dict[str, bytes], bool] | None:
+) -> tuple[list[dict], dict[str, bytes], bool, Counter[bytes]] | None:
     """Plan a retry without mutating the source or any existing shard.
 
     Scoped facts read as one row per identity. An identical fact with the
@@ -627,13 +635,7 @@ def _migration_pending_rows(
     equal JSON alone cannot distinguish an independent archive event from
     a previous partial import. In that case retain both inputs unchanged.
     """
-    def copy_key(row: dict) -> bytes:
-        if not isinstance(row, dict):
-            raise ValueError("invalid archive entry")
-        return json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False,
-                          separators=(",", ":")).encode("utf-8")
-
-    keys = [copy_key(row) for row in rows]
+    keys = [_migration_row_key(row) for row in rows]
     requires_rename = identity_fn is None and bool(rows)
     identities = {}
     if identity_fn is not None:
@@ -661,7 +663,7 @@ def _migration_pending_rows(
         if not isinstance(existing, list):
             raise ValueError("invalid archive shard")
         for row in existing:
-            key = copy_key(row)
+            key = _migration_row_key(row)
             identity = identity_fn(row) if identity_fn is not None else None
             if identities.get(identity, key) != key:
                 raise ValueError("conflicting archived fact")
@@ -670,20 +672,32 @@ def _migration_pending_rows(
                     raise ValueError("archive overlap without a stable identity")
                 remaining[key] -= 1
 
+    # Keep the exact planned multiplicities before staging. The same id
+    # can name several archive events, and some rows have no id at all.
+    expected = +remaining
     pending = []
     for row, key in zip(rows, keys):
         if remaining[key]:
             pending.append(row)
             remaining[key] -= 1
-    return pending, observed, requires_rename
+    return pending, observed, requires_rename, expected
 
 
-def _migration_snapshot(folder: str) -> dict[str, bytes]:
-    """Detect both replaced shards and a changed set of archive files."""
-    return {
-        name: hashlib.sha256(read_bytes_tolerating_replace(os.path.join(folder, name))).digest()
-        for name, _, _ in _list_shard_files(folder)
-    }
+def _migration_snapshot(folder: str, *, expected: Counter[bytes] | None = None) -> dict[str, bytes]:
+    """Hash the same bytes whose contents we verify before publication."""
+    remaining = expected.copy() if expected is not None else None
+    snapshot = {}
+    for name, _, _ in _list_shard_files(folder):
+        raw = read_bytes_tolerating_replace(os.path.join(folder, name))
+        snapshot[name] = hashlib.sha256(raw).digest()
+        if remaining is not None:
+            rows = json.loads(raw.decode("utf-8"), object_pairs_hook=_migration_object)
+            if not isinstance(rows, list):
+                raise ValueError("invalid staged archive")
+            remaining.subtract(map(_migration_row_key, rows))
+    if remaining is not None and any(remaining.values()):
+        raise ValueError("staged archive does not match the migration plan")
+    return snapshot
 
 
 def _publish_migration_file(source: str, target: str) -> None:
@@ -711,13 +725,17 @@ def _publish_migration(
     shard_count: int,
     *,
     requires_rename: bool,
+    expected: Counter[bytes],
 ) -> bool:
     """Revalidate the evidence for retiring the source before and after publishing."""
     staged_marker = os.path.join(staged, MIGRATION_SENTINEL_FILENAME)
     marker = os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)
     marker_stat = os.stat(staged_marker)
     marker_content = read_bytes_tolerating_replace(staged_marker)
-    fresh = _migration_snapshot(staged)
+    try:
+        fresh = _migration_snapshot(staged, expected=expected)
+    except (OSError, ValueError, RecursionError):
+        return False
     if len(fresh) != shard_count or _migration_snapshot(archive_dir) != observed:
         return False
     if read_bytes_tolerating_replace(flat_path) != source or os.path.lexists(marker):
@@ -805,6 +823,10 @@ def migrate_flat_archive_to_shards_sync(
     if not os.path.exists(flat_path):
         return False, 0, 0
 
+    # An override may include the character name even in its basename.
+    label = os.path.basename(flat_path)
+    if label not in (FACT_ARCHIVE_LEGACY_FILENAME, REFLECTION_ARCHIVE_LEGACY_FILENAME):
+        label = "legacy archive"
     try:
         source = read_bytes_tolerating_replace(flat_path)
         data = json.loads(source.decode("utf-8"), object_pairs_hook=_migration_object)
@@ -812,10 +834,14 @@ def migrate_flat_archive_to_shards_sync(
             raise ValueError("invalid legacy archive")
         plan = _migration_pending_rows(data, archive_dir, identity_fn)
         if plan is None:
+            # A mixed archive remains readable across boots. Only an
+            # unexpected non-directory destination warrants a warning.
+            log = logger.debug if os.path.isdir(archive_dir) else logger.warning
+            log("[ArchiveShard] Deferring %s migration (destination prevents atomic import)", label)
             return False, 0, 0
-        pending, observed, requires_rename = plan
+        pending, observed, requires_rename, expected = plan
     except (OSError, ValueError, RecursionError) as exc:
-        logger.warning("[ArchiveShard] Deferring legacy archive migration (%s)", type(exc).__name__)
+        logger.warning("[ArchiveShard] Deferring %s migration (%s)", label, type(exc).__name__)
         return False, 0, 0
 
     buckets = _entries_grouped_by_archived_date(pending, date_fields=date_fields)
@@ -841,14 +867,14 @@ def migrate_flat_archive_to_shards_sync(
 
         if not _publish_migration(
             flat_path, source, archive_dir, observed, staged, total_shards,
-            requires_rename=requires_rename,
+            requires_rename=requires_rename, expected=expected,
         ):
+            logger.warning(
+                "[ArchiveShard] Deferring %s migration (could not verify source, shards or marker)", label,
+            )
             return False, 0, 0
 
-    logger.info(
-        f"[ArchiveShard] 迁移 {flat_path} → {archive_dir}: "
-        f"{total_entries} 条 → {total_shards} 个分片"
-    )
+    logger.info("[ArchiveShard] Migrated %s (%d entries, %d shards)", label, total_entries, total_shards)
     return True, total_entries, total_shards
 
 

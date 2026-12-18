@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -27,6 +28,127 @@ def _rows(folder):
 
 def _copies(rows):
     return Counter(json.dumps(row, sort_keys=True, ensure_ascii=False) for row in rows)
+
+
+@pytest.mark.parametrize("kind", ["fact", "reflection"])
+@pytest.mark.parametrize("damage", ["empty", "changed", "multiplicity", "invalid", "duplicate_key"])
+def test_staged_contents_must_match_the_plan_before_publication(tmp_path, monkeypatch, kind, damage):
+    flat = tmp_path / f"{kind}s_archive.json"
+    folder = tmp_path / f"{kind}_archive"
+    row = {"text": "private-payload", "archived_at": "2025-01-01"}
+    if kind == "fact":
+        row["id"] = "first"
+    other = {**row, "id": "second", "text": "different"}
+    rows = [row, row, other]
+    reused = {"id": "previous"}
+    independent = {"id": "independent"}
+    existing = []
+    if kind == "fact":
+        # Only the pending rows belong in staging. An identical existing
+        # fact is reused, and an unrelated one must stay untouched.
+        folder.mkdir()
+        existing = [reused, independent]
+        atomic_write_json(folder / "2024-12-01_aaaaaaaa.json", existing)
+        rows.append(reused)
+    atomic_write_json(flat, rows)
+    original = flat.read_bytes()
+    before = {p.name: p.read_bytes() for p in folder.glob("*")}
+    read_bytes = shards.read_bytes_tolerating_replace
+    staged_reads = []
+    damaged = []
+
+    def stage(path, data, **kwargs):
+        atomic_write_json(path, data, **kwargs)
+        if Path(path).name == shards.MIGRATION_SENTINEL_FILENAME:
+            target, = Path(path).parent.glob("*.json")
+            damaged.append(target)
+            if damage == "invalid":
+                target.write_bytes(b"{")
+            elif damage == "duplicate_key":
+                target.write_bytes(b'[{"text":"ignored",' + target.read_bytes().split(b"{", 1)[1])
+            else:
+                replacement = {
+                    "empty": [],
+                    "changed": [row, row, {**other, "text": "replaced"}],
+                    "multiplicity": [row, other, other],
+                }[damage]
+                atomic_write_json(target, replacement)
+
+    def read(path):
+        if Path(path) in damaged:
+            staged_reads.append(Path(path))
+        return read_bytes(path)
+
+    def migrate():
+        if kind == "fact":
+            return shards.migrate_fact_archive_to_shards_sync(str(tmp_path))
+        return shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder))
+
+    log = Mock()
+    monkeypatch.setattr(shards, "logger", log)
+    with monkeypatch.context() as failed:
+        failed.setattr(shards, "atomic_write_json", stage)
+        failed.setattr(shards, "read_bytes_tolerating_replace", read)
+        assert migrate() == (False, 0, 0)
+    assert len(damaged) == 1 and staged_reads == damaged
+    assert flat.read_bytes() == original
+    assert {p.name: p.read_bytes() for p in folder.glob("*")} == before
+    assert not list(tmp_path.glob(".archive-import-*"))
+    log.warning.assert_called_once()
+    assert flat.name in str(log.warning.call_args)
+    assert "verify" in str(log.warning.call_args)
+
+    assert migrate() == (True, len(rows), 1)
+    assert (folder / shards.MIGRATION_SENTINEL_FILENAME).is_file()
+    assert not flat.exists()
+    assert migrate() == (False, 0, 0)
+    assert _copies(_rows(folder)) == _copies([*rows, *([independent] if existing else [])])
+    assert tmp_path.name not in str(log.mock_calls)
+    assert row["text"] not in str(log.mock_calls)
+
+
+def test_migration_logs_distinguish_mixed_archives_from_blocked_destinations(tmp_path, monkeypatch):
+    flat = tmp_path / "reflections_archive.json"
+    folder = tmp_path / "reflection_archive"
+    log = Mock()
+    monkeypatch.setattr(shards, "logger", log)
+
+    def defer():
+        assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (False, 0, 0)
+
+    defer()
+    assert not log.mock_calls
+    atomic_write_json(flat, [{"text": "private-payload"}])
+    folder.mkdir()
+    for _ in range(2):
+        defer()
+    log.warning.assert_not_called()
+    assert log.debug.call_count == 2
+    assert flat.name in str(log.debug.call_args)
+    assert "atomic import" in str(log.debug.call_args)
+
+    folder.rmdir()
+    folder.write_bytes(b"blocked")
+    defer()
+    log.warning.assert_called_once()
+    assert flat.name in str(log.warning.call_args)
+    assert tmp_path.name not in str(log.mock_calls)
+    assert "private-payload" not in str(log.mock_calls)
+
+
+def test_custom_archive_names_are_never_logged(tmp_path, monkeypatch):
+    flat = tmp_path / "private-character.json"
+    folder = tmp_path / "private-folder"
+    log = Mock()
+    monkeypatch.setattr(shards, "logger", log)
+    flat.write_bytes(b"private-payload")
+    assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (False, 0, 0)
+    log.warning.assert_called_once()
+    atomic_write_json(flat, [{"text": "private-payload"}])
+    assert shards.migrate_flat_archive_to_shards_sync(str(flat), str(folder)) == (True, 1, 1)
+    log.info.assert_called_once()
+    assert "private-" not in str(log.mock_calls)
+    assert tmp_path.name not in str(log.mock_calls)
 
 
 @pytest.mark.parametrize(("kind", "existing"), [("fact", False), ("reflection", False), ("fact", True)])
