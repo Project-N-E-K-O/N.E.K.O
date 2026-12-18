@@ -688,13 +688,13 @@ def _guard_hidden_answer_model_line(
     if hidden_answer_for_model_output_fn is None:
         hidden_answer_for_model_output_fn = _hidden_answer_for_model_output
     if model_output_mentions_word_fn is None:
-        model_output_mentions_word_fn = _model_output_mentions_word
+        model_output_mentions_word_fn = lambda t, w: _model_output_mentions_word(t, w, word_aliases_fn=word_aliases_fn)
     hidden_answer = answer or hidden_answer_for_model_output_fn(session)
     if (
         not safe_line
         or allow_answer_reveal
         or hidden_answer is None
-        or not model_output_mentions_word_fn(safe_line, hidden_answer, word_aliases_fn=word_aliases_fn)
+        or not model_output_mentions_word_fn(safe_line, hidden_answer)
     ):
         return safe_line, False
     return "", True
@@ -731,16 +731,16 @@ def _extract_user_guess_word(
 ) -> DrawingGuessWord | None:
     """Extract a matching bank word from a direct or intent-framed user guess."""
     if matches_exact_word_alias_fn is None:
-        matches_exact_word_alias_fn = _matches_exact_word_alias
+        matches_exact_word_alias_fn = lambda t, w: _matches_exact_word_alias(t, w, word_aliases_fn=word_aliases_fn)
     if mentions_word_alias_fn is None:
-        mentions_word_alias_fn = _mentions_word_alias
+        mentions_word_alias_fn = lambda t, w: _mentions_word_alias(t, w, word_aliases_fn=word_aliases_fn)
     for word in WORDS:
-        if matches_exact_word_alias_fn(text, word, word_aliases_fn=word_aliases_fn):
+        if matches_exact_word_alias_fn(text, word):
             return word
     if not _has_user_guess_intent(text) and not _looks_like_compact_word_guess(text):
         return None
     for word in WORDS:
-        if mentions_word_alias_fn(text, word, word_aliases_fn=word_aliases_fn):
+        if mentions_word_alias_fn(text, word):
             return word
     return None
 
@@ -753,13 +753,13 @@ def _extract_explicit_classifier_guess(
 ) -> DrawingGuessWord | None:
     """Validate a classifier-extracted guess word against the player's actual utterance."""
     if extract_user_guess_word_fn is None:
-        extract_user_guess_word_fn = _extract_user_guess_word
+        extract_user_guess_word_fn = lambda text: _extract_user_guess_word(text, word_aliases_fn=word_aliases_fn)
     if mentions_word_alias_fn is None:
-        mentions_word_alias_fn = _mentions_word_alias
-    candidate = extract_user_guess_word_fn(str(guess_text or ""), word_aliases_fn=word_aliases_fn)
+        mentions_word_alias_fn = lambda t, w: _mentions_word_alias(t, w, word_aliases_fn=word_aliases_fn)
+    candidate = extract_user_guess_word_fn(str(guess_text or ""))
     if candidate is None:
         return None
-    return candidate if mentions_word_alias_fn(user_text, candidate, word_aliases_fn=word_aliases_fn) else None
+    return candidate if mentions_word_alias_fn(user_text, candidate) else None
 
 
 def _is_hint_request_legacy(text: str) -> bool:

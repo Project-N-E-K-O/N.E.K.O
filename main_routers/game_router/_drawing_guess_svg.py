@@ -97,7 +97,6 @@ from services.game.drawing_guess_svg import (  # noqa: F401
     _repair_svg_xml_tree,
     _sanitize_drawing_plan,
     _sanitize_memory_summary_text,
-    _sanitize_model_svg,
     _sanitize_svg_element,
     _serialize_svg_element,
     _strip_json_fence,
@@ -221,3 +220,7 @@ def _bounded_vision_image_data_url(value: Any) -> str | None:
     return _svc._bounded_vision_image_data_url(
         value, max_chars=_dg.VISION_GUESS_MAX_DATA_URL_CHARS
     )
+
+def _sanitize_model_svg(raw_svg: Any, word: DrawingGuessWord) -> tuple[str | None, str]:
+    from . import drawing_guess as _dg
+    return _svc._sanitize_model_svg(raw_svg, word, is_svg_text_leak_fn=_dg._is_svg_text_leak)

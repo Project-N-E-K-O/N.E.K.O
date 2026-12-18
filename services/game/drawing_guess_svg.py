@@ -1002,6 +1002,7 @@ def _sanitize_svg_element(
     word: DrawingGuessWord,
     depth: int,
     counts: dict[str, int],
+    is_svg_text_leak_fn: Any = None,
 ) -> ET.Element | None:
     """Recursively validate and rebuild an SVG element against allowlists and budgets."""
     if not isinstance(element.tag, str):
@@ -1036,7 +1037,9 @@ def _sanitize_svg_element(
             raise ValueError("svg_external_reference_disallowed")
         if attr not in allowed_attrs:
             continue
-        if _is_svg_text_leak(value, word):
+        if is_svg_text_leak_fn is None:
+            is_svg_text_leak_fn = _is_svg_text_leak
+        if is_svg_text_leak_fn(value, word):
             raise ValueError("svg_answer_leak")
         if _is_safe_svg_attr_value(attr, value):
             attrs[attr] = value
@@ -1061,14 +1064,16 @@ def _sanitize_svg_element(
     return cleaned
 
 
-def _sanitize_model_svg(raw_svg: Any, word: DrawingGuessWord) -> tuple[str | None, str]:
+def _sanitize_model_svg(raw_svg: Any, word: DrawingGuessWord, is_svg_text_leak_fn: Any = None) -> tuple[str | None, str]:
     """Validate, optionally repair, and serialize a model-generated SVG string."""
     svg_text = str(raw_svg or "").strip()
     if not svg_text:
         return None, "empty_svg"
     if len(svg_text.encode("utf-8", errors="ignore")) > MODEL_SVG_MAX_BYTES:
         return None, "svg_too_large"
-    if _is_svg_text_leak(svg_text, word):
+    if is_svg_text_leak_fn is None:
+        is_svg_text_leak_fn = _is_svg_text_leak
+    if is_svg_text_leak_fn(svg_text, word):
         return None, "svg_answer_leak"
     success_reason = "ok"
     try:
@@ -1142,10 +1147,19 @@ def _normalize_drawing_plan_number(
     """Validate and round a finite numeric drawing-plan field within bounds."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"drawing_plan_invalid_number:{field}")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError(f"drawing_plan_number_out_of_range:{field}")
     if not math.isfinite(number) or number < minimum or number > maximum:
         raise ValueError(f"drawing_plan_number_out_of_range:{field}")
     rounded = round(number, 3)
+    if rounded < minimum:
+        rounded = math.ceil(minimum * 1000) / 1000.0
+    elif rounded > maximum:
+        rounded = math.floor(maximum * 1000) / 1000.0
+    if rounded < minimum or rounded > maximum:
+        raise ValueError(f"drawing_plan_number_out_of_range:{field}")
     if rounded == 0:
         rounded = 0.0
     if float(rounded).is_integer():
