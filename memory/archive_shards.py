@@ -35,6 +35,7 @@ any newer shards until a complete migration succeeds.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import os
@@ -43,12 +44,14 @@ import tempfile
 import uuid
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from config import ARCHIVE_FILE_MAX_ENTRIES
 from utils.file_utils import (
     atomic_write_json,
     atomic_write_json_async,
+    publish_without_replacing,
     read_json_async,
     read_json_tolerating_replace,
     read_bytes_tolerating_replace,
@@ -97,6 +100,22 @@ def _list_shard_files(archive_dir: str) -> list[tuple[str, str, str]]:
             entries.append((fn, m.group("date"), m.group("uuid8")))
     entries.sort(key=lambda t: t[0])
     return entries
+
+
+def archive_read_paths(archive_dir: str, *, include_legacy_reflections: bool = False) -> list[str]:
+    """Read shards plus any uncommitted flat reflection archive.
+
+    An existing directory prevents an atomic import of reflections. Equal
+    rows can be separate archive events, so keep every copy until a complete
+    migration is marked. A failed unlink after that commit must not expose
+    the source twice. Writers and journal compaction use real shards only.
+    """
+    paths = [os.path.join(archive_dir, name) for name, _, _ in _list_shard_files(archive_dir)]
+    if include_legacy_reflections and not os.path.exists(os.path.join(archive_dir, MIGRATION_SENTINEL_FILENAME)):
+        legacy = os.path.join(os.path.dirname(os.path.normpath(archive_dir)), "reflections_archive.json")
+        if os.path.isfile(legacy):
+            paths.append(legacy)
+    return paths
 
 
 def _pick_shard_path_for_today(
@@ -667,6 +686,22 @@ def _migration_snapshot(folder: str) -> dict[str, bytes]:
     }
 
 
+def _publish_migration_file(source: str, target: str) -> None:
+    """Publish a staged file without replacing a concurrent writer's copy."""
+    try:
+        publish_without_replacing(source, Path(target))
+    except OSError as exc:
+        # Windows already uses an exclusive rename. On POSIX some volumes
+        # disallow links but do support a native no-replace rename. Never
+        # fall back to replace(), an empty reservation, or a visible copy.
+        if os.name == "nt" or exc.errno not in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM}:
+            raise
+        from utils.storage.migration import _rename_no_replace
+
+        if not _rename_no_replace(Path(source), Path(target)):
+            raise
+
+
 def _publish_migration(
     flat_path: str,
     source: bytes,
@@ -694,11 +729,11 @@ def _publish_migration(
         # The directory appeared during staging, possibly still empty.
         return False
     else:
-        # Only deduplicated facts may publish incrementally. A failed link
-        # keeps the original file and a retry can reuse earlier links.
+        # Only deduplicated rows may publish incrementally. A retry can
+        # reuse the files published before a failure.
         for name in fresh:
-            os.link(os.path.join(staged, name), os.path.join(archive_dir, name))
-        os.link(staged_marker, marker)
+            _publish_migration_file(os.path.join(staged, name), os.path.join(archive_dir, name))
+        _publish_migration_file(staged_marker, marker)
 
     # A restore can move the entire previous directory without changing
     # the source. Never retire it on the strength of the preflight alone.
@@ -756,6 +791,7 @@ def migrate_flat_archive_to_shards_sync(
       Retry can reuse identical copies only for identity-deduplicated facts.
       Reflections and facts without a usable identity require publication by
       directory rename. An existing destination defers the entire import.
+      Pending reflections remain readable alongside the existing shards.
       Unreadable, ambiguous or conflicting inputs defer migration. entries_count
       includes all source entries; shards_written counts newly published shards.
 
