@@ -62,10 +62,27 @@ from services.game.drawing_guess_svg import (  # noqa: F401
     _strip_repairable_svg_references,
     _svg_attr_has_external_reference,
     _truncate_text,
-    _validated_drawing_from_plan,
     _wrap_svg,
 )
 from services.game.drawing_guess_words import DrawingGuessWord
+
+def _validated_drawing_from_plan(
+    raw_plan: Any,
+    *,
+    word: DrawingGuessWord,
+    source: str,
+    sanitizer: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Late-binding wrapper for _validated_drawing_from_plan."""
+    from . import drawing_guess as _dg
+
+    return _svc._validated_drawing_from_plan(
+        raw_plan,
+        word=word,
+        source=source,
+        sanitizer=sanitizer,
+        sanitize_model_svg_fn=_dg._sanitize_model_svg,
+    )
 
 
 def _drawing_guess_round_memory_consent(

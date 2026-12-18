@@ -56,7 +56,6 @@ from services.game.drawing_guess_words import (  # noqa: F401
     _ensure_user_word_options,
     _exclude_word_id_from_cycle,
     _extract_explicit_classifier_guess,
-    _extract_user_guess_word,
     _fold_guess_text,
     _guard_hidden_answer_model_line,
     _has_unscored_user_guess_success,
@@ -67,10 +66,6 @@ from services.game.drawing_guess_words import (  # noqa: F401
     _is_hint_request,
     _is_hint_request_legacy,
     _looks_like_compact_word_guess,
-    _matches_exact_word_alias,
-    _matches_word,
-    _mentions_word_alias,
-    _model_output_mentions_word,
     _new_word_cycle_state,
     _normalize_guess_text,
     _normalize_locale,
@@ -335,3 +330,26 @@ def _sync_active_route_state(session: dict[str, Any], locale: str) -> None:
         )
 
     game_clock.observe(owner, scene, _dg.ROUND_GUESS_SECONDS, is_current=is_current)
+def _matches_word(text: Any, word: DrawingGuessWord) -> bool:
+    from . import drawing_guess as _dg
+    return _svc._matches_word(text, word, word_aliases_fn=_dg._word_aliases)
+
+def _matches_exact_word_alias(text: Any, word: DrawingGuessWord) -> bool:
+    from . import drawing_guess as _dg
+    return _svc._matches_exact_word_alias(text, word, word_aliases_fn=_dg._word_aliases)
+
+def _mentions_word_alias(text: Any, word: DrawingGuessWord) -> bool:
+    from . import drawing_guess as _dg
+    return _svc._mentions_word_alias(text, word, word_aliases_fn=_dg._word_aliases)
+
+def _model_output_mentions_word(text: Any, word: DrawingGuessWord) -> bool:
+    from . import drawing_guess as _dg
+    return _svc._model_output_mentions_word(text, word, word_aliases_fn=_dg._word_aliases)
+
+def _extract_user_guess_word(text: str) -> DrawingGuessWord | None:
+    from . import drawing_guess as _dg
+    return _svc._extract_user_guess_word(
+        text,
+        matches_exact_word_alias_fn=_dg._matches_exact_word_alias,
+        mentions_word_alias_fn=_dg._mentions_word_alias,
+    )

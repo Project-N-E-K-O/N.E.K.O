@@ -576,27 +576,45 @@ def _contains_alias_with_guess_boundary(text: Any, alias: Any) -> bool:
     )
 
 
-def _matches_word(text: Any, word: DrawingGuessWord) -> bool:
+def _matches_word(
+    text: Any,
+    word: DrawingGuessWord,
+    word_aliases_fn: Any = None,
+) -> bool:
     """Return whether ``text`` affirmatively guesses ``word``."""
-    for alias in _word_aliases(word):
+    if word_aliases_fn is None:
+        word_aliases_fn = _word_aliases
+    for alias in word_aliases_fn(word):
         if _contains_alias_with_guess_boundary(text, alias):
             return True
     return False
 
 
-def _matches_exact_word_alias(text: Any, word: DrawingGuessWord) -> bool:
+def _matches_exact_word_alias(
+    text: Any,
+    word: DrawingGuessWord,
+    word_aliases_fn: Any = None,
+) -> bool:
     """Return whether normalized ``text`` equals any alias of ``word``."""
     normalized_text = _normalize_guess_text(text)
     if not normalized_text:
         return False
+    if word_aliases_fn is None:
+        word_aliases_fn = _word_aliases
     return any(
-        _normalize_guess_text(alias) == normalized_text for alias in _word_aliases(word)
+        _normalize_guess_text(alias) == normalized_text for alias in word_aliases_fn(word)
     )
 
 
-def _mentions_word_alias(text: Any, word: DrawingGuessWord) -> bool:
+def _mentions_word_alias(
+    text: Any,
+    word: DrawingGuessWord,
+    word_aliases_fn: Any = None,
+) -> bool:
     """Return whether ``text`` contains any non-negated alias of ``word``."""
-    for alias in _word_aliases(word):
+    if word_aliases_fn is None:
+        word_aliases_fn = _word_aliases
+    for alias in word_aliases_fn(word):
         if _contains_alias_with_guess_boundary(text, alias):
             return True
     return False
@@ -631,11 +649,17 @@ def _contains_alias_with_output_boundary(text: Any, alias: Any) -> bool:
     return alias_pattern.search(spaced_text) is not None
 
 
-def _model_output_mentions_word(text: Any, word: DrawingGuessWord) -> bool:
+def _model_output_mentions_word(
+    text: Any,
+    word: DrawingGuessWord,
+    word_aliases_fn: Any = None,
+) -> bool:
     """Return whether model output ``text`` leaks any alias of ``word``."""
+    if word_aliases_fn is None:
+        word_aliases_fn = _word_aliases
     return any(
         _contains_alias_with_output_boundary(text, alias)
-        for alias in _word_aliases(word)
+        for alias in word_aliases_fn(word)
     )
 
 
@@ -692,15 +716,23 @@ def _looks_like_compact_word_guess(text: str) -> bool:
     return any(marker in value for marker in ("是", "吧", "吗", "嗎", "?", "？"))
 
 
-def _extract_user_guess_word(text: str) -> DrawingGuessWord | None:
+def _extract_user_guess_word(
+    text: str,
+    matches_exact_word_alias_fn: Any = None,
+    mentions_word_alias_fn: Any = None,
+) -> DrawingGuessWord | None:
     """Extract a matching bank word from a direct or intent-framed user guess."""
+    if matches_exact_word_alias_fn is None:
+        matches_exact_word_alias_fn = _matches_exact_word_alias
+    if mentions_word_alias_fn is None:
+        mentions_word_alias_fn = _mentions_word_alias
     for word in WORDS:
-        if _matches_exact_word_alias(text, word):
+        if matches_exact_word_alias_fn(text, word):
             return word
     if not _has_user_guess_intent(text) and not _looks_like_compact_word_guess(text):
         return None
     for word in WORDS:
-        if _mentions_word_alias(text, word):
+        if mentions_word_alias_fn(text, word):
             return word
     return None
 

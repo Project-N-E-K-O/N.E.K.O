@@ -640,3 +640,36 @@ async def test_drawing_guess_svg_service_sanitize_plan_and_memory_summary() -> N
     )
     assert res == {"status": "written", "source": "memory_server_cache", "count": 1}
     assert posted_urls == ["http://127.0.0.1:48915/cache/Lan"]
+
+def test_drawing_guess_svg_sanitize_model_svg_patch_penetration(monkeypatch):
+    from main_routers.game_router import drawing_guess
+    
+    # 替换嵌套 helper _sanitize_model_svg
+    def dummy_sanitize(*args, **kwargs):
+        return None, "patched_reason"
+        
+    monkeypatch.setattr(drawing_guess, "_sanitize_model_svg", dummy_sanitize)
+    
+    plan = {"version": 1, "width": 800, "height": 600, "background": "#eef8ff", "elements": [{"type": "circle", "cx": 400, "cy": 300, "r": 100, "fill": "#ffff00", "stroke": "#000000", "stroke_width": 2, "opacity": 0.5}]}
+    from services.game.drawing_guess_words import DrawingGuessWord
+    word = DrawingGuessWord("test_word", "test_category", {})
+    
+    # 经 drawing_guess 调用父函数 _validated_drawing_from_plan
+    result, reason = drawing_guess._validated_drawing_from_plan(plan, word=word, source="test")
+    assert reason == "drawing_plan_svg_patched_reason"
+
+def test_drawing_guess_words_word_aliases_patch_penetration(monkeypatch):
+    from main_routers.game_router import drawing_guess
+    
+    # 替换嵌套 helper _word_aliases
+    def dummy_aliases(*args, **kwargs):
+        return {"patched_alias"}
+        
+    monkeypatch.setattr(drawing_guess, "_word_aliases", dummy_aliases)
+    
+    from services.game.drawing_guess_words import DrawingGuessWord
+    word = DrawingGuessWord("test_word", "test_category", {})
+    
+    # 经 drawing_guess 调用父函数 _matches_word
+    assert drawing_guess._matches_word("patched_alias", word) is True
+    assert drawing_guess._matches_word("test_word", word) is False

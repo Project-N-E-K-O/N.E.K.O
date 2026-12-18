@@ -1625,12 +1625,15 @@ def _validated_drawing_from_plan(
     word: DrawingGuessWord,
     source: str,
     sanitizer: dict[str, Any] | None = None,
+    sanitize_model_svg_fn: Any = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """Sanitize a drawing plan, render it to SVG, and sanitize the resulting SVG."""
     plan, reason = _sanitize_drawing_plan(raw_plan)
     if plan is None:
         return None, reason
-    svg, svg_reason = _sanitize_model_svg(_drawing_plan_to_svg(plan), word)
+    if sanitize_model_svg_fn is None:
+        sanitize_model_svg_fn = _sanitize_model_svg
+    svg, svg_reason = sanitize_model_svg_fn(_drawing_plan_to_svg(plan), word)
     if svg is None:
         return None, f"drawing_plan_svg_{svg_reason}"
     sanitizer_payload = {"ok": True, **dict(sanitizer or {})}
