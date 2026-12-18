@@ -51,6 +51,9 @@ class RuntimeCapabilities:
     per_session_model: bool = True
     compaction_is_activity: bool = False
     native_actions: NativeActions | None = None
+    # A replacement provider may keep its session receipt outside the two
+    # shipped transcript formats. The host invokes this only on a worker.
+    has_transcript: Callable[[Path], bool] | None = None
 
 
 BUILTIN_CAPABILITIES = RuntimeCapabilities()

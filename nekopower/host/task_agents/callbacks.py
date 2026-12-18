@@ -369,7 +369,8 @@ class CallbacksMixin:
         session = self._sessions.get(commission) if commission else None
         if session is None or session.session_id != session_id or session.closing:
             return {"allow": False}
-        actions = self._runtimes.capabilities(session.runtime_name).native_actions if native else None
+        driver = self._runtimes.driver_for(session.runtime_name) if native else None
+        actions = driver.capabilities.native_actions if driver is not None else None
         if native and actions is None:
             return {"allow": False}
         kind = actions.audit_kind if actions is not None else "runtime"
@@ -688,7 +689,8 @@ class CallbacksMixin:
             stock_tool = (
                 session is not None
                 and payload.get("private_route") is True
-                and self._runtimes.capabilities(session.runtime_name).native_actions is not None
+                and (driver := self._runtimes.driver_for(session.runtime_name)) is not None
+                and driver.capabilities.native_actions is not None
             )
             decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
         if grants is not None and decision.grant_id:

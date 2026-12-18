@@ -1070,7 +1070,10 @@ class SchedulingMixin:
                     # what was said in it, is told by what is on the disk.
                     session_dir_path.mkdir(parents=True, exist_ok=True)
                     workdir_path.mkdir(parents=True, exist_ok=True)
-                    return str(session_dir_path), str(workdir_path), _task_agents_facade._begun_in(target_place, session_dir_path)
+                    owner = self._runtimes.session_owner(
+                        target_place, session_dir_path, _task_agents_facade._begun_in,
+                    )
+                    return str(session_dir_path), str(workdir_path), owner
 
                 from utils.asyncio_executor import to_thread_through_cancellation
 
@@ -1354,7 +1357,7 @@ class SchedulingMixin:
                 # It was to run in dsh and runs in the built-in runtime instead.
                 await self._ledger.append_event(
                     commission.id, "runtime_fallback",
-                    {"wanted": self._runtimes.optional_name, "runtime": runtime_name, "reason": fallback},
+                    {"wanted": begun_in or self._runtimes.optional_name, "runtime": runtime_name, "reason": fallback},
                 )
             # What the commission is: said once, in the session it is worked
             # on in, and again only where that is not there to be read, or
