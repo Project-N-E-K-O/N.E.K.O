@@ -328,7 +328,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
     }
 
     function connectWebSocket() {
-        var currentLanlanName = getWebSocketLanlanName();
+        const currentLanlanName = getWebSocketLanlanName();
         // 进入 connectWebSocket 即意味着"当前已经在主动重连"，排队中的 auto-reconnect 不再需要。
         // 切换档案时 Chat 窗口曾出现这样的 stale 序列：handleCatgirlSwitch 刚 connect 的新代理被
         // 旧 WS 生命周期的 CLOSED IPC 误触发 close，onclose 排了一个 3s auto-reconnect；紧接着
@@ -408,12 +408,18 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
             window._agentBuiltinActivities = Object.create(null);
             window._agentBuiltinActivitySeen = Object.create(null);
             window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
-            var builtinActivityEpoch = window._agentBuiltinActivityEpoch;
+            const agentWarmupEpoch = window._agentBuiltinActivityEpoch;
+            // A desktop proxy may reopen in place. The character can also change
+            // before the socket is replaced, while an old response is in flight.
+            const isCurrentAgentWarmup = () => S.socket === _thisSocket
+                && _thisSocket.readyState === WebSocket.OPEN
+                && window._agentBuiltinActivityEpoch === agentWarmupEpoch
+                && getWebSocketLanlanName() === currentLanlanName;
             if (typeof fetch === 'function') {
                 fetch('/api/agent/builtin/activity')
                     .then(function (r) { return r && r.ok ? r.json() : null; })
                     .then(function (payload) {
-                        if (S.socket !== _thisSocket || window._agentBuiltinActivityEpoch !== builtinActivityEpoch) return;
+                        if (!isCurrentAgentWarmup()) return;
                         if (!payload || !Array.isArray(payload.activity)) return;
                         var seen = window._agentBuiltinActivitySeen || Object.create(null);
                         payload.activity.forEach(function (item: Payload) {
@@ -490,6 +496,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 fetch('/api/agent/flags').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
                 fetch('/api/agent/state').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
             ]).then(function (results) {
+                if (!isCurrentAgentWarmup()) return;
                 var healthOk = results[0];
                 var flagsResp = results[1];
                 var stateResp = results[2];
@@ -511,7 +518,7 @@ export function initConnectionLifecycle(services: WebSocketServices): void {
                 }
                 // Restore active tasks from state snapshot (covers page refresh / reconnect)
                 if (stateResp && stateResp.success && stateResp.snapshot) {
-                    var curName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                    const curName = currentLanlanName;
                     var activeTasks = stateResp.snapshot.active_tasks || [];
                     var filteredTasks = curName
                         ? activeTasks.filter(function (t: Payload) { return !t.lanlan_name || t.lanlan_name === curName; })

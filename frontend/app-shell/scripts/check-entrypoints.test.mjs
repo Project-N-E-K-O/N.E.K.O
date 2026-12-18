@@ -60,7 +60,8 @@ function fixture(t) {
       ${registry}
       const r = exports.ensureAppShellRegistry();
       for (const name of ${JSON.stringify(names)}) r.registerDomain(name, { init() {} });
-      window.lazy = () => import("/static/dist/app-shell/neko-screen-inspection.js");
+      const version = '?v=fixture';
+      window.lazy = () => import("/static/dist/app-shell/neko-screen-inspection.js" + version);
     })()`);
     for (const name of names) {
       domains[name] ??= { bundle, bundles: [], initScript: init, requiresGlobals: [] };
@@ -128,6 +129,7 @@ test('app-shell entry guard accepts grouped slots, independent hosts, lazy ES an
       s => 'if (window.__NEKO_APP_SHELL__?.hasDomain("app-terminal-control")) delete window.__NEKO_APP_SHELL__; ' + s, /registry replaced/],
     ['stale alias', aliases, s => s.replace('neko-crop-overlay', 'old-crop'), /crop-overlay/],
     ['lost import', dist + 'neko-chat-shell.iife.js', s => s.replace('neko-screen-inspection', 'old'), /lazy screen inspection/],
+    ['lost version', dist + 'neko-pet-shell.iife.js', s => s.replace(' + version', ''), /lazy screen inspection/],
     ['duplicate registration', dist + 'neko-pet-shell.iife.js', s => s + ';' + s, /duplicate registration/],
     ['stale manifest', manifest, s => s.replace('"requiresGlobals":[]', '"requiresGlobals":["missing"]'), /requiresGlobals/],
     ['stale provider list', manifest, s => {

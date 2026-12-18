@@ -189,7 +189,8 @@ async function checkBundles(root, read, entries, domains) {
   for (const id of ['pet-shell', 'chat-shell']) {
     const code = read(ids.get(id));
     const target = ids.get('screen-inspection').replaceAll('.', '\\.');
-    assert.ok(new RegExp(`\\bimport\\s*\\(\\s*["']/${target}["']\\s*\\)`).test(code), `${id}: lazy screen inspection import`);
+    // The path stays literal. The suffix carries only the activation script's version.
+    assert.ok(new RegExp(`\\bimport\\s*\\(\\s*["']/${target}["']\\s*\\+\\s*[$\\w]+\\s*\\)`).test(code), `${id}: lazy screen inspection import`);
   }
   return bundles;
 }

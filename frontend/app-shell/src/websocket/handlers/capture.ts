@@ -8,6 +8,17 @@ export function createCaptureHandlers(services: WebSocketServices) {
         boundCaptureBridgeRegionImage, getCaptureBridgeCropTranslations, resolveDesktopCaptureProvider,
     } = services.captureCodec;
 
+    // init.js owns document.currentScript only during synchronous activation.
+    // Keep the page's static asset version for the later inspection request.
+    let inspectionQuery = '';
+    try {
+        const script = typeof document !== 'undefined' ? document.currentScript : null;
+        if (script && 'src' in script && script.src) {
+            const version = new URL(script.src, document.baseURI).searchParams.get('v');
+            if (version) inspectionQuery = '?v=' + encodeURIComponent(version);
+        }
+    } catch { /* Non-browser hosts can still load the unversioned asset. */ }
+
     return {
         // -------- capture_bridge_computer_use_request (full desktop) --------
         capture_bridge_computer_use_request(response, _thisSocket) {
@@ -257,7 +268,7 @@ export function createCaptureHandlers(services: WebSocketServices) {
         // Screen inspection remains lazy and separate from the capture bridge.
         request_screen_inspection(response, _thisSocket) {
             const inspectionModule: string = '/static/dist/app-shell/neko-screen-inspection.js';
-            import(/* @vite-ignore */ inspectionModule)
+            import(/* @vite-ignore */ inspectionModule + inspectionQuery)
                 .then(mod => mod.handleScreenInspection(response, S, _thisSocket))
                 .catch(() => {
                     if (_thisSocket === S.socket && _thisSocket.readyState === WebSocket.OPEN) {

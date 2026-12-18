@@ -33,14 +33,15 @@ class Socket {
     open() { this.readyState = Socket.OPEN; this.onopen(); }
 }
 
-function renderer(pathname: string) {
+function renderer(pathname: string, initSrc?: string) {
     const page = pathname === '/' ? 'pet' : 'chat';
     const file = 'neko-' + page + '-shell.iife.js';
     const listeners = new Map<string, ((event: unknown) => void)[]>();
     const order: string[] = [];
     const events: unknown[] = [];
     const errors = vi.fn();
-    const fetch = vi.fn(() => new Promise(() => {}));
+    const fetch = vi.fn((_url: string) => new Promise<unknown>(() => {}));
+    const loadInspection = vi.fn(async (_url: string) => ({ handleScreenInspection: vi.fn() }));
     const intervals = new Map<number, () => void>();
     const timeouts = new Map<number, { fn: () => void; delay: number }>();
     let sequence = 0;
@@ -81,14 +82,15 @@ function renderer(pathname: string) {
         window: host,
         navigator: {},
         document: {
-            currentScript: { dataset: { initDomain: 'websocket' } },
+            baseURI: 'https://neko.test' + pathname,
+            currentScript: null,
             documentElement: { setAttribute() {} },
             querySelectorAll: () => [],
             getElementById: () => null,
             addEventListener() {},
         },
         console: { log() {}, warn() {}, error: errors },
-        fetch, Blob, WebSocket: Socket,
+        fetch, Blob, URL, loadInspection, WebSocket: Socket,
         CustomEvent: class {
             type: string;
             constructor(type: string, init: object) { this.type = type; Object.assign(this, init); }
@@ -98,15 +100,95 @@ function renderer(pathname: string) {
         setTimeout(fn: () => void, delay: number) { timeouts.set(++sequence, { fn, delay }); return sequence; },
         clearTimeout(id: number) { timeouts.delete(id); },
     });
-    vm.runInContext(bundles.get(file)!, context, { filename: '/static/dist/app-shell/' + file + '?v=123' });
+    // Intercept only the lazy loader. The built handler still computes its real URL.
+    const source = bundles.get(file)!;
+    const code = initSrc === undefined ? source : source.replace(
+        /\bimport\((?=["']\/static\/dist\/app-shell\/neko-screen-inspection\.js["'])/, 'loadInspection(',
+    );
+    vm.runInContext(code, context, { filename: '/static/dist/app-shell/' + file + '?v=123' });
     const registry = host.__NEKO_APP_SHELL__;
-    const init = () => vm.runInContext(bundles.get('init.js')!, context);
+    const init = () => {
+        context.document.currentScript = { src: initSrc, dataset: { initDomain: 'websocket' } };
+        try { vm.runInContext(bundles.get('init.js')!, context); }
+        finally { context.document.currentScript = null; }
+    };
     function activate() {
         Object.assign(host, { appState: state, appConst: { HEARTBEAT_INTERVAL: 20_000 } });
         init();
     }
-    return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors };
+    return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors, loadInspection };
 }
+
+function agentWarmupPage() {
+    const { host, state, activate, fetch } = renderer('/chat');
+    activate();
+    const agent = Object.assign(host, {
+        _agentStatusSnapshot: { flags: { marker: 'initial' } },
+        _agentTaskMap: new Map<string, unknown>(),
+        _agentBuiltinActivity: {} as Record<string, { marker: string }>,
+        agentStateMachine: { updateCache: vi.fn() },
+        AgentHUD: { showAgentTaskHUD: vi.fn(), updateAgentTaskHUD: vi.fn() },
+    });
+    host.connectWebSocket();
+    const socket = state.socket!;
+    function open(marker: string) {
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        const data: Record<string, unknown> = {
+            '/api/agent/health': {},
+            '/api/agent/flags': { success: true, analyzer_enabled: true, agent_flags: { marker } },
+            '/api/agent/state': { success: true, snapshot: { active_tasks: [
+                { id: marker, status: 'running' },
+                { id: 'foreign', lanlan_name: 'Other', status: 'running' },
+            ] } },
+            '/api/agent/builtin/activity': { activity: [{ group: 'browser', state: 'started', marker }] },
+        };
+        fetch.mockImplementation(url => url in data
+            ? ready.then(() => ({ ok: true, json: () => data[url] }))
+            : new Promise(() => {}));
+        socket.open();
+        return async () => {
+            release();
+            await new Promise<void>(resolve => setImmediate(resolve));
+        };
+    }
+    return { agent, state, socket, open };
+}
+
+describe('Agent warmup ownership', () => {
+    it.each(['replacement', 'character switch', 'closing socket'])('ignores a delayed response after %s', async reason => {
+        const { agent, state, socket, open } = agentWarmupPage();
+        const finish = open('stale');
+        if (reason === 'replacement') {
+            state.socket = null;
+            agent.connectWebSocket();
+            expect(state.socket).not.toBe(socket);
+        } else if (reason === 'character switch') {
+            agent.lanlan_config.lanlan_name = 'New';
+        } else {
+            socket.readyState = 2;
+        }
+        await finish();
+        expect(agent._agentStatusSnapshot.flags.marker).toBe('initial');
+        expect(agent._agentBuiltinActivity.browser).toBeUndefined();
+        expect(agent._agentTaskMap.size).toBe(0);
+        expect(agent.agentStateMachine.updateCache).not.toHaveBeenCalled();
+        expect(agent.AgentHUD.updateAgentTaskHUD).not.toHaveBeenCalled();
+    });
+
+    it('keeps the newest snapshot when the same desktop proxy opens again', async () => {
+        const { agent, open } = agentWarmupPage();
+        const finishOld = open('old');
+        const finishNew = open('new');
+        await finishNew();
+        await finishOld();
+        expect(agent._agentStatusSnapshot.flags.marker).toBe('new');
+        expect(agent._agentBuiltinActivity.browser.marker).toBe('new');
+        expect([...agent._agentTaskMap.keys()]).toEqual(['new']);
+        expect(agent.agentStateMachine.updateCache).toHaveBeenCalledTimes(1);
+        expect(agent.AgentHUD.updateAgentTaskHUD).toHaveBeenCalledTimes(1);
+    });
+});
 
 describe('Assistant turn diagnostics', () => {
     it.each([null, new Error('private response body')])('redacts subtitle and emotion failures (%#)', async failure => {
@@ -167,10 +249,23 @@ describe('WebSocket app-shell registration', () => {
         expect(fs.existsSync(repoPath('static/app/app-websocket.js'))).toBe(false);
     });
 
-    it('keeps the inspection module lazy and excludes the socket from lightweight surfaces', () => {
-        for (const file of ['neko-pet-shell.iife.js', 'neko-chat-shell.iife.js']) {
-            expect(bundles.get(file)).toMatch(/import\(["']\/static\/dist\/app-shell\/neko-screen-inspection\.js["']\)/);
-        }
+    it.each([
+        ['/', '/static/dist/app-shell/init.js?v=51', '?v=51'],
+        ['/chat', 'https://neko.test/static/dist/app-shell/init.js?unrelated=1&v=a%2Bb%26c#fragment', '?v=a%2Bb%26c'],
+        ['/chat_full', '/static/dist/app-shell/init.js?other=1', ''],
+        ['/chat', 'https://[invalid', ''],
+    ])('loads the inspection module lazily with the activation version on %s', (pathname, src, query) => {
+        const { activate, host, state, loadInspection } = renderer(pathname, src);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        expect(loadInspection).not.toHaveBeenCalled();
+        socket.deliver({ type: 'request_screen_inspection', operation: 'status', request_id: 'probe' });
+        expect(loadInspection.mock.calls).toEqual([['/static/dist/app-shell/neko-screen-inspection.js' + query]]);
+    });
+
+    it('excludes the socket from lightweight surfaces', () => {
         for (const file of ['neko-terminal-boot.iife.js', 'neko-avatar-buttons-base.iife.js', 'neko-minimized-preview.iife.js']) {
             const host: { __NEKO_APP_SHELL__?: AppShellRegistry } = {};
             vm.runInNewContext(bundles.get(file)!, { window: host });
