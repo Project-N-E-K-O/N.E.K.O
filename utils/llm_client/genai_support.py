@@ -568,23 +568,31 @@ class _OwnerAttrDescriptor:
 
 
 def _install_genai_state_proxy(module_name: str) -> None:
-    """Forward mutable google-genai SDK state access on ``module_name`` to this module."""
+    """Forward mutable google-genai SDK state access on ``module_name`` to this module.
+
+    Note on ``unittest.mock.patch(..., create=True)``: because proxied state
+    attributes are exposed through class-level data descriptors (and intentionally
+    excluded from ``target.__dict__`` so regular ``patch`` never restores stale
+    import-time snapshots), ``unittest.mock.patch(..., create=True)`` treats them
+    as non-local and calls ``delattr`` on exit. Callers requiring ``create=True``
+    must patch the canonical owner ``utils.llm_client.genai_support`` directly.
+    """
     target = sys.modules[module_name]
     owner = sys.modules[__name__]
     if target is owner:
         return
+    proxied = _GENAI_STATE_ATTRS
+    # Always remove import-time/reload snapshots from target.__dict__ (including on
+    # importlib.reload when proxy_cls is already installed) so unittest.mock.patch
+    # never snapshots stale module-dict values instead of live owner state.
+    for attr in proxied:
+        target.__dict__.pop(attr, None)
+
     base_cls = type(target)
     if getattr(base_cls, "_genai_state_proxy_owner", None) is owner:
         return
     if not issubclass(base_cls, ModuleType):
         base_cls = ModuleType
-
-    proxied = _GENAI_STATE_ATTRS
-    # Remove import-time snapshots so unittest.mock.patch's target.__dict__ fast-path
-    # falls back to getattr/setattr and always reads/restores the live owner state,
-    # and any accidental bare-global read inside a facade fails loudly instead of stale-reading.
-    for attr in proxied:
-        target.__dict__.pop(attr, None)
 
     namespace: dict[str, Any] = {
         "_genai_state_proxy_owner": owner,

@@ -45,7 +45,6 @@ from utils.llm_client.genai_support import (
     _genai_parts_from_content as _genai_parts_from_content,
     _genai_reason_str as _genai_reason_str,
     _genai_types as _genai_types,
-    _record_genai_usage as _record_genai_usage,
     _resolve_genai_extra_body as _resolve_genai_extra_body,
     _should_use_genai_sdk as _should_use_genai_sdk,
     _thought_signature_from_extra_content as _thought_signature_from_extra_content,
@@ -94,6 +93,22 @@ from ._shared import (
 from ._lifecycle import _slop_reduced_for_genai
 
 _GENAI_USAGE_SOURCE = "main_logic/omni_offline_client"
+
+
+def _record_genai_usage(
+    model: str,
+    usage_meta,
+    *,
+    success: bool = True,
+    source: str = _GENAI_USAGE_SOURCE,
+) -> None:
+    """Compatibility wrapper preserving legacy ``main_logic/omni_offline_client`` default source."""
+    _genai_support_impl._record_genai_usage(
+        model,
+        usage_meta,
+        success=success,
+        source=source,
+    )
 
 
 class _GenaiMixin:

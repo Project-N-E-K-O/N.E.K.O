@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -54,6 +55,8 @@ _SUNK_FUNCTIONS_AND_CLASSES = frozenset({
     "_build_genai_client",
 })
 
+_OFFLINE_COMPAT_WRAPPERS = frozenset({"_record_genai_usage"})
+
 _REEXPORTED_IDENTITY_SYMBOLS = (
     "_EXTRA_CONTENT_VENDOR_KEY",
     "_THOUGHT_SIGNATURE_KEY",
@@ -73,7 +76,6 @@ _REEXPORTED_IDENTITY_SYMBOLS = (
     "_extract_genai_thinking_config",
     "_resolve_genai_extra_body",
     "_extract_genai_usage_dict",
-    "_record_genai_usage",
     "_genai_client_base_url",
     "_build_genai_client",
 )
@@ -115,6 +117,8 @@ def _find_reverse_imports(
 
         importlib_aliases: set[str] = {"importlib"}
         import_module_aliases: set[str] = set()
+        # Pass 1: collect all static imports and dynamic import aliases before inspecting calls
+        # so ast.walk BFS order never misses nested conditional aliases used at top level.
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -130,7 +134,10 @@ def _find_reverse_imports(
                                 import_module_aliases.add(alias.asname or alias.name)
                     if _matches_forbidden_prefix(node.module, forbidden_prefixes):
                         violations.append((rel_str, node.lineno, f"from {node.module} import ..."))
-            elif isinstance(node, ast.Call):
+
+        # Pass 2: inspect dynamic import calls with the complete alias sets.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
                 callee = node.func
                 is_dynamic = False
                 if isinstance(callee, ast.Name) and callee.id in ({"__import__"} | import_module_aliases):
@@ -158,6 +165,89 @@ def _find_reverse_imports(
                     violations.append((rel_str, node.lineno, f"dynamic import {target_arg.value!r}"))
 
     return scanned, violations
+
+
+def _find_module_init_imports(
+    tree: ast.Module,
+    *,
+    forbidden_prefixes: tuple[str, ...] = ("google.genai",),
+) -> list[tuple[int, str]]:
+    """Find static or dynamic imports of ``forbidden_prefixes`` executed at module init time.
+
+    Walks module-level statements, control-flow blocks, class bodies, decorators,
+    and default argument expressions while skipping deferred function/lambda bodies.
+    """
+    importlib_aliases: set[str] = {"importlib"}
+    import_module_aliases: set[str] = set()
+    init_nodes: list[ast.AST] = []
+
+    def _collect_init(node: ast.AST) -> None:
+        init_nodes.append(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                _collect_init(dec)
+            for default in node.args.defaults:
+                _collect_init(default)
+            for kw_default in node.args.kw_defaults:
+                if kw_default is not None:
+                    _collect_init(kw_default)
+            return
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults:
+                _collect_init(default)
+            for kw_default in node.args.kw_defaults:
+                if kw_default is not None:
+                    _collect_init(kw_default)
+            return
+        for child in ast.iter_child_nodes(node):
+            _collect_init(child)
+
+    for stmt in tree.body:
+        _collect_init(stmt)
+
+    violations: list[tuple[int, str]] = []
+    for node in init_nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_aliases.add(alias.asname or alias.name)
+                if _matches_forbidden_prefix(alias.name, forbidden_prefixes):
+                    violations.append((node.lineno, f"import {alias.name}"))
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module == "importlib":
+                for alias in node.names:
+                    if alias.name == "import_module":
+                        import_module_aliases.add(alias.asname or alias.name)
+            if _matches_forbidden_prefix(node.module, forbidden_prefixes):
+                violations.append((node.lineno, f"from {node.module} import ..."))
+
+    for node in init_nodes:
+        if isinstance(node, ast.Call):
+            callee = node.func
+            is_dynamic = (
+                isinstance(callee, ast.Name) and callee.id in ({"__import__"} | import_module_aliases)
+            ) or (
+                isinstance(callee, ast.Attribute)
+                and callee.attr == "import_module"
+                and isinstance(callee.value, ast.Name)
+                and callee.value.id in importlib_aliases
+            )
+            if not is_dynamic:
+                continue
+            target_arg = node.args[0] if node.args else None
+            if target_arg is None:
+                for kw in node.keywords:
+                    if kw.arg == "name":
+                        target_arg = kw.value
+                        break
+            if (
+                isinstance(target_arg, ast.Constant)
+                and isinstance(target_arg.value, str)
+                and _matches_forbidden_prefix(target_arg.value, forbidden_prefixes)
+            ):
+                violations.append((node.lineno, f"dynamic import {target_arg.value!r}"))
+
+    return violations
 
 
 # ---------------------------------------------------------------------------
@@ -204,9 +294,16 @@ def test_reverse_import_scanner_detects_static_and_dynamic_violations(tmp_path: 
         "    __import__('main_logic')\n",
         encoding="utf-8",
     )
+    (pkg / "bad_nested_alias.py").write_text(
+        "if True:\n"
+        "    if True:\n"
+        "        from importlib import import_module as load\n"
+        "load('main_logic.tool_calling')\n",
+        encoding="utf-8",
+    )
 
     scanned, violations = _find_reverse_imports(tmp_path / "utils", base_dir=tmp_path)
-    assert len(scanned) == 3
+    assert len(scanned) == 4
     by_file = {(path, msg) for path, _line, msg in violations}
     assert ("utils/llm_client/bad_static.py", "import main_logic.omni_offline_client") in by_file
     assert ("utils/llm_client/bad_static.py", "from main_logic.core import ...") in by_file
@@ -216,6 +313,7 @@ def test_reverse_import_scanner_detects_static_and_dynamic_violations(tmp_path: 
     ) in by_file
     assert ("utils/llm_client/bad_dynamic.py", "dynamic import 'main_logic.tool_calling'") in by_file
     assert ("utils/llm_client/bad_dynamic.py", "dynamic import 'main_logic'") in by_file
+    assert ("utils/llm_client/bad_nested_alias.py", "dynamic import 'main_logic.tool_calling'") in by_file
     assert all(path != "utils/llm_client/clean.py" for path, _line, _msg in violations)
 
 
@@ -233,9 +331,10 @@ def test_offline_genai_support_delegates_to_llm_client_without_redefining() -> N
         for node in offline_tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
-    duplicated = offline_defs & _SUNK_FUNCTIONS_AND_CLASSES
+    duplicated = (offline_defs & _SUNK_FUNCTIONS_AND_CLASSES) - _OFFLINE_COMPAT_WRAPPERS
     assert duplicated == set(), f"Sunk helpers redefined in offline facade: {sorted(duplicated)}"
     assert "_GenaiMixin" in offline_defs
+    assert "_record_genai_usage" in offline_defs
 
     llm_tree = ast.parse(GENAI_SUPPORT_PATH.read_text(encoding="utf-8"))
     llm_defs = {
@@ -246,13 +345,14 @@ def test_offline_genai_support_delegates_to_llm_client_without_redefining() -> N
     missing = _SUNK_FUNCTIONS_AND_CLASSES - llm_defs
     assert missing == set(), f"Expected sunk definitions missing from utils/llm_client/genai_support.py: {sorted(missing)}"
 
-    # google.genai must remain lazy (never imported at module scope).
-    for node in llm_tree.body:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("google.genai")
-        elif isinstance(node, ast.ImportFrom):
-            assert not (node.module or "").startswith("google.genai")
+    # google.genai must remain lazy (never imported statically or dynamically at module init).
+    assert _find_module_init_imports(llm_tree) == []
+
+    # Self-test: module-level dynamic import is rejected while function-body lazy import is allowed.
+    top_level_dynamic = ast.parse('__import__("google.genai")\n')
+    lazy_fn_dynamic = ast.parse('def _ensure():\n    return __import__("google.genai")\n')
+    assert _find_module_init_imports(top_level_dynamic) == [(1, "dynamic import 'google.genai'")]
+    assert _find_module_init_imports(lazy_fn_dynamic) == []
 
 
 @pytest.mark.unit
@@ -262,6 +362,7 @@ def test_reexported_symbols_preserve_exact_object_identity() -> None:
         canonical = getattr(_llm_genai, name)
         assert getattr(_llm_client_pkg, name) is canonical, f"utils.llm_client.{name} diverged"
         assert getattr(_ofc_genai, name) is canonical, f"main_logic.omni_offline_client._genai_support.{name} diverged"
+    assert _llm_client_pkg._record_genai_usage is _llm_genai._record_genai_usage
 
     for name in _OFFLINE_PACKAGE_REEXPORTS:
         canonical = getattr(_llm_genai, name)
@@ -566,6 +667,28 @@ def test_extract_usage_and_record_genai_usage_default_l1_source(monkeypatch) -> 
     assert len(captured) == 1
     assert captured[0]["source"] == "utils/llm_client"
     assert captured[0]["success"] is False
+
+    # Legacy offline facade keeps its default attribution while preserving explicit source.
+    _ofc_genai._record_genai_usage("gemini-2.5-flash", None)
+    assert captured[1]["source"] == "main_logic/omni_offline_client"
+    assert captured[1]["success"] is True
+
+    _ofc_genai._record_genai_usage("gemini-2.5-flash", None, success=False, source="custom/caller")
+    assert captured[2]["source"] == "custom/caller"
+    assert captured[2]["success"] is False
+
+
+@pytest.mark.unit
+def test_genai_state_proxy_reload_clears_module_dict_snapshots(monkeypatch) -> None:
+    """Reloading a proxied facade clears re-populated SDK snapshots so ``patch`` restores live owner state."""
+    monkeypatch.setattr(_llm_genai, "_GENAI_AVAILABLE", True)
+    importlib.reload(_ofc_genai)
+    for attr in ("_GENAI_AVAILABLE", "_genai", "_genai_types"):
+        assert attr not in _ofc_genai.__dict__
+    with patch.object(_ofc_genai, "_GENAI_AVAILABLE", False):
+        assert _llm_genai._GENAI_AVAILABLE is False
+    assert _llm_genai._GENAI_AVAILABLE is True
+    assert _ofc_genai._GENAI_AVAILABLE is True
 
 
 @pytest.mark.unit
