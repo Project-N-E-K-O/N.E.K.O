@@ -119,20 +119,31 @@ def numeric_v2_cast_choices(config_manager: Any) -> list[dict[str, str]]:
     return sorted(choices, key=lambda choice: choice["name"])
 
 
-def numeric_v2_cast_selection(config_manager: Any) -> str:
-    """Return the remembered cast character, or an empty id when unset, switched off or no longer installed."""
+def numeric_v2_cast_state(config_manager: Any) -> dict[str, Any]:
+    """Read the casting switch once and report both fields from that one snapshot.
 
-    if not numeric_v2_cast_enabled(config_manager):
-        return ""
+    Reading the switch twice lets a page see ``enabled: false`` beside the id a concurrent enable
+    just saved, and the page then requests another character's data while showing the switch off.
+    Off, unreadable and malformed states all mean off, and switched off never names a character.
+    """
+
     try:
         payload = read_json(numeric_v2_cast_options_path(config_manager))
     except Exception:  # noqa: BLE001
-        return ""
-    character_id = payload.get("cast_character_id") if isinstance(payload, dict) else ""
+        return {"enabled": False, "character_id": ""}
+    if not isinstance(payload, dict) or payload.get("cast_enabled") is not True:
+        return {"enabled": False, "character_id": ""}
+    character_id = payload.get("cast_character_id")
     if not isinstance(character_id, str) or not character_id:
-        return ""
+        return {"enabled": True, "character_id": ""}
     installed = {choice["character_id"] for choice in numeric_v2_cast_choices(config_manager)}
-    return character_id if character_id in installed else ""
+    return {"enabled": True, "character_id": character_id if character_id in installed else ""}
+
+
+def numeric_v2_cast_selection(config_manager: Any) -> str:
+    """Return the remembered cast character, or an empty id when unset, switched off or no longer installed."""
+
+    return str(numeric_v2_cast_state(config_manager)["character_id"])
 
 
 def numeric_v2_cast_binding(config_manager: Any, character_id: str) -> dict[str, str]:
@@ -167,4 +178,5 @@ __all__ = [
     "numeric_v2_cast_enabled",
     "numeric_v2_cast_options_path",
     "numeric_v2_cast_selection",
+    "numeric_v2_cast_state",
 ]

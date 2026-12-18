@@ -32,6 +32,8 @@ class _CastConfigManager(_ConfigManager):
         self.installed = ["测试猫娘", "新猫娘"]
         # Tests may rename the cast character; its character_id never changes.
         self.cast_name = "新猫娘"
+        # Tests may switch the current character; casting stays off unless a test enables it.
+        self.current_name = "测试猫娘"
 
     def load_characters(self, *, require_authoritative=False) -> dict:
         cards = {
@@ -40,7 +42,7 @@ class _CastConfigManager(_ConfigManager):
         }
         names = ["测试猫娘"] + ([self.cast_name] if len(self.installed) > 1 else [])
         return {
-            "当前猫娘": "测试猫娘",
+            "当前猫娘": self.current_name,
             "猫娘": {name: cards[name] for name in names},
             "主人": {"昵称": "哥哥"},
         }
@@ -858,3 +860,274 @@ def test_a_queued_retraction_runs_again_under_the_new_name_before_completing(tmp
     assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
     # The intent is only dropped once the retraction followed the rename.
     assert store.pending_retract_intents(character_id=_CAST_ID) == []
+
+
+def test_cast_options_read_the_switch_once_so_off_never_carries_a_character(tmp_path, monkeypatch):
+    """One read of the switch: "off" must never arrive beside the id another tab just enabled."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    options_path = numeric_v2_identity.numeric_v2_cast_options_path(manager)
+    options_path.parent.mkdir(parents=True, exist_ok=True)
+    options_path.write_text(
+        json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+    )
+    reads: list[Path] = []
+
+    def switching(path):
+        reads.append(path)
+        # A second tab enables casting with B between two reads of the same file.
+        if len(reads) == 1:
+            return {"cast_enabled": False, "cast_character_id": ""}
+        return {"cast_enabled": True, "cast_character_id": _CAST_ID}
+
+    monkeypatch.setattr(numeric_v2_identity, "read_json", switching)
+    with client:
+        listed = client.get(f"{_BASE}/cast/options")
+
+    # The page adopts both fields, so a second read could hand it "off" plus a character to load.
+    assert len(reads) == 1, reads
+    assert listed.json() == {
+        "ok": True,
+        "enabled": False,
+        "character_id": "",
+        "characters": [{"character_id": _CAST_ID, "name": "新猫娘"}],
+    }
+
+
+def test_cast_options_check_the_candidate_before_remembering_it_under_the_character_lock(
+    tmp_path, monkeypatch
+):
+    """A character removed between the candidate check and the write must not be remembered."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    reads_while_locked: list[bool] = []
+    loading = manager.load_characters
+
+    def recording(*, require_authoritative=False):
+        reads_while_locked.append(numeric_theater_router.character_config_mutation_lock.locked())
+        return loading(require_authoritative=require_authoritative)
+
+    monkeypatch.setattr(manager, "load_characters", recording)
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+
+    # Character removal holds the same lock, so the install list is only trustworthy inside it.
+    assert reads_while_locked
+    assert all(reads_while_locked), reads_while_locked
+
+
+def test_a_queued_retraction_stops_the_queue_once_the_character_stops_resolving(
+    tmp_path, monkeypatch
+):
+    """A name the character lost may not be used for the rest of the queue either."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            # The character is removed while the first queued intent is retracted.
+            manager.installed = ["测试猫娘"]
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "character_id": _CAST_ID,
+            "catgirl_name": "新猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_a",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+                {
+                    "archive_request_id": "theater_archive_queued_b",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 2,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 2
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    # Only the intent already in flight was retracted; the other never reached the old name.
+    assert len(retractions) == 1, retractions
+    assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 2
+
+
+def test_forget_refuses_when_the_current_character_was_renamed_while_waiting(tmp_path, monkeypatch):
+    """A rename keeps the character id, so the unlocked by-name forget must compare the name too."""
+
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    posted: list[str] = []
+
+    async def post(url, **kwargs):
+        posted.append(url)
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"ok": True, "forget_marker": "marker_1"}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    draining = numeric_theater_router._drain_queued_retractions
+
+    async def renaming_drain(config_manager, store, binding):
+        drained = await draining(config_manager, store, binding)
+        # The rename lands after the binding was resolved and before the by-name forget.
+        manager.current_name = "改后的猫娘"
+        return drained
+
+    monkeypatch.setattr(numeric_theater_router, "_drain_queued_retractions", renaming_drain)
+    with client:
+        blocked = client.post(
+            f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID}
+        )
+
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
+    # Nothing was deleted under the name the character has already left.
+    assert posted == []
+
+def test_a_carried_retraction_follows_the_rename_the_queue_already_found(tmp_path, monkeypatch):
+    """A drain that discovered a rename must hand it to the caller's own retractions."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            if len(retractions) == 1:
+                # The rename lands while the queued intent is retracted under the old name.
+                manager.cast_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        _carry_a_pending_retraction(tmp_path, ended)
+        store = numeric_theater_router._archive_store(manager)
+        queued = json.loads(
+            (
+                tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert store.queue_retractions(queued) == 1
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    # Queued (old, new) then the carried attempt; the caller uses the name the drain settled on.
+    assert len(retractions) == 3, retractions
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[2]
+
+def test_archiving_keeps_using_the_name_of_a_character_that_is_no_longer_current(
+    tmp_path, monkeypatch
+):
+    """Switching the current character mid-archive must not fail a summary that is still X's own."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    writes: list[str] = []
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            # The user switches the current character while the retraction is in flight.
+            manager.current_name = "新猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        writes.append(unquote(url))
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    with client:
+        assert client.post(
+            f"{_BASE}/session/start", json={"story_id": _STORY_ID, "session_id": "current_session"}
+        ).status_code == 200
+        assert client.post(
+            f"{_BASE}/session/input",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "current_session",
+                "client_turn_id": "current_turn",
+                "base_revision": 0,
+                "message": "我在听。",
+            },
+        ).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "current_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        # A replaced receipt hands an earlier attempt over, so the rename window is the retraction.
+        _carry_a_pending_retraction(tmp_path, ended)
+        archived = client.post(
+            f"{_BASE}/session/archive",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "current_session",
+                "revision": 1,
+                "end_receipt_id": ended["end_receipt_id"],
+                "archive_request_id": ended["archive_request_id"],
+            },
+        )
+        stored = json.loads(
+            (
+                tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+            ).read_text(encoding="utf-8")
+        )
+
+    assert archived.status_code == 200, archived.text
+    # The ended Session still belongs to 测试猫娘: its name never changed, only the current pick did.
+    assert writes and "/cache/测试猫娘" in writes[0], writes
+    assert stored["status"] == "written"

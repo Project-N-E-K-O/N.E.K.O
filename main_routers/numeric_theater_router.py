@@ -38,7 +38,7 @@ from services.theater.numeric_v2_identity import (
     numeric_v2_cast_choices,
     numeric_v2_cast_enabled,
     numeric_v2_cast_options_path,
-    numeric_v2_cast_selection,
+    numeric_v2_cast_state,
     numeric_v2_catgirl_binding,
     numeric_v2_character_ids,
 )
@@ -670,18 +670,17 @@ def _resolved_retraction_binding(
 ) -> dict[str, str] | None:
     """Name the receipt's character answers to right now, so a rename mid-retraction is followed.
 
-    The memory service is addressed by character name and the round trip deliberately runs
-    without the character lock, so the name can change while a retraction is in flight. Returns
-    ``None`` once the character no longer resolves (removed, or the switch turned off after a
-    rename): the name the retraction used may already belong to someone else, so callers must
-    not keep addressing memory with it.
+    The only question here is what this immutable id is called now, so it is resolved among the
+    installed characters instead of through ``_current_catgirl_binding``: that entry point also
+    answers "may this character open a Session", and a Session that has already ended must still
+    be archived or skipped under the name its character owns after the user switched to another
+    character with casting off. Returns ``None`` once the character is really gone: the name the
+    retraction used may already belong to someone else, so callers must not keep addressing
+    memory with it.
     """  # noqa: DOCSTRING_CJK
 
     try:
-        return _current_catgirl_binding(
-            config_manager,
-            str(receipt.get("character_id") or ""),
-        )
+        return numeric_v2_cast_binding(config_manager, str(receipt.get("character_id") or ""))
     except ValueError:
         return None
 
@@ -905,10 +904,14 @@ async def get_numeric_cast_options():
 
     try:
         config_manager = get_config_manager()
+        # Both fields come from one read: a response must never pair "switched off" with a
+        # character id another tab has just enabled, or the page would load that character's data
+        # while showing the switch off.
+        state = await asyncio.to_thread(numeric_v2_cast_state, config_manager)
         return {
             "ok": True,
-            "enabled": numeric_v2_cast_enabled(config_manager),
-            "character_id": await asyncio.to_thread(numeric_v2_cast_selection, config_manager),
+            "enabled": state["enabled"],
+            "character_id": state["character_id"],
             "characters": await asyncio.to_thread(numeric_v2_cast_choices, config_manager),
         }
     except MaintenanceModeError:
@@ -936,16 +939,19 @@ async def update_numeric_cast_options(request: Request):
     enabled = payload["enabled"]
     character_id = character_id.strip() if enabled else ""
     try:
-        # A remembered character must be one that can actually be cast, so a stale id never becomes a binding.
-        if character_id and character_id not in {
-            choice["character_id"] for choice in await asyncio.to_thread(numeric_v2_cast_choices, config_manager)
-        }:
-            return _error("numeric_cast_options_invalid", 400)
         numeric_root = _numeric_root(config_manager)
         await _assert_numeric_writable(config_manager, "cast_options")
         # The switch shares the character lock with the start route's final binding check and
         # commit, so turning casting off can never slip between that check and the Session write.
         async with character_config_mutation_lock:
+            # A remembered character must be one that can actually be cast, so a stale id never
+            # becomes a binding. Checking inside the lock keeps a character removal (which holds it)
+            # from landing after the check: the page would confirm an id the next read filters out.
+            if character_id and character_id not in {
+                choice["character_id"]
+                for choice in await asyncio.to_thread(numeric_v2_cast_choices, config_manager)
+            }:
+                return _error("numeric_cast_options_invalid", 400)
             await run_storage_mutation(
                 _numeric_write_transaction(config_manager, numeric_root),
                 atomic_write_json,
@@ -2316,9 +2322,16 @@ async def archive_numeric_session(request: Request):
                 # retractions are addressed by name too and drain under the same name.
                 retraction_binding = current_binding
                 for _ in range(3):
-                    await _drain_queued_retractions(
+                    # The drain hands back the name the queue settled on, so the carried attempts
+                    # below are not sent to a name this drain already found vacated.
+                    drained = await _drain_queued_retractions(
                         config_manager, store, retraction_binding
                     )
+                    if drained is None:
+                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        receipt = None
+                        return _error("catgirl_changed_requires_new_session", 409)
+                    retraction_binding = drained
                     if not await _retract_carried_episodes(retraction_binding, receipt):
                         await _reset_writing_archive_receipt(config_manager, store, receipt)
                         receipt = None
@@ -2489,7 +2502,8 @@ async def skip_numeric_session_archive(request: Request):
                         else NumericV2ArchiveStore.pending_retractions(receipt)
                     )
                 if not (retract or carried):
-                    await _drain_queued_retractions(config_manager, store, binding)
+                    if await _drain_queued_retractions(config_manager, store, binding) is None:
+                        return _error("numeric_end_receipt_character_mismatch", 409)
                 else:
                     await _assert_numeric_writable(config_manager, "memory")
                     # The memory service is addressed by character name and this round trip stays
@@ -2501,10 +2515,16 @@ async def skip_numeric_session_archive(request: Request):
                     retraction_binding = binding
                     for _ in range(3):
                         # Queued retractions left by deleted receipts are addressed by name as well,
-                        # so they drain under the same name and are retried after a rename.
-                        await _drain_queued_retractions(
+                        # so they drain under the same name and are retried after a rename; the name
+                        # the queue settled on is the one the receipt's own attempts must use.
+                        drained = await _drain_queued_retractions(
                             config_manager, store, retraction_binding
                         )
+                        if drained is None:
+                            # The character answers to no name now: neither the queue nor the
+                            # receipt's attempts may be addressed under the old one.
+                            return _error("numeric_end_receipt_character_mismatch", 409)
+                        retraction_binding = drained
                         if not await _retract_carried_episodes(
                             retraction_binding, receipt
                         ) or (
@@ -2615,7 +2635,7 @@ async def _drain_queued_retractions(
     config_manager: Any,
     store: NumericV2ArchiveStore,
     binding: Mapping[str, str],
-) -> None:
+) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
 
     Restart replacement and startup cleanup queue them (``retract_intents``)
@@ -2623,6 +2643,11 @@ async def _drain_queued_retractions(
     archive, skip and forget of the character drains its queue here. Best
     effort: a failed retraction stays queued for the next such request and does
     not block the unrelated request that found it.
+
+    Returns the binding the queue settled on, so the caller's own by-name
+    retraction follows a rename this drain discovered, or ``None`` once the
+    character no longer resolves: its old name may belong to someone else, so
+    neither the rest of the queue nor the caller may keep addressing it.
     """
 
     try:
@@ -2632,13 +2657,14 @@ async def _drain_queued_retractions(
             legacy_catgirl_name=str(binding.get("catgirl_name") or ""),
         )
         if not intents:
-            return
+            return dict(binding)
         await _assert_numeric_writable(config_manager, "memory")
     except (NumericV2ArchiveError, MaintenanceModeError, OSError):
         logger.warning("Numeric v2 cannot read queued memory retractions", exc_info=True)
-        return
+        return dict(binding)
+    settled = dict(binding)
     for intent in intents:
-        if not await _retract_archived_episode(binding, intent):
+        if not await _retract_archived_episode(settled, intent):
             logger.warning(
                 "Numeric v2 queued memory retraction failed; kept for retry: %s",
                 intent.get("archive_request_id"),
@@ -2646,21 +2672,21 @@ async def _drain_queued_retractions(
             continue
         # The memory service is keyed by name, so a summary renamed away from this name can
         # answer a fresh retraction with a zero-delete success. Ask where the character is now
-        # before the intent is marked done: retract once more under the new name, and leave it
-        # queued while the character resolves to no name at all.
-        if str(binding.get("character_id") or ""):
+        # before the intent is marked done: retract once more under the new name, and leave the
+        # whole queue alone while the character resolves to no name at all.
+        if str(settled.get("character_id") or ""):
             renamed = _resolved_retraction_binding(
-                config_manager, {"character_id": binding["character_id"]}
+                config_manager, {"character_id": settled["character_id"]}
             )
             if renamed is None:
                 logger.warning(
                     "Numeric v2 keeps a queued retraction while its character has no name: %s",
                     intent.get("archive_request_id"),
                 )
-                continue
-            if renamed["catgirl_name"] != binding["catgirl_name"]:
-                binding = {**binding, "catgirl_name": renamed["catgirl_name"]}
-                if not await _retract_archived_episode(binding, intent):
+                return None
+            if renamed["catgirl_name"] != settled["catgirl_name"]:
+                settled = {**settled, "catgirl_name": renamed["catgirl_name"]}
+                if not await _retract_archived_episode(settled, intent):
                     logger.warning(
                         "Numeric v2 queued memory retraction failed after a rename; kept for retry: %s",
                         intent.get("archive_request_id"),
@@ -2671,6 +2697,7 @@ async def _drain_queued_retractions(
         except (NumericV2ArchiveError, MaintenanceModeError, OSError, NumericV2StoreRevisionConflictError):
             # Retracting again later is idempotent.
             logger.warning("Numeric v2 cannot drop a completed retraction", exc_info=True)
+    return settled
 
 
 async def _retract_forgotten_attempts(
@@ -2830,10 +2857,20 @@ async def forget_numeric_story_memory(request: Request):
         # Choosing that path is only a fast read, so the body re-checks it against the binding it will
         # actually send: a request that turns out to target a non-current character must not run unlocked.
         def _still_the_current_character(binding: Mapping[str, str]) -> bool:
+            """Answer whether the character still answers to the name this request resolved.
+
+            A rename keeps the character ID, so an ID-only check would let this by-name forget
+            delete another character's memory of the story once a successor took the old name.
+            """
+
             try:
-                return numeric_v2_catgirl_binding(config_manager)["character_id"] == binding["character_id"]
+                current = numeric_v2_catgirl_binding(config_manager)
             except Exception:
                 return False
+            return (
+                current["character_id"] == binding["character_id"]
+                and current["catgirl_name"] == binding["catgirl_name"]
+            )
 
         async def _forget_story_memory(*, character_lock_held: bool):
             async with (nullcontext() if character_lock_held else character_config_mutation_lock), numeric_v2_story_session_guard(
@@ -2880,8 +2917,13 @@ async def forget_numeric_story_memory(request: Request):
                         stored = await runtime.store.forget_history_through_current_revision(
                             target.session.session_id, through_revision=pending["through_revision"],
                         )
-            await _drain_queued_retractions(config_manager, archive_store, binding)
-            await _retract_forgotten_attempts(binding, in_flight)
+            # Retractions carry the name the queue settled on: the drain itself may have found the
+            # character renamed, and the old name may already belong to a successor.
+            retraction_binding = await _drain_queued_retractions(config_manager, archive_store, binding)
+            if retraction_binding is None:
+                # No name to address now; the durable intent keeps the forget retryable.
+                return _error("catgirl_changed_requires_refresh", 409)
+            await _retract_forgotten_attempts(retraction_binding, in_flight)
             # The durable intent above makes every later step retryable. The current
             # character's round trip runs without the global character lock (the memory
             # service may wait behind /settle compression for it); a cast target holds it.
