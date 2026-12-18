@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NekoTooltipLayer from './NekoTooltipLayer';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 
 afterEach(() => {
   vi.useRealTimers();

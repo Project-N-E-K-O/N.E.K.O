@@ -4,6 +4,7 @@ import shutil
 
 import pytest
 from pathlib import Path
+from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
 from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
 
@@ -39,7 +40,6 @@ MUSIC_UI_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "mu
 STATIC_INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index.css"
 STATIC_DARK_MODE_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "dark-mode.css"
 STATIC_INDEX_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "js" / "index.js"
-REACT_CHAT_STYLES_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "styles.css"
 REACT_CHAT_APP_PATH = Path(__file__).resolve().parents[2] / "frontend" / "react-neko-chat" / "src" / "App.tsx"
 COMPACT_SOURCE_DIR = REACT_CHAT_APP_PATH.parent / "compact"
 REACT_CHAT_AVATAR_TOOL_MANAGER_PATH = (
@@ -86,7 +86,7 @@ def assert_no_layout_transition(block: str) -> None:
 
 
 def test_rps_result_hands_separate_smoothly_and_winner_is_already_above_on_approach():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert ".avatar-tool-round-reveal.is-result .avatar-tool-round-reveal-hand.is-user" in styles
     assert "animation: avatar-tool-rps-user-separate" in styles
@@ -835,7 +835,7 @@ def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
 
 def test_desktop_compact_history_uses_workarea_not_browserwindow_viewport():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert "normalizeCompactDesktopWorkArea" in script
     assert "--compact-desktop-workarea-width" in script
@@ -853,7 +853,7 @@ def test_desktop_compact_history_uses_workarea_not_browserwindow_viewport():
 
 
 def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -923,7 +923,7 @@ def test_compact_history_size_tokens_are_ratio_based_for_ui_optimization():
 
 def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     desktop_source = (COMPACT_SOURCE_DIR / "desktop-layout.ts").read_text(encoding="utf-8")
     resize_source = (COMPACT_SOURCE_DIR / "useCompactSurfaceResize.ts").read_text(encoding="utf-8")
@@ -1182,7 +1182,7 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
 
 def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hit_regions():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     growth_source = (COMPACT_SOURCE_DIR / "useCompactGeometryAndGrowth.ts").read_text(encoding="utf-8")
     hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
@@ -1243,7 +1243,7 @@ def test_compact_tool_hangers_live_outside_the_glass_and_report_through_their_hi
 
 
 def test_compact_tool_hangers_let_clicks_through_the_gaps_and_never_animate_per_frame():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     hangers_source = (REACT_CHAT_APP_PATH.parent / "CompactToolHangers.tsx").read_text(encoding="utf-8")
 
     # 首页宿主给上报区域里的所有元素写了 pointer-events: auto：这里得用 !important 压回去，只放开圆钮
@@ -1307,7 +1307,7 @@ def test_compact_history_open_request_drives_export_panel():
 
 
 def test_compact_choice_hit_contract_uses_real_options_only():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
@@ -1344,7 +1344,7 @@ def test_compact_choice_hit_contract_uses_real_options_only():
 
 def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
     placement_effect = (COMPACT_SOURCE_DIR / "useCompactChoicePlacement.ts").read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
     assert "if (!compactChoiceLayerOpen) return;" in placement_effect
@@ -2046,7 +2046,7 @@ def test_externalized_chat_input_spotlight_retries_after_message_layout():
 
 
 def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     # 她那一行不再用省略号截断：单行那一层整段不折行，放不下时显示句尾（往左挪、左边渐隐），
     # 停一会儿还能往上长成全文
@@ -2111,7 +2111,7 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
 
 def test_compact_avatar_tool_manager_uses_desktop_work_area_for_carrier_layout():
     manager_source = REACT_CHAT_AVATAR_TOOL_MANAGER_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     assert "__nekoDesktopCompactLayout" in manager_source
     assert "workAreaX - windowX" in manager_source
@@ -2353,7 +2353,7 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
 
 def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
         "function cycleChatSurfaceMode()",
@@ -2597,7 +2597,7 @@ def test_full_chat_glass_flow_revived_and_gated():
 
 
 def test_compact_history_resize_bar_is_draggable_and_persisted():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
     resize_source = (COMPACT_SOURCE_DIR / "useCompactHistoryResize.ts").read_text(encoding="utf-8")
 
@@ -2644,7 +2644,7 @@ def test_compact_history_resize_bar_is_draggable_and_persisted():
 
 
 def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     # Visit finished / save to diary cards follow the same choice-layer dimming
     # as ordinary history messages, while retaining their theme-aware contrast.
@@ -2685,7 +2685,7 @@ def test_compact_visit_system_prompts_follow_choice_dimming_in_both_themes():
 
 
 def test_compact_history_controls_collapse_gives_height_back_to_history_scroll():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -2750,7 +2750,7 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
 
 
 def test_compact_history_layout_contract_avoids_jitter_feedback():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     anchor_block = css_block(
         styles,
@@ -2805,7 +2805,7 @@ def _reduced_motion_media_blocks(styles: str) -> list[str]:
 
 
 def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     compact_blocks = [
         block for block in _reduced_motion_media_blocks(styles)
         if ".compact-chat-surface-shell *::after" in block
@@ -2824,7 +2824,7 @@ def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
 
 
 def test_compact_history_reduced_motion_closing_hides_immediately():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     closing_selector = '.compact-export-history-anchor[data-compact-export-history-visibility="closing"] {'
     matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if closing_selector in block]
@@ -2845,7 +2845,7 @@ def test_compact_history_reduced_motion_closing_hides_immediately():
 
 
 def test_avatar_tool_visuals_stay_above_model_side_menus():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     popup_source = AVATAR_UI_POPUP_PATH.read_text(encoding="utf-8")
 
     avatar_tool_visual_layer = css_z_index(css_block(
@@ -2949,7 +2949,7 @@ def test_avatar_popup_positioning_uses_niri_physical_crop_coordinates_only_when_
 
 
 def test_compact_history_closing_bubbles_disable_pointer_events():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
 
     closing_bubble_block = css_block(
         styles,
@@ -2967,7 +2967,7 @@ def test_compact_history_bubbles_are_text_selectable_and_drag_free():
     Assert explicit user-select:text / cursor:text overrides [role=\"button\"]
     user-select:none, with no JSX pointer-drag handlers; only onClick /
     onKeyDown remain for export selection."""
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
 
     bubble_block = css_block(
@@ -2999,7 +2999,7 @@ def test_compact_history_bubbles_are_text_selectable_and_drag_free():
 
 
 def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regions():
-    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    styles = read_chat_styles()
     music_ui_styles = MUSIC_UI_CSS_PATH.read_text(encoding="utf-8")
     panel_source = COMPACT_EXPORT_HISTORY_PANEL_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")

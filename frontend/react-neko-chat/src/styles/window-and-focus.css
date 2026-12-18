@@ -1,0 +1,371 @@
+.chat-window {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  overflow: hidden;
+  border-radius: var(--nts-shell-radius, 0);
+  corner-shape: var(--chat-theme-corner-shape, round);
+  background: transparent;
+  box-shadow: var(--nts-shadow, none);
+  --chat-theme-blur: var(--nts-glass-filter, var(--nts-chat-blur, none));
+  --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
+  --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+}
+
+/* Scale the source alpha before clamping so the slider can boost translucent fills. */
+@supports (color: rgb(from #000 r g b / calc(alpha * 2))) {
+  .chat-window {
+    --chat-theme-body-fill: rgb(from var(--nts-chat-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+    --chat-theme-topbar-fill: rgb(from var(--nts-topbar-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+  }
+}
+
+/* Focus 凝神: 极隐"思考微光". A faint, slow-breathing inset glow on the chat
+   surface while the backend is in Focus (thinking-on). Deliberately subtle —
+   see docs/design/focus-truename-mode.md. Inset (not an outer box-shadow) so it
+   renders inside the surface in BOTH compact (overflow:visible) and full
+   (overflow:hidden) modes without being clipped. Inert by default — the
+   backend only emits focus_state when FOCUS_MODE_ENABLED. */
+.app-shell[data-focus-active="true"] .chat-window {
+  animation: chat-surface-focus-breathe 4.2s ease-in-out infinite;
+}
+@keyframes chat-surface-focus-breathe {
+  0%, 100% { box-shadow: inset 0 0 0 0 rgba(150, 190, 255, 0); }
+  50% { box-shadow: inset 0 0 16px rgba(150, 190, 255, 0.28); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-focus-active="true"] .chat-window {
+    animation: none;
+    box-shadow: inset 0 0 12px rgba(150, 190, 255, 0.2);
+  }
+}
+/* SR-only — gives assistive tech the "in Focus" tell without any visual text
+   (the topbar badge below is aria-hidden, so this stays the single AT announce). */
+.chat-surface-focus-indicator {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ===== Focus 凝神 — charge-driven edge glow =====
+   useFocusGlow (driven by the streamed `focus_charge`) sets on `.app-shell`:
+     --focus-glow            intensity 0..1 that the box-shadows scale by
+     data-focus-glow="true"  charge >= onset (0.3) — glow visible
+     data-focus-breathing    charge >= enter (0.6) — the non-linear jump + breathe
+   Below enter: a steady glow rising with charge. At/above enter: a step up to
+   the baseline + breathing whose peak scales toward the 1.0 cap (brighter, and
+   — via the slower time decay — more persistent). Compact glows the rounded
+   capsule's OUTER ring; full rings the panel via the on-top overlay (z-index 60,
+   pointer-events:none) so neither is occluded. The pill/banner is gone. */
+.chat-focus-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 900; /* above topbar/composer/messages so the band isn't occluded; below the history modal (100001) */
+  pointer-events: none;
+  border-radius: inherit;
+}
+
+/* --- Full surface: on-top inset glow band on the overlay. A DEFINED bright
+   band (thick spread border + a tight-ish halo) at HIGH alpha — needs to read
+   clearly on the large panel, not wash out into faint diffuse haze. --- */
+.app-shell:not(.chat-surface-mode-compact)[data-focus-glow="true"] .chat-focus-overlay {
+  box-shadow:
+    inset 0 0 calc(12px + 28px * var(--focus-glow, 0)) calc(1px + 4px * var(--focus-glow, 0)) rgba(150, 195, 255, calc(0.32 + 0.45 * var(--focus-glow, 0))),
+    inset 0 0 calc(30px + 64px * var(--focus-glow, 0)) calc(3px + 10px * var(--focus-glow, 0)) rgba(130, 180, 255, calc(0.2 + 0.4 * var(--focus-glow, 0)));
+}
+/* Breathing is interpolated from --focus-breath (0 trough .. 1 peak), which
+   useFocusGlow writes at a capped frame rate. A CSS keyframe on box-shadow would
+   repaint at the display refresh rate instead. Reduced motion keeps the steady
+   glow above because these rules only apply with no motion preference. */
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell:not(.chat-surface-mode-compact)[data-focus-breathing="true"] .chat-focus-overlay {
+    box-shadow:
+      inset 0 0 calc((20px + 26px * var(--focus-breath, 0)) * var(--focus-glow, 0.6)) calc((2px + 7px * var(--focus-breath, 0)) * var(--focus-glow, 0.6)) rgba(150, 195, 255, calc((0.5 + 0.45 * var(--focus-breath, 0)) * var(--focus-glow, 0.6))),
+      inset 0 0 calc((44px + 56px * var(--focus-breath, 0)) * var(--focus-glow, 0.6)) calc((7px + 15px * var(--focus-breath, 0)) * var(--focus-glow, 0.6)) rgba(130, 180, 255, calc((0.38 + 0.4 * var(--focus-breath, 0)) * var(--focus-glow, 0.6)));
+  }
+}
+
+/* Electron /chat_full is a translucent GLASS window — the desktop shows through,
+   so the blue glow that reads well on index.html's opaque white edge loses
+   contrast. Only in the Electron runtime: raise the alpha floor hard (so even
+   the low/mid charge range is clearly visible against glass) and lift the peak.
+   index.html (no neko-electron-runtime) keeps the already-good base above. */
+body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus-glow="true"] .chat-focus-overlay {
+  box-shadow:
+    inset 0 0 calc(14px + 24px * var(--focus-glow, 0)) calc(2px + 4px * var(--focus-glow, 0)) rgba(165, 205, 255, calc(0.46 + 0.3 * var(--focus-glow, 0))),
+    inset 0 0 calc(30px + 56px * var(--focus-glow, 0)) calc(4px + 10px * var(--focus-glow, 0)) rgba(140, 185, 255, calc(0.3 + 0.3 * var(--focus-glow, 0)));
+}
+/* The non-linear jump at 0.6 is intentional but kept SMALL: the breathing band
+   only sits a touch above the just-below-0.6 (≈0.59) level and climbs gently to
+   the cap — not the old hard ramp to full brightness. */
+@media (prefers-reduced-motion: no-preference) {
+  body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus-breathing="true"] .chat-focus-overlay {
+    box-shadow:
+      inset 0 0 calc(16px + 14px * var(--focus-glow, 0.6) + (10px + 6px * var(--focus-glow, 0.6)) * var(--focus-breath, 0)) calc(2px + 3px * var(--focus-glow, 0.6) + (3px + 2px * var(--focus-glow, 0.6)) * var(--focus-breath, 0)) rgba(calc(165 + 10 * var(--focus-breath, 0)), calc(205 + 5 * var(--focus-breath, 0)), 255, calc(0.45 + 0.12 * var(--focus-glow, 0.6) + (0.1 + 0.03 * var(--focus-glow, 0.6)) * var(--focus-breath, 0))),
+      inset 0 0 calc(32px + 28px * var(--focus-glow, 0.6) + (23px + 2px * var(--focus-glow, 0.6)) * var(--focus-breath, 0)) calc(5px + 7px * var(--focus-glow, 0.6) + (7px + 3px * var(--focus-glow, 0.6)) * var(--focus-breath, 0)) rgba(140, 185, 255, calc(0.32 + 0.1 * var(--focus-glow, 0.6) + (0.08 + 0.02 * var(--focus-glow, 0.6)) * var(--focus-breath, 0)));
+  }
+}
+
+/* --- Compact surface: outer glow on the rounded capsule frame --- */
+.app-shell.chat-surface-mode-compact[data-focus-glow="true"] .compact-chat-surface-frame {
+  box-shadow:
+    0 0 0 1px rgba(150, 190, 255, calc(0.3 + 0.5 * var(--focus-glow, 0))),
+    0 0 calc(6px + 22px * var(--focus-glow, 0)) calc(1px + 4px * var(--focus-glow, 0)) rgba(120, 170, 255, calc(0.25 + 0.55 * var(--focus-glow, 0))),
+    var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell.chat-surface-mode-compact[data-focus-breathing="true"] .compact-chat-surface-frame {
+    box-shadow:
+      0 0 0 calc(1px + 1px * var(--focus-breath, 0)) rgba(150, 190, 255, calc((0.35 + 0.55 * var(--focus-breath, 0)) * var(--focus-glow, 0.6))),
+      0 0 calc((8px + 22px * var(--focus-breath, 0)) * var(--focus-glow, 0.6)) calc(1px + (6px * var(--focus-glow, 0.6) - 1px) * var(--focus-breath, 0)) rgba(120, 170, 255, calc((0.4 + 0.45 * var(--focus-breath, 0)) * var(--focus-glow, 0.6))),
+      var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));
+  }
+}
+
+/* --- 凝神 thinking-dots: a "…" bubble at the tail of the chat history while a
+   Focus turn thinks-on but hasn't spoken yet. Three dots ripple one→two→three
+   and back. Tinted to the same soft blue as the Focus edge glow so it reads as
+   part of the same 凝神 visual language. --- */
+.focus-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1;
+}
+.focus-thinking-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(120, 170, 255, 0.9);
+  opacity: 0.35;
+  animation: focus-thinking-dot-pulse 1.25s ease-in-out infinite;
+}
+.focus-thinking-dot:nth-child(2) { animation-delay: 0.18s; }
+.focus-thinking-dot:nth-child(3) { animation-delay: 0.36s; }
+@keyframes focus-thinking-dot-pulse {
+  0%, 75%, 100% { opacity: 0.3; transform: translateY(0); }
+  35% { opacity: 1; transform: translateY(-2px); }
+}
+/* Full surface: the trailing assistant row reuses the assistant bubble look; just
+   keep the dots vertically centered. */
+.focus-thinking-row .focus-thinking-bubble {
+  display: inline-flex;
+  align-items: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .focus-thinking-dot {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
+.window-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+  padding: 10px 14px 8px;
+  position: relative;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.5);
+  background: var(--chat-theme-topbar-fill, rgba(255, 255, 255, calc(0.75 * var(--neko-chat-opacity-factor, 1))));
+  backdrop-filter: blur(48px) saturate(180%);
+  -webkit-backdrop-filter: blur(48px) saturate(180%);
+  box-shadow:
+    inset 0 -0.5px 0 rgba(255, 255, 255, 0.25),
+    0 1px 4px rgba(100, 120, 160, 0.06);
+}
+
+.window-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.window-avatar,
+.avatar {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.window-avatar {
+  width: 30px;
+  height: 30px;
+  color: #fff;
+  font-size: 0.92rem;
+  font-weight: 700;
+  background: linear-gradient(135deg, #3a72e8 0%, #6aa1ff 100%);
+}
+
+.window-avatar-image-shell {
+  background: transparent;
+}
+
+.window-avatar-image {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.window-title {
+  margin: 0;
+  color: var(--nts-topbar-text, inherit);
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.window-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.topbar-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(68, 183, 254, 0.32);
+  border-radius: 999px;
+  background: rgba(68, 183, 254, 0.08);
+  color: #2497d9;
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.topbar-action-btn:hover {
+  background: rgba(68, 183, 254, 0.16);
+  border-color: rgba(68, 183, 254, 0.5);
+  color: #127dbc;
+  transform: translateY(-1px);
+}
+
+.topbar-action-btn:focus-visible {
+  outline: 2px solid rgba(68, 183, 254, 0.48);
+  outline-offset: 2px;
+}
+
+.topbar-action-btn.is-active {
+  background: rgba(68, 183, 254, 0.2);
+  border-color: rgba(68, 183, 254, 0.5);
+  color: #127dbc;
+}
+
+.topbar-action-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.topbar-action-label {
+  line-height: 1;
+}
+
+.icon-button,
+.tool-button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.icon-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: #4e5f79;
+}
+
+.icon-button:hover,
+.tool-button:hover {
+  background: rgba(87, 110, 147, 0.12);
+}
+
+.chat-body {
+  min-height: 0;
+  padding: 0;
+  --chat-body-native-background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
+  background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
+  background-image: var(--chat-theme-tint, none), var(--chat-theme-image-shade, none),
+    var(--nts-chat-bg-image, none), var(--nts-chat-gradient, none);
+  background-size: auto, auto, var(--nts-chat-bg-fit, cover), auto;
+  background-position: center, center, var(--nts-chat-bg-position, center), center;
+  background-repeat: no-repeat, no-repeat, var(--nts-chat-bg-repeat, no-repeat), no-repeat;
+  backdrop-filter: var(--chat-theme-blur, none);
+  position: relative;
+}
+
+.chat-body::before, .compact-chat-surface-frame::after {
+  content: var(--chat-theme-glass-content, none);
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--chat-theme-glass-images);
+  pointer-events: none;
+}
+
+.chat-body::before, .compact-chat-surface-frame::after {
+  --chat-theme-ambient-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 50%) var(--chat-theme-pointer-y, 0%),
+    rgb(255 255 255 / calc(0.22 * var(--nts-ambient-glow))), transparent 65%);
+  --chat-theme-specular-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 28%) var(--chat-theme-pointer-y, 14%),
+    rgb(255 255 255 / var(--nts-glass-specular)), transparent 48%);
+  --chat-theme-glass-images: var(--chat-theme-glass-caustic, none), var(--chat-theme-glass-sweep, none),
+    var(--chat-theme-ambient-light, none), var(--chat-theme-specular-light, none),
+    var(--chat-theme-noise-image, none);
+  /* The compact frame adds four corners, a sheen, and its native glow. */
+  background-size: 170% 180%, 220% 100%, auto, auto, 80px 80px,
+    auto, auto, auto, auto, auto, auto;
+  background-position: center;
+  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat,
+    no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-body::before, .compact-chat-surface-frame::after {
+    animation: var(--chat-theme-glass-motion, none) 13s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes neko-package-glass {
+  from { background-position: 20% 75%, 100% 50%, center, center, center, center, center, center, center, center, center; }
+  to { background-position: 80% 25%, 0% 50%, center, center, center, center, center, center, center, center, center; }
+}
+
+/* Jukebox button — floating at top-right of chat-body */
+.topbar-action-icon-img {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  object-fit: contain;
+  pointer-events: none;
+}

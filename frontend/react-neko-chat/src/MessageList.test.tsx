@@ -2,7 +2,7 @@ import { fireEvent, render } from '@testing-library/react';
 import MessageList from './MessageList';
 import { MEME_IMAGE_LOAD_FAILED_STICKER_URL } from './memeImageFallback';
 import { parseChatMessage } from './message-schema';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 
 const message = parseChatMessage({
   id: 'm1',

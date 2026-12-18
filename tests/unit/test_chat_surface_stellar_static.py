@@ -7,12 +7,10 @@ the pure-Python static guards in the PR `frontend_contract` CI shard.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
+from tests.chat_styles import read_chat_styles
 
 STELLAR_START = "===== full 聊天窗主体与功能卡：晴窗 / 星辉（开始） ====="
 STELLAR_END = "===== full 聊天窗主体与功能卡：晴窗 / 星辉（结束） ====="
@@ -26,7 +24,7 @@ SHORTHAND_BOLD_RE = re.compile(r"font\s*:\s*(?:600|700|800|900|bold)\b", re.IGNO
 
 
 def _extract_stellar_block() -> str:
-    text = STYLES_PATH.read_text(encoding="utf-8")
+    text = read_chat_styles()
     start_marker = text.index(STELLAR_START)
     banner_end = text.index("*/", start_marker) + 2
     end = text.index(STELLAR_END, banner_end)

@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from tests.chat_styles import read_chat_styles
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
 
@@ -1211,10 +1212,9 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
     template = (ROOT / ("templates/chat.html" if kind == "chat" else "templates/character_card_manager.html")).read_text(encoding="utf-8")
     stylesheets = re.findall(r'<link rel="stylesheet" href="([^"?]+)', template)
     # static/react/ is a gitignored vite output that unit jobs never build. Its
-    # chat rules come from the plain source stylesheet, so load that instead and
-    # keep this click check running in clean CI (vendor @imports carry no gates).
-    react_source = re.sub(r"^@import[^;]*;", "", (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8"),
-                          flags=re.MULTILINE)
+    # chat rules come from the ordered local stylesheets. Expand them here so
+    # this click check also runs in clean CI (KaTeX carries no pointer gates).
+    react_source = read_chat_styles()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:

@@ -1,0 +1,918 @@
+/* ---------- 6. 使魔询问卡片（NekoPowerAskBlock & CompactNekoPowerAskPrompt） ----------
+   告别大面积黄底铺满：以纸面卡片承载内容，肉垫标（--nk-pink）与徽标传达身份与风险，按钮按五档分工。 */
+:root:root .compact-music-recommendation-prompt,
+:root:root .compact-nekopower-ask-prompt,
+:root:root .compact-proactive-recommendation-prompt:has(> .proactive-recommendation-bubble) {
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark);
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  color: var(--nts-rec-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .nekopower-ask {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .nekopower-ask.nekopower-ask-bubble {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .nekopower-ask.nekopower-ask-answered,
+:root:root .nekopower-ask.nekopower-ask-closed {
+  border-color: var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-head {
+  align-items: baseline;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 var(--nk-fs-xs)/1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-head strong::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: var(--nk-pink);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+:root:root .nekopower-ask:is(.nekopower-ask-answered, .nekopower-ask-closed) .nekopower-ask-head strong {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask:is(.nekopower-ask-answered, .nekopower-ask-closed) .nekopower-ask-head strong::before {
+  background-color: var(--nk-ink-3);
+}
+
+:root:root .nekopower-ask-head span {
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font-size: var(--nk-fs-xs);
+}
+
+:root:root .nekopower-ask-line {
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.55;
+}
+
+:root:root .nekopower-ask-cwd {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.45 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-whole {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.55 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-setting {
+  gap: var(--nk-s-2);
+}
+
+:root:root .nekopower-ask-setting-meta {
+  gap: var(--nk-s-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-setting-key {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-setting-badge {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root:root .nekopower-ask-setting-badge.is-persona {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .nekopower-ask-setting-badge.is-low {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-setting-warning {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 0;
+  border-inline-start: var(--nk-lit-stroke) solid var(--nk-warn);
+  border-radius: var(--nk-r-mark);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-setting-diffs {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  font-size: var(--nk-fs-xs);
+}
+
+:root:root .nekopower-ask-setting-diff-field {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-setting-diff-before small,
+:root:root .nekopower-ask-setting-diff-after small {
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-setting-diff-before code,
+:root:root .nekopower-ask-setting-diff-after code {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.45 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-setting-diff-before code {
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-setting-diff-after code {
+  font-weight: 500;
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-setting-diff-arrow {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+/* 使魔询问选项与动作按钮 */
+:root:root .nekopower-ask-row,
+:root:root .nekopower-ask-options {
+  gap: var(--nk-s-2);
+}
+
+:root:root .nekopower-ask-option {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-option:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-option:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .nekopower-ask-option b {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-option span {
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-option.is-on {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+}
+
+:root:root .nekopower-ask-option.is-on b {
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-button {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+/* 主动作按钮：确认、发送、默认单次允许 */
+:root:root .nekopower-ask-button.is-solid,
+:root:root .nekopower-ask-button[data-confirm="yes"],
+:root:root .nekopower-ask-button[data-choice="once"] {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .nekopower-ask-button:is(.is-solid, [data-confirm="yes"], [data-choice="once"]):hover:not(:disabled) {
+  border-color: transparent;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 展开全文 / 查看详情：轻次级或幽灵 */
+:root:root .nekopower-ask-button.is-plain {
+  border-color: var(--nk-line);
+  background: transparent;
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-button.is-plain:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-button.nekopower-ask-detail-link {
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+}
+
+/* 拒绝按钮：危险淡底，退至行尾 */
+:root:root .nekopower-ask-button.is-deny {
+  margin-inline-start: auto;
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .nekopower-ask-button.is-deny:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-button:focus-visible,
+:root:root .nekopower-ask-option:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-say input {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.4 var(--nk-font);
+  transition: border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-say input::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-say input:focus-visible {
+  outline: none;
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+:root:root .nekopower-ask-hint {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-hint-button {
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+:root:root .nekopower-ask-result {
+  font: 500 var(--nk-fs-xs)/1.45 var(--nk-font);
+  color: var(--nk-ok);
+}
+
+:root:root .nekopower-ask-result.is-gone {
+  font-weight: var(--nk-fw-text);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-notice {
+  font: var(--nk-type-note);
+  color: var(--nk-warn);
+}
+
+/* ---------- 7. 推荐图标、小游戏邀请、音乐推荐、主动推荐、任务结果与 HTML 卡 ---------- */
+:root:root .neko-recommendation-icon {
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+}
+
+:root:root .neko-recommendation-icon .recommendation-neko-artwork {
+  filter: none;
+  stroke: var(--nk-on-lit);
+}
+
+:root:root .neko-recommendation-icon .recommendation-neko-cutout {
+  fill: var(--nk-on-lit);
+}
+
+/* 小游戏 / 一起看 / 小剧场邀请卡 */
+:root:root .mini-game-invite {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font-family: var(--nk-font);
+}
+
+:root:root .mini-game-invite.mini-game-invite-card {
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+}
+
+:root:root .mini-game-invite.mini-game-invite-bubble {
+  padding: var(--nk-s-3);
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark);
+}
+
+:root:root .mini-game-invite-icon {
+  background: var(--nk-primary-soft);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .mini-game-invite-heading strong {
+  font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.35 var(--nk-font-display);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+}
+
+:root:root .mini-game-invite-heading p {
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .mini-game-invite-action {
+  min-height: 34px;
+  padding: 6px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+@container (max-width: 310px) {
+  :root:root .mini-game-invite-card .mini-game-invite-actions {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+:root:root .mini-game-invite-action:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="accept"] {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="accept"]:hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="later"]:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="decline"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="decline"]:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .mini-game-invite-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+@keyframes stellar-mini-game-invite-pick {
+  from { box-shadow: 0 0 0 0 transparent; }
+  to { box-shadow: 0 0 0 2px var(--nk-primary-soft); }
+}
+
+:root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected {
+  box-shadow: 0 0 0 2px var(--nk-primary-soft);
+  animation: stellar-mini-game-invite-pick var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .mini-game-invite-resolved {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 音乐推荐卡 */
+:root:root .music-recommendation-card {
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-4);
+  border: var(--chat-theme-recommendation-border, var(--nk-stroke, 1px) solid var(--nk-line-strong, transparent));
+  border-radius: var(--nts-rec-radius, var(--nk-r-card));
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  color: var(--nts-rec-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-1);
+  font-family: var(--nk-font);
+}
+
+:root:root .music-recommendation-track img {
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+}
+
+:root:root .music-recommendation-label {
+  margin-bottom: var(--nk-s-1);
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .music-recommendation-track strong {
+  font: 500 var(--nk-fs-md)/1.4 var(--nk-font);
+  color: var(--nk-ink);
+}
+
+:root:root .music-recommendation-track strong + div {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .music-recommendation [role="status"] {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .music-recommendation-icon {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  border-radius: var(--nk-r-pill);
+}
+
+:root:root .music-recommendation-btn-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+:root:root .music-recommendation .message-action-button.variant-secondary {
+  border-color: transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .music-recommendation .message-action-button.variant-secondary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .music-recommendation-countdown {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+}
+
+:root:root .music-recommendation-countdown-track {
+  height: 4px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-groove);
+}
+
+:root:root .music-recommendation-countdown-fill {
+  background: var(--nk-lit);
+}
+
+/* 主动推荐卡 */
+:root:root .proactive-recommendation {
+  --recommendation-text: var(--nts-rec-text, var(--nk-ink));
+  --recommendation-muted: var(--nk-ink-3);
+  --recommendation-accent: var(--nk-primary-ink-base);
+  --recommendation-tint: var(--nts-accent-bg, var(--nk-primary-soft));
+  --recommendation-line: var(--nk-line-strong);
+  font-family: var(--nk-font);
+}
+
+:root:root .proactive-recommendation.proactive-recommendation-card {
+  padding: var(--nk-s-4);
+  border: var(--chat-theme-recommendation-border, var(--nk-stroke, 1px) solid var(--nk-line-strong, transparent));
+  border-radius: var(--nts-rec-radius, var(--nk-r-card));
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-icon {
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-icon.neko-recommendation-icon {
+  border-radius: var(--nk-r-pill);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-meta {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-heading strong {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-md)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .proactive-recommendation-bubble .proactive-recommendation-heading strong {
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-action {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-accept {
+  background: var(--nk-primary-soft);
+  border-color: transparent;
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-accept:hover:not(:disabled) {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter, none);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-skip {
+  background: transparent;
+  border-color: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-skip:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .proactive-recommendation [role="status"] {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+}
+
+:root:root .proactive-recommendation [role="alert"] {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-link,
+:root:root .proactive-recommendation .proactive-recommendation-preview-toggle {
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+/* 任务结果卡：干净纸面 + 状态小胶囊与状态圆点，不用大块红绿黄底铺满卡片 */
+:root:root .task-outcome,
+:root:root .task-outcome.is-completed,
+:root:root .task-outcome.is-failed,
+:root:root .task-outcome.is-blocked,
+:root:root .task-outcome.is-cancelled {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .task-outcome.task-outcome-bubble {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .task-outcome-head {
+  align-items: baseline;
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-familiar-name {
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  color: var(--nk-ink);
+}
+
+:root:root .task-outcome-familiar-preset {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .task-outcome-level {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+:root:root .task-outcome-level.is-leveled {
+  background: var(--nk-lit);
+  border: 0;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow);
+}
+
+:root:root .task-outcome-status {
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .task-outcome-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  flex: none;
+}
+
+:root:root .task-outcome-status.is-completed {
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+}
+
+:root:root .task-outcome-status.is-completed::before {
+  background: var(--nk-dot-ok);
+}
+
+:root:root .task-outcome-status.is-failed {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .task-outcome-status.is-blocked {
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root:root .task-outcome-status.is-blocked::before {
+  background: var(--nk-dot-warn);
+}
+
+:root:root .task-outcome-status.is-cancelled {
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-3);
+}
+
+:root:root .task-outcome-status.is-cancelled::before {
+  background: var(--nk-dot-off);
+}
+
+:root:root .task-outcome-title {
+  font: 500 var(--nk-fs-md)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+}
+
+:root:root .task-outcome-chip {
+  padding: 3px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-artifact-caption {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-artifact-file,
+:root:root .task-outcome-detail-button {
+  min-height: 30px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .task-outcome-artifact-file:hover:not(:disabled),
+:root:root .task-outcome-detail-button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-2);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .task-outcome-artifact-file:active:not(:disabled),
+:root:root .task-outcome-detail-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .task-outcome-artifact-file:focus-visible,
+:root:root .task-outcome-detail-button:focus-visible,
+:root:root .task-outcome-error-toggle:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .task-outcome-error-toggle {
+  min-height: 28px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+}
+
+:root:root .task-outcome-error-toggle:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+}
+
+:root:root .task-outcome-error-body {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid color-mix(in srgb, var(--nk-danger) 28%, transparent);
+  background: var(--nk-danger-soft);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+/* HTML 插件卡 */
+:root:root .message-block-html-card {
+  overflow: hidden;
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+}
+
+:root:root .message-block-html-card > iframe {
+  background: transparent;
+  color-scheme: inherit;
+}
+
+:root:root .message-card-feedback {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}

@@ -1,0 +1,998 @@
+.composer-panel {
+  display: grid;
+  /* 显式 1 列、min 边为 0：阻断 grid item 默认 min-width: auto 把内部
+     nowrap 文本的 min-content 一路向上撑宽（galgame 选项过长时会让整个
+     panel 抗拒收缩，进而被 chat-window overflow: hidden 截断）。 */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 6px;
+  position: relative;
+  z-index: 15;
+  background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
+  min-width: 0;
+}
+
+/* 空播放器挂载点不占用布局行。 */
+#music-player-mount:empty {
+  display: none;
+}
+
+.composer-attachment-viewport {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(127, 144, 170, 0.22);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(242, 248, 255, 0.66));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 6px 16px rgba(65, 91, 130, 0.08);
+  backdrop-filter: blur(18px) saturate(1.16);
+  -webkit-backdrop-filter: blur(18px) saturate(1.16);
+}
+
+.composer-attachment-viewport-compact {
+  width: 100%;
+  max-width: var(--compact-surface-active-width);
+  margin-top: 6px;
+  padding: 7px 8px 6px;
+  border-color: rgba(255, 255, 255, 0.5);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.68), rgba(239, 248, 255, 0.56));
+  box-shadow:
+    0 0 0 1px rgba(208, 233, 255, 0.12),
+    0 8px 20px rgba(42, 89, 132, 0.08);
+}
+
+.composer-attachments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  max-height: 74px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding: 1px 1px 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 127, 166, 0.28) transparent;
+}
+
+.composer-attachments::-webkit-scrollbar {
+  height: 5px;
+}
+
+.composer-attachments::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.composer-attachments::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(96, 127, 166, 0.28);
+}
+
+.composer-attachment-card {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  margin: 0;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid rgba(127, 144, 170, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 4px 12px rgba(65, 91, 130, 0.1);
+}
+
+.composer-attachment-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer-attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(34, 47, 66, 0.72);
+  cursor: pointer;
+  box-shadow: 0 3px 8px rgba(25, 38, 58, 0.22);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+}
+
+.composer-attachment-remove::before,
+.composer-attachment-remove::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 50%;
+  height: 1.5px;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: center;
+}
+
+.composer-attachment-remove::before {
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.composer-attachment-remove::after {
+  transform: translateY(-50%) rotate(-45deg);
+}
+
+.composer-attachment-remove:hover:not(:disabled) {
+  background: rgba(220, 53, 69, 0.9);
+  transform: scale(1.06);
+}
+
+.composer-attachment-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+/* ===== 输入框统一容器 ===== */
+.composer {
+  display: block;
+  /* 作为 .composer-panel 的 grid item，显式 min-width: 0
+     让窗口收缩时跟随 panel 一起收，而不被自身 min-content 卡住。 */
+  min-width: 0;
+}
+
+.composer-input-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 98px;
+  min-width: 0;
+  padding: 0 16px;
+  border-radius: var(--nts-radius, 16px);
+  background: var(--chat-theme-composer-fill, rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1))));
+  border: 1.5px solid var(--nts-input-border, rgba(127, 144, 170, 0.25));
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 4px 14px rgba(89, 108, 140, 0.05);
+}
+
+.composer-input-shell:focus-within {
+  border-color: rgba(64, 197, 241, 0.55);
+  background: var(--chat-theme-composer-fill, rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1))));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 3px rgba(64, 197, 241, 0.14),
+    0 8px 18px rgba(89, 108, 140, 0.08);
+}
+
+.composer-input {
+  display: block;
+  width: 100%;
+  min-height: 66px;
+  max-height: 160px;
+  margin: 0;
+  resize: none !important;
+  overflow-y: auto;
+  scrollbar-width: none;
+  border: 0;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  color: var(--nts-input-text, #1f2329);
+  padding: 12px 0 10px;
+  font-size: var(--nts-font-size, inherit);
+  line-height: var(--nts-line-height, 1.34);
+  vertical-align: top;
+  box-shadow: none !important;
+}
+
+.composer-input::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-input::-webkit-resizer {
+  display: none;
+}
+
+.composer-input::placeholder {
+  color: var(--nts-input-placeholder, rgba(102, 117, 141, 0.5));
+  font-size: 0.85em;
+  line-height: 1.34;
+}
+
+.composer-input:focus,
+.composer-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* ===== 底部工具栏 ===== */
+:is(.audio-message-composer, .message-audio-block, .audio-message-announcement) {
+  --audio-ink: #233b52;
+  --audio-muted: #506a81;
+  --audio-outline: rgba(70, 116, 151, 0.22);
+  --audio-surface: rgba(248, 252, 255, 0.84);
+  --audio-hover: rgba(53, 112, 161, 0.09);
+  --audio-action: #dceefa;
+  --audio-action-hover: #cde6f7;
+  --audio-progress: #497da3;
+  --audio-recording: #c93b58;
+}
+
+[data-theme="dark"] :is(.audio-message-composer, .message-audio-block, .audio-message-announcement) {
+  --audio-ink: #e1edf7;
+  --audio-muted: #a9bfd3;
+  --audio-outline: rgba(172, 205, 235, 0.24);
+  --audio-surface: rgba(34, 49, 67, 0.86);
+  --audio-hover: rgba(166, 207, 242, 0.12);
+  --audio-action: #2b4a64;
+  --audio-action-hover: #355b79;
+  --audio-progress: #8cc0e7;
+  --audio-recording: #ff879d;
+}
+
+.audio-message-composer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+  color: var(--audio-ink);
+  font-size: 12px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.audio-message-composer .audio-message-mic {
+  border-radius: 50%;
+  color: var(--audio-muted);
+}
+
+.audio-message-composer .audio-message-mic:hover:not(:disabled) {
+  background: var(--audio-hover);
+  color: var(--audio-ink);
+}
+
+.audio-message-mic-glyph {
+  position: relative;
+  width: 16px;
+  height: 18px;
+  background:
+    linear-gradient(currentColor, currentColor) center bottom / 7px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) center bottom / 1.5px 5px no-repeat;
+}
+
+.audio-message-mic-glyph::before,
+.audio-message-mic-glyph::after {
+  position: absolute;
+  left: 50%;
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  border: 1.5px solid currentColor;
+  content: "";
+}
+
+.audio-message-mic-glyph::before {
+  top: 0;
+  width: 7px;
+  height: 11px;
+  border-radius: 5px;
+}
+
+.audio-message-mic-glyph::after {
+  top: 6px;
+  width: 13px;
+  height: 8px;
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+}
+
+/* 线描话筒（NekoIcon）默认不显示；换成晴窗 / 星辉样子的形态里自己打开它、藏掉上面 CSS 画的那颗 */
+.audio-message-mic-icon {
+  display: none;
+}
+
+.audio-message-strip {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 46px;
+  padding: 5px 6px 5px 13px;
+  border: 1px solid var(--audio-outline);
+  border-radius: 14px;
+  background: var(--audio-surface);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Reveal from the microphone side while keeping the final composer geometry. */
+  .audio-message-composer[data-audio-message-active="true"] > .audio-message-strip {
+    animation: audio-message-expand 200ms cubic-bezier(0.2, 0.75, 0.3, 1);
+  }
+
+  .audio-message-strip[data-recording="true"] > :is(.audio-message-clock, .audio-message-track, .audio-message-stop) {
+    animation: audio-message-controls-enter 140ms ease-out;
+  }
+}
+
+@keyframes audio-message-expand {
+  from {
+    clip-path: inset(-4px -4px -4px max(0px, 100% - 44px) round 14px);
+    opacity: 0.55;
+  }
+  to {
+    clip-path: inset(-4px round 14px);
+    opacity: 1;
+  }
+}
+
+@keyframes audio-message-controls-enter {
+  from { opacity: 0.5; }
+  to { opacity: 1; }
+}
+
+.audio-message-strip button,
+.message-audio-block button {
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.audio-message-strip button {
+  min-height: 34px;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+
+.audio-message-strip button:hover:not(:disabled),
+.message-audio-block button:hover:not(:disabled),
+.message-audio-block .message-audio-more[aria-expanded="true"] {
+  background: var(--audio-hover);
+}
+
+.audio-message-composer button:focus-visible,
+.message-audio-block button:focus-visible {
+  outline: 2px solid var(--audio-progress);
+  outline-offset: 2px;
+}
+
+.audio-message-strip button:disabled,
+.message-audio-block button:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.audio-message-clock,
+.audio-message-strip .audio-message-play {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-message-recording-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--audio-recording);
+}
+
+.audio-message-track {
+  display: block;
+  min-width: 0;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--audio-outline);
+}
+
+.audio-message-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--audio-progress);
+}
+
+.audio-message-strip > .audio-message-track {
+  flex: 1;
+  margin-inline: 2px;
+}
+
+.audio-message-state {
+  min-width: 0;
+  color: var(--audio-muted);
+  overflow-wrap: anywhere;
+}
+
+.audio-message-strip .audio-message-cancel {
+  position: relative;
+  width: 34px;
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0;
+  color: var(--audio-muted);
+}
+
+.audio-message-cancel::before,
+.audio-message-cancel::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 13px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+  content: "";
+}
+
+.audio-message-cancel::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.audio-message-cancel::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.audio-message-strip :is(.audio-message-stop, .audio-message-send) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 34px;
+  max-width: 100%;
+  background: var(--audio-action);
+  font-weight: 600;
+}
+
+.audio-message-strip :is(.audio-message-stop, .audio-message-send):hover:not(:disabled) {
+  background: var(--audio-action-hover);
+}
+
+.audio-message-stop-icon {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.audio-message-stop-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container audio-composer (max-width: 190px) {
+  .audio-message-stop-label {
+    display: none;
+  }
+}
+
+.audio-message-play-icon {
+  width: 0;
+  height: 0;
+  flex: none;
+  border-block: 4px solid transparent;
+  border-inline-start: 6px solid currentColor;
+}
+
+[data-playing="true"] > .audio-message-play-icon {
+  box-sizing: border-box;
+  width: 7px;
+  height: 9px;
+  border: 0;
+  border-inline: 2px solid currentColor;
+}
+
+.message-audio-block {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--audio-ink);
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.message-bubble-user:has(> .message-audio-block:only-child),
+.compact-export-history-message.is-user .compact-export-history-bubble:has(.message-audio-block:only-child) {
+  padding: 4px 6px;
+  background: rgba(224, 238, 250, 0.92);
+}
+
+[data-theme="dark"] .message-bubble-user:has(> .message-audio-block:only-child),
+[data-theme="dark"] .compact-export-history-message.is-user .compact-export-history-bubble:has(.message-audio-block:only-child) {
+  background: rgba(39, 59, 80, 0.92);
+}
+
+.message-audio-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.message-audio-block .message-audio-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 8px 0 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.message-audio-play-disc {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  box-sizing: border-box;
+  border: 1px solid var(--audio-outline);
+  border-radius: 50%;
+  background: var(--audio-surface);
+}
+
+.message-audio-play-disc:not([data-playing="true"]) .audio-message-play-icon {
+  margin-inline-start: 1px;
+}
+
+.message-audio-play .audio-message-track {
+  width: 42px;
+}
+
+.message-audio-duration {
+  flex: none;
+  color: var(--audio-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.message-audio-block .message-audio-more {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 34px;
+  margin-inline-start: auto;
+  padding: 0;
+  color: var(--audio-muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.message-audio-menu {
+  display: grid;
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--audio-outline);
+}
+
+.message-audio-menu button,
+.message-audio-block > button {
+  padding: 5px 7px;
+  text-align: start;
+}
+
+.message-audio-transcript {
+  margin: 4px 6px 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--audio-outline);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@container audio-composer (max-width: 190px) {
+  .compact-chat-surface-frame .audio-message-strip {
+    gap: 4px;
+    padding-inline-start: 3px;
+  }
+
+  .compact-chat-surface-frame .audio-message-strip > .audio-message-track {
+    margin-inline: 0;
+  }
+
+  .compact-chat-surface-frame .audio-message-strip .audio-message-play {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+
+  .compact-chat-surface-frame .audio-message-send-label {
+    display: none;
+  }
+
+  /* 窄到发送只留图标：用样式库的肉垫（和圆钮发送时的肉垫同一个）。原来拿 send_new_icon.png 当遮罩，那张图是实心圆底，只剩一个圆点 */
+  .compact-chat-surface-frame .audio-message-send::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+  }
+}
+
+@container audio-composer (max-width: 140px) {
+  .compact-chat-surface-frame .audio-message-strip {
+    gap: 3px;
+    padding-inline: 2px;
+  }
+
+  .compact-chat-surface-frame .audio-message-clock {
+    gap: 4px;
+  }
+
+  .compact-chat-surface-frame .audio-message-strip .audio-message-play {
+    padding-inline: 4px;
+  }
+
+  .compact-chat-surface-frame .audio-message-strip .audio-message-cancel {
+    width: 30px;
+  }
+
+  .compact-chat-surface-frame .audio-message-strip :is(.audio-message-stop, .audio-message-send) {
+    min-width: 30px;
+    padding-inline: 6px;
+  }
+}
+
+.composer-input-shell:has(.composer-send-actions .audio-message-composer[data-audio-message-active="true"]) {
+  min-height: 0;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.composer-input-shell:has(.audio-message-composer[data-audio-message-active="true"]) > .composer-input,
+.composer-bottom-bar:has(.audio-message-composer[data-audio-message-active="true"]) > .composer-bottom-tools {
+  display: none;
+}
+
+.composer-bottom-bar:has(.audio-message-composer[data-audio-message-active="true"]) {
+  padding: 0;
+}
+
+.composer-send-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.composer-send-actions > .audio-message-composer {
+  flex-shrink: 1;
+}
+
+.audio-message-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.audio-message-announcement[data-visible="true"] {
+  position: fixed;
+  inset-block-start: calc(12px + env(safe-area-inset-top, 0px));
+  inset-inline: 12px;
+  z-index: 100004;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(28rem, calc(100% - 24px));
+  height: auto;
+  margin-inline: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--audio-outline);
+  border-radius: 10px;
+  background: var(--audio-surface);
+  color: var(--audio-ink);
+  box-shadow: 0 4px 14px rgba(20, 34, 48, 0.18);
+  font-size: 12px;
+  line-height: 1.45;
+  clip-path: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.composer-bottom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0 10px;
+}
+
+.composer-send-actions:has(.audio-message-composer[data-audio-message-active="true"]) {
+  flex: 1 0 100%;
+}
+
+.composer-send-actions > .audio-message-composer[data-audio-message-active="true"] {
+  flex: 1;
+  container: audio-composer / inline-size;
+}
+
+.composer-bottom-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-tool-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--nts-button-bg, transparent);
+  color: var(--nts-button-text, ButtonText);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.composer-tool-btn:hover {
+  background: var(--nts-button-hover-bg, rgba(68, 183, 254, 0.1));
+}
+
+.composer-emoji-btn.is-active {
+  background: rgba(68, 183, 254, 0.18);
+}
+
+.composer-tool-clear-btn {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  border-radius: 999px;
+  background: #44b7fe;
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(35, 116, 190, 0.28);
+  transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.composer-tool-clear-btn::before,
+.composer-tool-clear-btn::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 50%;
+  height: 1.5px;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: center;
+}
+
+.composer-tool-clear-btn::before {
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.composer-tool-clear-btn::after {
+  transform: translateY(-50%) rotate(-45deg);
+}
+
+.composer-tool-clear-btn:hover {
+  background: #229ceb;
+  transform: scale(1.08);
+  box-shadow: 0 3px 8px rgba(35, 116, 190, 0.34);
+}
+
+.composer-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.composer-tool-btn img {
+  width: 24px;
+  height: 24px;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.composer-tool-divider {
+  color: rgba(127, 144, 170, 0.35);
+  font-size: 1rem;
+  line-height: 1;
+  user-select: none;
+  padding: 0 2px;
+}
+
+/* ===== Composer overflow ··· menu (compact 模式下右 4 按钮折叠) ===== */
+
+/* expanded 态下右 4 按钮容器：整体作为一个单位伸缩。
+   transform-origin 锁在左边——展开时右边缘向右拉开，
+   折叠时右边缘向左压回 ··· 所在的位置（视觉像窗帘从右往左拉到左边）。 */
+.composer-tools-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  transform-origin: left center;
+  animation: composerToolsExpand 0.28s cubic-bezier(0.2, 0.85, 0.2, 1.0) both;
+}
+
+/* 离场：scaleX 1 → 0 整体向左折叠。
+   关键：同时动画 width，让 layout 也跟着收缩，否则 transform 不影响布局，
+   发送按钮在动画期间会被原宽度的元素一直顶住直到动画结束。
+   --collapse-from-width 由 React 在 expanded → collapsing 切换瞬间写入。
+   .is-leaving 特异性比上面基础规则高，安全覆盖入场 keyframes。 */
+.composer-tools-right.is-leaving {
+  overflow: hidden;
+  animation: composerToolsCollapse 0.26s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes composerToolsExpand {
+  from {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes composerToolsCollapse {
+  from {
+    opacity: 1;
+    width: var(--collapse-from-width, auto);
+    transform: scaleX(1);
+  }
+  to {
+    opacity: 0;
+    width: 0;
+    transform: scaleX(0);
+  }
+}
+
+.composer-overflow-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  /* 切到 compact 时 ··· 按钮的入场动画 */
+  animation: composerOverflowBtnEnter 0.28s cubic-bezier(0.2, 0.85, 0.2, 1.1) both;
+}
+
+/* expanding 阶段 ··· 按钮的退场动画（特异性比基础规则高，覆盖入场 keyframes） */
+.composer-overflow-menu.is-leaving {
+  animation: composerOverflowBtnLeave 0.20s cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+
+@keyframes composerOverflowBtnEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.5) rotate(-45deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.06) rotate(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+}
+
+@keyframes composerOverflowBtnLeave {
+  from {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.5) rotate(45deg);
+  }
+}
+
+/* 用户偏好减少动画时跳过过渡 */
+@media (prefers-reduced-motion: reduce) {
+  .composer-tools-right,
+  .composer-tools-right > *,
+  .composer-tools-right.is-leaving,
+  .composer-tools-right.is-leaving > *,
+  .composer-overflow-menu,
+  .composer-overflow-menu.is-leaving,
+  .composer-overflow-popover,
+  .composer-galgame-options.is-loading .composer-galgame-option {
+    animation: none !important;
+  }
+}
+
+.composer-overflow-btn {
+  color: var(--nts-button-text, #4a6478);
+}
+
+.composer-overflow-btn svg {
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+
+.composer-overflow-btn.is-active {
+  background: rgba(68, 183, 254, 0.18);
+}
+
+/* 折叠面板：从 ··· 按钮上方弹出（输入栏在底部，向下会出窗口）。
+   4 个按钮垂直堆叠，保持 32×32 尺寸，hover 区域不变。 */
+.composer-overflow-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  /* 0.85 而非 0.96：让 backdrop-filter blur 有可见底色可虚化，
+     真正出现毛玻璃效果而不是浪费一层合成开销喵～ */
+  background: var(--nts-popover-bg, rgba(255, 255, 255, 0.85));
+  color: var(--nts-popover-text, inherit);
+  border: var(--chat-theme-popover-border, 1px solid rgba(127, 144, 170, 0.18));
+  border-radius: var(--nts-popover-radius, 12px);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.06);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: composerOverflowAppear 0.18s cubic-bezier(0.2, 0.9, 0.2, 1.05) both;
+  transform-origin: bottom right;
+}
+
+@keyframes composerOverflowAppear {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.composer-overflow-popover .composer-tool-btn {
+  color: var(--nts-button-text, var(--nts-popover-text, ButtonText));
+}
+
+/* 折叠面板内的工具菜单包装（emoji 子弹窗仍向上弹出，不受影响） */
+.composer-overflow-popover .composer-tool-menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

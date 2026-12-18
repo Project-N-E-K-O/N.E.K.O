@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tests.chat_styles import read_chat_styles
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -58,9 +60,7 @@ def test_system_chip_renders_its_source_label() -> None:
     bubble = (ROOT / "frontend/react-neko-chat/src/MessageBubble.tsx").read_text(
         encoding="utf-8"
     )
-    styles = (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(
-        encoding="utf-8"
-    )
+    styles = read_chat_styles()
 
     system_branch = bubble.split("if (message.role === 'system')", 1)[1].split(
         "const streaming", 1
