@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -317,3 +318,33 @@ def test_cast_binding_is_located_by_character_id_not_by_name(tmp_path, monkeypat
     ]
     assert numeric_theater_router._current_catgirl_binding(manager, None)["character_id"] == _CURRENT_ID
     assert numeric_theater_router._current_catgirl_binding(manager, _CURRENT_ID)["character_id"] == _CURRENT_ID
+
+
+def test_forget_holds_the_character_lock_only_for_a_cast_target(tmp_path, monkeypatch):
+    """The by-name memory call is fenced by the character lock for a cast target only."""
+
+    _manager, client = _cast_client(tmp_path, monkeypatch)
+    observed = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/forget"):
+            observed.append(numeric_theater_router.character_config_mutation_lock.locked())
+            return SimpleNamespace(
+                is_success=True, content=b"{}",
+                json=lambda: {"ok": True, "forget_marker": "marker_1"},
+            )
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    with client:
+        _enable_casting(client, True, _CAST_ID)
+        cast = client.post(f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CAST_ID})
+        current = client.post(f"{_BASE}/memory/forget", json={"story_id": _STORY_ID, "character_id": _CURRENT_ID})
+
+    assert cast.status_code == 200, cast.text
+    assert current.status_code == 200, current.text
+    # A cast target may not be the character a rename of that name would move to, so its
+    # memory round trip stays inside character_config_mutation_lock. The current character
+    # keeps the released-lock path.
+    assert observed == [True, False]
+

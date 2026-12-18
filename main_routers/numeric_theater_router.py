@@ -2703,8 +2703,18 @@ async def forget_numeric_story_memory(request: Request):
         from utils.internal_http_client import get_internal_http_client
 
         # Forgetting writes character memory and serializes with renaming; independent story locks do not require package existence.
-        async with _memory_operation_lock(config_manager, story_id):
-            async with character_config_mutation_lock, numeric_v2_story_session_guard(
+        # The memory call below is addressed by name, so a rename that lands while it is in flight can
+        # hand the old name to another character. A cast target is exactly the case this route newly
+        # allows, so it holds the character lock across the whole flow; the current character keeps
+        # the released-lock path (the memory service may wait behind its /settle compression).
+        try:
+            cast_target = expected_character_id != numeric_v2_catgirl_binding(config_manager)["character_id"]
+        except Exception:
+            # Unreadable character config: take the safer path and let the by-id check below report it.
+            cast_target = True
+
+        async def _forget_story_memory(*, character_lock_held: bool):
+            async with (nullcontext() if character_lock_held else character_config_mutation_lock), numeric_v2_story_session_guard(
                 _numeric_root(config_manager),
                 story_id,
             ):
@@ -2745,9 +2755,9 @@ async def forget_numeric_story_memory(request: Request):
                         )
             await _drain_queued_retractions(config_manager, archive_store, binding)
             await _retract_forgotten_attempts(binding, in_flight)
-            # The durable intent above makes every later step retryable, so the
-            # memory round trip runs without the global character lock (the memory
-            # service may wait behind /settle compression for this character).
+            # The durable intent above makes every later step retryable. The current
+            # character's round trip runs without the global character lock (the memory
+            # service may wait behind /settle compression for it); a cast target holds it.
             response = await get_internal_http_client().post(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/"
                 f"{quote(binding['catgirl_name'], safe='')}/theater/forget",
@@ -2763,7 +2773,7 @@ async def forget_numeric_story_memory(request: Request):
                 or not forget_marker.strip()
             ):
                 return _error("numeric_theater_memory_forget_failed", 502)
-            async with character_config_mutation_lock, numeric_v2_story_session_guard(
+            async with (nullcontext() if character_lock_held else character_config_mutation_lock), numeric_v2_story_session_guard(
                 _numeric_root(config_manager),
                 story_id,
             ):
@@ -2797,13 +2807,19 @@ async def forget_numeric_story_memory(request: Request):
                     await archive_store.aupdate(skipped, status="skipped")
                 # Removing the intent is the last step; every preceding operation is retryable.
                 await archive_store.mutate(archive_store.complete_forget, story_id, binding["character_id"])
-        return {
-            "ok": True,
-            "removed_recent": int(data.get("removed_recent") or 0),
-            "removed_time_index": int(data.get("removed_time_index") or 0),
-            "removed_archives": removed_archives,
-            "removed_receipts": removed_receipts,
-        }
+            return {
+                "ok": True,
+                "removed_recent": int(data.get("removed_recent") or 0),
+                "removed_time_index": int(data.get("removed_time_index") or 0),
+                "removed_archives": removed_archives,
+                "removed_receipts": removed_receipts,
+            }
+
+        async with _memory_operation_lock(config_manager, story_id):
+            if cast_target:
+                async with character_config_mutation_lock:
+                    return await _forget_story_memory(character_lock_held=True)
+            return await _forget_story_memory(character_lock_held=False)
     except (NumericV2PackageError, NumericV2PackageNotFoundError) as exc:
         return _package_error(exc)
     except MaintenanceModeError:
