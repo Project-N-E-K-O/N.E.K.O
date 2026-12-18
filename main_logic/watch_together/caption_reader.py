@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from config.prompts.prompts_watch_together import WATCH_TOGETHER_CAPTION_DIRECTOR
 from utils.tokenize import atruncate_to_tokens
@@ -64,7 +64,7 @@ def _words(text: str) -> str:
 _WORD_CHAR = re.compile(r"[a-zA-Z0-9_\u00c0-\u024f\u0300-\u036f\u0400-\u052f\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]")
 
 
-def _quoted(quote: str, text: str) -> bool:
+def _quote_offsets(quote: str, text: str) -> Iterator[int]:
     """An exact span must not cut a name or number out of a longer token."""
     start = text.find(quote)
     while start >= 0:
@@ -72,9 +72,12 @@ def _quoted(quote: str, text: str) -> bool:
         left = start and _WORD_CHAR.match(text[start - 1]) and _WORD_CHAR.match(quote[0])
         right = end < len(text) and _WORD_CHAR.match(text[end]) and _WORD_CHAR.match(quote[-1])
         if not left and not right:
-            return True
+            yield start
         start = text.find(quote, start + 1)
-    return False
+
+
+def _quoted(quote: str, text: str) -> bool:
+    return next(_quote_offsets(quote, text), None) is not None
 
 
 # Compare whole written figures, never digits cut out of scores, clocks or
@@ -161,6 +164,30 @@ def _live_premise(changes, intervening) -> bool:
     return active
 
 
+def _ordered_mentions(labels, rows) -> bool:
+    """Require distinct whole mentions, in the stated order within each cited row."""
+    missing = set(labels)
+    # Prefer the reveal. A name in the setup cannot override the order of
+    # participants already present together in the last cue.
+    for row in reversed(rows):
+        spans = ((start, -len(label), name) for name, label in labels.items()
+                 for start in _quote_offsets(label, row))
+        found = {}
+        end = 0
+        for start, neg_length, name in sorted(spans):
+            # At a shared start the longer label owns the span, even for
+            # scripts without visible word boundaries.
+            if start >= end:
+                found.setdefault(name, None)
+                end = start - neg_length
+        if list(found) != [name for name in labels if name in found]:
+            return False
+        missing.difference_update(found)
+        if not missing:
+            return True
+    return not missing
+
+
 def _roles(values, *rows, translated=False):
     """Signed, ordered roles use literal names. Do not infer facts from surface wording."""
     if not isinstance(values, list) or len(values) > 6:
@@ -174,12 +201,12 @@ def _roles(values, *rows, translated=False):
         if separator and (not translated or "=" in alias):
             return None
         label = alias if separator else name
-        if (not _span(name) or not _span(label) or name in roles or label.casefold() in displayed
-                or not any(_quoted(label, row) for row in rows)):
+        if (not _span(name) or not _span(label) or name in roles or label.casefold() in displayed):
             return None
         roles[name] = item[0], label
         displayed.add(label.casefold())
-    return roles
+    labels = {name: label for name, (_, label) in roles.items()}
+    return roles if _ordered_mentions(labels, rows) else None
 
 
 def _span(value) -> bool:
@@ -231,8 +258,6 @@ def _consistent(value, pair) -> bool:
     # Compare the source identities, but find their offsets in the spoken language.
     labels = {name: label for name, (_, label) in claims.items()}
     if any(_quoted(name, line) and labels.get(name) != name for name in facts):
-        return False
-    if sorted(labels, key=lambda name: line.index(labels[name])) != list(claims):
         return False
     if not claims and not isinstance(evidence[0], list):
         return False

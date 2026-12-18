@@ -244,6 +244,7 @@ class _Draft:
     start_s: float
     stamp: tuple
     continuation: bool
+    edited_at: float | None = None
 
     def matches(self, cue: Cue) -> bool:
         return self.key == cue.key and self.start_s == cue.start_s
@@ -327,6 +328,7 @@ class CaptionActivity:
 
     def close(self) -> None:
         self._closed = True
+        self._draft = None
         self._handoff = None
         self._silent = None
         self._retire_fragment()
@@ -456,9 +458,9 @@ class CaptionActivity:
         if not self._budget.available():
             self._budget.suppressed += 1
             return None
-        if kind == "context" and result.end_s is not None:
-            # Admission is speculative. Only a stable edit can resubmit
-            # this cue if the request never makes it past preflight.
+        if result.end_s is not None:
+            # A native reading stays editable until before_request spends its
+            # slot. This also applies when an edit promoted it to a highlight.
             self._draft = _Draft(result.key, result.start_s, activity_stamp(self._manager), continuation)
         else:
             self._last = (result.key, result.start_s)
@@ -492,12 +494,27 @@ class CaptionActivity:
         if pending and self._stamp is not None and self._stamp != stamp:
             self.withdraw()
 
-    def editable(self, cue: Cue) -> bool:
-        return (
-            self._draft is not None and self._draft.matches(cue)
-            and self._draft.stamp == activity_stamp(self._manager)
-            and self._welcome()
-        )
+    def revise_native(self, previous: Cue, cue: Cue, position: float) -> None:
+        """A correction changes only the unspent draft for this playback."""
+        draft = self._draft
+        if draft is None or not draft.matches(cue):
+            # Already dispatched or interrupted. Retire the original version.
+            self.withdraw()
+        elif previous.text != cue.text or draft.edited_at is not None:
+            self._draft = replace(draft, edited_at=position)
+
+    def confirm_edit(self, cue: Cue, position: float, until_s: float) -> None:
+        """Confirm the latest edit on an advancing observation or the actual end."""
+        draft = self._draft
+        if draft is None or draft.edited_at is None or position <= draft.edited_at:
+            return
+        if not draft.matches(cue) or draft.stamp != activity_stamp(self._manager) or not self._welcome():
+            self.withdraw()
+            return
+        # The old preparation owns the slot until _finished. Leave the draft
+        # intact for the next player observation. Never dispatch from cleanup.
+        if self._task is None:
+            self.offer(cue, until_s=until_s)
 
     def _finished(self, task: asyncio.Task) -> None:
         if self._task is task:

@@ -720,3 +720,45 @@ async def test_translated_roles_preserve_participant_order(monkeypatch, roles, k
     _, client = _stub(monkeypatch, json.dumps(reply))
     assert await _run(lines=lines) == (reply if keep else None)
     client.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.parametrize("setup,ending,earlier,now,line,focus,roles,mentions,keep", [
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
+     "Mira gave Lila it!", "gave", ["+Mira", "+Lila"], ["+Mira", "+Lila"], False),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
+     "Mira gave Lila it?", "gave", ["+Lila", "+Mira"], [], True),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
+     "Mira gave Lila it?", "gave", ["+Lila", "+Mira"], ["+Lila", "+Mira"], False),
+    ("柏舟找谁借琴？", "夏树把提琴借给了柏舟。", "柏舟", "借给",
+     "夏树这回竟借琴给柏舟。", "借琴", ["+夏树", "-柏舟"], ["+夏树", "-柏舟"], True),
+    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
+     "安娜收到笔了！", "收到", ["+Ann", "+Anna"], ["+Ann=安", "+Anna=安娜"], False),
+    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
+     "安真的把笔送给安娜了！", "送给", ["+Ann", "+Anna"], ["+Ann=安", "+Anna=安娜"], True),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
+     "莉拉把笔送给米拉了！", "送给", ["+Lila", "+Mira"], ["+Lila=莉拉", "+Mira=米拉"], True),
+    ("Did Mira need a pen?", "Lila gave Mira a pen.", "Mira", "gave",
+     "米拉把笔送给莉拉了！", "送给", ["+Mira", "+Lila"], ["+Mira=米拉", "+Lila=莉拉"], False),
+    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
+     "Anna gave Ann it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], False),
+    ("Ann needs a pen.", "Ann gave Anna a pen.", "Ann", "gave",
+     "Ann gave Anna it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], True),
+    ("Ann needs a pen.", "Anna gave Ann a pen.", "Ann", "gave",
+     "Anna gave Ann it!", "gave", ["+Anna", "+Ann"], ["+Anna", "+Ann"], True),
+    ("Ann needs a pen.", "Anna gave Ann a pen.", "Ann", "gave",
+     "Ann gave Anna it!", "gave", ["+Ann", "+Anna"], ["+Ann", "+Anna"], False),
+    ("Кот нужен?", "Котик позвал Кот домой.", "Кот", "позвал",
+     "Кот позвал Котик сюда!", "позвал", ["+Кот", "+Котик"], ["+Кот", "+Котик"], False),
+    ("给谁？", "安娜把书递给安。", "给谁", "递给",
+     "Anna lent Ann a book!", "lent", ["+安娜", "+安"], ["+安娜=Anna", "+安=Ann"], True),
+    ("给谁？", "安娜把书递给安。", "给谁", "递给",
+     "Ann lent Anna a book!", "lent", ["+安娜", "+安"], ["+安娜=Anna", "+安=Ann"], False),
+])
+async def test_roles_follow_whole_mentions_in_cited_and_displayed_text(
+    monkeypatch, setup, ending, earlier, now, line, focus, roles, mentions, keep,
+):
+    reply = dict(setup=0, earlier=earlier, now=now, relation="answer", line=line,
+                 facts=[now, *roles], claims=[focus, *mentions], changes=[])
+    _, client = _stub(monkeypatch, json.dumps(reply))
+    assert await _run(lines=(setup, ending), length="expanded") == (reply if keep else None)
+    client.ainvoke.assert_awaited_once()

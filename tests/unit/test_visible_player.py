@@ -556,3 +556,80 @@ async def test_only_parallel_subtitles_require_a_paired_reveal(player, question,
     p.send(1, dict(key="3", start=1, end=1.5, text=answer))
     await asyncio.sleep(0)
     assert p.calls == ([(question, unfinished, answer)] if admit else [])
+
+
+@pytest.mark.parametrize("first_text", ["门铃响了。", "结果门铃响了。"])
+@pytest.mark.parametrize("boundary", [
+    "advance", "gap", "another_edit", "interrupt", "spent", "pause", "seek", "speech", "expired", "retired",
+])
+async def test_native_edit_during_preparation_needs_a_fresh_observation(player, monkeypatch, first_text, boundary):
+    p = player
+    preparing, release = asyncio.Event(), asyncio.Event()
+    builds = []
+
+    async def review(**kw):
+        builds.append(kw["lines"])
+        if len(builds) == 1:
+            if boundary == "spent" and kw["before_request"]():
+                p.calls.append(kw["lines"])
+            preparing.set()
+            await release.wait()
+        if kw["before_request"]():
+            p.calls.append(kw["lines"])
+            return {"setup": 0, "line": "盒子里还有客人！", "relation": "contrast"}
+
+    monkeypatch.setattr(caption_reader, "review", review)
+    setup = dict(p.a, text="纸箱放好了。")
+    first = dict(p.b, text=first_text)
+    revised = dict(first, text="结果送来一只猫。")
+    p.send(0, setup, "resume")
+    p.send(.5, first)
+    old = p.host._reader._task
+    await asyncio.wait_for(preparing.wait(), 1)
+    try:
+        p.send(.6, revised)
+        p.send(.7, revised)
+        if boundary == "another_edit":
+            revised = dict(revised, text="原来是两只猫！")
+            p.send(.75, revised)
+            p.send(.8, revised)
+        if boundary == "interrupt":
+            p.host.interrupt()
+        elif boundary == "pause":
+            p.send(kind="pause")
+        elif boundary == "seek":
+            p.send(12, kind="resume")
+        elif boundary == "speech":
+            p.manager.session._client_vad_active = True
+            p.send(.8, revised)
+            p.manager.session._client_vad_active = False
+        elif boundary == "expired":
+            for step in range(7):
+                p.send(1 + step / 4)
+        elif boundary == "retired":
+            p.manager._role_runtime.revoke()
+        await asyncio.sleep(0)
+        assert len(builds) == 1 and p.budget.attempts == int(boundary == "spent")
+    finally:
+        release.set()
+        await asyncio.gather(old, return_exceptions=True)
+
+    assert not p.budget._busy
+    assert len(builds) == 1  # Releasing the shared slot cannot initiate a new reading.
+    if boundary == "expired":
+        p.send(2.75)
+    elif boundary == "seek":
+        p.send(12.25)
+    elif boundary != "pause":
+        if boundary != "gap":
+            p.send(.9, revised)
+            await asyncio.sleep(0)
+        p.send(1)
+    await asyncio.sleep(0)
+    if boundary in {"advance", "gap", "another_edit"}:
+        assert p.calls == [(setup["text"], revised["text"])]
+        assert p.host.read() and len(builds) == 2
+    else:
+        assert p.calls == ([(setup["text"], first["text"])] if boundary == "spent" else [])
+        assert not p.host.read() and len(builds) == 1
+    assert p.budget.attempts == len(p.calls)
