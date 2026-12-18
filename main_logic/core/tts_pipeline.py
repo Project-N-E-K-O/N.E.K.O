@@ -20,12 +20,10 @@ decisions still come from the worker registry through the core facade.
 
 import asyncio
 import json
-from queue import Queue
 
 from main_logic import core as _core_facade
 from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
 from main_logic.session_state import reset_manager_tts_done, set_manager_tts_done_flags
-from main_logic.tts_client import TTS_PROVIDER_REGISTRY, worker_supports_preconnect
 
 from ._collaborator import SessionCollaborator
 from ._shared import (
@@ -469,21 +467,21 @@ class TtsPipelineCoordinator(SessionCollaborator):
         # and needs clean text, making normalization useful.
         # Note: 'free' is absent from registry → meta None → fallthrough enables normalizer,
         # because overseas free uses Gemini and needs CJK space cleanup.
-        meta = TTS_PROVIDER_REGISTRY.get(provider_key) if provider_key else None
+        meta = bridge.TTS_PROVIDER_REGISTRY.get(provider_key) if provider_key else None
         host._tts_normalize_enabled = not meta or meta.category != "ws_bistream"
         # Send text-idle soft flush only to workers recognizing this sentinel (capability in registry).
         host._tts_soft_flush_supported = bool(meta and meta.soft_flush)
         # Read off the worker callable rather than the registry: 'free' runs the
         # Step protocol but is deliberately absent from TTS_PROVIDER_REGISTRY.
         # Unwraps functools.partial (ElevenLabs binds its base URL that way).
-        host._tts_preconnect_supported = worker_supports_preconnect(tts_worker)
+        host._tts_preconnect_supported = bridge.worker_supports_preconnect(tts_worker)
         host._cancel_tts_soft_flush()
         host._tts_replay_progress_supported = bool(
             meta and meta.category == "http_sentence"
         )
 
-        host.tts_request_queue = Queue()
-        host.tts_response_queue = Queue()
+        host.tts_request_queue = bridge.Queue()
+        host.tts_response_queue = bridge.Queue()
 
         host.tts_thread = bridge.Thread(
             target=tts_worker,
@@ -721,7 +719,7 @@ class TtsPipelineCoordinator(SessionCollaborator):
         """Cancel pending TTS respawn task and clear error/cooldown state.
 
         Safe to call whether or not a session is active.  When called from
-        within an ``async with self.lock`` block the cancellation of
+        within an ``async with host.lock`` block the cancellation of
         ``_tts_respawn_task`` is race-free; outside the lock the worst case
         is a harmless double-cancel.
         """

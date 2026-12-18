@@ -57,6 +57,7 @@ from main_logic.tts_client import (
     TTS_SOFT_FLUSH_SENTINEL,
     TTS_PRECONNECT_SENTINEL,
     TTS_PROVIDER_REGISTRY,
+    worker_supports_preconnect,  # noqa: F401 - late-bound by tts_pipeline
 )
 from utils.config_manager import get_reserved, is_default_free_voice_id
 from utils.tts.native_voice_registry import (

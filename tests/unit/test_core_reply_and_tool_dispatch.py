@@ -116,3 +116,22 @@ async def test_tool_sync_binds_each_session_and_resolves_latest_handler():
         call = object()
         await handler(call)
         manager._on_tool_call.assert_awaited_with(call, invoking_session=session)
+
+
+def test_turn_carry_and_tool_continuation_keep_their_original_patch_points(monkeypatch):
+    from main_logic.core import tool_calling
+    from main_logic.toolkit import turn_check
+
+    manager = _host()
+    manager._begin_reply_turn(speech_id="first")
+    manager.current_speech_id = "second"
+    carry_reply = Mock()
+    carry_tool = Mock()
+    monkeypatch.setattr(turn_check, "carry_user_turn_serial", carry_reply)
+    monkeypatch.setattr(tool_calling, "carry_user_turn_serial", carry_tool)
+
+    manager._carry_reply_turn("first")
+    carry_reply.assert_called_once_with(manager, "first", "second", pin_unknown=True)
+    manager._tool_call_turn_ids["second"] = "user"
+    manager._link_tool_continuation("second", "third")
+    carry_tool.assert_called_once_with(manager, "second", "third", pin_unknown=True)
