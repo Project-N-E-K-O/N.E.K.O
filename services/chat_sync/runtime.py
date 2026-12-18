@@ -61,6 +61,14 @@ class AutomaticRoleInactive(Exception):
     """End an automatic pass without revoking consent or recording a failure."""
 
 
+class _ForgetFileError(Exception):
+    """Carry a long-term file cleanup OSError out of writer.locked() without quarantining the writer."""
+
+    def __init__(self, cause: OSError):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 class ChatSyncServiceError(ValueError):
     """Keep safe HTTP retry metadata without retaining an untrusted error body."""
 
@@ -1089,37 +1097,49 @@ class DesktopChatSyncRuntime:
         if not uid:
             return None
         directory = self.state.path.parent
-        with self._commit_lock, self.writer.locked():
-            if self._closing:
-                return None
-            current = self.state.binding(uid)
-            if current is None:
-                return None
-            if expected_binding is not None and current != expected_binding:
-                return None
-            domain = ChatDomain(current["owner_id"], uid).key()
-            if skip_if_unfinished_import and self.profiles.store.unfinished_import(domain) is not None:
-                return None
-            # Step 1: disable sync immediately so no worker can pick up outbound work.
-            disabled = self.state.disable_for_local_delete(uid, expected_binding=current)
-            if disabled is None:
-                return None
-            # Step 2: clear outbound queues BEFORE stamping local_deleted_at so a crash
-            # between steps leaves local_deleted_at NULL and restarts re-run queue cleanup.
-            with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
-                for table in ("chat_pending", "chat_batches", "chat_deletions"):
-                    conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
-            with closing(store_connection(directory / "profiles.sqlite3")) as conn, conn:
-                conn.execute("DELETE FROM profile_outbox WHERE domain=?", (domain,))
-                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_state'").fetchone():
-                    conn.execute("DELETE FROM model_state WHERE domain=?", (domain,))
-            with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
-                conn.execute("DELETE FROM source_history_members WHERE task_id IN "
-                             "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
-                for table in ("source_history_tasks", "source_unbound"):
-                    conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
-            # Step 3: stamp tombstone only after outbound queues are durably cleared.
-            return self.state.mark_local_deleted(uid, self.scheduler.clock(), expected_binding=disabled)
+        try:
+            with self._commit_lock, self.writer.locked():
+                if self._closing:
+                    return None
+                current = self.state.binding(uid)
+                if current is None:
+                    return None
+                if expected_binding is not None and current != expected_binding:
+                    return None
+                domain = ChatDomain(current["owner_id"], uid).key()
+                if skip_if_unfinished_import and self.profiles.store.unfinished_import(domain) is not None:
+                    return None
+                # Step 1: disable sync immediately so no worker can pick up outbound work.
+                disabled = self.state.disable_for_local_delete(uid, expected_binding=current)
+                if disabled is None:
+                    return None
+                # Step 2: clear outbound queues BEFORE stamping local_deleted_at so a crash
+                # between steps leaves local_deleted_at NULL and restarts re-run queue cleanup.
+                with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
+                    for table in ("chat_pending", "chat_batches", "chat_deletions"):
+                        conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+                with closing(store_connection(directory / "profiles.sqlite3")) as conn, conn:
+                    conn.execute("DELETE FROM profile_outbox WHERE domain=?", (domain,))
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_state'").fetchone():
+                        conn.execute("DELETE FROM model_state WHERE domain=?", (domain,))
+                with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:
+                    conn.execute("DELETE FROM source_history_members WHERE task_id IN "
+                                 "(SELECT task_id FROM source_history_tasks WHERE uid=?)", (uid,))
+                    for table in ("source_history_tasks", "source_unbound"):
+                        conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+                if self.recent_memory is not None:
+                    with closing(self.state._connect()) as conn, conn:
+                        for table in ("recent_memory_state", "recent_memory_preferences", "recent_memory_apply"):
+                            conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
+                if self.long_term_memory is not None:
+                    try:
+                        self.long_term_memory.adapter.forget(uid)
+                    except OSError as exc:
+                        raise _ForgetFileError(exc) from None
+                # Step 3: stamp tombstone only after outbound queues are durably cleared.
+                return self.state.mark_local_deleted(uid, self.scheduler.clock(), expected_binding=disabled)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
 
     async def on_character_deleted(self, uid: str) -> bool:
         """Record a local character deletion tombstone without deleting the cloud copy."""
@@ -1286,6 +1306,14 @@ class DesktopChatSyncRuntime:
                 for table in ("outage_originals", "outage_deletions"):
                     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                         conn.execute(f"DELETE FROM {table} WHERE uid=?", (uid,))
+        # Clear local long-term memory sync files BEFORE removing bindings/intents so an
+        # I/O failure leaves the binding intact for retry instead of stranding files,
+        # without quarantining the writer gate.
+        if self.long_term_memory is not None:
+            try:
+                self.long_term_memory.adapter.forget(uid)
+            except OSError as exc:
+                raise _ForgetFileError(exc) from None
         with closing(self.state._connect()) as conn, conn:
             if self.recent_memory is not None:
                 for table in ('recent_memory_state', 'recent_memory_preferences', 'recent_memory_apply'):
@@ -1293,33 +1321,37 @@ class DesktopChatSyncRuntime:
             tables = ("sync_new_roles", "sync_choices", "sync_bindings", "sync_cloud_deletions") if delete_binding else ("sync_new_roles", "sync_choices")
             for table in tables:
                 conn.execute(f"DELETE FROM {table} WHERE character_uid=?", (uid,))
-        if self.long_term_memory is not None:
-            self.long_term_memory.adapter.forget(uid)
 
     def _purge_retired_character(self, binding, fingerprint, epoch):
         """Erase this role's sync copies before forgetting its retryable association."""
         uid = binding["character_uid"]
         domain = ChatDomain(binding["owner_id"], uid).key()
-        with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
-            self.writer.require_epoch(epoch)
-            if self.state.binding(uid) != binding:
-                raise ValueError("chat_sync_binding_changed")
-            self._purge_domain_data(uid, domain, delete_binding=True)
+        try:
+            with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                self.writer.require_epoch(epoch)
+                if self.state.binding(uid) != binding:
+                    raise ValueError("chat_sync_binding_changed")
+                self._purge_domain_data(uid, domain, delete_binding=True)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
         self.models.cleanup_cache(force=True)
 
     def _purge_cloud_deleted_character(self, owner_id: str, uid: str, operation_id: str, fingerprint: str, epoch):
         """Erase sync copies and intent after an explicit unbound cloud deletion succeeds."""
         domain = ChatDomain(owner_id, uid).key()
-        with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
-            self.writer.require_epoch(epoch)
-            current = self.state.binding(uid)
-            if current is not None:
-                if current["owner_id"] != owner_id:
-                    raise ValueError("chat_sync_account_mismatch")
-                if current.get("local_deleted_at") is None:
-                    raise ValueError("chat_sync_delete_bound_forbidden")
-            self._purge_domain_data(uid, domain, delete_binding=current is not None)
-            self.state.clear_cloud_deletion(owner_id, uid, operation_id)
+        try:
+            with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
+                self.writer.require_epoch(epoch)
+                current = self.state.binding(uid)
+                if current is not None:
+                    if current["owner_id"] != owner_id:
+                        raise ValueError("chat_sync_account_mismatch")
+                    if current.get("local_deleted_at") is None:
+                        raise ValueError("chat_sync_delete_bound_forbidden")
+                self._purge_domain_data(uid, domain, delete_binding=current is not None)
+                self.state.clear_cloud_deletion(owner_id, uid, operation_id)
+        except _ForgetFileError as exc:
+            raise exc.cause from None
         self.models.cleanup_cache(force=True)
 
     async def _automatic_channel(self, channel: str, presence: str) -> None:

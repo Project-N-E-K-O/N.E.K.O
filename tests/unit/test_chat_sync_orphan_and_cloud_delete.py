@@ -555,3 +555,91 @@ async def test_410_retirement_clears_stale_cloud_deletion_intent_and_queue_failu
             assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 0
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_maintenance_mode_error_is_normalized_for_orphan_scan_and_cloud_delete(tmp_path, config):
+    """MaintenanceModeError from authoritative config load must not crash scheduler_tick or allow cloud delete."""
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    runtime, service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        async def maintenance_load(**_kwargs):
+            raise MaintenanceModeError("maintenance_readonly")
+
+        config.aload_characters = maintenance_load
+
+        # Orphan migration and reconcile treat MaintenanceModeError as unavailable config, never crashing.
+        assert await runtime.migrate_orphan_bindings() == 0
+        assert runtime._orphan_migration_done is False
+        await runtime.reconcile_deleted_characters()
+        binding = runtime.state.binding(UID)
+        assert binding["enabled"] == 1
+        assert binding["local_deleted_at"] is None
+
+        # Cloud deletion fails closed with chat_sync_unavailable.
+        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+            await runtime.profiles.delete_cloud_role("8" * 32)
+        assert service.delete_calls == []
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_tombstone_clears_recent_and_long_term_memory_pending_and_purge_forgets_before_deleting_binding(tmp_path, config):
+    """Tombstoning clears recent/long-term memory outbound state; purge calls forget() before removing binding."""
+    from services.chat_sync.recent import RecentMemorySync
+
+    runtime, _service, _session = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        # Attach recent_memory and a mock long_term_memory adapter to verify cleanup & ordering.
+        recent_sync = RecentMemorySync(runtime.state.path, SimpleNamespace())
+        runtime.recent_memory = recent_sync
+        recent_sync.prepare(DOMAIN.key(), {"upserts": [{"id": "m1"}], "removedIds": []}, [{"id": "m1"}])
+        assert recent_sync.state(DOMAIN.key())["pending"] is not None
+
+        forgotten = []
+        fail_forget = {"flag": False}
+
+        def fake_forget(uid):
+            forgotten.append(uid)
+            if fail_forget["flag"]:
+                raise OSError("synthetic forget failure")
+
+        runtime.long_term_memory = SimpleNamespace(adapter=SimpleNamespace(forget=fake_forget))
+
+        # Local delete tombstone clears recent_memory_state.pending and calls long_term_memory.adapter.forget(uid).
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        assert recent_sync.state(DOMAIN.key())["pending"] is None
+        assert recent_sync.state(DOMAIN.key())["base"] == []
+        assert forgotten == [UID]
+
+        # If forget(uid) fails during _purge_cloud_deleted_character, sync_bindings and sync_cloud_deletions remain intact
+        # AND the writer is not quarantined, so a subsequent retry succeeds cleanly.
+        intent = runtime.state.get_or_create_cloud_deletion(OWNER, UID)
+        _, fingerprint = await runtime._session()
+        epoch = runtime.writer.epoch()
+        fail_forget["flag"] = True
+        with pytest.raises(OSError, match="synthetic forget failure"):
+            runtime._purge_cloud_deleted_character(OWNER, UID, intent["operation_id"], fingerprint, epoch)
+        assert runtime.state.binding(UID) is not None
+        with closing(runtime.state._connect()) as conn:
+            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 1
+
+        # Once forget(uid) succeeds, binding and deletion intent are deleted cleanly.
+        fail_forget["flag"] = False
+        runtime._purge_cloud_deleted_character(OWNER, UID, intent["operation_id"], fingerprint, epoch)
+        assert runtime.state.binding(UID) is None
+        with closing(runtime.state._connect()) as conn:
+            assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 0
+    finally:
+        await runtime.close()

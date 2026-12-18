@@ -51,7 +51,13 @@ async def aload_authoritative_characters(config) -> dict:
         candidate = get_runtime_path("characters.json")
         if isinstance(candidate, (str, os.PathLike)):
             kwargs["character_json_path"] = os.fspath(candidate)
-    characters = await aload(**kwargs)
+    try:
+        characters = await aload(**kwargs)
+    except RuntimeError as exc:
+        from utils.cloudsave_runtime import MaintenanceModeError
+        if isinstance(exc, MaintenanceModeError):
+            raise ValueError("chat_sync_unavailable") from exc
+        raise
     if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
         raise ValueError("character_config_not_authoritative")
     return characters
