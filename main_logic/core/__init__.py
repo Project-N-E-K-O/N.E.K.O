@@ -34,6 +34,8 @@ import path ``main_logic.core`` is unchanged):
   cleanup, explicit renewal orchestration, and memory settlement barriers.
 - ``proactive_context``: screen consent, capture requests and activity context.
 - ``proactive_stream``: proactive turn claims, output commits and playback gating.
+- ``session_shutdown``: disconnect, silence handling and ownership-aware cleanup.
+- ``client_bootstrap``: client construction, lifecycle callbacks and listener recovery.
 - ``manager``: ``LLMSessionManager`` -- ``__init__`` (the single home of
   every instance attribute) assembled from the domain mixin modules
   (``context_append``, ``focus``, ``tts_runtime``, ``turn``,
@@ -265,6 +267,8 @@ from .notices import (  # noqa: F401
 )
 from .proactive_context import ProactiveContextAssembler  # noqa: F401
 from .proactive_stream import ProactiveDeliveryCoordinator  # noqa: F401
+from .session_shutdown import SessionShutdownCoordinator  # noqa: F401
+from .client_bootstrap import ClientBootstrapCoordinator  # noqa: F401
 from .task_outcome import (  # noqa: F401
     ManagerTaskOutcomeHost,
     TaskOutcomeCoordinator,

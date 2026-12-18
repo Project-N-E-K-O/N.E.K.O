@@ -27,7 +27,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from websockets import exceptions as web_exceptions
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.session_state import (
@@ -37,25 +37,15 @@ from main_logic.session_state import (
     set_manager_session_active,
     set_manager_session_ready,
 )
-from main_logic.provider_failure_signals import (
-    CODES_REQUIRING_MSG_DETAIL,
-    classify_provider_failure_text,
-    extract_safety_violation_error_code,
-)
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
-    PASSIVE_MEDIA_MAX_RETRIES,
-    PASSIVE_MEDIA_RETRY_KEY,
-    PASSIVE_MEDIA_TRANSIENT_KEY,
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
     resolve_callback_delivery_ack,
 )
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
-from utils.game_route_state import get_active_game_route_generation_identity
-from queue import Empty
 from uuid import uuid4
 import httpx
 from ._shared import (
@@ -90,9 +80,20 @@ from .multimodal_turn import (
 )
 from .session_renewal import ManagerSessionRenewalHost, SessionRenewalCoordinator
 from .session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
+from .session_shutdown import SessionShutdownCoordinator
+from .client_bootstrap import ClientBootstrapCoordinator
+
 
 class LifecycleMixin:
     """Session lifecycle methods (see module docstring)."""
+
+    @property
+    def session_shutdown_coordinator(self) -> SessionShutdownCoordinator:
+        return SessionShutdownCoordinator.for_manager(self)
+
+    @property
+    def client_bootstrap_coordinator(self) -> ClientBootstrapCoordinator:
+        return ClientBootstrapCoordinator.for_manager(self)
 
     @staticmethod
     def _create_session_start_guard_coordinator(mgr: Any) -> SessionStartGuardCoordinator:
@@ -220,482 +221,36 @@ class LifecycleMixin:
 
 
     async def handle_silence_timeout(self, *, expected_session=None):
-        """Handle voice-input silence timeout: automatically close the session while keeping the Live2D display"""
-        try:
-            if expected_session is not None:
-                if expected_session is self.pending_session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session is pending_session, delegating to pending teardown")
-                    await self._teardown_pending_session_from_lifecycle_callback(expected_session)
-                    return
-                if expected_session is not self.session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session stale, skipping")
-                    return
-            logger.warning(f"[{self.lanlan_name}] 检测到长时间无语音输入，自动关闭session")
-            
-            # Silent closure is the authoritative suppression boundary; never retain partial candidate audio.
-            async with self.hot_swap_cache_lock:
-                # Re-check: a hot-swap could have completed while we waited for the lock.
-                if expected_session is not None and expected_session is not self.session and expected_session is not self.pending_session:
-                    logger.info("⏭️ handle_silence_timeout: expected_session stale after acquiring cache lock, skipping")
-                    return
-                if self.hot_swap_audio_cache:
-                    cached_duration_ms = self.hot_swap_audio_cache.duration_ms
-                    self.hot_swap_audio_cache.clear()
-                    logger.info(
-                        "🗑️ 静默超时：已清空 %s ms 热切换音频缓存",
-                        cached_duration_ms,
-                    )
-            
-            # Re-check before websocket side-effects
-            if expected_session is not None and expected_session is not self.session and expected_session is not self.pending_session:
-                logger.info("⏭️ handle_silence_timeout: expected_session stale before WS send, skipping")
-                return
-            
-            # Deriving the payload needs no socket, so it is hoisted out of the
-            # display-socket guard: the lease holder must hear the microphone
-            # teardown even when the display socket is already gone. Closing a
-            # chat window leaves mgr.websocket pointing at the dead socket until
-            # that disconnect's voice handover repoints it, and the silence
-            # timeout can fire inside exactly that window.
-            def _timeout_session_current() -> bool:
-                # Re-evaluated after each await below: nothing here holds self.lock.
-                return expected_session is None or (
-                    expected_session is self.session
-                    or expected_session is self.pending_session
-                )
-
-            session_for_reason = expected_session or self.session or self.pending_session
-            # The type the session itself enabled the timeout on (the realtime
-            # client still reads an empty type on the lanlan route as free), so
-            # the notice names the same cause. No model-name check of its own here.
-            timeout_api_type = str(
-                getattr(session_for_reason, "_effective_api_type", "")
-                or getattr(session_for_reason, "_api_type", "")
-                or getattr(self, "core_api_type", "")
-                or ""
-            ).lower()
-            is_free_timeout = timeout_api_type == "free"
-            timeout_reason_code = (
-                "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
-            )
-            # Snapshot the lease this timeout is speaking to, BEFORE the sends
-            # below await. Compared again just before the fan-out.
-            #
-            # Connection id only, deliberately NOT the lease generation: the
-            # generation is bumped by the SAME holder on every hard_mute /
-            # hard_unmute / focus_suppress / focus_resume / lease_sync
-            # (asr_runtime.py _handle_voice_input_control). Including it makes a
-            # user muting during the display send look like a lease handover, so
-            # the teardown is skipped while end_session below still runs -- the
-            # backend closes the session and the recorder never hears about it,
-            # which is the exact zombie microphone this fan-out exists to
-            # prevent. Identity is what decides whether we are still talking to
-            # the same window; its mute state is not.
-            voice_lease_identity = getattr(self, "_voice_lease_connection_id", "")
-            if is_free_timeout:
-                # Pure display toast; send_status guards its own socket.
-                await self.send_status(json.dumps({"code": "FREE_API_AUTO_CLOSE_VOICE"}))
-            auto_close_payload = {
-                "type": "auto_close_mic",
-                "reason_code": timeout_reason_code,
-                "api_type": timeout_api_type,
-                "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
-            }
-            # The toast above awaits without self.lock, so a replacement session
-            # can take over meanwhile; the display stops whatever microphone is
-            # live on auto_close_mic, so a stale timeout must not send it there.
-            if (
-                _timeout_session_current()
-                and self.websocket
-                and hasattr(self.websocket, 'client_state')
-                and self.websocket.client_state == self.websocket.client_state.CONNECTED
-            ):
-                try:
-                    await self.websocket.send_json(auto_close_payload)
-                except WebSocketDisconnect:
-                    # Isolated: a display socket that dies between the CONNECTED
-                    # check and the send must not skip the fan-out below, nor
-                    # the end_session that follows it.
-                    pass
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "[%s] auto_close_mic display push failed: %s",
-                        self.lanlan_name,
-                        e,
-                    )
-            # Re-validate before targeting the LEASE holder. Codex P2: the sends
-            # above await and nothing here holds ``self.lock``, so a replacement
-            # session can be installed during them -- and _send_to_voice_owner
-            # resolves the owner socket at CALL time, so this old timeout's
-            # auto_close_mic would land on the NEW recorder and stop a
-            # microphone the user just opened. Reproduced: with the lease moved
-            # mid-send, the fresh recorder received the stale teardown.
-            #
-            # end_session below is guarded by expected_session and refuses on
-            # its own, which is precisely why the damage was frontend-only and
-            # invisible from the backend. It still runs: a stale timeout has
-            # nothing to close, and the guard is what decides that.
-            #
-            # The lease holder is the window with the live hardware; the
-            # current socket may be a newer chat window with no microphone.
-            # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
-            # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
-            # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = _timeout_session_current()
-            lease_still_current = voice_lease_identity == getattr(
-                self, "_voice_lease_connection_id", ""
-            )
-            if not session_still_current or not lease_still_current:
-                logger.info(
-                    "⏭️ handle_silence_timeout: session/lease moved during the display send, "
-                    "skipping the recorder teardown (session_current=%s lease_current=%s)",
-                    session_still_current,
-                    lease_still_current,
-                )
-            elif getattr(self, "_voice_lease_owner", "none") != "game":
-                send_to_voice_owner = getattr(self, "_send_to_voice_owner", None)
-                if callable(send_to_voice_owner):
-                    await send_to_voice_owner(auto_close_payload)
-            
-            await self.end_session(by_server=True, expected_session=expected_session)
-            
-        except Exception as e:
-            logger.error(f"处理静默超时时出错: {e}")
+        return await SessionShutdownCoordinator.for_manager(self).handle_silence_timeout(
+            expected_session=expected_session,
+        )
     
     async def handle_connection_error(self, message=None, *, expected_session=None):
-        message_text = str(message) if message is not None else ""
-        try:
-            _parsed = json.loads(message_text) if message_text.startswith('{') else None
-        except (json.JSONDecodeError, TypeError):
-            _parsed = None
-
-        defer_native_idle_reconnect = False
-        async with self.lock:
-            is_pending = False
-            if expected_session is not None:
-                if expected_session is self.pending_session:
-                    is_pending = True
-                elif expected_session is not self.session:
-                    logger.info("⏭️ handle_connection_error: expected_session stale (not current session), skipping")
-                    return
-                details = _parsed.get('details') if isinstance(_parsed, dict) else None
-                failure_generation = (
-                    details.get('connection_generation')
-                    if isinstance(details, dict)
-                    else None
-                )
-                current_generation = getattr(
-                    expected_session, '_connection_generation', None
-                )
-                if (
-                    isinstance(failure_generation, int)
-                    and isinstance(current_generation, int)
-                    and failure_generation != current_generation
-                ):
-                    logger.info(
-                        "⏭️ handle_connection_error: connection generation stale "
-                        "(failure=%s current=%s), skipping",
-                        failure_generation,
-                        current_generation,
-                    )
-                    return
-            # Only flag the manager-level flag for main session errors (or unguarded calls).
-            # A pending_session failure must not misclassify the main session as closed.
-            if not is_pending:
-                self.session_closed_by_server = True
-
-                # Voice-session activation deliberately keeps microphone PCM
-                # local while waiting. Some native providers retire an otherwise
-                # healthy socket during that quiet interval. Keep the Core voice
-                # lease alive for this one classified condition so the first
-                # owner-authorized output can reconnect the same client before
-                # replaying. Every other provider failure retains the ordinary
-                # fail-closed teardown below.
-                capture_activation_generation = getattr(
-                    self,
-                    "_capture_voice_session_activation_generation",
-                    None,
-                )
-                activation_runtime = getattr(
-                    self,
-                    "_voice_session_activation_runtime",
-                    None,
-                )
-                voice_input_accepts_pcm = getattr(
-                    self,
-                    "_voice_input_accepts_pcm",
-                    None,
-                )
-                defer_native_idle_reconnect = bool(
-                    isinstance(_parsed, dict)
-                    and _parsed.get("code") == "API_IDLE_TIMEOUT"
-                    and expected_session is not None
-                    and getattr(self, "_voice_session_activation_factory", None)
-                    is not None
-                    and activation_runtime is not None
-                    and getattr(self, "_asr_route_mode", "blocked") == "native"
-                    and getattr(self, "_voice_lease_owner", "none") == "core"
-                    and callable(capture_activation_generation)
-                    and activation_runtime.generation
-                    == capture_activation_generation()
-                    and callable(voice_input_accepts_pcm)
-                    and voice_input_accepts_pcm()
-                )
-                if defer_native_idle_reconnect:
-                    self._native_activation_idle_reconnect_identity = (
-                        activation_runtime.generation,
-                        getattr(expected_session, "_connection_generation", None),
-                    )
-        
-        if is_pending:
-            logger.info("⏭️ handle_connection_error: expected_session is pending_session, delegating to pending teardown")
-            await self._teardown_pending_session_from_lifecycle_callback(expected_session, message)
-            return
-
-        if defer_native_idle_reconnect:
-            logger.info(
-                "[%s] native provider idled while voice-session activation "
-                "owns the microphone; deferring reconnect until authorized output",
-                self.lanlan_name,
-            )
-            return
-        
-        status_code = None
-        if message:
-            # Pre-classified structured errors from omni_realtime_client (JSON with "code")
-            # Forward them directly so the frontend sees the original code.
-            if _parsed and isinstance(_parsed, dict) and _parsed.get('code'):
-                status_code = _parsed.get('code')
-                # Peer disconnects use the existing recovery below, which
-                # supplies CHARACTER_DISCONNECTED with the configured name.
-                # Forwarding this marker here would show the same toast twice.
-                if status_code != 'CHARACTER_DISCONNECTED':
-                    await self.send_status(message_text)
-            else:
-                # Same criteria, and the same ordering, the realtime close
-                # path reads — from one place, so a keyword added for one
-                # provider never goes missing on the other side. The details
-                # payload stays this side's own: here we are holding a real
-                # upstream diagnostic and echo it, where a peer-controlled
-                # close reason is deliberately withheld.
-                status_code = (
-                    classify_provider_failure_text(message_text)
-                    or "API_UNKNOWN_ERROR"
-                )
-                status_payload = {"code": status_code}
-                if status_code in CODES_REQUIRING_MSG_DETAIL:
-                    status_payload["details"] = {"msg": message_text}
-                elif status_code == "API_POLICY_VIOLATION":
-                    safety_code = extract_safety_violation_error_code(message_text)
-                    if safety_code:
-                        status_payload["details"] = {"finish_reason": safety_code}
-                await self.send_status(json.dumps(status_payload))
-        logger.info("💥 Realtime connection recovery requested.")
-        # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
-        # session 7.5s later. After the free service's daily quota is spent
-        # that restart is rejected every time (the server does not say when
-        # the window reopens), so end the session without it; the user's next
-        # manual start retries. Paid providers keep the restart: their quota
-        # wording also covers recoverable per-minute 429s.
-        free_quota_spent = (
-            status_code == 'API_QUOTA_TIME'
-            and getattr(self, 'core_api_type', '') == 'free'
-        )
-        await self.disconnected_by_server(
+        return await SessionShutdownCoordinator.for_manager(self).handle_connection_error(
+            message,
             expected_session=expected_session,
-            announce_disconnect=not free_quota_spent,
         )
     
     async def handle_repetition_detected(self):
-        """Handle the repetition-detection callback: reset Focus state, notify the frontend"""
-        try:
-            logger.warning(f"[{self.lanlan_name}] 检测到高重复度对话")
-
-            # Repetition recovery wiped _conversation_history — the Focus
-            # accumulator charge / mode and the cadence baseline are evidence
-            # from the now-erased conversation, so clear them too (symmetrical with
-            # _init_renew_status's session-wide cleanup). clear_focus emits no FOCUS_EXIT:
-            # a degenerate looping episode is not a coherent episode to
-            # synthesize. Best-effort — never block the frontend notice.
-            try:
-                await self.state.clear_focus()
-                self._focus_scorer.reset()
-                self._master_emotion.reset()
-            except Exception as _focus_err:
-                logger.debug(f"[{self.lanlan_name}] focus reset on repetition failed: {_focus_err}")
-
-            # Send a duplicate warning to the frontend using an i18n key.
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                await self.websocket.send_json({
-                    "type": "repetition_warning",
-                    "name": self.lanlan_name  # The frontend fills its i18n template with this name.
-                })
-            
-        except Exception as e:
-            logger.error(f"处理重复度检测时出错: {e}")
+        return await SessionShutdownCoordinator.for_manager(self).handle_repetition_detected()
 
     def _bind_session_lifecycle_callbacks(self, session):
-        """Bind lifecycle callbacks with closure-captured session reference.
-        
-        Ensures that even if self.session is replaced later, the callbacks
-        still carry a reference to the session they were bound to,
-        enabling the expected_session guard to detect stale callbacks.
-        """
-        self._bind_owned_output_callbacks(session)
-        async def on_connection_error(message=None, session_ref=session):
-            await self._run_owned_lifecycle_callback(
-                session_ref, self.handle_connection_error, message, expected_session=session_ref,
-            )
-        
-        # OmniRealtimeClient stores as .on_connection_error
-        if isinstance(session, OmniRealtimeClient):
-            session.on_connection_error = on_connection_error
-        # OmniOfflineClient stores as .handle_connection_error
-        elif isinstance(session, OmniOfflineClient):
-            session.handle_connection_error = on_connection_error
-        
-        if hasattr(session, 'on_silence_timeout'):
-            async def on_silence_timeout(session_ref=session):
-                await self._run_owned_lifecycle_callback(
-                    session_ref, self.handle_silence_timeout, expected_session=session_ref,
-                )
-            session.on_silence_timeout = on_silence_timeout
+        return ClientBootstrapCoordinator.for_manager(self).bind_session_lifecycle_callbacks(
+            session, realtime_type=OmniRealtimeClient, offline_type=OmniOfflineClient,
+        )
 
     async def _restart_message_handler_after_session_reconnect(
         self,
         session_ref,
     ) -> bool:
-        """Replace the receive task after an in-place Provider reconnect.
-
-        Gemini quarantine reconnects the same ``OmniRealtimeClient`` object,
-        while its existing handler remains bound to the retired SDK session.
-        Keep task ownership in Core and use the manager/session identity as the
-        CAS fence so a concurrent end-session or hot swap cannot resurrect a
-        listener for a session it already replaced.
-        """
-
-        if session_ref is not self.session or not self.is_active:
-            return False
-        previous_task = self.message_handler_task
-        if previous_task is not None and previous_task is not asyncio.current_task():
-            if not previous_task.done():
-                previous_task.cancel()
-            # Wait boundedly: receive tasks tied to retired SDK sessions may delay or swallow
-            # CancelledError, and several helper callers enter **holding**
-            # _core_voice_session_swap_lock (e.g. asr_runtime.py's
-            # final-submit path). Unbounded gather would deadlock later voice finals and hot swaps.
-            # Follow handoff listener-timeout criteria: wait until the deadline, not cancellation completion.
-            done, _pending = await asyncio.wait(
-                {previous_task},
-                timeout=getattr(
-                    self,
-                    "_core_voice_listener_cancel_timeout_s",
-                    2.0,
-                ),
-            )
-            if not done:
-                # An unstoppable listener remains tied to the retired session. Never install a replacement
-                # over it, running two receive loops on the same client.
-                #
-                # Merely returning False is insufficient: callers abandon only this delivery while
-                # self.session / is_active / message_handler_task still reference an apparently
-                # live client with no receive loop. Every later turn would hit the same
-                # stuck task and time out, leaving voice replies permanently unavailable. Therefore
-                # retire this session, following the handoff timeout path's same criterion.
-                logger.error(
-                    '[%s] session reconnect: previous listener cancellation timed out; retiring the unusable session',
-                    self.lanlan_name,
-                )
-                orphan_session = session_ref
-                stuck_listener = previous_task
-                async with self.lock:
-                    # Dual-identity CAS: never clear a concurrent winner's new session or
-                    # listener through this failure path.
-                    if (
-                        self.session is session_ref
-                        and self.message_handler_task is previous_task
-                    ):
-                        self.session = None
-                        self.message_handler_task = None
-                        set_manager_session_active(self, False)
-                        set_manager_session_ready(self, False)
-                    else:
-                        orphan_session = None
-
-                if orphan_session is not None:
-                    async def _reap_reconnect_session_after_listener_exit():
-                        # Close first (close() synchronously detaches the socket), then bounded join;
-                        # reversing this waits for a task already proven unstoppable.
-                        try:
-                            await self._close_owned_session(orphan_session)
-                        except Exception as reap_err:
-                            logger.debug(
-                                '[%s] session reconnect: orphan close failed: %s',
-                                self.lanlan_name,
-                                reap_err,
-                            )
-                        try:
-                            await asyncio.wait(
-                                {stuck_listener},
-                                timeout=getattr(
-                                    self,
-                                    "_core_voice_listener_cancel_timeout_s",
-                                    2.0,
-                                ),
-                            )
-                        except (asyncio.CancelledError, Exception):
-                            pass
-
-                    reaper = asyncio.create_task(
-                        _reap_reconnect_session_after_listener_exit()
-                    )
-                    _ORPHAN_SESSION_REAPER_TASKS.add(reaper)
-                    reaper.add_done_callback(_ORPHAN_SESSION_REAPER_TASKS.discard)
-                    # With no session, the microphone must not keep collecting PCM; standalone ASR would send transcripts
-                    # into a nonexistent reply session. Follow handoff's
-                    # listener_timeout_fail_closed behavior, only after winning CAS and actually
-                    # clearing this session ourselves.
-                    await self._close_independent_asr(next_route_mode="blocked")
-                    await self.send_session_ended_by_server()
-                return False
-            # Retrieve the result once so old listener exceptions do not become never-retrieved warnings.
-            if not previous_task.cancelled():
-                previous_task.exception()
-
-        async with self.lock:
-            if session_ref is not self.session or not self.is_active:
-                return False
-            current_task = self.message_handler_task
-            if (
-                current_task is not None
-                and current_task is not previous_task
-                and not current_task.done()
-            ):
-                return True
-            self.message_handler_task = asyncio.create_task(
-                session_ref.handle_messages()
-            )
-        return True
+        return await ClientBootstrapCoordinator.for_manager(self).restart_message_handler_after_session_reconnect(
+            session_ref,
+        )
 
     async def _teardown_pending_session_from_lifecycle_callback(self, expected_session, message=None):
-        """Handle lifecycle callback (connection_error / silence_timeout) fired
-        by a pending_session that has NOT yet been promoted to self.session.
-        
-        This avoids routing through the main session cleanup flow which would
-        incorrectly kill the active main session.
-        """
-        if message:
-            message_text = str(message)
-            logger.warning(f"💥 Pending session lifecycle error: {message_text}")
-        else:
-            logger.warning("💥 Pending session lifecycle event (silence/disconnect)")
-        
-        if expected_session is self.pending_session:
-            await self._cleanup_pending_session_resources()
-            await self._reset_preparation_state(clear_main_cache=True)
-        else:
-            # pending_session already swapped or cleaned by someone else
-            logger.info("⏭️ _teardown_pending: expected_session no longer matches pending_session, skipping")
+        return await SessionShutdownCoordinator.for_manager(self)._teardown_pending_session_from_lifecycle_callback(
+            expected_session, message,
+        )
 
     async def _reset_preparation_state(self, clear_main_cache=False, from_final_swap=False):
         """[Hot-swap related] Helper to reset flags and pending components related to new session prep."""
@@ -752,34 +307,8 @@ class LifecycleMixin:
         LifecycleMixin._ensure_session_start_guard_coordinator(self).reset_circuit()
 
     def shutdown(self) -> None:
-        """Retire manager-owned tasks on replacement or character removal.
-
-        An ordinary session end keeps the manager and its activity tracker reusable.
-
-        Why needed: ``_idle_session_reset_task`` is a bound-method coroutine
-        holding a strong reference to ``self`` — after a config hot-reload creates
-        a new LLMSessionManager to replace the old one, the old manager should be
-        GC'd, but the leftover task wakes every 60s (even though it only takes the
-        ``is_active==False`` early-exit branch), extending the old manager's
-        lifetime indefinitely; N copies accumulate after repeated reloads.
-        """
-        self._manager_shutdown = True
-        if getattr(self, "_role_runtime", None) is not None:
-            from main_logic.role_runtime.runtime import retire
-
-            retire(self)
-        task = self._idle_session_reset_task
-        if task is not None and not task.done():
-            task.cancel()
-        self._idle_session_reset_task = None
-        # Same for a follower of the TTS switch still in its cooldown.
-        follow = getattr(self, "_tts_switch_follow_task", None)
-        if follow is not None and not follow.done():
-            follow.cancel()
-        self._tts_switch_follow_task = None
-        tracker = getattr(self, "_activity_tracker", None)
-        if tracker is not None:
-            tracker.shutdown()
+        """Retire manager-owned tasks on replacement or character removal."""
+        return SessionShutdownCoordinator.for_manager(self).shutdown()
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
@@ -1466,63 +995,15 @@ class LifecycleMixin:
         max_response_length: int,
         external_tts_enabled: bool,
     ) -> OmniOfflineClient:
-        """Build the shared Offline/VLM client used by starts and promotions.
-
-        Images go to the chat model. ``vision_config`` reaches the client only
-        when it is a separate route (a retired vision slot the user filled in);
-        images then keep going there until the release removes the slot.
-        """
-        from utils.legacy_vision import choose_image_model
-
-        image_choice = choose_image_model(conversation_config, vision_config, vision_provider)
-        legacy_vision = image_choice.legacy or {}
-        session = OmniOfflineClient(
-            base_url=conversation_config['base_url'],
-            api_key=conversation_config['api_key'],
-            model=conversation_config['model'],
-            vision_model=legacy_vision.get('model', ''),
-            vision_base_url=legacy_vision.get('base_url', ''),
-            vision_api_key=legacy_vision.get('api_key', ''),
-            provider_type=conversation_config.get('provider_type'),
-            vision_provider_type=legacy_vision.get('provider_type'),
-            api_protocol=conversation_config.get('api_protocol'),
-            vision_api_protocol=legacy_vision.get('api_protocol', '') if legacy_vision else None,
-            image_choice=image_choice,
-            on_text_delta=self.handle_text_data,
-            on_input_transcript=self.handle_text_input_transcript,
-            on_output_transcript=self.handle_output_transcript,
-            on_connection_error=self.handle_connection_error,
-            on_response_done=self.handle_response_complete,
-            on_repetition_detected=self.handle_repetition_detected,
-            on_response_discarded=self.handle_response_discarded,
-            on_status_message=self.send_status,
-            max_response_length=max_response_length,
-            lanlan_name=self.lanlan_name,
-            master_name=self.master_name,
-            user_language_provider=lambda: self.user_language,
-            on_tool_call=None,
+        return ClientBootstrapCoordinator.for_manager(self).create_offline_vlm_client(
+            OmniOfflineClient,
+            conversation_config=conversation_config,
+            vision_config=vision_config,
+            vision_provider=vision_provider,
             tool_definitions=tool_definitions,
-            # Other replies keep the default 3 rounds. One that captured the
-            # screen: recall, overview, selected window, crop, verification.
-            screen_tool_iterations=6,
-            enable_long_response_summary=external_tts_enabled,
+            max_response_length=max_response_length,
+            external_tts_enabled=external_tts_enabled,
         )
-        session.on_proactive_done = self.handle_proactive_complete
-        # A reply whose completion is skipped is closed by whoever took it
-        # over: a displacing user reply reports it here; the owed wrap-up is
-        # paid once the session goes idle (the interrupted reply's own
-        # completion would have run it).
-        session.on_response_displaced = self._close_displaced_offline_turn
-        session.on_idle = self._on_offline_session_idle
-        session.on_thinking_active = self._make_thinking_active_callback(session)
-        # Open the TTS socket while the model is still producing its first text.
-        session.on_response_start = self.request_tts_preconnect
-        # Match both realtime construction sites: bind the handle to this client itself, rather than
-        # construction-time self.session. Before promotion, a handoff candidate is neither
-        # self.session nor pending_session and _sync_tools_to_active_session
-        # cannot find it; it must recognize itself from creation.
-        session.on_tool_call = self._make_tool_call_handler(session)
-        return session
 
     async def _create_offline_vlm_handoff_candidate(
         self,
@@ -2237,36 +1718,11 @@ class LifecycleMixin:
                 )
             nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
             self._check_start_operation()
-            new_session = OmniRealtimeClient(
-                base_url=realtime_config.get('base_url', ''),
-                api_key=realtime_config['api_key'],
-                model=realtime_config['model'],
-                voice=self._resolve_realtime_voice(realtime_config),
-                # As above: character ownership for copied frames.
-                lanlan_name=self.lanlan_name,
-                on_text_delta=self.handle_text_data,
-                on_audio_delta=self.handle_audio_data,
-                on_audio_done=self.handle_audio_done,
-                on_new_message=self.handle_new_message,
-                on_sid_rotate=self.rotate_speech_id_for_response_done,
-                get_host_turn_id=self.read_current_speech_id,
-                on_input_transcript=self.handle_input_transcript,
-                on_input_transcript_with_route=self.handle_input_transcript,
-                get_input_route_identity=lambda: get_active_game_route_generation_identity(
-                    self.lanlan_name
-                ),
-                on_output_transcript=self.handle_output_transcript,
-                on_connection_error=self.handle_connection_error,
-                on_response_done=self.handle_response_complete,
-                on_silence_timeout=self.handle_silence_timeout,
-                on_status_message=self.send_status,
-                on_repetition_detected=self.handle_repetition_detected,
-                api_type=self.core_api_type,
-                on_tool_call=None,
+            new_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
+                OmniRealtimeClient,
+                realtime_config=realtime_config,
                 tool_definitions=_initial_tool_defs,
-                livestream_mode=self._is_livestream_active(),
                 noise_reduction_enabled=nr_enabled,
-                turn_admission_lock=self._voice_proactive_inject_lock,
             )
             self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
@@ -2618,38 +2074,11 @@ class LifecycleMixin:
                 nr_enabled = (await _core_facade.aload_global_conversation_settings()).get('noiseReductionEnabled', True)
                 if not still_current():
                     return
-                self.pending_session = OmniRealtimeClient(
-                    base_url=realtime_config.get('base_url', ''),
-                    api_key=realtime_config['api_key'],
-                    model=realtime_config['model'],
-                    voice=self._resolve_realtime_voice(realtime_config),
-                    # Copied frames need character ownership: frames/all is shared across concurrent character
-                    # realtime sessions, so plugins cannot identify ownership without this name. Offline already
-                    # supplied it, while realtime previously always used None.
-                    lanlan_name=self.lanlan_name,
-                    on_text_delta=self.handle_text_data,
-                    on_audio_delta=self.handle_audio_data,
-                    on_audio_done=self.handle_audio_done,
-                    on_new_message=self.handle_new_message,
-                    on_sid_rotate=self.rotate_speech_id_for_response_done,
-                    get_host_turn_id=self.read_current_speech_id,
-                    on_input_transcript=self.handle_input_transcript,
-                    on_input_transcript_with_route=self.handle_input_transcript,
-                    get_input_route_identity=lambda: get_active_game_route_generation_identity(
-                        self.lanlan_name
-                    ),
-                    on_output_transcript=self.handle_output_transcript,
-                    on_connection_error=self.handle_connection_error,
-                    on_response_done=self.handle_response_complete,
-                    on_silence_timeout=self.handle_silence_timeout,
-                    on_status_message=self.send_status,
-                    on_repetition_detected=self.handle_repetition_detected,
-                    api_type=self.core_api_type,
-                    on_tool_call=None,
+                self.pending_session = ClientBootstrapCoordinator.for_manager(self).create_realtime_client(
+                    OmniRealtimeClient,
+                    realtime_config=realtime_config,
                     tool_definitions=_pending_tool_defs,
-                    livestream_mode=self._is_livestream_active(),
                     noise_reduction_enabled=nr_enabled,
-                    turn_admission_lock=self._voice_proactive_inject_lock,
                 )
                 candidate = self.pending_session
                 self._queue_music_record_for_voice()
@@ -4532,14 +3961,10 @@ class LifecycleMixin:
                 self.final_swap_task = None
 
     async def disconnected_by_server(self, *, expected_session=None, announce_disconnect=True):
-        if expected_session is not None and expected_session is not self.session:
-            logger.info("⏭️ disconnected_by_server: expected_session stale, skipping")
-            return
-        if announce_disconnect:
-            await self.send_status(json.dumps({"code": "CHARACTER_DISCONNECTED", "details": {"name": self.lanlan_name}}))
-        await self.send_session_ended_by_server()
-        self.sync_message_queue.put({'type': 'system', 'data': 'API server disconnected'})
-        await self.cleanup(expected_session=expected_session)
+        return await SessionShutdownCoordinator.for_manager(self).disconnected_by_server(
+            expected_session=expected_session,
+            announce_disconnect=announce_disconnect,
+        )
 
     def _queue_session_end_memory_barrier(self, callback):
         """Queue a terminal memory settlement followed by one local callback."""
@@ -4568,18 +3993,10 @@ class LifecycleMixin:
         timeout_seconds: float = 15.0,
     ) -> bool:
         """Queue a memory barrier only while this manager is still idle."""
-        self._init_session_lifecycle_state()
-        async with self.lock:
-            if self.is_active or self.is_starting:
-                return False
-            completion = self._queue_session_end_memory_barrier(callback)
-            self._idle_memory_barriers.add(completion)
-            completion.add_done_callback(self._idle_memory_barriers.discard)
-        waiter = self._own_cleanup_task(self._wait_for_session_end_memory_barrier(
-            completion, callback, timeout_seconds=timeout_seconds,
-        ))
-        await asyncio.shield(waiter)
-        return True
+        return await SessionShutdownCoordinator.for_manager(self).settle_session_memory_if_idle(
+            callback,
+            timeout_seconds=timeout_seconds,
+        )
 
     async def end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,
@@ -4587,66 +4004,18 @@ class LifecycleMixin:
         preserve_pending_input=False,
     ):
         """Wait for safe handoff with bounded cleanup grace; retain slow resources."""
-        task = self.request_end_session(
-            by_server=by_server, expected_session=expected_session,
+        return await SessionShutdownCoordinator.for_manager(self).end_session(
+            by_server,
+            expected_session=expected_session,
             reset_starting_count=reset_starting_count,
             after_memory_settlement=after_memory_settlement,
             memory_settlement_timeout=memory_settlement_timeout,
             preserve_pending_input=preserve_pending_input,
         )
-        await self._wait_session_end(task)
 
     async def cleanup(self, expected_websocket=None, *, expected_session=None, reset_starting_count=True):
-        self._init_session_lifecycle_state()
-        socket = self.websocket if expected_websocket is None else expected_websocket
-        if self.websocket is not None and self.websocket is not socket:
-            return
-        if expected_session is not None and self.session is not expected_session:
-            return
-        operation = self._start_operation
-        preserve_replacement = (
-            expected_websocket is None and operation is not None
-            and operation.valid and not operation.finished.is_set()
-            and operation.task is not asyncio.current_task()
-            and (self.session is None or self.session is operation.previous_session)
+        return await SessionShutdownCoordinator.for_manager(self).cleanup(
+            expected_websocket,
+            expected_session=expected_session,
+            reset_starting_count=reset_starting_count,
         )
-        if (reset_starting_count and operation is not None
-                and operation.websocket is socket and not operation.finished.is_set()
-                and not preserve_replacement):
-            # Disconnect is terminal intent for this requester, unlike a
-            # targetless server-side config cleanup. Revoke before the first
-            # await so retirement owns its startup children and TTS resources.
-            operation.valid = False
-            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
-            if callable(notify_lifecycle):
-                notify_lifecycle()
-            notify_slots = getattr(self, "_notify_connection_slot_changed", None)
-            if callable(notify_slots):
-                notify_slots()
-            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
-            if callable(notify_tts_cap):
-                notify_tts_cap()
-            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
-            if callable(notify_tts_state):
-                notify_tts_state()
-        generation = self._session_generation
-        try:
-            await self.end_session(by_server=True, expected_session=expected_session,
-                                   reset_starting_count=reset_starting_count)
-        except Exception as exc:
-            # Disconnect is terminal for this socket even when physical close
-            # failed. The retirement registry retains unsafe resources and
-            # capacity; unbinding below still obeys socket/generation identity.
-            logger.warning("Session disconnect cleanup failed: %s", exc)
-        # A microphone pause uses end_session directly. Only a matching
-        # disconnected transport may unbind the chat socket, after rechecking
-        # both the connection and conversation ownership behind the lock.
-        def unbind():
-            if (not preserve_replacement and self._session_generation == generation
-                    and self.websocket is socket):
-                self.websocket = None
-        if getattr(self, 'websocket_lock', None):
-            async with self.websocket_lock:
-                unbind()
-        else:
-            unbind()
