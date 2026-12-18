@@ -745,6 +745,8 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
             clearTimeout,
         };
         vm.createContext(ctx);
+        const { runMigratedPartInContext } = require('../../static/app-part-test-utils.cjs');
+        win.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', ctx);
         vm.runInContext(foundationSource, ctx, {
             filename: 'static/tutorial/yui-guide/director/foundation.js',
         });

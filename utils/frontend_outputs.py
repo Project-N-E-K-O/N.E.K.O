@@ -30,6 +30,7 @@ APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-guide-core.iife.js",
     "init.js",
 )
 
@@ -68,7 +69,7 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
         source_dir="frontend/app-shell",
         output_dir="static/dist/app-shell",
         required_files=APP_SHELL_REQUIRED_FILES,
-        extra_source_dirs=("frontend/shared-contracts",),
+        extra_source_dirs=("frontend/shared-contracts", "frontend/shared-yui-guide"),
         template_url_prefix="/static/dist/app-shell/",
         domain_manifest="frontend/app-shell/domain-sources.json",
     ),
@@ -87,6 +88,7 @@ FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
         required_files=PLUGIN_MANAGER_REQUIRED_FILES,
         extra_source_dirs=(
             "frontend/shared/plugin-motifs",
+            "frontend/shared-yui-guide",
             "static/assets/ui",
         ),
         extra_source_files=(

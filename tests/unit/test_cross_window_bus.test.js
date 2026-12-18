@@ -1932,6 +1932,7 @@ test('1B-B1c C6 bridge-command-bus & foundation stop writing deprecated localSto
     chat.run(BUS_SRC, 'cross-window-bus.js');
     pet.run(BRIDGE_CMD_BUS_SRC, 'bridge-command-bus.js');
     pet.win.__YuiGuideDirector = {};
+    pet.win.NekoGuideCore = runMigratedPartInContext('frontend/app-shell/src/entries/guide-core.ts', pet.sandbox);
     pet.run(FOUNDATION_SRC, 'foundation.js');
 
     const received = [];

@@ -6,6 +6,7 @@ on:
     paths:
       - 'frontend/app-shell/**'
       - 'frontend/shared-contracts/**'
+      - 'frontend/shared-yui-guide/**'
       - 'frontend/react-neko-chat/**'
       - 'static/app-part-test-utils.cjs'
       - '.github/workflows/frontend-app-shell.yml'
@@ -55,6 +56,7 @@ jobs:
             neko-chat-shell.iife.js \
             neko-avatar-buttons-base.iife.js \
             neko-minimized-preview.iife.js \
+            neko-guide-core.iife.js \
             init.js; do
             target="static/dist/app-shell/$file"
             if [ ! -s "$target" ]; then

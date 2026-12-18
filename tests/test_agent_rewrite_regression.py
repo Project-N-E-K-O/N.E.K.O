@@ -576,7 +576,7 @@ def test_plugin_dashboard_skip_contract_uses_skip_request_without_bypass_event()
     assert "neko:yui-guide:plugin-dashboard-skip-bypass" not in director_source
 
     for expected in (
-        "const PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT = 'neko:yui-guide:plugin-dashboard:skip-request';",
+        "} = window.NekoGuideCore.GUIDE_EVENTS;",
         "const skipButtonScreenRect = await this.getSkipButtonScreenRect();",
         "skipButtonScreenRect: skipButtonScreenRect,",
         "if (data.type === PLUGIN_DASHBOARD_SKIP_REQUEST_EVENT) {",

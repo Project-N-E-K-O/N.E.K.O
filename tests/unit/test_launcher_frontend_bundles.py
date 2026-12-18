@@ -83,6 +83,11 @@ def _make_healthy_repo(
         "export type AppShellDomainName = 'interpage';\n",
         source_ns,
     )
+    _write_timed(
+        root / "frontend/shared-yui-guide/gesture.ts",
+        "export const gesture = true;\n",
+        source_ns,
+    )
     manifest: dict[str, object] = {
         "version": 1,
         "domains": (
@@ -267,6 +272,7 @@ def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> No
         "neko-chat-shell.iife.js",
         "neko-avatar-buttons-base.iife.js",
         "neko-minimized-preview.iife.js",
+        "neko-guide-core.iife.js",
         "init.js",
     )
     assert fb.REACT_CHAT_REQUIRED_FILES == (
@@ -307,6 +313,7 @@ def test_healthy_repo_passes_full_validation(tmp_path: Path) -> None:
         ("app-shell", "static/dist/app-shell/neko-chat-shell.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-avatar-buttons-base.iife.js"),
         ("app-shell", "static/dist/app-shell/neko-minimized-preview.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-guide-core.iife.js"),
         ("app-shell", "static/dist/app-shell/init.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.iife.js"),
         ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),
@@ -383,6 +390,8 @@ def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path)
         ("app-shell", "frontend/app-shell/src/entries/pet-shell.ts"),
         ("app-shell", "frontend/app-shell/domain-sources.json"),
         ("app-shell", "frontend/shared-contracts/index.ts"),
+        ("app-shell", "frontend/shared-yui-guide/gesture.ts"),
+        ("plugin-manager", "frontend/shared-yui-guide/gesture.ts"),
         ("react-neko-chat", "frontend/react-neko-chat/src/App.tsx"),
         ("react-neko-chat", "frontend/shared/plugin-motifs/index.ts"),
         ("plugin-manager", "frontend/plugin-manager/src/App.vue"),

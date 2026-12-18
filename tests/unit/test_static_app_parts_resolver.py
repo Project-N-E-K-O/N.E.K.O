@@ -30,6 +30,7 @@ EXPECTED_APP_SHELL_BUNDLES = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-guide-core.iife.js",
     "init.js",
 )
 
@@ -540,6 +541,7 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     nonascii = _load_module("nonascii_1bc0", "scripts/check_no_nonascii_asset_names.py")
     assert "frontend/app-shell/src" in nonascii.BUNDLED_ROOTS
     assert "frontend/shared-contracts" in nonascii.BUNDLED_ROOTS
+    assert "frontend/shared-yui-guide" in nonascii.BUNDLED_ROOTS
 
     build_desktop = (REPO_ROOT / ".github" / "workflows" / "build-desktop.yml").read_text(encoding="utf-8")
     assert "cd ../app-shell" in build_desktop
@@ -568,12 +570,14 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     on_cfg = pr_wf.get("on", pr_wf.get(True))
     assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
+    assert "frontend/shared-yui-guide/**" in on_cfg["pull_request"]["paths"]
 
     for dockerfile_name in ("Dockerfile", "Dockerfile.full"):
         dockerfile_text = (REPO_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
         assert "COPY frontend/shared-contracts /src/frontend/shared-contracts" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/shared-contracts into frontend-builder"
         )
+        assert "COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide" in dockerfile_text
         assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
         )

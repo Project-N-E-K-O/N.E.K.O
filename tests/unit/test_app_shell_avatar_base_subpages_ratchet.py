@@ -208,6 +208,7 @@ def test_pages_router_removed_legacy_glob_and_tracks_all_app_shell_bundles():
         REPO_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
         REPO_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+        REPO_ROOT / "static/dist/app-shell/neko-guide-core.iife.js",
         REPO_ROOT / "static/dist/app-shell/init.js",
     }
     assert set(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == expected_app_shell_paths
