@@ -4,10 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(
-  path.resolve(__dirname, '../../static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-  'utf8',
-);
+const { runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 function createDeferred() {
   let resolve;
@@ -94,7 +91,7 @@ function createHarness({
     }
   }
 
-  vm.runInNewContext(source, {
+  runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
     window,
     document,
     CustomEvent,
@@ -108,7 +105,7 @@ function createHarness({
     String,
     Boolean,
     JSON,
-  }, { filename: 'minimize-and-idle-dock.js' });
+  }).initMinimizeAndIdleDock();
 
   return {
     parts,

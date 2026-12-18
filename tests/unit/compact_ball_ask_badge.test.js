@@ -13,14 +13,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DOCK_SOURCE = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8'
-);
-const GEOMETRY_SOURCE = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js'),
-    'utf8'
-);
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const CSS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
 class FakeElement {
@@ -94,10 +88,10 @@ function createHarness({ minimized = true, surfaceMode = 'minimized', withHeader
         querySelector() { return null; },
         querySelectorAll() { return []; },
     };
-    vm.runInNewContext(DOCK_SOURCE, {
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', {
         window, document, console, Promise, Date, Number, Math, Object, Array, String, Boolean, JSON,
         CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
-    }, { filename: 'minimize-and-idle-dock.js' });
+    }, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     return {
         parts,
         shell,

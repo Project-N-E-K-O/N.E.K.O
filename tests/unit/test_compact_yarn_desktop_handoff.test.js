@@ -12,6 +12,9 @@ const { runMigratedPartInContext } = require(path.join(REPO_ROOT, 'static', 'app
 const MIGRATED_INIT_EXPORTS = {
     'static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js': 'initBootstrapShellStateMachine',
     'static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js': 'initBootstrapLaunchCoordinator',
+    'static/app/app-react-chat-window/geometry-and-messages.js': 'initGeometryAndMessages',
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js': 'initMessageBundleActionsAndPrompts',
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js': 'initMinimizeAndIdleDock',
 };
 
 function loadClassicScript(relPath, sandbox) {

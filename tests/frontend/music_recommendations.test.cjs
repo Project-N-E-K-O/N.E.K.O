@@ -167,13 +167,11 @@ for (const error_code of ['feedback_capacity_reached','feedback_upload_capacity_
     });
 }
 
-function loadChatHostBootstrapForRevision(w, dom, t) {
-    const legacyPath = 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js';
+function loadChatHostPartForRevision(w, dom, t, legacyPath, initExport) {
     const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
     const revision = process.env.RECOMMENDATIONS_REVISION;
     if (!revision) {
-        runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })
-            .initBootstrapStateAndGeometry();
+        runMigratedPartInContext(legacyPath, dom.getInternalVMContext(), { repoRoot: root })[initExport]();
         return;
     }
     let legacySource = null;
@@ -240,8 +238,8 @@ function loadChatHostBootstrapForRevision(w, dom, t) {
         appShellPackageJson: path.join(root, 'frontend/app-shell/package.json'),
         reactChatPackageJson: path.join(root, 'frontend/react-neko-chat/package.json'),
     });
-    if (mod && typeof mod.initBootstrapStateAndGeometry === 'function') {
-        mod.initBootstrapStateAndGeometry();
+    if (mod && typeof mod[initExport] === 'function') {
+        mod[initExport]();
     }
 }
 
@@ -250,10 +248,9 @@ function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
     t.after(()=>dom.window.close());
     const w=dom.window,calls=[],plays=[],opens=[],popups=[],broadcasts=[];
     w.appState={};w.lanlan_config={lanlan_name:name};w.AbortSignal.timeout=()=>undefined;
-    loadChatHostBootstrapForRevision(w, dom, t);
-    for(const file of ['geometry-and-messages.js','message-bundle-actions-and-prompts.js']) {
-        w.eval(readProduction('static/app/app-react-chat-window/'+file));
-    }
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js', 'initBootstrapStateAndGeometry');
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/geometry-and-messages.js', 'initGeometryAndMessages');
+    loadChatHostPartForRevision(w, dom, t, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'initMessageBundleActionsAndPrompts');
     const I=w.__appReactChatWindowParts;I.renderWindow=()=>{};
     Object.assign(w.reactChatWindowHost,{appendMessage:I.appendMessage,updateMessage:I.updateMessage,
         removeMessage:I.removeMessage,clearMessages:I.clearMessages,getState:I.getStateSnapshot});

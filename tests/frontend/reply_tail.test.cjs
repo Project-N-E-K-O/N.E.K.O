@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const { readMigratedPartSource, transpileTsSource } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-reply-tail.js'), 'utf8');
-const geometry = fs.readFileSync(path.join(__dirname,
-    '../../static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
-const sortStart = geometry.indexOf('    I.sortMessages = function sortMessages(messages)');
+const geometry = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js');
+const sortStart = geometry.indexOf('    I.sortMessages = function sortMessages(');
 const sortEnd = geometry.indexOf('    I.buildRenderProps =', sortStart);
 assert.ok(sortStart >= 0 && sortEnd > sortStart);
 const hostInternals = {};
-vm.runInNewContext(geometry.slice(sortStart, sortEnd), { I: hostInternals });
+vm.runInNewContext(transpileTsSource(geometry.slice(sortStart, sortEnd), 'geometry-and-messages.ts'), { I: hostInternals });
 
 function harness() {
     const listeners = new Map();
