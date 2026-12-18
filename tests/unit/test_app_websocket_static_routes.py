@@ -383,7 +383,7 @@ def test_normal_teardown_paths_reset_independent_asr_route_flags():
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
-    stop_block = capture_source.split("function stopRecording(options)", 1)[1].split(
+    stop_block = capture_source.split("function stopRecording(", 1)[1].split(
         "function startMicVolumeVisualization",
         1,
     )[0]

@@ -3,7 +3,7 @@ import { init as initDesktopCaptureProvider } from './desktop-capture-provider';
 import { init as initAudioPlayback } from './app-audio-playback.js';
 import { init as initSpatialAudio } from './app-spatial-audio';
 import { init as initVoiceReadiness } from './app-voice-readiness';
-import { init as initAudioCapture } from './app-audio-capture.js';
+import { init as initAudioCapture } from './app-audio-capture';
 import { init as initCaptureMask } from './app-capture-mask';
 import { init as initScreen } from './app-screen.js';
 import { init as initCrop } from './app-crop.js';

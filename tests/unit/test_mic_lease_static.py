@@ -26,7 +26,7 @@ def test_mic_lease_state_and_priority_are_explicit() -> None:
 
 def test_refresh_mic_lease_delegates_snapshot_send_to_owner_setter() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    setter = source.split("function setMicLeaseOwner(owner)", 1)[1].split(
+    setter = source.split("function setMicLeaseOwner(", 1)[1].split(
         "function resolveMicLeaseOwner()", 1
     )[0]
     refresh = source.split("function refreshMicLease()", 1)[1].split(
@@ -42,7 +42,7 @@ def test_worklet_upload_is_governed_by_one_mic_lease_gate() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
     # The node is built attempt-local and published into S.workletNode only
     # after the start wins, so the handler is installed on the local binding.
-    handler = source.split("ownWorkletNode.port.onmessage = (event) => {", 1)[1].split(
+    handler = source.split("ownWorkletNode.port.onmessage = (event:", 1)[1].split(
         "};", 1
     )[0]
     upload_gate = source.split("function canUploadOrdinaryMicFrame()", 1)[1].split(
@@ -61,7 +61,7 @@ def test_stop_and_game_takeover_update_mic_lease() -> None:
     game_start = source.split("function startGameVoiceSttGate()", 1)[1].split(
         "function stopGameVoiceSttGate", 1
     )[0]
-    stop = source.split("function stopRecording(options)", 1)[1].split(
+    stop = source.split("function stopRecording(", 1)[1].split(
         "function startMicVolumeVisualization", 1
     )[0]
 
@@ -71,7 +71,7 @@ def test_stop_and_game_takeover_update_mic_lease() -> None:
 
 def test_stop_recording_removes_external_asr_preview_before_early_return() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    stop = source.split("function stopRecording(options)", 1)[1].split(
+    stop = source.split("function stopRecording(", 1)[1].split(
         "function startMicVolumeVisualization", 1
     )[0]
 
@@ -82,7 +82,7 @@ def test_stop_recording_removes_external_asr_preview_before_early_return() -> No
 
 def test_mic_lease_projects_local_off_and_suspended_lifecycle_states() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    setter = source.split("function setMicLeaseOwner(owner)", 1)[1].split(
+    setter = source.split("function setMicLeaseOwner(", 1)[1].split(
         "function resolveMicLeaseOwner()", 1
     )[0]
 
@@ -125,7 +125,7 @@ def test_worklet_uses_binary_pcm_frame_instead_of_json_sample_array() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
     # The node is built attempt-local and published into S.workletNode only
     # after the start wins, so the handler is installed on the local binding.
-    handler = source.split("ownWorkletNode.port.onmessage = (event) => {", 1)[1].split(
+    handler = source.split("ownWorkletNode.port.onmessage = (event:", 1)[1].split(
         "};", 1
     )[0]
 

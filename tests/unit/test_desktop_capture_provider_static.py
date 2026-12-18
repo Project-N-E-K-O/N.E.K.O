@@ -325,7 +325,7 @@ def test_screening_callers_pick_pause_or_teardown_explicitly() -> None:
     assert "window.stopScreening();" in mic_switch
     assert "window.teardownScreenSharing(" not in mic_switch
 
-    stop_recording = audio.split("function stopRecording(options)", 1)[1][:3000]
+    stop_recording = audio.split("function stopRecording(", 1)[1][:3000]
     assert "window.teardownScreenSharing();" in stop_recording
     assert "window.stopScreening(" not in stop_recording
     assert "window.teardownScreenSharing();" in buttons

@@ -164,7 +164,7 @@ test('unsigned, old socket, muted and game-owned terminal BLOCKED cannot stop th
     }
 });
 
-function loadCapture(active, enabled = active) {
+function loadCapture(active, enabled = active, captureSource = source) {
     const timers = new Map();
     const listeners = new Map();
     const messages = [];
@@ -214,7 +214,7 @@ function loadCapture(active, enabled = active) {
     vm.runInNewContext(stateSource, context);
     Object.assign(window.appState, S);
     S = window.appState;
-    vm.runInNewContext(source, context, { filename: path.resolve(__dirname, '../../static/app/app-audio-capture.js') });
+    vm.runInNewContext(captureSource, context, { filename: path.resolve(__dirname, '../../static/app/app-audio-capture.js') });
     timers.clear(); // Module startup UI timers are outside this test's scope.
     return {
         window, S, messages, controls, frames, timers, mediaConstraintCalls, workletSampleRates,
@@ -286,6 +286,36 @@ for (const mobile of [false, true]) {
         assert.equal(new DataView(env.frames.at(-1)).getUint32(4, true), mobile ? 16000 : 48000);
     });
 }
+
+test('Node type erasure keeps permission cancellation and Worklet PCM framing executable without esbuild', {
+    skip: typeof require('node:module').stripTypeScriptTypes !== 'function',
+}, async () => {
+    const missingPackage = path.join(__dirname, 'no-frontend-deps', 'package.json');
+    const stripped = flatDomainScript('static/app/app-audio-capture.js', {
+        appShellPackageJson: missingPackage, reactChatPackageJson: missingPackage, nodePath: '',
+    });
+    const env = loadCapture(false, false, stripped);
+    env.S.isRecording = false;
+    env.window.appUtils.dbToLinear = () => 1;
+    env.installMicrophone({ beforeMediaRequest(_, attempt) {
+        if (attempt === 1) env.window.invalidatePendingMicStart();
+    } });
+    env.window.setMicMuted(false);
+    assert.equal(await env.window.startMicCapture(), false);
+    assert.equal(env.S.isRecording, false);
+    assert.deepEqual(env.workletSampleRates, []);
+
+    assert.equal(await env.window.startMicCapture(), true);
+    assert.deepEqual(env.workletSampleRates, [48000]);
+    const pcm = new Int16Array([777, 100, -100, 888]).subarray(1, 3);
+    env.S.workletNode.port.onmessage({ data: pcm });
+    const frame = new DataView(env.frames.at(-1));
+    assert.equal(frame.byteLength, 12);
+    assert.equal(frame.getUint32(0), 0x4e454b4f);
+    assert.equal(frame.getUint32(4, true), 48000);
+    assert.equal(frame.getInt16(8, true), 100);
+    assert.equal(frame.getInt16(10, true), -100);
+});
 
 test('formal device fallback keeps the gain and sample rate chosen before permission await', async () => {
     const env = loadCapture(false);

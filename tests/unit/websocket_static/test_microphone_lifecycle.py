@@ -157,7 +157,7 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
 def test_microphone_switch_requires_a_live_committed_replacement():
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
     select_fn = _code_only(
-        _block_after(capture_source, "async function selectMicrophone(deviceId) {")
+        _block_after(capture_source, "async function selectMicrophone(deviceId: MicrophoneId) {")
     )
     await_marker = "const microphoneStarted = await startMicCapture();"
     success_marker = "if (microphoneStarted === true) {"
@@ -190,12 +190,12 @@ def test_microphone_switch_requires_a_live_committed_replacement():
     finish_cancelled = _code_only(
         _block_after(
             capture_source,
-            "function finishCancelledMicStart(micElement, micStartToken) {",
+            "function finishCancelledMicStart(micStartToken: number) {",
         )
     )
     assert (
         start_fn.count(
-            "return finishCancelledMicStart(null, micStartToken);"
+            "return finishCancelledMicStart(micStartToken);"
         )
         == 4
     )
@@ -235,10 +235,10 @@ def test_in_flight_microphone_start_is_cancellable():
     worklet = _block_after(
         capture_source,
         "async function startAudioWorklet(\n"
-        "        mediaStream,\n"
-        "        startToken,\n"
-        "        selectedMicrophoneIdAtStart,\n"
-        "        microphoneSelectionGenerationAtStart,\n"
+        "        mediaStream: MediaStream,\n"
+        "        startToken: number,\n"
+        "        selectedMicrophoneIdAtStart: MicrophoneId,\n"
+        "        microphoneSelectionGenerationAtStart: number,\n"
         "        captureTargetSampleRate = window.appUtils.isMobile() ? 16000 : 48000\n"
         "    ) {",
     )
