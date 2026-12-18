@@ -319,11 +319,13 @@ export function useCompactHistoryResize({
   }, [applyCompactHistorySlotHeightVar, compactHistorySlotHeight, isCompactSurface]);
 
   return {
-    compactHistoryResizeActive,
-    compactHistoryResizeContentLocked,
-    handleCompactHistoryResizePointerDown,
-    handleCompactHistoryResizePointerMove,
-    handleCompactHistoryResizePointerUp,
-    handleCompactHistoryResizePointerCancel,
+    historyResizeActive: compactHistoryResizeActive,
+    historyResizeContentLocked: compactHistoryResizeContentLocked,
+    onHistoryResizePointerDown: handleCompactHistoryResizePointerDown,
+    onHistoryResizePointerMove: handleCompactHistoryResizePointerMove,
+    onHistoryResizePointerUp: handleCompactHistoryResizePointerUp,
+    onHistoryResizePointerCancel: handleCompactHistoryResizePointerCancel,
   };
 }
+
+export type CompactHistoryResize = ReturnType<typeof useCompactHistoryResize>;

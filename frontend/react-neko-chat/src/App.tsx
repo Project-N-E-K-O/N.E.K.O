@@ -12,7 +12,6 @@ import {
   type CSSProperties,
   type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -78,7 +77,6 @@ import {
 } from './compactToolbarPlugins';
 import { useCompactToolbarPlugins } from './useCompactToolbarPlugins';
 import { useCompactToolbar } from './useCompactToolbar';
-import { CompactYarnFold } from './compactYarnFold';
 import { NekoIcon, type NekoIconName } from './NekoIcon';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
 import {
@@ -94,12 +92,6 @@ import {
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
-import CompactExportHistoryPanel, {
-  COMPACT_EXPORT_SELECTION_LIMIT,
-  isCompactExportMessageSelectable,
-  type CompactExportActionRequest,
-  type CompactExportPreviewResult,
-} from './CompactExportHistoryPanel';
 import { i18n } from './i18n';
 import type { ChatCaptionSlice, ChatStore, ChatStoreSlices, ChatTurnLifecycleSlice } from './chat-store';
 import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
@@ -147,6 +139,9 @@ import { useCompactHistoryResize } from './compact/useCompactHistoryResize';
 import { useCompactChoicePlacement } from './compact/useCompactChoicePlacement';
 import { useCompactGeometryAndGrowth } from './compact/useCompactGeometryAndGrowth';
 import { useCompactSurfaceDrag } from './compact/useCompactSurfaceDrag';
+import { useCompactHistory } from './compact/useCompactHistory';
+import { useCompactYarnFold } from './compact/useCompactYarnFold';
+import { CompactInlineExportHistory } from './compact/CompactInlineExportHistory';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;
@@ -184,18 +179,8 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
 
 export { COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS, getCompactMessagePreview };
 
-type CompactInlineExportBridge = {
-  buildCompactInlinePreview?: (request: CompactExportActionRequest) => Promise<CompactExportPreviewResult> | CompactExportPreviewResult;
-  copyCompactInlineSelection?: (request: CompactExportActionRequest) => Promise<void> | void;
-  downloadCompactInlineSelection?: (request: CompactExportActionRequest) => Promise<void> | void;
-};
-
 const defaultMessages: ChatMessage[] = [];
 
-const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
-// ⚠️ 'neko.experiment.compactHistoryDefault' 是已退役的「历史首启默认」A/B 分组 key（退役记录见
-// utils/token_tracker.py 的已退役实验清单）：存量用户 localStorage 里仍残留 'open'/'closed' 值，
-// 只停读写、不清理（保留取证窗口），勿把该 key 名挪作他用。
 // 一次性的工具：点完那一串收回。开关型（翻译、灵感）和道具点了不收
 const COMPACT_ONE_SHOT_TOOLS = new Set<string>(['screenshot', 'import', 'export', 'jukebox']);
 // 内置的四个道具是线描图标，和工具一个画法；用户自己做的用它自己的图
@@ -219,42 +204,6 @@ const COMPOSER_OPTION_MARQUEE_MIN_DURATION_MS = 1400;
 const COMPOSER_OPTION_MARQUEE_MAX_DURATION_MS = 12000;
 const COMPOSER_OPTION_MARQUEE_PIXELS_PER_SECOND = 96;
 const COMPOSER_OPTION_MARQUEE_END_PADDING = 28;
-
-function formatTheaterBlockText(
-  type: 'player_action' | 'narration' | 'dialogue' | 'ending',
-  text: string,
-  displayKind?: 'action' | 'scene',
-): string {
-  const normalized = text.trim();
-  if (type !== 'narration' || displayKind !== 'action' || !normalized) return normalized;
-  // 旧记录可能已经自带括号；展示层只补一层，不能改写服务端保存的原始正文。
-  const alreadyWrapped = (
-    (normalized.startsWith('（') && normalized.endsWith('）'))
-    || (normalized.startsWith('(') && normalized.endsWith(')'))
-  );
-  return alreadyWrapped ? normalized : `（${normalized}）`;
-}
-
-function readPersistedCompactExportHistoryOpen(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const persisted = window.localStorage?.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY);
-    if (persisted !== null) return persisted === 'true';
-    // 无显式偏好：一律折叠（原「历史首启默认」A/B 已退役，closed 即最终默认；用户手动展开写入偏好后照旧恢复）。
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function persistCompactExportHistoryOpen(open: boolean) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage?.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, open ? 'true' : 'false');
-  } catch {
-    // localStorage can be unavailable in restricted hosts; keep the in-memory state.
-  }
-}
 
 type ToolIconItem = AvatarToolItem;
 
@@ -943,124 +892,6 @@ function CompactChatApp({
   // 凝神 thinking-dots: backend pulses `focus_thinking` (app-websocket.js →
   // 'neko-focus-thinking') while a Focus turn thinks-on but hasn't spoken yet.
   const [focusThinking, setFocusThinking] = useState(false);
-  // 快照一次再复用：open/mounted 必须来自同一次持久化读取，单读单源避免后续给初始化引入副作用时，
-  // 两个 useState 各算一次导致 open/mounted 分裂初态。无偏好一律折叠（「历史首启默认」A/B 已退役）。
-  const [initialCompactExportHistoryOpen] = useState(readPersistedCompactExportHistoryOpen);
-  const [compactExportHistoryOpen, setCompactExportHistoryOpen] = useState(initialCompactExportHistoryOpen);
-  const [compactExportHistoryMounted, setCompactExportHistoryMounted] = useState(initialCompactExportHistoryOpen);
-  const [compactExportHistoryClosingMessages, setCompactExportHistoryClosingMessages] = useState<ChatMessage[] | null>(null);
-  const [compactExportControlsOpen, setCompactExportControlsOpen] = useState(false);
-  const [compactExportPreviewOpen, setCompactExportPreviewOpen] = useState(false);
-  const [compactExportSelectedIds, setCompactExportSelectedIds] = useState<Set<string>>(() => new Set());
-  const [compactExportAutoScrollToBottom, setCompactExportAutoScrollToBottom] = useState(true);
-  const compactExportHistoryGeometryStateRef = useRef<{ mounted: boolean; open: boolean } | null>(null);
-  // 条和毛线球之间的收起 / 展开（拉线头，见 compactYarnFold.ts）。compactCollapsing = 条里的字、把手、
-  // 小麦克风这些正藏着（往小球收的一路，和从小球放线还没放到头的一路）；历史把手按它淡出（#2）。
-  // 玻璃、线、圈、球的每一帧由控制器直接写 DOM，不经 React 渲染。
-  const [compactCollapsing, setCompactCollapsing] = useState(false);
-  // 与 compactCollapsing 同步写入的 ref：useLayoutEffect 里 beginUnfold({ hold: true }) 虽会调
-  // setCompactCollapsing(true)，但首帧渲染已排队的被动 useEffect 闭包里 compactCollapsing 仍为 false；
-  // 用 ref 拦住该首帧被动 effect，避免毛线球定格在 m=1 期间提前把历史区弹开。
-  const compactContentHiddenRef = useRef(false);
-  const compactBallRef = useRef<HTMLButtonElement | null>(null);
-  const compactBallIconRef = useRef<HTMLSpanElement | null>(null);
-  const compactYarnUnderRef = useRef<SVGSVGElement | null>(null);
-  const compactYarnTailRef = useRef<SVGSVGElement | null>(null);
-  const compactBallHoveredRef = useRef(false);
-  const onCompactMinimizeRequestRef = useRef(onCompactMinimizeRequest);
-  onCompactMinimizeRequestRef.current = onCompactMinimizeRequest;
-  const onCompactUnfoldPaintedRef = useRef(onCompactUnfoldPainted);
-  onCompactUnfoldPaintedRef.current = onCompactUnfoldPainted;
-  const compactYarnFoldRef = useRef<CompactYarnFold | null>(null);
-  if (!compactYarnFoldRef.current) {
-    compactYarnFoldRef.current = new CompactYarnFold({
-      getElements: () => {
-        const shell = compactInputShellRef.current;
-        const frame = compactFrameRef.current;
-        const ball = compactBallRef.current;
-        const icon = compactBallIconRef.current;
-        const under = compactYarnUnderRef.current;
-        const tail = compactYarnTailRef.current;
-        if (!shell || !frame || !ball || !icon || !under || !tail) return null;
-        return { shell, frame, ball, icon, under, tail, orb: compactInputToolToggleRef.current };
-      },
-      desktop: () => typeof document !== 'undefined' && !!document.body?.classList.contains('electron-chat-window'),
-      onFolded: () => {
-        const request = onCompactMinimizeRequestRef.current;
-        if (!request) return false;
-        return request() !== false;
-      },
-      onContentHidden: (hidden) => {
-        compactContentHiddenRef.current = hidden;
-        setCompactCollapsing(hidden);
-      },
-      onUnfoldPainted: () => onCompactUnfoldPaintedRef.current?.(),
-      onRollingChange: (phase) => {
-        if (typeof window === 'undefined') return;
-        window.dispatchEvent(new CustomEvent('neko:compact-yarn-fold-state', {
-          detail: { phase },
-        }));
-        if (phase === 'idle') {
-          window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-        }
-      },
-    });
-  }
-  const compactYarnFold = compactYarnFoldRef.current;
-  const compactUnfoldHoldFallbackTimerRef = useRef<number | null>(null);
-  const clearCompactUnfoldHoldFallbackTimer = useCallback(() => {
-    if (compactUnfoldHoldFallbackTimerRef.current !== null) {
-      window.clearTimeout(compactUnfoldHoldFallbackTimerRef.current);
-      compactUnfoldHoldFallbackTimerRef.current = null;
-    }
-  }, []);
-  useEffect(() => {
-    compactYarnFold.attach();
-    return () => {
-      clearCompactUnfoldHoldFallbackTimer();
-      compactYarnFold.dispose();
-    };
-  }, [compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
-  useEffect(() => {
-    // 关窗时宿主只藏起聊天窗、不卸 React：收到一半的条不能留到下次打开
-    const onClosed = () => {
-      clearCompactUnfoldHoldFallbackTimer();
-      compactYarnFold.reset();
-    };
-    const onUnfoldResnap = () => compactYarnFold.resnapHeldUnfold();
-    const onUnfoldRelease = () => {
-      clearCompactUnfoldHoldFallbackTimer();
-      compactYarnFold.releaseHeldUnfold();
-    };
-    const onCollapseHandoffState = (event: Event) => {
-      const detail = (event as CustomEvent<{ pending?: boolean; reset?: boolean }>).detail;
-      if (detail?.reset === true) {
-        clearCompactUnfoldHoldFallbackTimer();
-        compactYarnFold.reset();
-        return;
-      }
-      compactYarnFold.setCollapseHandoffPending(detail?.pending === true);
-    };
-    window.addEventListener('react-chat-window:closed', onClosed);
-    window.addEventListener('neko:compact-yarn-unfold-resnap', onUnfoldResnap);
-    window.addEventListener('neko:compact-yarn-unfold-release', onUnfoldRelease);
-    window.addEventListener('neko:compact-yarn-collapse-handoff-state', onCollapseHandoffState);
-    return () => {
-      window.removeEventListener('react-chat-window:closed', onClosed);
-      window.removeEventListener('neko:compact-yarn-unfold-resnap', onUnfoldResnap);
-      window.removeEventListener('neko:compact-yarn-unfold-release', onUnfoldRelease);
-      window.removeEventListener('neko:compact-yarn-collapse-handoff-state', onCollapseHandoffState);
-    };
-  }, [compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
-  const prevChatSurfaceModeRef = useRef(chatSurfaceMode);
-  // 折叠时若历史区是开的，记下「恢复后应重新打开历史区」。配合 closeCompactExportHistory
-  // ({persist:false})：折叠只播收回动画、不写偏好，恢复（minimized→compact）时据此重开。
-  const compactHistoryReopenAfterRestoreRef = useRef(false);
-  const theaterHistoryRestoreRef = useRef<{ open: boolean; mounted: boolean } | null>(null);
-  // host 折叠取消序号上次值，用于检测「取消」事件（见下方 useLayoutEffect）。
-  const prevCompactMinimizeCancelSeqRef = useRef(compactMinimizeCancelSeq);
-  const compactHistoryVisibilitySuppressClickRef = useRef(false);
-  const compactExportHistoryUnmountTimerRef = useRef<number | null>(null);
   const submittingRef = useRef(false);
   const composerIsComposingRef = useRef(false);
   const composerImeCommitPendingRef = useRef(false);
@@ -1074,7 +905,6 @@ function CompactChatApp({
   const lastAvatarToolMenuOpenRequestIdRef = useRef('');
   const lastCompactToolFanOpenRequestIdRef = useRef('');
   const lastCompactToolWheelRotateRequestIdRef = useRef('');
-  const lastCompactHistoryOpenRequestIdRef = useRef('');
   const lastTheaterDraftRestoreIdRef = useRef('');
   const lastCompactToolWheelIndexRequestIdRef = useRef('');
   const compactInputHasPayload = visibleDraft.trim().length > 0
@@ -1318,14 +1148,6 @@ function CompactChatApp({
   const resolvedScreenshotAriaLabel = screenshotButtonAriaLabel || screenshotButtonLabel;
   const resolvedTranslateAriaLabel = translateButtonAriaLabel || translateButtonLabel;
   const resolvedGalgameAriaLabel = galgameToggleButtonAriaLabel || galgameToggleButtonLabel;
-  const compactExportControlsVisible = compactExportHistoryOpen && compactExportControlsOpen;
-  const compactExportHistoryToggleLabel = compactExportHistoryOpen
-    ? i18n('chat.compactHistoryHandleClose', 'Hide chat history')
-    : i18n('chat.compactHistoryHandleOpen', 'Show chat history');
-  const compactExportControlsButtonLabel = i18n(
-    'chat.compactHistoryExport',
-    'Export conversation history',
-  );
   // 临时邀请与 Galgame 选项复用同一块胶囊锚点区域；两者同时存在时优先显示邀请，
   // 避免在一个紧凑输入区里叠放两组选项。
   const compactChoiceInteractionsAllowed = !composerHidden && !catLocalTextOnly;
@@ -1381,312 +1203,46 @@ function CompactChatApp({
     && !!visitBar
     && (!!visitBar.badge || visitBar.actions.length > 0);
   const compactChoiceLayerOpen = isCompactSurface && compactSurfaceChoicesVisible;
-  const compactExportSelectedCount = compactExportSelectedIds.size;
-  const compactExportSelectableMessages = useMemo(
-    () => messages.filter(message => !isMessageHidden(message) && isCompactExportMessageSelectable(message)),
-    [messages, isMessageHidden],
-  );
-  const compactExportSelectableIds = useMemo(
-    () => new Set(compactExportSelectableMessages.map(message => message.id)),
-    [compactExportSelectableMessages],
-  );
-  const compactExportSelectableCount = compactExportSelectableMessages.length;
-  const clearCompactExportHistoryUnmountTimer = useCallback(() => {
-    if (compactExportHistoryUnmountTimerRef.current === null) return;
-    window.clearTimeout(compactExportHistoryUnmountTimerRef.current);
-    compactExportHistoryUnmountTimerRef.current = null;
-  }, []);
-  const openCompactExportHistory = useCallback((opts?: { persist?: boolean }) => {
-    clearCompactExportHistoryUnmountTimer();
-    setCompactExportHistoryClosingMessages(null);
-    setCompactExportHistoryMounted(true);
-    setCompactExportHistoryOpen(true);
-    if (opts?.persist !== false) persistCompactExportHistoryOpen(true);
-    setCompactExportAutoScrollToBottom(true);
-  }, [clearCompactExportHistoryUnmountTimer]);
-  // persist=false：只播收回动画、不把「历史区关闭」写进持久化偏好。折叠（minimize）时用，
-  // 这样 minimize→恢复后历史区按折叠前状态重新打开，而不是把临时折叠误当成偏好变更。
-  // 显式关闭（点蓝条/handle）仍默认 persist=true，正常写偏好。
-  const closeCompactExportHistory = useCallback((opts?: { persist?: boolean }) => {
-    const persist = opts?.persist !== false;
-    clearCompactExportHistoryUnmountTimer();
-    setCompactExportHistoryClosingMessages(messages);
-    setCompactExportHistoryOpen(false);
-    if (persist) persistCompactExportHistoryOpen(false);
-    setCompactExportPreviewOpen(false);
-    compactExportHistoryUnmountTimerRef.current = window.setTimeout(() => {
-      setCompactExportHistoryMounted(false);
-      setCompactExportHistoryClosingMessages(null);
-      compactExportHistoryUnmountTimerRef.current = null;
-    }, COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS);
-  }, [clearCompactExportHistoryUnmountTimer, messages]);
-
-  useEffect(() => {
-    if (theaterActive) {
-      if (!theaterHistoryRestoreRef.current) {
-        theaterHistoryRestoreRef.current = {
-          open: compactExportHistoryOpen,
-          mounted: compactExportHistoryMounted,
-        };
-      }
-      setCompactExportControlsOpen(false);
-      setCompactExportPreviewOpen(false);
-      openCompactExportHistory({ persist: false });
-      return;
-    }
-    const previous = theaterHistoryRestoreRef.current;
-    if (!previous) return;
-    theaterHistoryRestoreRef.current = null;
-    if (previous.open) openCompactExportHistory({ persist: false });
-    else closeCompactExportHistory({ persist: false });
-  }, [theaterActive]);
-
-  useEffect(() => {
-    if (!isCompactSurface) {
-      compactExportHistoryGeometryStateRef.current = null;
-      return;
-    }
-    const previous = compactExportHistoryGeometryStateRef.current;
-    compactExportHistoryGeometryStateRef.current = {
-      mounted: compactExportHistoryMounted,
-      open: compactExportHistoryOpen,
-    };
-    if (!previous) return;
-    if (
-      previous.mounted === compactExportHistoryMounted
-      && previous.open === compactExportHistoryOpen
-    ) {
-      return;
-    }
-    window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-  }, [compactExportHistoryMounted, compactExportHistoryOpen, isCompactSurface]);
-
-  useEffect(() => {
-    const request = compactHistoryOpenRequest;
-    if (!request || !request.id || request.id === lastCompactHistoryOpenRequestIdRef.current) return;
-    lastCompactHistoryOpenRequestIdRef.current = request.id;
-    if (request.open) {
-      // 教程演示历史区只临时展开，不写用户偏好（与 close 对称）——演示动作不该变成用户的持久化选择。
-      openCompactExportHistory({ persist: false });
-      return;
-    }
-    if (theaterActive) return;
-    closeCompactExportHistory({ persist: false });
-  }, [closeCompactExportHistory, compactHistoryOpenRequest, openCompactExportHistory, theaterActive]);
-
-  useEffect(() => () => {
-    clearCompactExportHistoryUnmountTimer();
-  }, [clearCompactExportHistoryUnmountTimer]);
-  // 从小球展开（minimized → compact）：条从小球的样子开始放线。用 useLayoutEffect：第一帧绘制前就摆成小球的样子，
-  // 不会先闪一下整条。宿主在换回条之前把小球钉在原地（compactUnfoldFrom），条画好第一帧后回调它拿掉。
-  // 离开 compact（收成了小球、切到 full、关窗）时把控制器复位，什么都不留。
-  useLayoutEffect(() => {
-    const prev = prevChatSurfaceModeRef.current;
-    prevChatSurfaceModeRef.current = chatSurfaceMode;
-    const desktopHandoff = typeof window !== 'undefined'
-      ? (window as unknown as {
-          __nekoDesktopCompactBallHandoff?: { shouldHoldUnfold?: () => boolean };
-        }).__nekoDesktopCompactBallHandoff
-      : null;
-    const holdUnfold = chatSurfaceMode === 'compact' && prev === 'minimized'
-      && !!desktopHandoff?.shouldHoldUnfold?.();
-    // 重新进入 compact（从 minimized 或 full）时消费历史区重开请求（折叠时 persist:false 记下的）。
-    // 不限于 minimized→compact——经公开 setChatSurfaceMode 的 minimized→full→compact 间接恢复也要重开，
-    // 否则历史区该开没开、而偏好其实仍是开（Codex P2）。ref 仅在「带历史区折叠」时置位，无请求不触发。
-    // 注意用 prev!=='compact' 而非裸 mode==='compact'：折叠点击当帧 mode 仍是 compact，裸判会立即把刚
-    // 关掉的历史区又开回来。桌面端 holdUnfold 交接期间留待放线到 openM（compactCollapsing 转 false）再打开，
-    // 避免隐藏窗口稳帧阶段历史区提前弹入。
-    if (chatSurfaceMode === 'compact' && prev !== 'compact'
-      && !holdUnfold
-      && compactHistoryReopenAfterRestoreRef.current) {
-      compactHistoryReopenAfterRestoreRef.current = false;
-      openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
-    }
-    if (chatSurfaceMode !== 'compact') {
-      clearCompactUnfoldHoldFallbackTimer();
-      compactYarnFold.reset();
-      return;
-    }
-    if (prev === 'minimized') {
-      clearCompactUnfoldHoldFallbackTimer();
-      if (holdUnfold) {
-        compactYarnFold.beginUnfold(
-          compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null,
-          { hold: true },
-        );
-        compactUnfoldHoldFallbackTimerRef.current = window.setTimeout(() => {
-          compactUnfoldHoldFallbackTimerRef.current = null;
-          compactYarnFold.releaseHeldUnfold();
-        }, 650);
-      } else {
-        compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);
-      }
-    }
-    // compactUnfoldFrom 只在模式变化的这一刻读：它跟着同一次渲染进来
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
-  // 往小球收到一半又点回来（条没收成小球），或桌面端 holdUnfold 放线到 openM 后：折叠时临时关掉的历史区照旧开回来
-  useEffect(() => {
-    if (
-      compactCollapsing
-      || compactContentHiddenRef.current
-      || chatSurfaceMode !== 'compact'
-      || !compactHistoryReopenAfterRestoreRef.current
-    ) return;
-    compactHistoryReopenAfterRestoreRef.current = false;
-    openCompactExportHistory({ persist: false });
-  }, [compactCollapsing, chatSurfaceMode, openCompactExportHistory]);
-  // 收成小球（mode→minimized）后复位 compactCollapsing：此刻条已随 isCompactSurface 卸载，只为下次恢复干净。
-  useEffect(() => {
-    if (chatSurfaceMode === 'minimized' && compactCollapsing) {
-      compactContentHiddenRef.current = false;
-      setCompactCollapsing(false);
-    }
-  }, [chatSurfaceMode, compactCollapsing]);
-  // host 折叠取消序号变化 = 宿主取消了一次收起（如关窗）。host 关窗只隐藏 overlay、React 树与 state 存活；
-  // 重开时该 prop 携新值到达：条回到展开的样子，并恢复折叠时临时关掉的历史区（Codex P2）。
-  useLayoutEffect(() => {
-    if (compactMinimizeCancelSeq === prevCompactMinimizeCancelSeqRef.current) return;
-    prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
-    clearCompactUnfoldHoldFallbackTimer();
-    compactYarnFold.reset();
-    compactContentHiddenRef.current = false;
-    setCompactCollapsing(false);
-    if (compactHistoryReopenAfterRestoreRef.current) {
-      compactHistoryReopenAfterRestoreRef.current = false;
-      openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
-    }
-  }, [compactMinimizeCancelSeq, openCompactExportHistory, compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
-  const handleCompactHistoryVisibilityToggle = useCallback(() => {
-    if (theaterActive) return;
-    if (compactExportHistoryOpen) {
-      closeCompactExportHistory();
-      return;
-    }
-    openCompactExportHistory();
-  }, [closeCompactExportHistory, compactExportHistoryOpen, openCompactExportHistory, theaterActive]);
-  const handleCompactHistoryVisibilityPress = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    compactHistoryVisibilitySuppressClickRef.current = true;
-    handleCompactHistoryVisibilityToggle();
-  }, [handleCompactHistoryVisibilityToggle]);
-  const handleCompactHistoryVisibilityClick = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
-    if (compactHistoryVisibilitySuppressClickRef.current) {
-      compactHistoryVisibilitySuppressClickRef.current = false;
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    handleCompactHistoryVisibilityToggle();
-  }, [handleCompactHistoryVisibilityToggle]);
-  const handleCompactHistoryVisibilityPointerCancel = useCallback(() => {
-    compactHistoryVisibilitySuppressClickRef.current = false;
-  }, []);
-  const handleCompactExportControlsToggle = useCallback(() => {
-    if (!compactExportHistoryOpen) {
-      openCompactExportHistory();
-      setCompactExportControlsOpen(true);
-      return;
-    }
-    if (compactExportPreviewOpen) {
-      setCompactExportPreviewOpen(false);
-      setCompactExportControlsOpen(true);
-      return;
-    }
-    setCompactExportControlsOpen((open) => {
-      if (open) {
-        setCompactExportSelectedIds(prev => (prev.size === 0 ? prev : new Set()));
-      }
-      return !open;
-    });
-  }, [compactExportHistoryOpen, compactExportPreviewOpen, openCompactExportHistory]);
-  const handleCompactExportToggleMessage = useCallback((messageId: string) => {
-    if (!compactExportSelectableIds.has(messageId)) return;
-    setCompactExportSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(messageId)) {
-        next.delete(messageId);
-      } else {
-        if (next.size >= COMPACT_EXPORT_SELECTION_LIMIT) return prev;
-        next.add(messageId);
-      }
-      return next;
-    });
-  }, [compactExportSelectableIds]);
-  const handleCompactExportSelectAll = useCallback(() => {
-    setCompactExportSelectedIds(new Set(
-      compactExportSelectableMessages
-        .slice(0, COMPACT_EXPORT_SELECTION_LIMIT)
-        .map(message => message.id),
-    ));
-  }, [compactExportSelectableMessages]);
-  const handleCompactExportClearSelection = useCallback(() => {
-    setCompactExportSelectedIds(prev => (prev.size === 0 ? prev : new Set()));
-  }, []);
-  const handleCompactExportInvertSelection = useCallback(() => {
-    setCompactExportSelectedIds((prev) => {
-      const next = new Set<string>();
-      for (const message of compactExportSelectableMessages) {
-        if (prev.has(message.id)) continue;
-        if (next.size >= COMPACT_EXPORT_SELECTION_LIMIT) break;
-        next.add(message.id);
-      }
-      return next;
-    });
-  }, [compactExportSelectableMessages]);
-  const handleCompactExportPreviewRequest = useCallback(() => {
-    setCompactExportPreviewOpen(true);
-  }, []);
-  const handleCompactExportPreviewClose = useCallback(() => {
-    setCompactExportPreviewOpen(false);
-  }, []);
-  const handleCompactInlineBuildPreview = useCallback(async (
-    request: CompactExportActionRequest,
-  ): Promise<CompactExportPreviewResult> => {
-    if (request.messageIds.length <= 0) return { previewKind: 'empty' };
-    const exportBridge = (window as typeof window & {
-      appChatExport?: CompactInlineExportBridge;
-    }).appChatExport;
-    if (typeof exportBridge?.buildCompactInlinePreview !== 'function') {
-      throw new Error(i18n('chat.exportPreviewFailed', 'Failed to build the preview.'));
-    }
-    return exportBridge.buildCompactInlinePreview(request);
-  }, []);
-  const handleCompactInlineExportAction = useCallback(async (
-    request: CompactExportActionRequest,
-    action: 'copy' | 'download',
-  ) => {
-    if (request.messageIds.length <= 0) return;
-    const exportBridge = (window as typeof window & {
-      appChatExport?: CompactInlineExportBridge;
-      showStatusToast?: (message: string, duration?: number) => void;
-    }).appChatExport;
-    const method = action === 'copy'
-      ? exportBridge?.copyCompactInlineSelection
-      : exportBridge?.downloadCompactInlineSelection;
-    if (typeof method !== 'function') {
-      (window as typeof window & { showStatusToast?: (message: string, duration?: number) => void })
-        .showStatusToast?.(i18n('chat.exportPreviewFailed', 'Failed to build the preview.'), 3000);
-      return;
-    }
-    await method(request);
-  }, []);
-  const handleCompactInlineCopyExport = useCallback((request: CompactExportActionRequest) => (
-    handleCompactInlineExportAction(request, 'copy')
-  ), [handleCompactInlineExportAction]);
-  const handleCompactInlineDownloadExport = useCallback((request: CompactExportActionRequest) => (
-    handleCompactInlineExportAction(request, 'download')
-  ), [handleCompactInlineExportAction]);
-
-  useEffect(() => {
-    if (isCompactSurface) return;
-    setCompactExportPreviewOpen(false);
-    setCompactExportSelectedIds(prev => (prev.size === 0 ? prev : new Set()));
-    setCompactExportAutoScrollToBottom(true);
-    setCompactExportControlsOpen(false);
-  }, [isCompactSurface]);
+  const history = useCompactHistory({
+    messages,
+    compactHistoryOpenRequest,
+    isMessageHidden,
+    theaterActive,
+    isCompactSurface,
+  });
+  const {
+    compactExportHistoryOpen,
+    compactExportHistoryMounted,
+    compactExportControlsVisible,
+    compactExportControlsButtonLabel,
+    openCompactExportHistory,
+    closeCompactExportHistory,
+    handleCompactExportControlsToggle,
+    restoreCompactExportHistoryToBottomForOutgoingMessage,
+    resetCompactExportControls,
+  } = history;
+  const {
+    compactCollapsing,
+    compactContentHiddenRef,
+    compactBallRef,
+    compactBallIconRef,
+    compactYarnUnderRef,
+    compactYarnTailRef,
+    compactBallHoveredRef,
+    compactYarnFoldRef,
+    compactYarnFold,
+    compactHistoryReopenAfterRestoreRef,
+  } = useCompactYarnFold({
+    chatSurfaceMode,
+    compactMinimizeCancelSeq,
+    onCompactMinimizeRequest,
+    onCompactUnfoldPainted,
+    compactUnfoldFrom,
+    compactInputShellRef,
+    compactInputToolToggleRef,
+    compactFrameRef,
+    openCompactExportHistory,
+  });
 
   useEffect(() => {
     if (isCompactSurface) return;
@@ -1694,28 +1250,6 @@ function CompactChatApp({
     setAvatarToolManagerAnchorRect(null);
   }, [isCompactSurface]);
 
-  useEffect(() => {
-    if (!compactExportHistoryOpen) return;
-    if (messages.length > 0) return;
-    setCompactExportPreviewOpen(false);
-    setCompactExportSelectedIds(current => (current.size === 0 ? current : new Set()));
-  }, [compactExportHistoryOpen, messages.length]);
-
-  useEffect(() => {
-    if (compactExportSelectedIds.size === 0) return;
-    let changed = false;
-    const next = new Set<string>();
-    compactExportSelectedIds.forEach((id) => {
-      if (compactExportSelectableIds.has(id)) {
-        next.add(id);
-      } else {
-        changed = true;
-      }
-    });
-    if (changed) {
-      setCompactExportSelectedIds(next);
-    }
-  }, [compactExportSelectedIds, compactExportSelectableIds]);
   const surfaceModeClassName = `chat-surface-mode-${chatSurfaceMode}`;
   const {
     compactCaptionState,
@@ -1854,14 +1388,7 @@ function CompactChatApp({
     onCompactChatStateChange?.(nextState);
   }, [compactTextEntryLocked, isCompactSurface, isCompactChatStateControlled, onCompactChatStateChange]);
 
-  const {
-    compactHistoryResizeActive,
-    compactHistoryResizeContentLocked,
-    handleCompactHistoryResizePointerDown,
-    handleCompactHistoryResizePointerMove,
-    handleCompactHistoryResizePointerUp,
-    handleCompactHistoryResizePointerCancel,
-  } = useCompactHistoryResize({
+  const historyResize = useCompactHistoryResize({
     theaterActive,
     compactExportHistoryMounted,
     isCompactSurface,
@@ -2121,10 +1648,9 @@ function CompactChatApp({
     if (!catLocalTextOnly) return;
     closeCompactToolDrawer();
     setAvatarToolManagerOpen(false);
-    setCompactExportControlsOpen(false);
-    setCompactExportPreviewOpen(false);
+    resetCompactExportControls();
     clearActiveAvatarToolSelection();
-  }, [catLocalTextOnly, clearActiveAvatarToolSelection, closeCompactToolDrawer]);
+  }, [catLocalTextOnly, clearActiveAvatarToolSelection, closeCompactToolDrawer, resetCompactExportControls]);
 
   useEffect(() => {
     if (!catLocalTextOnly) setCatDraft('');
@@ -2216,12 +1742,6 @@ function CompactChatApp({
     lastCompactToolWheelRotateRequestIdRef.current = request.id;
     openCompactToolDrawer({ ignoreDisabled: true });
   }, [compactToolWheelRotateRequest, openCompactToolDrawer]);
-
-  function restoreCompactExportHistoryToBottomForOutgoingMessage() {
-    if (compactExportHistoryOpen) {
-      setCompactExportAutoScrollToBottom(true);
-    }
-  }
 
   function focusCompactInputForContinuousTyping() {
     const inputNode = compactInputRef.current;
@@ -4148,89 +3668,6 @@ function CompactChatApp({
   const compactVisitLayerNode = isCompactSurface && !catLocalTextOnly && visitLayerNode
     ? (typeof document !== 'undefined' ? createPortal(visitLayerNode, document.body) : visitLayerNode)
     : null;
-  const theaterHistoryMessages = useMemo<ChatMessage[]>(() => (
-    (theaterPresentation.history ?? []).map((entry, index) => ({
-      id: `theater:${entry.id}`,
-      role: entry.type === 'player_action' ? 'user' : entry.type === 'dialogue' ? 'assistant' : 'system',
-      author: entry.author || (entry.type === 'player_action'
-        ? i18n('theater.player', 'Player')
-        : entry.type === 'dialogue'
-          ? (assistantName || 'Neko')
-          : i18n('theater.narration', 'Narration')),
-      time: '',
-      status: entry.status,
-      createdAt: index,
-      blocks: [{
-        type: 'text',
-        text: formatTheaterBlockText(entry.type, entry.text, entry.displayKind),
-      }],
-    }))
-  ), [assistantName, theaterPresentation.history]);
-  const compactExportHistoryMessages = theaterActive
-    ? theaterHistoryMessages
-    : compactExportHistoryOpen
-      ? messages
-      : (compactExportHistoryClosingMessages || messages);
-  const compactExportHistoryElement = isCompactSurface && compactExportHistoryMounted ? (
-    <CompactExportHistoryPanel
-      messages={compactExportHistoryMessages}
-      mode={theaterActive ? 'theater' : 'chat'}
-      theaterTitle={theaterPresentation.storyTitle}
-      theaterEnded={theaterPresentation.sessionEnded === true}
-      theaterError={theaterPresentation.errorMessage}
-      onTheaterEnd={onTheaterEnd}
-      selectedIds={compactExportSelectedIds}
-      selectedCount={compactExportSelectedCount}
-      selectableCount={compactExportSelectableCount}
-      autoScrollToBottom={compactExportAutoScrollToBottom}
-      previewOpen={compactExportPreviewOpen}
-      controlsOpen={compactExportControlsOpen}
-      // 选项被迫在上方时，历史整体让到选项上面（--compact-choice-above-reserve），不再被选项盖住
-      choiceLayerAbove={false}
-      visibilityState={compactExportHistoryOpen ? 'open' : 'closing'}
-      thinking={theaterActive ? theaterReplyPending : focusThinking}
-      thinkingLabel={theaterActive ? i18n('theater.waitingReply', 'Preparing the next reply…') : undefined}
-      failedStatusLabel={failedStatusLabel}
-      onAutoScrollToBottomChange={setCompactExportAutoScrollToBottom}
-      onToggleMessage={handleCompactExportToggleMessage}
-      onSelectAll={handleCompactExportSelectAll}
-      onClearSelection={handleCompactExportClearSelection}
-      onInvertSelection={handleCompactExportInvertSelection}
-      onRequestPreview={handleCompactExportPreviewRequest}
-      onClosePreview={handleCompactExportPreviewClose}
-      onBuildPreview={handleCompactInlineBuildPreview}
-      onCopyExport={handleCompactInlineCopyExport}
-      onDownloadExport={handleCompactInlineDownloadExport}
-      onAction={onMessageAction}
-      historyResizeActive={compactHistoryResizeActive}
-      historyResizeContentLocked={compactHistoryResizeContentLocked}
-      onHistoryResizePointerDown={handleCompactHistoryResizePointerDown}
-      onHistoryResizePointerMove={handleCompactHistoryResizePointerMove}
-      onHistoryResizePointerUp={handleCompactHistoryResizePointerUp}
-      onHistoryResizePointerCancel={handleCompactHistoryResizePointerCancel}
-    />
-  ) : null;
-  const compactExportHistoryNode = compactExportHistoryElement;
-  const compactHistoryVisibilityHandleNode = isCompactSurface ? (
-    <button
-      className={`compact-history-visibility-handle${compactExportHistoryOpen ? ' is-open' : ''}${compactCollapsing ? ' is-collapsing' : ''}`}
-      type="button"
-      aria-label={compactExportHistoryToggleLabel}
-      aria-expanded={compactExportHistoryOpen}
-      data-neko-tooltip={compactExportHistoryToggleLabel}
-      disabled={composerDisabled || theaterActive}
-      data-compact-geometry-owner="surface"
-      data-compact-geometry-item="historyHandle"
-      data-compact-no-drag="true"
-      data-compact-history-open={compactExportHistoryOpen ? 'true' : 'false'}
-      onPointerDown={handleCompactHistoryVisibilityPress}
-      onPointerCancel={handleCompactHistoryVisibilityPointerCancel}
-      onClick={handleCompactHistoryVisibilityClick}
-    >
-      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-left" aria-hidden="true" />
-      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-right" aria-hidden="true" />
-    </button>
-  ) : null;
   // 音乐条可见性与「聊天历史折叠」解耦：只要有音乐内容就常显（空态由 CSS `:empty { display:none }`
   // 兜底），不再随历史区收起而隐藏——否则历史默认折叠的 A/B closed 分支会连带看不到主动分享音乐条。
   const compactMusicPlayerVisibility = 'open' as const;
@@ -4283,9 +3720,9 @@ function CompactChatApp({
       data-theater-active={theaterActive ? 'true' : 'false'}
       data-compact-export-history-open={isCompactSurface && compactExportHistoryOpen ? 'true' : 'false'}
       data-compact-export-controls-open={isCompactSurface && compactExportControlsVisible ? 'true' : 'false'}
-      data-compact-export-preview-open={isCompactSurface && compactExportPreviewOpen ? 'true' : 'false'}
-      data-compact-export-selected-count={isCompactSurface ? compactExportSelectedCount : 0}
-      data-compact-export-auto-scroll={isCompactSurface && compactExportAutoScrollToBottom ? 'true' : 'false'}
+      data-compact-export-preview-open={isCompactSurface && history.panelProps.previewOpen ? 'true' : 'false'}
+      data-compact-export-selected-count={isCompactSurface ? history.panelProps.selectedCount : 0}
+      data-compact-export-auto-scroll={isCompactSurface && history.panelProps.autoScrollToBottom ? 'true' : 'false'}
       data-compact-tool-layer-open={isCompactSurface && compactDrawerShown ? 'true' : 'false'}
       data-focus-active={focusActive ? 'true' : 'false'}
     >
@@ -4302,11 +3739,26 @@ function CompactChatApp({
         </div>
       ) : null}
       <div className="chat-focus-overlay" aria-hidden="true" />
-      {compactExportHistoryNode}
-      {chatSurfaceMode === 'compact' && !compactExportHistoryMounted && !theaterActive && !catLocalTextOnly ? (
-        <CompactAskOrRecommendationPrompt messages={messages} onAction={onMessageAction} />
+      {isCompactSurface ? (
+        <CompactInlineExportHistory
+          history={history}
+          resize={historyResize}
+          messages={messages}
+          assistantName={assistantName}
+          failedStatusLabel={failedStatusLabel}
+          composerDisabled={composerDisabled}
+          compactCollapsing={compactCollapsing}
+          theaterPresentation={theaterPresentation}
+          theaterReplyPending={theaterReplyPending}
+          focusThinking={focusThinking}
+          onMessageAction={onMessageAction}
+          onTheaterEnd={onTheaterEnd}
+        >
+          {chatSurfaceMode === 'compact' && !theaterActive && !catLocalTextOnly ? (
+            <CompactAskOrRecommendationPrompt messages={messages} onAction={onMessageAction} />
+          ) : null}
+        </CompactInlineExportHistory>
       ) : null}
-      {compactHistoryVisibilityHandleNode}
       {compactMusicPlayerMountNode}
       {compactChoiceLayerNode}
       {compactVisitLayerNode}

@@ -213,15 +213,15 @@ def test_capsule_runtime_projects_narration_display_kind_from_performance_phase(
     assert "if (sceneNarration) blocks.push" in runtime
     assert "sceneNarration === LEGACY_EMPTY_TRANSITION_BRIDGE" in runtime
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
-    app = _source("frontend/react-neko-chat/src/App.tsx")
+    history = _source("frontend/react-neko-chat/src/compact/CompactInlineExportHistory.tsx")
 
     assert "function narrationDisplayKind(phase)" in runtime
     assert "phase === 'ordinary' || phase === 'source_response'" in runtime
     assert "performance.transition_delivered ? 'transition_bridge' : 'ordinary'" in runtime
     assert "performanceHistoryGroups(session.opening_performance, 'opening')" in runtime
     assert "displayKind: z.enum(['action', 'scene']).optional()" in schema
-    assert "function formatTheaterBlockText(" in app
-    assert "`（${normalized}）`" in app
+    assert "function formatTheaterBlockText(" in history
+    assert "`（${normalized}）`" in history
 
 
 def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
@@ -229,7 +229,7 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
 
     runtime = _source("static/app/app-theater-runtime.js")
     schema = _source("frontend/react-neko-chat/src/message-schema.ts")
-    app = _source("frontend/react-neko-chat/src/App.tsx")
+    history = _source("frontend/react-neko-chat/src/compact/CompactInlineExportHistory.tsx")
     caption = _source("frontend/react-neko-chat/src/compact/useCompactCaption.ts")
 
     assert "function performanceHistoryGroups(performance, fallbackPhase)" in runtime
@@ -245,7 +245,7 @@ def test_capsule_runtime_streams_ordinary_performance_into_one_history_bubble():
     assert "status: z.enum(['streaming', 'sent']).optional()" in schema
     assert "const compactMessagePreview = theaterActive" in caption
     assert "const compactMessagePreview = theaterActive\n    ? null" in caption
-    assert "status: entry.status" in app
+    assert "status: entry.status" in history
 
 
 def test_capsule_runtime_shows_player_action_before_waiting_for_actor():

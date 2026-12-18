@@ -724,7 +724,7 @@ def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
 
 def test_home_tutorial_events_lock_chat_buttons_and_collapse_compact_input():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    react_source = (COMPACT_SOURCE_DIR / "CompactInlineExportHistory.tsx").read_text(encoding="utf-8")
 
     interaction_lock_block = script.split("function setHomeTutorialInteractionLocked(locked, reason)", 1)[1].split(
         "function setHomeTutorialInputLocked(locked, reason)",
@@ -1284,6 +1284,7 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
 def test_compact_history_open_request_drives_export_panel():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    history_source = (COMPACT_SOURCE_DIR / "useCompactHistory.ts").read_text(encoding="utf-8")
     schema_source = REACT_CHAT_MESSAGE_SCHEMA_PATH.read_text(encoding="utf-8")
 
     assert "compactHistoryOpenRequest: state.viewProps.compactHistoryOpenRequest || null" in host_source
@@ -1292,13 +1293,13 @@ def test_compact_history_open_request_drives_export_panel():
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in host_source
 
     assert "compactHistoryOpenRequest = null" in app_source
-    assert "const lastCompactHistoryOpenRequestIdRef = useRef('');" in app_source
-    assert "const request = compactHistoryOpenRequest;" in app_source
-    assert "lastCompactHistoryOpenRequestIdRef.current = request.id;" in app_source
-    assert "openCompactExportHistory();" in app_source
-    assert "closeCompactExportHistory();" in app_source
-    assert app_source.count("const lastCompactHistoryOpenRequestIdRef = useRef('');") == 1
-    assert app_source.count("const request = compactHistoryOpenRequest;") == 1
+    assert "const lastCompactHistoryOpenRequestIdRef = useRef('');" in history_source
+    assert "const request = compactHistoryOpenRequest;" in history_source
+    assert "lastCompactHistoryOpenRequestIdRef.current = request.id;" in history_source
+    assert "openCompactExportHistory();" in history_source
+    assert "closeCompactExportHistory();" in history_source
+    assert history_source.count("const lastCompactHistoryOpenRequestIdRef = useRef('');") == 1
+    assert history_source.count("const request = compactHistoryOpenRequest;") == 1
 
     assert "const compactHistoryOpenRequestSchema = z.object({" in schema_source
     assert "compactHistoryOpenRequest: compactHistoryOpenRequestSchema.optional()" in schema_source
@@ -2386,8 +2387,8 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
     assert "releaseMinimizedYarnGhost()" in painted
     assert "finishCompactUnfoldTakeover()" in painted
-    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
-    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in app_source
+    fold_source = (COMPACT_SOURCE_DIR / "useCompactYarnFold.ts").read_text(encoding="utf-8")
+    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in fold_source
     # 旧的左右擦除不再有
     assert "neko-compact-expand-wipe" not in styles
     assert "COMPACT_EXPAND_WIPE_MS" not in script
