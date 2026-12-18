@@ -1533,3 +1533,34 @@ async def test_slice2_scheduler_owned_cancel_sync_evict_retiring_retention_and_e
     await asyncio.wait_for(stale_runner, timeout=2.0)
     assert any("exiting after tick" in m and "superseded" in m for m in debug_msgs), debug_msgs
     await scheduler.stop_loop("log_stale_gen", timeout=2.0)
+
+    # 5. If a previously scheduler-cancelled task swallows CancelledError and uncancel()s back to
+    #    cancelling() == 0, a subsequent stop_loop() evicts it from _scheduler_cancelled_tasks
+    #    and delivers a fresh cancel instead of hanging until timeout.
+    swallowed_once = asyncio.Event()
+    cancel_count = 0
+
+    async def _swallow_first_cancel_body() -> None:
+        nonlocal cancel_count
+        while True:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancel_count += 1
+                cur = asyncio.current_task()
+                assert cur is not None
+                if cancel_count == 1:
+                    cur.uncancel()
+                    swallowed_once.set()
+                    continue
+                raise
+
+    t_swallow = asyncio.create_task(_swallow_first_cancel_body())
+    scheduler.track_task("uncancel_retry", t_swallow)
+    await asyncio.sleep(0)
+    assert await scheduler.stop_loop("uncancel_retry", timeout=0.05) is True
+    await asyncio.wait_for(swallowed_once.wait(), timeout=2.0)
+    assert t_swallow.cancelling() == 0
+    assert await scheduler.stop_loop("uncancel_retry", timeout=2.0) is True
+    assert t_swallow.cancelled() is True
+    assert cancel_count == 2

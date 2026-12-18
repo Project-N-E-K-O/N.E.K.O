@@ -170,6 +170,14 @@ def _call_has_absent_opt_out(call: ast.Call) -> bool:
             return True
         if kw.arg == "create" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
             return True
+        if kw.arg is None and isinstance(kw.value, ast.Dict):
+            for key, val in zip(kw.value.keys, kw.value.values):
+                if not isinstance(key, ast.Constant) or not isinstance(val, ast.Constant):
+                    continue
+                if key.value == "raising" and val.value is False:
+                    return True
+                if key.value == "create" and val.value is True:
+                    return True
     return False
 
 
@@ -371,6 +379,7 @@ def _harvest_facade_patch_targets(
                                         isinstance(key, ast.Constant)
                                         and isinstance(key.value, str)
                                         and key.value
+                                        and key.value not in _PATCH_MULTIPLE_CONTROL_KWARGS
                                     ):
                                         _note(key.value)
                             continue
@@ -1245,7 +1254,7 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         "from unittest.mock import patch\n"
         "import nekopower.host.ledger as ledger_mod\n"
         "def test_demo():\n"
-        "    with patch.multiple('nekopower.host.ledger', sqlite3=1, **{'body_hash': 2}, create=False):\n"
+        "    with patch.multiple('nekopower.host.ledger', sqlite3=1, **{'body_hash': 2, 'nonexistent_opt': 3, 'create': True}):\n"
         "        pass\n"
         "    with patch.multiple(ledger_mod, new_commission_id=lambda: 'c1'):\n"
         "        pass\n",
@@ -1254,6 +1263,8 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
     harvested, scanned = _harvest_facade_patch_targets(tmp_path)
     assert scanned == 1
     assert {"sqlite3", "body_hash", "new_commission_id"}.issubset(harvested)
+    assert "create" not in harvested
+    assert "nonexistent_opt" not in harvested
 
     bad_submodule = ast.parse(
         "import nekopower.host.ledger.schema\n"

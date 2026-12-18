@@ -265,16 +265,27 @@ def _is_task_in_cancelled_set(
 ) -> bool:
     if cancelled_tasks is None:
         return False
+
+    def _check_and_reconcile() -> bool:
+        try:
+            if task not in cancelled_tasks:
+                return False
+        except TypeError:
+            return False
+        cancelling_fn = getattr(task, "cancelling", None)
+        if callable(cancelling_fn):
+            try:
+                if cancelling_fn() == 0:
+                    cancelled_tasks.discard(task)
+                    return False
+            except RuntimeError:
+                pass
+        return True
+
     if lock is not None:
         with lock:
-            try:
-                return task in cancelled_tasks
-            except TypeError:
-                return False
-    try:
-        return task in cancelled_tasks
-    except TypeError:
-        return False
+            return _check_and_reconcile()
+    return _check_and_reconcile()
 
 
 def _mark_task_in_cancelled_set(
@@ -309,7 +320,14 @@ def _cancel_task_safely(
     Duplicate suppression is driven by scheduler-owned tracking
     (``scheduler_cancelled`` plus ``_PENDING_CROSS_LOOP_CANCELS``) rather than
     ``task.cancelling() > 0`` so an inner ``asyncio.timeout`` firing on the
-    same event-loop tick can never swallow a shutdown or eviction cancel.
+    same event-loop tick can never swallow a shutdown or eviction cancel. If a
+    previously scheduler-cancelled task swallows ``CancelledError`` and calls
+    ``uncancel()`` down to ``cancelling() == 0``, it is evicted from
+    ``scheduler_cancelled`` so a subsequent stop call can cancel it again.
+
+    When called synchronously with ``current_loop is None`` and
+    ``not task_loop.is_running()``, ``task.cancel()`` is invoked directly
+    (assuming ``task_loop`` is not concurrently starting on another thread).
     """
     if not _is_task_live(task):
         return False
@@ -791,9 +809,10 @@ class BackgroundLoopScheduler:
         """Cancel all active managed loop tasks (and retiring evicted tasks) concurrently and await drain.
 
         Uses Python 3.11's native ``asyncio.timeout`` with ``asyncio.wait`` so
-        caller cancellation propagates cleanly, tasks receive exactly one
-        cancellation signal without timeout double-cancelling their cleanup,
-        and shutdown never stalls indefinitely on a stuck background task.
+        caller cancellation propagates cleanly, tasks receive at most one
+        scheduler-initiated cancellation signal while cancelling without
+        timeout double-cancelling their cleanup, and shutdown never stalls
+        indefinitely on a stuck background task.
         """
         if timeout is not None:
             timeout = _validate_non_negative_number(timeout, "timeout")
