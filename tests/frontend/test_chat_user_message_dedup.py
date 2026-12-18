@@ -440,6 +440,7 @@ def test_import_image_without_mime_converts_to_jpeg_attachment(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
         " && typeof window.appButtons.importImageFilesToPendingList === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     mock_page.evaluate(
         """() => {
@@ -558,6 +559,7 @@ def test_drop_image_on_chat_imports_pending_attachment_without_navigation(
         "() => window.reactChatWindowHost"
         " && window.appButtons"
         " && typeof window.appButtons.importImageFilesToPendingList === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     mock_page.evaluate(
         """() => {
@@ -1050,14 +1052,14 @@ def test_normalized_pending_image_clears_stale_avatar_position(
             );
         }"""
     )
+    # The React-only page keeps its pending thumbnails in a detached element.
     mock_page.wait_for_function(
-        "() => document.querySelector('#screenshots-list')"
-        " && document.querySelector('#screenshots-list').children.length === 1"
+        "() => window.appState.dom.screenshotsList?.children.length === 1"
     )
 
     result = mock_page.evaluate(
         """async () => {
-            const item = document.querySelector('#screenshots-list').children[0];
+            const item = window.appState.dom.screenshotsList.children[0];
             const hadAvatarPositionBefore = Object.prototype.hasOwnProperty.call(item.dataset, 'avatarPosition');
             await window.appButtons.normalizeAllPendingComposerAttachments();
             const state = window.reactChatWindowHost.getState();
@@ -1160,6 +1162,7 @@ def test_compact_history_drop_sends_only_dropped_image_and_restores_pending_atta
         " && window.appChat"
         " && window.appState"
         " && typeof window.appButtons.sendCompactHistoryDropPayload === 'function'"
+        " && typeof window.appButtons.sendTextPayload === 'function'"
     )
     _install_chat_send_harness(mock_page, resolve_delay_ms=0)
 
