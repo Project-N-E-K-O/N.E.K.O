@@ -665,7 +665,13 @@
         <div id="memory-lineage-drawer-body" class="memory-lineage-drawer-body"></div>
         <div id="memory-lineage-toast-slot"></div>
     </aside>
-    <script src="/static/app/app-storage-location.js?v={{ static_asset_version }}" data-storage-location-auto-start="false"></script>
+    <script src="/static/dist/app-shell/neko-storage-location.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-storage-location" data-storage-location-auto-start="false"></script>
+    <script src="/static/js/memory_browser/row-transitions.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/memory_browser/sheet.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/memory_browser/toggle-settings.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/memory_browser/tutorial-settings.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/memory_browser/import-form.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_habitual_phrases.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_star_map.js?v={{ static_asset_version }}"></script>
@@ -701,6 +707,7 @@
     <script src="/static/tutorial/visual/petal-transition-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/highlight-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/controllers.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-guide-core.iife.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/visual/resistance-controllers.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/operation-registry.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/settings-tour-flow.js?v={{ static_asset_version }}"></script>
@@ -725,7 +732,8 @@
     <script src="/static/tutorial/core/universal-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/page-tutorial-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/avatar/floating-guide-reset.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-prompt-shared.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-prompt-shared"></script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/click-guide/reactivation.js?v={{ static_asset_version }}"></script>
 

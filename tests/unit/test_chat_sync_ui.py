@@ -1,17 +1,27 @@
 """Sync controls stay independent of the capsule chat history display."""
 
 import json
-from pathlib import Path
+import os
 import re
+from pathlib import Path
 
 import pytest
 
+from tests.chat_styles import read_chat_styles
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
+from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "static/app/app-chat-sync.js"
+DOMAIN_HELPER = ROOT / "tests/helpers/flat-domain-source.cjs"
+
+
+def _install_chat_sync(page, domain: str = "app-chat-sync") -> None:
+    """Unit shards can run without a prebuilt frontend. Compile the registered leaf in Node."""
+    page.add_script_tag(content=flat_domain_source(f"static/app/{domain}.js"))
 
 
 def run_script(assertions: str) -> None:
@@ -43,12 +53,12 @@ def run_script(assertions: str) -> None:
             getElementById(){return headerButton;},createElement:element,body,
             dispatchEvent(event){if(documentEvents[event.type])documentEvents[event.type](event);} };
         global.fetch = () => { throw new Error('Unexpected chat-history request'); };
-        vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
+        vm.runInThisContext(require(process.argv[1]).flatDomainScript('static/app/app-chat-sync.js'));
         const id = 'a'.repeat(32), other = 'b'.repeat(32);
         const original = {messageId:id,characterSyncId:'c'.repeat(32),role:'user',text:'same',
             originalTime:'1791540000123',originStreamId:'d'.repeat(32),originSeq:1};
     """
-    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(SCRIPT)))
+    script = (bootstrap + assertions).replace('process.argv[1]', json.dumps(str(DOMAIN_HELPER)))
     result = run_node_script("node", script, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
 
@@ -318,7 +328,7 @@ def test_model_flight_and_action_error_in_a_real_chromium_page():
                 return{ok:true,json:async()=>({applied:calls.receipts===1})};
             };
         }""")
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         result = page.evaluate(r"""async() => {
             const first=nekoChatSync.notifyMediaChanged();
             while(!window.releaseModel)await new Promise(resolve=>setTimeout(resolve,0));
@@ -854,7 +864,7 @@ def test_all_memory_diagnostics_and_login_error_are_visible_together_in_chromium
                         'long_term_memory_capacity_exceeded','long_term_memory_incoming_pending']}}]})};
             };
         }""", labels)
-        page.add_script_tag(path=str(SCRIPT))
+        _install_chat_sync(page)
         page.evaluate('nekoChatSync.openSettings()')
         status = page.locator('.chat-sync-status')
         assert status.is_visible()
@@ -944,12 +954,19 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
         browser.close()
 
 
-def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
-    """Keep the new recent-memory notification and its socket replacement fence."""
+def _history_dispatcher_body() -> str:
+    # Drive the real ownership fence + table lookup in both browser and PC tests.
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
-    body = _block_after(source, "S.socket.onmessage = function (event) {")
+    source = read_websocket_js()
+    dispatch = _block_after(source, "return function dispatchMessage(event, _thisSocket) {")
+    handler = _block_after(source, "chat_sync_history_changed(response) {")
+    return "const handlers = {chat_sync_history_changed(response) {" + handler + "}};\n" + dispatch
+
+
+def test_current_socket_refreshes_recent_memory_without_backfilling_capsule_history():
+    """Keep the new recent-memory notification and its socket replacement fence."""
+    body = _history_dispatcher_body()
     run_script(r"""
         const calls=[], broadcasts=[], socket={}, S={socket}, _thisSocket=socket;
         window.appInterpage={handleMemoryEdited:async (name,options)=>{calls.push({name,options});}};
@@ -1009,16 +1026,19 @@ def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history()
     """Keep both PC chat targets and stale-host filtering without replacing bubbles."""
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    pc = ROOT.parent / "N.E.K.O.-PC"
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else ROOT.parent / "N.E.K.O.-PC"
     harness = pc / "test/preload-bridge-lifecycle.test.js"
     if not harness.is_file():
+        if pc_override:
+            pytest.fail(f"NEKO_PC_ROOT is missing {harness.relative_to(pc)}")
         pytest.skip("optional NEKOPC checkout is unavailable")
     source = harness.read_text(encoding="utf-8")
     helpers = "\n".join(
         opener + _block_after(source, opener) + "}"
         for opener in ("function createWindowHarness() {", "function createPetBridgeHarness() {")
     )
-    callback = _block_after((ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8"), "S.socket.onmessage = function (event) {")
+    callback = _history_dispatcher_body()
     run_script(r"""
         const {EventEmitter}=require('node:events'), Module=require('node:module'), pc=PC_ROOT;
         const {createPreloadLifecycle}=require(pc+'/src/preload/shared/lifecycle');
@@ -1178,8 +1198,8 @@ def test_capsule_history_is_not_restored_or_reordered_by_sync_events(trigger, cl
 def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
     from tests.unit.test_app_websocket_static_routes import _block_after
 
-    source = (ROOT / 'static/app/app-websocket.js').read_text(encoding='utf-8')
-    handler = _block_after(source, "} else if (response.type === 'user_transcript') {")
+    source = read_websocket_source()
+    handler = _block_after(source, "user_transcript(response) {")
     run_script(r"""
         const S={isRecording:true,lastVoiceUserMessage:{textContent:'first ',isConnected:true},lastVoiceUserMessageTime:Date.now()};
         const C={VOICE_TRANSCRIPT_MERGE_WINDOW:1000};
@@ -1197,10 +1217,10 @@ def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
 def test_both_served_pages_keep_sync_controls_without_a_header_control():
     """Both chat entrypoints retain account controls and foreground wake."""
     for name in ("index", "chat"):
-        html = (ROOT / f"templates/{name}.html").read_text(encoding="utf-8")
+        html = expand_init_domains((ROOT / f"templates/{name}.html").read_text(encoding="utf-8"))
         assert 'id="chatSyncButton"' not in html
         assert 'id="react-chat-window-root"' in html
-        assert '/static/app/app-chat-sync.js?v=' in html
+        assert 'data-init-domain="app-chat-sync"' in html
 
 
 @pytest.mark.parametrize("kind", ["chat", "profile"])
@@ -1211,10 +1231,9 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
     template = (ROOT / ("templates/chat.html" if kind == "chat" else "templates/character_card_manager.html")).read_text(encoding="utf-8")
     stylesheets = re.findall(r'<link rel="stylesheet" href="([^"?]+)', template)
     # static/react/ is a gitignored vite output that unit jobs never build. Its
-    # chat rules come from the plain source stylesheet, so load that instead and
-    # keep this click check running in clean CI (vendor @imports carry no gates).
-    react_source = re.sub(r"^@import[^;]*;", "", (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8"),
-                          flags=re.MULTILINE)
+    # chat rules come from the ordered local stylesheets. Expand them here so
+    # this click check also runs in clean CI (KaTeX carries no pointer gates).
+    react_source = read_chat_styles()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -1245,11 +1264,12 @@ def test_sync_dialogs_accept_pointer_input_without_releasing_chat_passthrough(ki
                 };
             }""")
             if kind == "chat":
-                page.add_script_tag(path=str(SCRIPT))
+                _install_chat_sync(page)
                 page.evaluate("async () => await window.nekoChatSync.openSettings()")
                 modal = page.locator("#chat-sync-dialog")
             else:
-                page.add_script_tag(path=str(ROOT / "static/app/app-character-profile-sync.js"))
+                assert 'data-init-domain="app-character-profile-sync"' in expand_init_domains(template)
+                _install_chat_sync(page, "app-character-profile-sync")
                 page.evaluate("""async () => {
                     const profile = {schemaVersion: 1, name: 'Synthetic', nickname: '', systemPrompt: '', fields: [], persona: null};
                     await window.nekoCharacterProfileSync.review('a'.repeat(32), {local: profile, head: profile,
@@ -1328,7 +1348,7 @@ def test_recovery_panel_tooltip_is_accessible_and_fits_the_viewport(theme, langu
                 window.fetch=async()=>({ok:true,json:async()=>({writerRecoveryRequired:needsRecovery,
                     characters:[{displayName:'Synthetic',characterSyncId:'c'.repeat(32),binding:null}]})});
             }""", {"labels": labels, "needsRecovery": needs_recovery})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async()=>await window.nekoChatSync.openSettings()")
             modal = page.locator('#chat-sync-dialog')
             assert modal.locator('[data-sync-action]').evaluate_all("nodes=>nodes.map(node=>node.dataset.syncAction)") == ['recover']
@@ -1388,7 +1408,7 @@ def test_writer_recovery_reports_kept_deletions_without_prompting_or_history_con
                     }};
                 };
             }""", {"labels": labels, "kept": kept})
-            page.add_script_tag(path=str(SCRIPT))
+            _install_chat_sync(page)
             page.evaluate("async () => await window.nekoChatSync.openSettings()")
             modal = page.locator("#chat-sync-dialog")
             assert modal.locator('[data-sync-action]').count() == 1

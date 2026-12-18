@@ -7,13 +7,14 @@ from tests.static_app_parts import read_path_or_parts
 
 import pytest
 
+from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_stdin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
-SESSION_CONTROL_STORE_PATH = PROJECT_ROOT / "static" / "app" / "session-control-store.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 COMMON_UI_PATH = PROJECT_ROOT / "static" / "common_ui.js"
 
@@ -177,12 +178,12 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
 
     app_part_utils_js = json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))
     repo_root_js = json.dumps(str(PROJECT_ROOT))
-    store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
+    foundation_helper_js = json.dumps(str(FOUNDATION_HELPER))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
 const {{ readMigratedPartSource }} = require({app_part_utils_js});
-const {{ createSessionControlStore }} = require({store_path_js});
+const {{ createSessionControlStore }} = require({foundation_helper_js}).sessionControlModule();
 const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {{
   repoRoot: {repo_root_js},
   transpile: true,
@@ -500,11 +501,11 @@ def test_screen_share_start_is_single_flight_across_ui_entry_points():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     wrapper = "async " + _js_function_block(source, "startScreenSharing")
     pending_check = _js_function_block(source, "isScreenSharingStartPending")
     cancel_start = _js_function_block(source, "cancelPendingScreenSharingStart")
-    assert "var screenSharingStartAttempt = null;" in source
+    assert re.search(r"var screenSharingStartAttempt\s*= null;", source)
 
     node_harness = f"""
 const assert = require('assert');
@@ -605,7 +606,7 @@ def test_pending_screen_share_cancellation_releases_the_late_stream():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     remember_stream = _js_function_block(
         source, "rememberScreenSharingAttemptStream"
     )
@@ -709,7 +710,7 @@ def test_stale_screen_video_play_cannot_replace_the_new_sender():
     if node_executable is None:
         pytest.skip("node not found")
 
-    source = _read(APP_SCREEN_PATH)
+    source = flat_domain_source(APP_SCREEN_PATH)
     start_streaming = _js_function_block(source, "startScreenVideoStreaming")
 
     node_harness = f"""
@@ -1295,7 +1296,7 @@ def test_selection_change_cancellation_does_not_publish_voice_start_success():
     assert "!isVoiceStartCancelled && !isMicrophoneStartCancelled" in catch_block
     assert (
         "if (!isVoiceStartCancelled "
-        "&& !(error && error.voiceConfigSwitchTimedOut)"
+        "&& !(flags && flags.voiceConfigSwitchTimedOut)"
         in catch_block
     ), "selection cancellation must still close the accepted backend voice session"
     assert "else if (!isMicrophoneStartCancelled)" in catch_block

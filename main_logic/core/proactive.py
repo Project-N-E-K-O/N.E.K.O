@@ -29,21 +29,21 @@ from main_logic.omni_realtime_client import (
     new_client_item_id,
 )
 from main_logic.omni_offline_client import OmniOfflineClient
-from utils.llm_client import AIMessage
 from main_logic.session_state import (
     ProactivePhase,
     SessionEvent,
     rotate_manager_speech_id,
-    session_reply_in_progress,
+    session_reply_in_progress,  # noqa: F401 - late-bound by proactive_stream
 )
-from main_logic.agent_event_bus import conversation_reply_observation, conversation_reply_origin
-from services.chat_sync.source import mark_turn_origin
+from main_logic.agent_event_bus import (
+    conversation_reply_origin,
+    conversation_reply_observation,  # noqa: F401 - late-bound by proactive_stream
+)
 from main_logic.proactive_delivery import (
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
     PASSIVE_MEDIA_MAX_RETRIES,
     PASSIVE_MEDIA_RETRY_KEY,
     PASSIVE_MEDIA_TRANSIENT_KEY,
-    split_callbacks_by_image_budget,
     CALLBACK_EXPIRES_AT_KEY,
     DELIVERY_ACK_FUTURE_KEY,
     DELIVERY_RETRACTED_KEY,
@@ -53,11 +53,13 @@ from main_logic.proactive_delivery import (
     resolve_callback_delivery_ack,
     split_callbacks_by_image_budget,
 )
-from config import ANTI_REPEAT_EXEMPT_SOURCE_TAGS
+# Capture checks and delivery hooks are read through this module.
+from config import ANTI_REPEAT_EXEMPT_SOURCE_TAGS  # noqa: F401
+from services.chat_sync.source import mark_turn_origin  # noqa: F401
+from utils.llm_client import AIMessage  # noqa: F401
+from utils.loopback import is_direct_loopback_peer  # noqa: F401
 from utils.language_utils import normalize_language_code, get_global_language_full
-from utils.desktop_capture import capture_desktop_screenshot
-from utils.loopback import is_direct_loopback_peer
-import main_logic.core as _core_facade
+from utils.desktop_capture import capture_desktop_screenshot  # noqa: F401 - late-bound from proactive_context
 from uuid import uuid4
 from ._shared import (
     _VOICE_PROACTIVE_ACK_GRACE_S,
@@ -67,8 +69,8 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     FreshScreenshot,
-    _PendingScreenshot,
-    _screenshot_requests,
+    _PendingScreenshot,  # noqa: F401 - late-bound by proactive_context
+    _screenshot_requests,  # noqa: F401 - late-bound by proactive_context
 )
 from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,
@@ -77,10 +79,20 @@ from .callback_render import (
     call_select_callbacks_within_token_budget,
 )
 from .task_outcome import ManagerTaskOutcomeHost, TaskOutcomeCoordinator
+from .proactive_context import ProactiveContextAssembler
+from .proactive_stream import ProactiveDeliveryCoordinator
 
 
 class ProactiveMixin:
     """Proactive delivery methods (see module docstring)."""
+
+    @property
+    def proactive_context_assembler(self) -> ProactiveContextAssembler:
+        return ProactiveContextAssembler.for_manager(self)
+
+    @property
+    def proactive_delivery_coordinator(self) -> ProactiveDeliveryCoordinator:
+        return ProactiveDeliveryCoordinator.for_manager(self)
 
     @staticmethod
     def _needs_separate_opener(callback: Any) -> bool:
@@ -593,94 +605,17 @@ class ProactiveMixin:
 
     def update_proactive_vision_consent(self, enabled: bool) -> None:
         """Apply live browser consent without granting persisted permission."""
-        if not isinstance(enabled, bool):
-            return
-        # The frontend re-sends consent=false on every settings save, sync and
-        # reconnect. Only an actual allowed -> revoked change clears caches:
-        # afterwards they can only hold manual-share frames, which privacy
-        # mode does not stop and proactive turns no longer use.
-        revoked = not enabled and getattr(self, "_proactive_vision_enabled", None) is not False
-        if revoked:
-            self._proactive_vision_revocation_epoch = (
-                getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
-            )
-            self._screen_consent_revocation_epoch = (
-                getattr(self, "_screen_consent_revocation_epoch", 0) + 1
-            )
-        self._proactive_vision_enabled = enabled
-        if revoked:
-            # Independent ASR keeps its own live-frame cache for the next
-            # user turn; frames captured before the revocation must not ride it.
-            if hasattr(self, "_latest_independent_visual_frame"):
-                self._latest_independent_visual_frame = None
-            if hasattr(self, "_prerecord_visual_frames"):
-                self._prerecord_visual_frames = []
-            # The session forgets what it captured automatically: the text
-            # session strips those images from its history and drops a staged
-            # proactive screenshot (discard_auto_captured_history_images, which
-            # includes discard_cached_visual_context); the realtime session
-            # drops its cached frame (discard_cached_visual_context).
-            session = getattr(self, "session", None)
-            discard = getattr(
-                session, "discard_auto_captured_history_images", None
-            ) or getattr(
-                session,
-                "discard_cached_visual_context",
-                None,
-            )
-            if callable(discard):
-                try:
-                    discard()
-                except Exception:
-                    logger.warning(
-                        "[%s] failed to discard automatically captured images after consent revocation",
-                        getattr(self, "lanlan_name", ""),
-                        exc_info=True,
-                    )
+        return ProactiveContextAssembler.for_manager(self).update_proactive_vision_consent(enabled)
 
     def invalidate_proactive_vision_rounds(self) -> None:
-        """End the screen access of proactive rounds already in flight.
-
-        The frontend sends this when Proactive Chat or its Screen Share option
-        turns proactive vision off while privacy mode still allows it. Those
-        switches only gate new requests in the browser; a round that already
-        started (a voice nudge with vision, a text round with a screenshot)
-        compares this epoch on every visual step and drops its screen once it
-        moved. Unlike a consent revocation, consent stays granted and this
-        method clears nothing itself: the switches do not govern manual screen
-        sharing. Screen inspection sends it too when a shared tab is switched
-        in place ("Share this tab instead"): evidence of the former tab, held
-        by the reply that read it, must not be sent on. That reply's next
-        consent recheck sees the moved epoch, releases its screen evidence and
-        empties its snapshot cache; with no such reply in flight, the cache
-        is emptied at the next screen call (owner change) or by expiry.
-        """
-        self._proactive_vision_revocation_epoch = (
-            getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
-        )
+        """End the screen access of proactive rounds already in flight."""
+        return ProactiveContextAssembler.for_manager(self).invalidate_proactive_vision_rounds()
 
     def _proactive_round_owned(self, round_id: str | None) -> bool:
-        """Whether ``round_id`` still owns the proactive round; ``None`` opts out.
-
-        Session teardown retires the round ID but keeps ``current_speech_id``,
-        so SID guards alone cannot see a retired round.
-        """
-        return round_id is None or (
-            getattr(self, "_proactive_screenshot_request_id", None) == round_id
-            and getattr(getattr(self, "state", None), "proactive_round_id", None) == round_id
-        )
+        return ProactiveDeliveryCoordinator.for_manager(self)._proactive_round_owned(round_id)
 
     async def _proactive_screenshot_declined(self) -> bool:
-        """Read current consent strictly: unreadable preferences must not grant capture."""
-        try:
-            settings = await _core_facade.aload_global_conversation_settings(strict=True)
-            return (
-                getattr(self, "_proactive_vision_enabled", None) is False
-                or settings.get("proactiveVisionEnabled", True) is not True
-            )
-        except Exception as exc:
-            logger.warning("Proactive screenshot privacy check failed; declining capture: %s", exc)
-            return True
+        return await ProactiveContextAssembler.for_manager(self)._proactive_screenshot_declined()
 
     @staticmethod
     def _terminal_callback_image_rejections() -> frozenset[str]:
@@ -692,13 +627,7 @@ class ProactiveMixin:
 
     def note_user_engagement(self, *, at: float | None = None) -> None:
         """Record a genuine user interaction for silence-aware proactive guards."""
-        engagement_at = float(time.time() if at is None else at)
-        previous = self.last_user_engagement_time
-        self.last_user_engagement_time = (
-            engagement_at
-            if previous is None
-            else max(float(previous), engagement_at)
-        )
+        return ProactiveContextAssembler.for_manager(self).note_user_engagement(at=at)
 
     def _park_proactive_for_goodbye(self) -> None:
         """While cat-mode silent, move the manager's pending-release callbacks into the persistent queue, so nothing is dropped or released on timeout during the silence."""
@@ -851,365 +780,43 @@ class ProactiveMixin:
         self, timeout: float = 3.0, *, allow_backend_fallback: bool = True,
         request_id: str | None = None,
     ) -> FreshScreenshot:
-        """Request the latest screenshot from the frontend over WebSocket, falling back to backend pyautogui on failure.
-
-        Both paths normalize the screenshot down to 720p/JPEG-80 and return the
-        normalized base64 (without prefix), so a native-resolution frontend image
-        never goes straight to the vision LLM and trips the proxy's 413.
-
-        Returns a ``FreshScreenshot`` rather than the bare base64: the caller has to
-        know which path produced the image before it can decide whether an absent
-        avatar position means "the frontend said don't annotate" or merely "the
-        frontend was never asked".
-
-        Explicit declines and privacy changes stop capture. A window-bound request
-        also forbids desktop fallback if the frontend fails to answer.
-        Neither path draws the avatar annotation; the caller owns that step.
-        """
-        # Service callers pass their own round ID, never borrow the shared ID.
-        # Standalone callers get a fresh ID on each request and own only that
-        # request: they never take the proactive round's ID, so a main-chat
-        # capture and a proactive round can wait side by side.
-        scoped = request_id is not None
-        if not scoped:
-            request_id = uuid4().hex
-        records: list[_PendingScreenshot] = []
-        try:
-            return await ProactiveMixin._capture_fresh_screenshot(
-                self, timeout, allow_backend_fallback=allow_backend_fallback,
-                request_id=request_id, scoped=scoped, records=records,
-            )
-        finally:
-            # The record outlives the WebSocket wait: a decline arriving after
-            # the timeout, while the backend fallback still runs, finds it and
-            # vetoes that image. It goes when this request returns.
-            pending_requests = getattr(self, "_screenshot_requests", None)
-            for record in records:
-                if pending_requests and pending_requests.get(request_id) is record:
-                    del pending_requests[request_id]
+        """Capture the current screen subject to request ownership and live consent."""
+        return await ProactiveContextAssembler.for_manager(self).request_fresh_screenshot(
+            timeout,
+            allow_backend_fallback=allow_backend_fallback,
+            request_id=request_id,
+        )
 
     async def _capture_fresh_screenshot(
         self, timeout: float, *, allow_backend_fallback: bool, request_id: str,
         scoped: bool, records: list,
     ) -> FreshScreenshot:
-        """Body of ``request_fresh_screenshot``; its record is cleaned up by the caller."""
-        # A revocation while capturing ends this request for good, even if consent
-        # is granted again before the image would be returned (same rule as the
-        # round-level consent checker).
-        vision_epoch = getattr(self, "_proactive_vision_revocation_epoch", 0)
-
-        def still_owned() -> bool:
-            if getattr(self, "_proactive_vision_revocation_epoch", 0) != vision_epoch:
-                return False
-            if not scoped:
-                # A standalone request ends only with its caller or a revocation.
-                return True
-            return (
-                getattr(self, "_proactive_screenshot_request_id", None) == request_id
-                and getattr(getattr(self, "state", None), "proactive_round_id", request_id) == request_id
-            )
-
-        if not still_owned():
-            return FreshScreenshot(declined=True)
-        if await ProactiveMixin._proactive_screenshot_declined(self) or not still_owned():
-            return FreshScreenshot(declined=True)
-
-        # Strategy 1: frontend WebSocket screenshot.
-        if self.websocket:
-            pending = None
-            pending_requests = _screenshot_requests(self)
-            try:
-                loop = asyncio.get_running_loop()
-                # One record per request: its future and the avatar position
-                # that arrives with its reply. Another request never shares it.
-                pending = _PendingScreenshot(future=loop.create_future())
-                pending_requests[request_id] = pending
-                records.append(pending)
-                await self.websocket.send_json({
-                    "type": "request_screenshot", "request_id": request_id,
-                })
-                reply = await asyncio.wait_for(pending.future, timeout=timeout)
-                if not still_owned():
-                    return FreshScreenshot(declined=True)
-                if reply.declined:
-                    return reply
-                b64 = reply.b64
-                # The position resolved together with this request's image.
-                ws_av_pos = pending.avatar_position
-                if b64:
-                    # Some frontend captures (e.g. Electron main-process captureSourceAsDataUrl) return native
-                    # resolution without 720p scaling, reaching ~1.4MB base64, rejected by proxy nginx
-                    # with 413 Request Entity Too Large when sent directly to vision LLMs.
-                    # Mirror pyautogui fallback below: compress to 720p/JPEG-80 before returning
-                    # (avatar annotation may re-encode afterward). Compression failures retain originals.
-                    try:
-                        from utils.screenshot_utils import (
-                            decode_and_compress_screenshot_b64,
-                            COMPRESS_TARGET_HEIGHT, COMPRESS_JPEG_QUALITY,
-                        )
-                        b64 = await asyncio.to_thread(
-                            decode_and_compress_screenshot_b64,
-                            b64, COMPRESS_TARGET_HEIGHT, COMPRESS_JPEG_QUALITY,
-                        )
-                    except Exception as comp_err:
-                        logger.warning(
-                            "[%s] request_fresh_screenshot WS compress failed, using raw: %s",
-                            self.lanlan_name, comp_err,
-                        )
-                    # Privacy may be enabled while waiting for the frontend or compressing; legacy clients must honor it too.
-                    if await ProactiveMixin._proactive_screenshot_declined(self) or not still_owned():
-                        return FreshScreenshot(declined=True)
-                    return FreshScreenshot(
-                        b64=b64, source="websocket", avatar_position=ws_av_pos,
-                    )
-            except (asyncio.TimeoutError, Exception) as e:
-                logger.warning("[%s] request_fresh_screenshot WS failed: %s", self.lanlan_name, e)
-            finally:
-                if pending is not None and not pending.future.done():
-                    pending.future.cancel()
-
-        # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
-        if not still_owned():
-            return FreshScreenshot(declined=True)
-        if await ProactiveMixin._proactive_screenshot_declined(self) or not still_owned():
-            return FreshScreenshot(declined=True)
-        if not allow_backend_fallback:
-            # No new desktop capture; an ordinary timeout may still reuse the
-            # already validated Phase-1 window image. Only a decline forbids it.
-            return FreshScreenshot()
-
-        # Strategy 2: backend pyautogui fallback for local connections only; remote-server captures are meaningless.
-        is_local = False
-        try:
-            ws = self.websocket
-            if ws and hasattr(ws, 'client') and ws.client:
-                # Same entry point as the screenshot route; imported lazily like
-                # manager.py does, since main_logic.activity's package init is heavy.
-                from main_logic.activity.system_signals import is_remote_backend_deployment
-                # Same policy as the backend screenshot route: a direct loopback
-                # peer (dual-stack ::ffff:127.0.0.1 included), no proxy-forwarded
-                # connection in proxy mode, and never in remote deployments.
-                is_local = (
-                    is_direct_loopback_peer(ws.client.host, getattr(ws, 'headers', None) or {})
-                    and not is_remote_backend_deployment()
-                )
-        except Exception:
-            # Introspection failure just means "not local" — keep the False default.
-            pass
-        if is_local:
-            try:
-                from utils.screenshot_utils import compress_screenshot, COMPRESS_TARGET_HEIGHT, COMPRESS_JPEG_QUALITY
-                import base64 as b64mod
-                def _capture_and_compress() -> bytes:
-                    shot = capture_desktop_screenshot()
-                    if shot.mode in ('RGBA', 'LA', 'P'):
-                        shot = shot.convert('RGB')
-                    return compress_screenshot(
-                        shot,
-                        target_h=COMPRESS_TARGET_HEIGHT,
-                        quality=COMPRESS_JPEG_QUALITY,
-                    )
-
-                jpg_bytes = await asyncio.to_thread(_capture_and_compress)
-                if await ProactiveMixin._proactive_screenshot_declined(self) or not still_owned():
-                    return FreshScreenshot(declined=True)
-                b64_str = b64mod.b64encode(jpg_bytes).decode('utf-8')
-                logger.info("[%s] request_fresh_screenshot: 后端 pyautogui 兜底成功 (%dKB)", self.lanlan_name, len(jpg_bytes) // 1024)
-                # No watermark here: backend has no Avatar coordinates belonging to this image. Callers
-                # decide coordinate eligibility by source (see FreshScreenshot).
-                return FreshScreenshot(b64=b64_str, source="backend_fallback")
-            except Exception as e2:
-                logger.warning("[%s] request_fresh_screenshot backend fallback failed: %s", self.lanlan_name, e2)
-
-        # Recheck privacy after capture errors so a refusal is not treated as an ordinary failure that permits reusing an old image.
-        return FreshScreenshot(declined=(
-            await ProactiveMixin._proactive_screenshot_declined(self) or not still_owned()
-        ))
+        return await ProactiveContextAssembler.for_manager(self)._capture_fresh_screenshot(
+            timeout,
+            allow_backend_fallback=allow_backend_fallback,
+            request_id=request_id,
+            scoped=scoped,
+            records=records,
+        )
 
     def resolve_screenshot_request(
         self, b64: str, avatar_position: dict | None = None, *, declined: bool = False,
         request_id: str | None = None,
     ):
-        """Called by the WebSocket router to hand the frontend's returned screenshot -- and its avatar verdict -- to the waiting future.
-
-        The position travels with the image instead of through ``_avatar_position``
-        on purpose: that field is rewritten by every stream_data frame, so a screen
-        share frame arriving between this call and the requester waking up would
-        silently swap the coordinates.
-        """
-        pending_requests = getattr(self, "_screenshot_requests", None) or {}
-        active_id = getattr(self, "_proactive_screenshot_request_id", None)
-        if request_id is not None and not isinstance(request_id, str):
-            # Malformed (e.g. a JSON array): unhashable as a key, and no
-            # request ever has such an ID.
-            return
-        if request_id is None:
-            # Legacy browsers omit the ID. Such a reply is only attributable
-            # when one request could have asked for it: the lone waiting
-            # request, or the proactive round (which may already have timed
-            # out and still takes a late refusal). Ambiguous replies are
-            # dropped rather than handed to the wrong waiter.
-            candidates = set(pending_requests)
-            if active_id is not None:
-                candidates.add(active_id)
-            if len(candidates) != 1:
-                return
-            request_id = next(iter(candidates))
-        pending = pending_requests.get(request_id)
-        if pending is None and request_id != active_id:
-            # A reply for a finished or unknown request has no side effects.
-            return
-        if declined:
-            # A refusal arriving after the screenshot timeout still vetoes an
-            # image waiting on model creation; it does not disable future rounds.
-            self._proactive_vision_revocation_epoch = (
-                getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
-            )
-        if pending is not None and not pending.future.done():
-            self._avatar_position = avatar_position
-            # Ordering matters: store coordinates before resolving so awakened waiters find matching values.
-            pending.avatar_position = (
-                avatar_position if isinstance(avatar_position, dict) and avatar_position else None
-            )
-            # An explicit refusal takes precedence over image content; do not treat it as an empty image and capture again.
-            pending.future.set_result(FreshScreenshot(
-                b64="" if declined else b64,
-                source="websocket",
-                declined=declined,
-            ))
+        return ProactiveContextAssembler.for_manager(self).resolve_screenshot_request(
+            b64, avatar_position,
+            declined=declined,
+            request_id=request_id,
+        )
 
     async def prepare_proactive_delivery(
         self, min_idle_secs: float = 10.0, *, round_id: str | None = None,
     ) -> bool:
         """Pre-checks before Phase 2 streaming + speech_id generation. Returns True if it's OK to proceed."""
-        def _user_active_recently() -> bool:
-            now = time.time()
-            activity_times = (
-                self.last_user_activity_time,
-                self.last_user_engagement_time,
-            )
-            return any(
-                timestamp is not None
-                and now - float(timestamp) < min_idle_secs
-                for timestamp in activity_times
-            )
-
-        def _user_engaged_recently() -> bool:
-            now = time.time()
-            timestamp = self.last_user_engagement_time
-            return (
-                timestamp is not None
-                and now - float(timestamp) < min_idle_secs
-            )
-
-        def _round_owned() -> bool:
-            return ProactiveMixin._proactive_round_owned(self, round_id)
-
-        if not _round_owned():
-            return False
-        if self.is_goodbye_silent():
-            logger.info("[%s] prepare_proactive_delivery: goodbye silent", self.lanlan_name)
-            return False
-        # Early preemption check before any await/sid mutation prevents a user taking over just after entry
-        # from having user_sid overwritten by current_speech_id later. Default reset() ignores active
-        # phases to protect incidental auto-start resets, while end_session forces clearing via force=True.
-        # This short circuit ignores reset semantic differences, merely abandoning preempted
-        # proactive rounds earlier.
-        if self.state.is_proactive_preempted():
-            logger.info("[%s] prepare_proactive_delivery: preempted before claim", self.lanlan_name)
-            return False
-        if _user_active_recently():
-            logger.info("[%s] prepare_proactive_delivery: user active recently", self.lanlan_name)
-            return False
-        if self.is_active and isinstance(self.session, OmniRealtimeClient):
-            logger.info("[%s] prepare_proactive_delivery: voice session active", self.lanlan_name)
-            return False
-        if not self.websocket:
-            return False
-        try:
-            if (hasattr(self.websocket, 'client_state')
-                    and self.websocket.client_state != self.websocket.client_state.CONNECTED):
-                return False
-        except Exception:
-            # ws state introspection failed — fall through to the remaining gates.
-            pass
-        auto_started_session = False
-        auto_start_activity_baseline = None
-        if not self.session or not hasattr(self.session, '_conversation_history'):
-            try:
-                await self.start_session(self.websocket, new=False, input_mode='text')
-                auto_started_session = True
-                auto_start_activity_baseline = self.last_user_activity_time
-            except asyncio.CancelledError as exc:
-                if not self._consume_start_retirement_cancellation(exc):
-                    raise
-                logger.info("[%s] prepare_proactive_delivery: session start cancelled", self.lanlan_name)
-                return False
-            except Exception as e:
-                logger.warning("[%s] prepare_proactive_delivery: session start failed: %s", self.lanlan_name, e)
-                return False
-            if not self.session or not hasattr(self.session, '_conversation_history'):
-                return False
-            # Costly auto-start await; recheck user preemption.
-            if self.state.is_proactive_preempted():
-                logger.info("[%s] prepare_proactive_delivery: preempted during auto-start", self.lanlan_name)
-                return False
-        # ``finish_proactive_delivery`` must stage the committed text before
-        # terminal signals and cannot insert an await there. Pay the first
-        # corpus read here, before the proactive turn is claimed or visible.
-        try:
-            from memory.anti_repeat import get_anti_repeat_corpus
-            await get_anti_repeat_corpus().apreload(self.lanlan_name)
-        except Exception as exc:  # pragma: no cover - best-effort cache
-            logger.debug("[AntiRepeat] proactive preload skipped: %s", exc)
-        async with self.lock:
-            # Recheck under lock: USER_INPUT rotates sid under self.lock, setting sticky preempt
-            # before mutation; never write current_speech_id after preemption.
-            if not _round_owned() or self.state.is_proactive_preempted():
-                logger.info("[%s] prepare_proactive_delivery: preempted in claim lock", self.lanlan_name)
-                return False
-            # UI-only engagement does not rotate the proactive SID, so repeat
-            # the shared idle check after session startup and lock waiting.
-            if auto_started_session:
-                user_active_before_claim = _user_engaged_recently() or (
-                    self.last_user_activity_time != auto_start_activity_baseline
-                    and _user_active_recently()
-                )
-            else:
-                user_active_before_claim = _user_active_recently()
-            if user_active_before_claim:
-                logger.info(
-                    "[%s] prepare_proactive_delivery: user active before claim",
-                    self.lanlan_name,
-                )
-                return False
-            # A turn she starts herself: the toolkit refuses calls from it.
-            claim_sid = rotate_manager_speech_id(
-                self, str(uuid4()), assistant_initiated=True
-            )
-            claim_user_engagement_time = self.last_user_engagement_time
-        # State machine formally claims turn. Subscribers (diagnostics/frontend sync) now
-        # observe proactive_sid matching current_speech_id.
-        round_payload = {"round_id": round_id} if round_id is not None else {}
-        await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=claim_sid, **round_payload)
-        if not _round_owned():
-            return False
-        # ``fire`` may wait for the state-machine write lock. UI-only
-        # engagement does not rotate ``current_speech_id``, so without this
-        # post-await check a click arriving in that window would be treated as
-        # the baseline for the new proactive turn. Callers return immediately
-        # when prepare says False, so clean up the claim here.
-        if (
-            self.state.is_proactive_preempted(claim_sid)
-            or self.last_user_engagement_time != claim_user_engagement_time
-        ):
-            logger.info(
-                "[%s] prepare_proactive_delivery: user engaged while claiming",
-                self.lanlan_name,
-            )
-            await self.state.fire(SessionEvent.PROACTIVE_DONE, **round_payload)
-            return False
-        return True
+        return await ProactiveDeliveryCoordinator.for_manager(self).prepare_proactive_delivery(
+            min_idle_secs,
+            round_id=round_id,
+        )
 
     async def feed_tts_chunk(
         self,
@@ -1220,69 +827,11 @@ class ProactiveMixin:
         *,
         first_output_allowed: Callable[[], bool] | None = None,
     ) -> bool:
-        """Feed text to the TTS pipeline only, without sending it to the frontend display.
-
-        expected_speech_id: if not None and it doesn't match the current
-        current_speech_id (meaning the caller's turn has been taken over by another
-        path, e.g. the user interrupted during proactive streaming), drop this
-        chunk and return. The check happens inside the lock to stay atomic with
-        the enqueue, so proactive text can't be mislabeled with the new turn's
-        speech_id and flow into the user's normal reply audio.
-
-        expected_user_engagement_time: when supplied (including an expected
-        ``None``), drop if genuine UI engagement advanced while this call waited
-        for the TTS lock. Returns whether the chunk was accepted.
-
-        expected_round_id: when supplied, drop if the proactive round was retired
-        (e.g. by a session restart) while this call waited for the TTS lock.
-        """
-        if getattr(self, "_takeover_active", False):
-            return False
-        if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
-            return False
-        if not self.use_tts:
-            return True
-        async with self.tts_cache_lock:
-            if getattr(self, "_takeover_active", False):
-                return False
-            if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
-                logger.debug("feed_tts_chunk drop: proactive round retired len=%d", len(text))
-                return False
-            if expected_speech_id is not None and self.current_speech_id != expected_speech_id:
-                logger.debug(
-                    "feed_tts_chunk drop: expected_sid=%s current_sid=%s len=%d",
-                    expected_speech_id, self.current_speech_id, len(text),
-                )
-                return False
-            if (
-                expected_user_engagement_time
-                is not Ellipsis
-                and self.last_user_engagement_time
-                != expected_user_engagement_time
-            ):
-                logger.debug(
-                    "feed_tts_chunk drop: user engagement advanced "
-                    "expected=%s current=%s len=%d",
-                    expected_user_engagement_time,
-                    self.last_user_engagement_time,
-                    len(text),
-                )
-                return False
-            # The caller supplies this guard only before its first output.
-            if first_output_allowed is not None and not first_output_allowed():
-                return False
-            if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
-                try:
-                    self._enqueue_tts_text_chunk(self.current_speech_id, text)
-                except Exception as e:
-                    logger.warning(f"⚠️ feed_tts_chunk 失败: {e}")
-                    return False
-            else:
-                self.tts_pending_chunks.append((self.current_speech_id, text))
-                # Restart dead workers with 12s cooldown, avoiding reconnect storms.
-                if self.tts_thread and not self.tts_thread.is_alive():
-                    self._respawn_tts_worker()
-            return True
+        """Feed text to the TTS pipeline only, without sending it to the frontend display."""
+        return await ProactiveDeliveryCoordinator.for_manager(self).feed_tts_chunk(
+            text, expected_speech_id, expected_user_engagement_time, expected_round_id,
+            first_output_allowed=first_output_allowed,
+        )
 
     async def finish_proactive_delivery(
         self,
@@ -1297,328 +846,18 @@ class ProactiveMixin:
         *,
         text_still_allowed: Callable[[], bool] | None = None,
     ) -> bool:
-        """Wrap-up after streaming completes: deliver the full text in one shot + record history + TTS/turn end signals.
-
-        expected_speech_id: if not None and it no longer matches
-        current_speech_id after entering _proactive_write_lock, the user
-        interrupted and took over the turn between the end of the Phase 2 stream
-        and finish (stream_text cleared the queue + rotated the sid). In that case
-        the frontend/history/TTS end signals must all be skipped, or the proactive
-        text bubble would appear after the user's reply, history would be
-        polluted, and TTS done would wrongly terminate the user's in-progress
-        reply.
-
-        expected_user_engagement_time: when supplied (including an expected
-        ``None``), skip the commit if genuine UI engagement advanced before the
-        final commit boundary. The caller must clear any TTS chunk already queued
-        before this check.
-
-        expected_round_id: when supplied, skip the commit if the proactive round
-        was retired (e.g. by a session restart). Rechecked at the publish
-        boundary, because teardown keeps ``current_speech_id`` unchanged.
-
-        action_note: optional; when non-empty it is appended to the tail of that
-        AIMessage's content in _conversation_history (history-only — never enters
-        send_lanlan_response or TTS). Used to leave "what song was actually
-        played / what content was shared / where it came from" as metadata for
-        the LLM to see next turn, so when the user asks "what was that song just
-        now" the AI isn't clueless — remembering only what it said but not what
-        it did. Construction logic in
-        ``config.prompts.prompts_proactive.build_proactive_action_note``.
-
-        vision_screenshot_b64: optional; the screen this proactive round obtained
-        when a vision model was available (the caller passes it whenever a
-        screenshot was captured, regardless of which channel the talk landed on).
-        Staged onto the session (NOT committed into history as an image) only on a
-        genuine commit, so the user's NEXT text reply folds it in as leading
-        visual context — the conversation model otherwise sees only the proactive
-        text and can't tell what was on screen. Passing None clears any previously
-        staged screenshot, so a new proactive round always discards the prior
-        cache (and may fill a fresh one). The session enforces a short TTL
-        (``_PROACTIVE_SCREENSHOT_TTL_SECONDS``) on the staged screenshot at
-        injection time. Staging happens inside the sid-guard
-        below, so a user takeover (sid change → early return) never stages a
-        screenshot for an undelivered turn.
-
-        vision_consent_epoch: the screen-consent revocation epoch this round
-        started under. A revocation since then keeps the screenshot out of the
-        slot even if consent was granted again meanwhile; the session re-checks
-        the same rule before the screenshot reaches the model. None binds the
-        epoch current at staging time.
-
-        Returns True when genuinely persisted, False when skipped due to a sid
-        change. The caller uses this to short-circuit downstream side effects
-        (_record_proactive_chat / topic usage / surfaced reflection etc.), so
-        undelivered content is never recorded as "delivered".
-        """
-        async with self._proactive_write_lock:
-            if expected_speech_id is not None and self.current_speech_id != expected_speech_id:
-                logger.info(
-                    "[%s] finish_proactive_delivery skip: sid changed (expected=%s current=%s)，用户已接管本轮",
-                    self.lanlan_name, expected_speech_id, self.current_speech_id,
-                )
-                return False
-            if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
-                logger.info(
-                    "[%s] finish_proactive_delivery skip: proactive round retired",
-                    self.lanlan_name,
-                )
-                return False
-            if (
-                expected_user_engagement_time
-                is not Ellipsis
-                and self.last_user_engagement_time
-                != expected_user_engagement_time
-            ):
-                logger.info(
-                    "[%s] finish_proactive_delivery skip: user engagement advanced "
-                    "(expected=%s current=%s)",
-                    self.lanlan_name,
-                    expected_user_engagement_time,
-                    self.last_user_engagement_time,
-                )
-                return False
-            # Freeze commit turn_id: self.lock protects current_speech_id, outside
-            # _proactive_write_lock. User preemption through handle_new_message/stream_text before
-            # send_lanlan_response could rotate sid, and its default current_speech_id lookup
-            # would assign this proactive bubble to the user's new turn, mixing frontend grouping.
-            # expected_speech_id already passed through phase2 and was just validated;
-            # use that stable snapshot.
-            commit_sid = expected_speech_id or self.current_speech_id
-            # What tells a user turn that begins during the awaits below from
-            # this one: its input moves the engagement time, its reply the sid.
-            # getattr: managers built without ``__init__`` (bare test managers).
-            engagement_at_commit = getattr(self, "last_user_engagement_time", None)
-            # Pin ordinary proactive output to its own origin.
-            mark_turn_origin(self, commit_sid, 'proactive')
-            # Enter COMMITTING. send_lanlan_response rechecks after its own final await and
-            # before synchronous queue writing, preventing stale bubbles even if UI
-            # engagement occurs during state.fire or Focus-bubble cleanup.
-            #
-            round_payload = (
-                {"round_id": expected_round_id} if expected_round_id is not None else {}
-            )
-            await self.state.fire(SessionEvent.PROACTIVE_COMMITTING, **round_payload)
-            publication_times: list[float] = []
-            observation = {
-                "reply_id": uuid4().hex,
-                "origin": {"kind": "unknown", "is_proactive": True, "plugin_id": None, "task_id": None},
-                "audio_expected": bool(self.use_tts),
-                "started": False,
-                "closed": False,
-                "lifecycle": "proactive_direct",
-            }
-
-            def may_publish() -> bool:
-                if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
-                    return False
-                # Only the caller knows whether text is the first output:
-                # enabling TTS does not mean it accepted the first chunk.
-                if text_still_allowed is not None and not observation["started"]:
-                    return text_still_allowed()
-                return True
-
-            token = conversation_reply_observation.set(observation)
-            try:
-                published = await self.send_lanlan_response(
-                    full_text,
-                    is_first_chunk=True,
-                    turn_id=commit_sid,
-                    expected_speech_id=expected_speech_id,
-                    expected_user_engagement_time=expected_user_engagement_time,
-                    on_published=publication_times.append,
-                    publish_if=(
-                        may_publish
-                        if expected_round_id is not None or text_still_allowed is not None
-                        else None
-                    ),
-                )
-            except (asyncio.CancelledError, Exception) as exc:
-                if observation["started"]:
-                    try:
-                        self._close_external_reply_observation(
-                            observation,
-                            "interrupted" if isinstance(exc, asyncio.CancelledError) else "failed",
-                        )
-                    except Exception:
-                        logger.warning("Failed to close proactive reply observation", exc_info=True)
-                raise
-            finally:
-                conversation_reply_observation.reset(token)
-            if published is None:
-                logger.info(
-                    "[%s] finish_proactive_delivery skip: final publish guard rejected",
-                    self.lanlan_name,
-                )
-                return False
-
-            # Flush per-turn AI-text buffer to activity tracker. The regular
-            # /api/proactive_chat path doesn't call handle_proactive_complete
-            # (only the agent-direct-reply path in main_server.py does), so
-            # without this the buffer would carry the proactive text forward
-            # and contaminate the next user-initiated turn's AI message.
-            if observation["started"]:
-                self._close_external_reply_observation(observation, "completed")
-            self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
-
-            if self.session and hasattr(self.session, '_conversation_history'):
-                # action_note enters history only, never frontend send_lanlan_response
-                # or TTS. Empty full_text with nonempty notes currently cannot occur
-                # (proactive requires text), but concatenation still handles it defensively.
-                history_text = full_text
-                additional_kwargs = {
-                    "anti_repeat_response_id": str(commit_sid),
-                    "dialog_source": "proactive",
-                }
-                if action_note:
-                    note = action_note.strip()
-                    if note:
-                        history_text = f"{full_text}\n{note}" if full_text else note
-                        # Persist only the visible character count, never a
-                        # second copy of either the reply or the hidden note.
-                        additional_kwargs["anti_repeat_visible_text_length"] = str(
-                            len(full_text)
-                        )
-                response_id = str(commit_sid)
-                self.session._conversation_history.append(
-                    AIMessage(
-                        content=history_text,
-                        additional_kwargs=additional_kwargs,
-                    )
-                )
-                try:
-                    from memory.anti_repeat_effects import (
-                        mark_anti_repeat_response_delivered,
-                    )
-
-                    mark_anti_repeat_response_delivered(
-                        self.lanlan_name,
-                        response_id,
-                        now=publication_times[0] if publication_times else None,
-                    )
-                except Exception as _exc:  # pragma: no cover
-                    logger.debug(
-                        "[AntiRepeatEffects] delivered response link skipped: %s",
-                        type(_exc).__name__,
-                    )
-                # If this round captures a screenshot with an available vision model, stage it in session
-                # without writing an image to history. The next user text response through stream_text
-                # injects it as leading visual context; otherwise the model sees only proactive wording
-                # without knowing the commented-on screen. New proactive rounds replace/clear
-                # old cache (None without screenshots); session also enforces a short
-                # _PROACTIVE_SCREENSHOT_TTL_SECONDS. Call setters only after sid validation,
-                # so user takeover (changed sid ->early return)
-                # never stages screenshots for undelivered rounds.
-                if hasattr(self.session, "set_proactive_screenshot"):
-                    # A revocation since the round started must not leave its
-                    # screen for the next user turn, even after a quick off/on;
-                    # staging None also clears an older screenshot.
-                    consent_epoch = (
-                        getattr(self, "_proactive_vision_revocation_epoch", 0)
-                        if vision_consent_epoch is None
-                        else vision_consent_epoch
-                    )
-
-                    # Same rule as proactive_chat's _proactive_vision_consent_checker
-                    # (core does not import proactive_chat).
-                    def staged_consent_holds() -> bool:
-                        return (
-                            getattr(self, "_proactive_vision_enabled", None) is not False
-                            and getattr(self, "_proactive_vision_revocation_epoch", 0)
-                            == consent_epoch
-                        )
-
-                    if vision_screenshot_b64 and staged_consent_holds():
-                        # The session re-checks before the screenshot is sent.
-                        self.session.set_proactive_screenshot(
-                            vision_screenshot_b64,
-                            consent_check=staged_consent_holds,
-                        )
-                    else:
-                        self.session.set_proactive_screenshot(None)
-
-            # Split anti-repeat corpus updates: synchronous memory update **before** ending signals,
-            # without await/cancellation points; persistence afterward. Immediate user responses must
-            # already score against newly delivered text, while cancellation during persistence awaits
-            # would skip TTS cleanup and both turn ends. Splitting meets both opposing requirements.
-            #
-            # LLM self-metadata notes do not count as repetition. Source-push channels (songs)
-            # inherently use templates; including them pollutes FG windows and shifts other channels'
-            # repetition baselines. Exempt ANTI_REPEAT_EXEMPT_SOURCE_TAGS, symmetric
-            # with outbound BM25 exemptions.
-            staged_anti_repeat = None
-            if source_tag not in ANTI_REPEAT_EXEMPT_SOURCE_TAGS:
-                try:
-                    from memory.anti_repeat import get_anti_repeat_corpus
-                    staged_anti_repeat = get_anti_repeat_corpus().stage_output(
-                        self.lanlan_name,
-                        full_text,
-                        is_proactive=True,
-                        now=publication_times[0] if publication_times else None,
-                    )
-                except Exception as _exc:  # pragma: no cover
-                    logger.debug("[AntiRepeat] stage proactive skipped: %s", _exc)
-                # LLM self-metadata notes do not count as repetition. Source-push channels (songs)
-                # inherently use templates; including them pollutes FG windows and shifts other channels'
-                # repetition baselines. Exempt ANTI_REPEAT_EXEMPT_SOURCE_TAGS, symmetric
-                # with outbound BM25 exemptions.
-            if self.use_tts and self.tts_thread and self.tts_thread.is_alive() and not self._tts_done_queued_for_turn:
-                try:
-                    # Only for this delivery's turn: a user turn begun meanwhile
-                    # has its own speech, which this signal would cut off.
-                    await self._request_tts_done_for_turn("finish_proactive_delivery", expected_speech_id=commit_sid)
-                except Exception:
-                    # TTS done-signal is best-effort; the delivery itself already succeeded.
-                    pass
-
-            turn_end_msg = {'type': 'system', 'data': 'turn end'}
-            if (
-                self.current_speech_id == commit_sid
-                and getattr(self, "last_user_engagement_time", None) == engagement_at_commit
-            ):
-                # Carried as by every other turn end, though a turn she
-                # starts herself has no task tools to act through.
-                if self._close_turn_tool_state():
-                    turn_end_msg['acted_through_tools'] = True
-            else:
-                # The user began a turn while this one was being delivered
-                # (the sends and the TTS signal above are awaited). Its words
-                # and its tool calls are that turn's, which closes them itself
-                # when it ends. Nor may this turn end have cross_server check
-                # that turn by it: it carries none of that turn's marks, and a
-                # task done through a tool would be dispatched again. The
-                # callback kind ends a turn without a check (without setting
-                # proactive_kind='agent_callback', so cross_server treats it as
-                # ordinary proactive chatter during tail merges).
-                turn_end_msg['data'] = 'turn end agent_callback'
-            proof = getattr(self, '_chat_original_turns', {}).get(str(commit_sid or ''))
-            if proof:
-                turn_end_msg['chat_original_id'] = proof['recordId']
-            self.sync_message_queue.put(turn_end_msg)
-            try:
-                await self._get_dialogue_output().send_turn_end(
-                    turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
-                )
-            except Exception:
-                # Turn-end push is best-effort; the client may have gone away.
-                pass
-
-            # Persist after every ending signal (memory updated immediately on delivery above),
-            # **detached without awaiting**. Delivery is already visible, but return True below
-            # is callers' accounting receipt (break reminders/mini-game invites use it to mark
-            # sources consumed). Awaiting inserts cancellation between delivered and reported-delivered;
-            # CancelledError is BaseException, bypassing except Exception below
-            # and causing the same reminder to resend.
-            if staged_anti_repeat is not None:
-                try:
-                    from memory.anti_repeat import get_anti_repeat_corpus
-                    get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
-                except Exception as _exc:  # pragma: no cover
-                    logger.debug("[AntiRepeat] flush proactive skipped: %s", _exc)
-        # Never log private proactive text with logger; use local print fallback.
-        logger.info("[%s] Proactive stream delivered (text_len=%d)", self.lanlan_name, len(full_text or ""))
-        print(f"[{self.lanlan_name}] Proactive stream delivered: {(full_text or '')[:40]}…")
-        return True
+        """Commit a still-current proactive turn and acknowledge only published output."""
+        return await ProactiveDeliveryCoordinator.for_manager(self).finish_proactive_delivery(
+            full_text,
+            expected_speech_id=expected_speech_id,
+            action_note=action_note,
+            source_tag=source_tag,
+            vision_screenshot_b64=vision_screenshot_b64,
+            expected_user_engagement_time=expected_user_engagement_time,
+            expected_round_id=expected_round_id,
+            vision_consent_epoch=vision_consent_epoch,
+            text_still_allowed=text_still_allowed,
+        )
 
     def filter_deliverable_callbacks(self, callbacks: list) -> list:
         """Drop undeliverable callbacks and their paired voice mirrors."""
@@ -4238,170 +3477,23 @@ class ProactiveMixin:
         return outcome
 
     def on_voice_playback_signal(self, *, playing: bool, **meta) -> None:
-        """Handle a FRONTEND-reported audio playback boundary.
-
-        ``playing=True`` (voice_play_start) → real audio started; close the
-        voice inject gate. ``playing=False`` (voice_play_end) → the browser's
-        audio queue fully drained (she actually stopped talking) → open the
-        gate and let the manager release the next cue. Re-fires
-        ``trigger_agent_callbacks`` on end so a cue deferred mid-playback is
-        delivered promptly rather than waiting for the next response.done.
-        """
-        self._voice_playback_active = bool(playing)
-        if playing:
-            self._voice_playback_started_ts = time.monotonic()
-        try:
-            self.lifecycle_bus.emit(
-                "voice_play_start" if playing else "voice_play_end", **meta
-            )
-        except Exception:
-            logger.exception("[%s] lifecycle_bus emit failed", self.lanlan_name)
-        if not playing and self.pending_agent_callbacks:
-            # A cue deferred while she was speaking (gate busy at release) can
-            # now go out — but honor the manager's min-gap so this retry doesn't
-            # start the next proactive turn with ZERO gap right at audio end.
-            # Parity with the manager's own post-playback pump, which also
-            # waits min_gap (Codex P2). trigger_agent_callbacks re-gates itself,
-            # so a fire that lands while she's speaking again just defers.
-            try:
-                delay = max(0.0, float(self.proactive_manager.min_gap_s))
-            except Exception:
-                delay = 0.0
-            if delay <= 0.0:
-                self._fire_task(self.trigger_agent_callbacks())
-            else:
-                try:
-                    asyncio.get_running_loop().call_later(
-                        delay, lambda: self._fire_task(self.trigger_agent_callbacks())
-                    )
-                except RuntimeError:
-                    self._fire_task(self.trigger_agent_callbacks())
+        """Handle a FRONTEND-reported audio playback boundary."""
+        return ProactiveDeliveryCoordinator.for_manager(self).on_voice_playback_signal(
+            playing=playing,
+            **meta,
+        )
 
     def _is_voice_playing(self) -> bool:
-        """Time-bounded read of the playback gate. Auto-clears a stuck
-        ``_voice_playback_active`` when no voice_play_end has arrived within
-        ``_VOICE_PLAYBACK_STALE_S`` (frontend disconnect/refresh mid-playback),
-        so the voice inject gate can never wedge proactive delivery forever."""
-        if not self._voice_playback_active:
-            return False
-        if time.monotonic() - self._voice_playback_started_ts > self._VOICE_PLAYBACK_STALE_S:
-            logger.warning(
-                "[%s] voice playback gate watchdog: no voice_play_end after %.0fs; clearing stuck flag",
-                self.lanlan_name, self._VOICE_PLAYBACK_STALE_S,
-            )
-            self._voice_playback_active = False
-            return False
-        return True
+        return ProactiveDeliveryCoordinator.for_manager(self)._is_voice_playing()
 
     def _schedule_proactive_retry(self, delay: float) -> None:
-        """Schedule a delayed ``trigger_agent_callbacks`` so a cb left in
-        pending_agent_callbacks (e.g. the voice media-stream deferral path) is
-        retried even when nothing else would drive it — the manager has already
-        emptied its queue and its inflight timeout only pumps manager-queued
-        items, and a media failure before response.create means no
-        response.done / voice_play_end arrives to re-fire trigger."""
-        try:
-            asyncio.get_running_loop().call_later(
-                max(0.0, float(delay)),
-                lambda: self._fire_task(self.trigger_agent_callbacks()),
-            )
-        except RuntimeError:
-            self._fire_task(self.trigger_agent_callbacks())
+        return ProactiveDeliveryCoordinator.for_manager(self)._schedule_proactive_retry(delay)
 
     def _can_release_proactive(self) -> bool:
-        """Manager-release gate, mirroring the defer conditions in
-        ``trigger_agent_callbacks`` so cues stay UNDER manager ordering
-        (coalescing/priority) until they can actually be delivered — rather
-        than being released into the inner trigger, deferred, and parked in
-        ``pending_agent_callbacks`` outside the manager (Codex P2).
-
-        Returns False while: audio is playing (frontend gate), the SM is not
-        IDLE (another proactive/greeting turn owns it), or the session still
-        has a reply in progress (``session_reply_in_progress``: _is_responding,
-        which covers the realtime response.created→voice_play_start window the
-        playback gate can't see, plus an offline/text reply that is live,
-        guard-paused or awaiting its completion — exactly where
-        try_start_proactive would deny the claim)."""
-        # Keep plugin respond cues under bounded/coalescing queue ownership for
-        # the whole game session, including automatic watch-together transitions.
-        if getattr(self, "_takeover_active", False):
-            return False
-        if self.is_goodbye_silent():
-            return False
-        # Time-bounded read (NOT the raw _voice_playback_active flag): if the
-        # frontend dropped voice_play_end, _is_voice_playing() self-heals after
-        # the 30s watchdog, so a stuck flag can't make can_release return False
-        # forever and wedge the queue in an endless busy-recheck (Codex P1).
-        if self._is_voice_playing():
-            return False
-        try:
-            if self.state.phase is not ProactivePhase.IDLE:
-                return False
-        except Exception:
-            # State unavailable → treat as IDLE and fall through to the rest of
-            # the gate; never block delivery on a phase-read hiccup.
-            logger.debug("[%s] _can_release_proactive: state.phase unavailable; treating as IDLE", self.lanlan_name)
-        sess = self.session
-        # Both realtime AND offline sessions expose _is_responding (set while
-        # generating a response — user OR proactive); realtime's
-        # is_active_response() is just a read of it. An offline reply paused
-        # by a guard has it down while still live, so read the same "reply in
-        # progress" check try_start_proactive denies on. Releasing while it
-        # holds would have trigger deny/defer the claim (voice:
-        # is_active_response gate; text: try_start_proactive) and park the cue
-        # in pending_agent_callbacks outside the manager (Codex P2).
-        try:
-            if session_reply_in_progress(sess):
-                return False
-        except Exception:
-            # Read hiccup → treat as not-responding rather than wedging the queue.
-            logger.debug("[%s] _can_release_proactive: reply-in-progress check failed; treating as not-responding", self.lanlan_name)
-        return True
+        return ProactiveDeliveryCoordinator.for_manager(self)._can_release_proactive()
 
     def _reset_proactive_gate(self) -> None:
-        """Reset the playback gate on session lifecycle boundaries (session
-        start / end / character switch) so a dropped voice_play_end can't
-        carry stale playback state into the next session and wedge delivery.
-
-        Proactive cues are generally important, so cues still queued in the
-        manager are NOT dropped: they're moved into pending_agent_callbacks,
-        which persists across teardown and is redelivered by the reconnect /
-        next-turn path. Only the gate/single-flight state is cleared."""
-        self._voice_playback_active = False
-        self._voice_playback_started_ts = 0.0
-        # end_session may run against a partially constructed manager (e.g.
-        # teardown after an early start_session failure), so read the manager
-        # defensively like the other teardown helpers on this path.
-        manager = getattr(self, "proactive_manager", None)
-        if manager is None:
-            return
-        try:
-            leftover = manager.drain_pending()
-            for cb in leftover:
-                # Hand back to the persistent queue so the reconnect path
-                # (websocket_router) / next trigger redelivers rather than
-                # losing it.
-                self.enqueue_agent_callback(cb)
-            manager.reset_gate()
-            # Deep topic hooks are text-mode openers and must never be spoken in
-            # voice. start_session sets the audio starting flags BEFORE calling
-            # us, so when entering / within a voice session this is the one
-            # boundary where we sweep EVERY queued topic hook out of
-            # pending_agent_callbacks (and the paired pending_extra_replies):
-            # both the cbs just drained from the manager AND any released earlier
-            # by _deliver_proactive_batch into the pending queue but left
-            # deferred (SM busy / media-stream fail / no text session). Both the
-            # voice branch of trigger_agent_callbacks (re-fired by start_session)
-            # and the hot-swap prime path inject those two queues WITHOUT
-            # re-consulting topic_hook_delivery_allowed, so neither delivery gate
-            # covers this. Resolve ack False so TopicHookPool defers and retries
-            # on a text session.
-            if self._voice_delivery_blocked():
-                self._drop_pending_topic_hooks_for_voice()
-        except Exception:
-            # getattr fallback: the except path must never raise itself
-            # (a second AttributeError here would abort end_session teardown).
-            logger.exception("[%s] proactive_manager reset/drain failed", getattr(self, "lanlan_name", "?"))
+        return ProactiveDeliveryCoordinator.for_manager(self)._reset_proactive_gate()
 
     def _drop_pending_topic_hooks_for_voice(self) -> None:
         """Drop every queued deep-topic hook when entering / within a voice

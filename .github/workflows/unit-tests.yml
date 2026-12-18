@@ -26,9 +26,9 @@ name: Unit Tests
 #   helpers included — and picks the unmarked test files that can reach a
 #   changed file, plus tests that name a changed file literally. Global files
 #   (pyproject.toml, uv.lock, pytest.ini, the root conftests, this workflow,
-#   the selector itself) select everything. The selection is split into at
-#   most four Windows shards of ~30% of the full suite each, so even a full
-#   selection finishes in about 15 minutes. `Unit pytest (related)` is the
+#   the selector itself) select everything. Partial selections use up to
+#   four Windows shards. A full selection uses up to six to accommodate
+#   runner setup and timing variance. `Unit pytest (related)` is the
 #   one stable check that summarises them; it always runs, also when nothing
 #   was selected, so it can be a required check.
 #
@@ -289,7 +289,7 @@ jobs:
     needs: select-related
     if: needs.select-related.outputs.count != '0'
     runs-on: windows-latest
-    # ~30% of the full suite per shard: ~10 minutes of pytest plus setup.
+    # Keep the same deadline and pytest flags for partial and full selections.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -567,31 +567,5 @@ jobs:
         run: npm test
 
   app-shell-checks:
-    name: App shell typecheck, vitest & build
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/app-shell/package-lock.json
-
-      - name: Install dependencies
-        working-directory: frontend/app-shell
-        run: npm ci
-
-      - name: Typecheck
-        working-directory: frontend/app-shell
-        run: npm run typecheck
-
-      - name: Run app-shell unit suite
-        working-directory: frontend/app-shell
-        run: npm test
-
-      - name: Build app-shell bundles
-        working-directory: frontend/app-shell
-        run: npm run build
+    uses: ./.github/workflows/frontend-app-shell.yml

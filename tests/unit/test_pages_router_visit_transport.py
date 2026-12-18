@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 import config.visit_settings as visit_settings
 from main_routers import pages_router
 
+from tests.support.shell_template import expand_init_domains
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -40,7 +42,8 @@ def test_persona_page_reuses_the_framed_neko_window_shell(monkeypatch):
     assert 'data-neko-window-control="maximize"' in resp.text
     assert 'data-neko-window-control="close"' in resp.text
     assert 'id="visit-persona-window-root"' in resp.text
-    assert "/static/app/visit-persona-panel.js?v=" in resp.text
+    assert "/static/dist/app-shell/neko-visit-persona.iife.js?v=" in resp.text
+    assert 'data-init-domain="visit-persona-panel"' in expand_init_domains(resp.text)
     assert "/static/common_dialogs.js" not in resp.text
     assert "/static/css/index.css" not in resp.text
     assert "{{" not in resp.text

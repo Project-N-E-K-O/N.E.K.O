@@ -6,7 +6,7 @@
  *   喵能力那一行在 avatar-ui-menu-power.js。
  * - 「设置」窗口：其余设置按分区放在一个窗口里，左侧导航。
  *
- * 设置项的读写统一走读写层（static/app/app-settings-store.js / window.NekoSettingsStore）：
+ * 设置项的读写统一走读写层（frontend/app-shell/src/settings/app-settings-store.ts / window.NekoSettingsStore）：
  * - 快捷面板与页内「设置」窗口的所有开关均采用声明式控件（pillRow / switchRow / checkCell），
  *   读写与副作用全部收口到 NekoSettingsStore，并同步保留外层 id="${prefix}-toggle-${id}"
  *   （pillRow / switchRow 保持 role="switch"，checkCell 保持原生 checkbox 语义以免命中 neko-ui.js 旧勾选格动画钩子）
@@ -58,7 +58,7 @@
     }
 
     // ── 设置的读写 ──────────────────────────────────────────
-    // 设置窗口里的行不直接碰 window 上的全局变量，读写都走读写层（static/app/app-settings-store.js）。
+    // 设置窗口里的行不直接碰 window 上的全局变量，读写都走读写层（frontend/app-shell/src/settings/app-settings-store.ts）。
     // 同一份界面在她所在的页面里是直接读写，在桌面端的独立设置窗口里是通过壳读写，区别只在读写层换一种来源。
     const store = () => window.NekoSettingsStore || null;
     const sget = (key) => (store() ? store().get(key) : undefined);

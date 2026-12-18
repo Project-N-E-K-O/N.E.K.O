@@ -220,7 +220,8 @@ The unmarked remainder of `tests/unit` is too slow (30+ minutes) for every
 pull request. `unit-tests.yml` runs all of it only on pushes to `main` and on
 manual dispatch; on a pull request, `scripts/ci/select_related_tests.py`
 picks the files that import (directly, or through test helpers) or name a
-changed file, and runs them in up to four Windows shards summarised by the
+changed file. It runs partial selections in up to four Windows shards and
+forced full selections in up to six, all summarised by the
 `Unit pytest (related)` check. When a test workflow fails on `main`,
 `main-red-reporter.yml` opens or updates a `main-red` issue listing the
 failed tests and the suspect commits. A new test helper that tests import is

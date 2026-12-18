@@ -410,7 +410,7 @@ function localizedPermissionLine(question: Record<string, unknown>): string {
  * `wording` / `subject` / `detail` via the active frontend locale pack, falling back
  * to the backend single-language English `line`. With whether that line leaves part
  * of the command or path out (`line_cut`).
- * The same as `saidHere` in static/app/app-nekopower-ask.js: what is changed in one is
+ * The same as `saidHere` in frontend/app-shell/src/features/app-nekopower-ask.ts: what is changed in one is
  * changed in the other.
  */
 function saidHere(question: Record<string, unknown>): { line: string; cut: boolean } {

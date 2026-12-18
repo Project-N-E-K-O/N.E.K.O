@@ -10,8 +10,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.chat_styles import read_chat_styles
+
 ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 FULL_SURFACE_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "FullChatSurface.tsx"
 AUDIO_COMPOSER_PATH = ROOT / "frontend" / "react-neko-chat" / "src" / "AudioMessageComposer.tsx"
 ICONS_PATH = ROOT / "static" / "avatar" / "avatar-ui-icons.js"
@@ -36,7 +37,7 @@ FULL_TOOL_BUTTONS = (
 
 
 def _full_block() -> str:
-    source = STYLES_PATH.read_text(encoding="utf-8")
+    source = read_chat_styles()
     assert source.count(BLOCK_START) == 1
     assert source.count(BLOCK_END) == 1
     block = source.split(BLOCK_START, 1)[1].split(BLOCK_END, 1)[0]
@@ -167,7 +168,7 @@ def test_full_send_button_draws_the_paw_from_the_style_library_mask() -> None:
 def test_full_mic_uses_the_shared_line_icon_only_inside_the_full_scope() -> None:
     audio_source = AUDIO_COMPOSER_PATH.read_text(encoding="utf-8")
     assert '<NekoIcon name="mic" className="audio-message-mic-icon" />' in audio_source
-    styles = _strip_comments(STYLES_PATH.read_text(encoding="utf-8"))
+    styles = _strip_comments(read_chat_styles())
     # Hidden by default so surfaces that have not been restyled keep their glyph.
     assert re.search(r"(?m)^\.audio-message-mic-icon \{\s*display: none;\s*\}", styles)
     css = _strip_comments(_full_block())

@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 /**
  * Targeted behavioral tests for Track 1B-A3a:
@@ -12,6 +13,7 @@
  *    and safe fallback without AssistantTurnPipeline).
  */
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -19,7 +21,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const { readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const GEOMETRY_PATH = 'static/app/app-react-chat-window/geometry-and-messages.js';
 const ACTIONS_PATH = 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js';
 const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js');
@@ -27,9 +29,9 @@ const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
 const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
-const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
-const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
-const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const RESIZE_SRC = readMigratedPartSource(RESIZE_PATH);
+const TEXT_UTILS_SRC = flatDomainScript(TEXT_UTILS_PATH);
+const ADAPTER_SRC = flatDomainScript(ADAPTER_PATH);
 
 function deepCloneAndFreeze(value, seen = new WeakMap()) {
   if (value === null || typeof value !== 'object') return value;
@@ -585,7 +587,6 @@ function createHostHarness(options = {}) {
   }
 
   const windowObj = {
-    __appReactChatWindowParts: I,
     reactChatWindowHost: {},
     NekoChatWindow: makeNekoChatWindowApi(storeMode),
     appState: { lanlan_name: 'Neko' },
@@ -655,6 +656,7 @@ function createHostHarness(options = {}) {
   });
   ctx.globalThis = ctx;
 
+  chatHostContext(ctx, I);
   runMigratedPartInContext(GEOMETRY_PATH, ctx, { repoRoot: ROOT }).initGeometryAndMessages();
   runMigratedPartInContext(ACTIONS_PATH, ctx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
 
@@ -2172,7 +2174,7 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   assert.equal(h.I.state.compactCaption.isTurnEnded, false);
 
   // 2) CR #1 host turnLifecycle bridge: execute real turn/game listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
@@ -2180,7 +2182,7 @@ test('CR #1 & #2 host bridge: exact-text segment updates accumulate cleanly and 
   const listenerSlice = RESIZE_SRC.slice(sliceStart, sliceEnd);
 
   vm.runInNewContext(
-    `(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`,
+    transpileTsSource(`(function () { ${listenerSlice} window.addEventListener('neko-assistant-turn-end', function (e) { markHostCompactCaptionEnded(e, true); }); })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2387,15 +2389,15 @@ test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLif
   });
 
   // 3) resize-drag-and-api non-__syncedToStore caption bridge preserves end flags only when __replay === true
-  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event) {";
-  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const capStartAnchor = "        window.addEventListener('neko-compact-caption-update', function (event";
+  const capEndAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const capStart = RESIZE_SRC.indexOf(capStartAnchor);
   const capEnd = RESIZE_SRC.indexOf(capEndAnchor, capStart);
   assert.ok(capStart >= 0 && capEnd > capStart, 'failed to slice resize-drag caption update listener');
   const capBridgeSlice = RESIZE_SRC.slice(capStart, capEnd);
 
   vm.runInNewContext(
-    `(function () { ${capBridgeSlice} })()`,
+    transpileTsSource(`(function () { ${capBridgeSlice} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, String },
   );
 
@@ -2513,10 +2515,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
@@ -2524,13 +2523,13 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'failed to slice resize-drag-and-api turn listeners');
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     {
       window: h.window,
       I: h.I,
@@ -2560,8 +2559,8 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
   );
 
   // Extract real response_discarded handler through production discardCurrentTurn() cleanup
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice response_discarded cleanup block');
@@ -2760,23 +2759,20 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -2949,23 +2945,20 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const h = createHostHarness({ storeMode: 'store', withAdapter: true });
   assert.equal(h.I.mountWindow(), true);
   const pipeline = h.window.AssistantTurnPipeline;
 
   // Wire real turn/cancel listeners from resize-drag-and-api.js
-  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+  const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
   const endAnchor = "        // Refresh option list whenever an ordinary assistant turn finishes streaming.";
   const sliceStart = RESIZE_SRC.indexOf(startAnchor);
   const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
   assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
   vm.runInNewContext(
-    `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+    transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
     { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
   );
 
@@ -3267,18 +3260,12 @@ test('CodeRabbit Minor pc=4960427582: failed local user bubble during switch rol
 });
 
 test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so Phase 2 rollback restores live/completed turn-2 while still blocking dropped Phase 2 terminals', async () => {
-  const APP_CHAR_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-character.js'),
-    'utf8',
-  );
+  const APP_CHAR_SRC = flatDomainScript('static/app/app-character.js', { preserveSource: true });
   const MINIMIZE_SRC = readMigratedPartSource(
     'static/app/app-react-chat-window/minimize-and-idle-dock.js',
     { repoRoot: ROOT },
   );
-  const WEBSOCKET_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-websocket.js'),
-    'utf8',
-  );
+  const WEBSOCKET_SRC = readWebSocketSource();
 
   const backfillAnchor = "            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {";
   const backfillEndAnchor = '            chatUiClearedForSwitch = true;';
@@ -3294,19 +3281,19 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
   assert.ok(restoreStart >= 0 && restoreEnd > restoreStart, 'failed to slice restorePreviousChatUi');
   const restoreFnSlice = APP_CHAR_SRC.slice(restoreStart, restoreEnd);
 
-  const discardAnchor = '                    if (!response.will_retry) {';
-  const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+  const discardAnchor = '            if (!response.will_retry) {';
+  const discardEndAnchor = '            window.realisticGeminiCurrentTurnId = null;';
   const discardStart = WEBSOCKET_SRC.indexOf(discardAnchor);
   const discardEnd = WEBSOCKET_SRC.indexOf(discardEndAnchor, discardStart);
   assert.ok(discardStart >= 0 && discardEnd > discardStart);
   const discardSlice = WEBSOCKET_SRC.slice(discardStart, discardEnd + discardEndAnchor.length);
 
-  const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
-  const onMsgEndAnchor = '            // Binary audio data';
+  const onMsgStartAnchor = 'return function dispatchMessage(event, _thisSocket) {';
+  const onMsgEndAnchor = '        // Binary audio data';
   const onMsgStart = WEBSOCKET_SRC.indexOf(onMsgStartAnchor);
   const onMsgEnd = WEBSOCKET_SRC.indexOf(onMsgEndAnchor, onMsgStart);
   assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
-  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart, onMsgEnd);
+  const onMsgGuardSlice = WEBSOCKET_SRC.slice(onMsgStart + onMsgStartAnchor.length, onMsgEnd);
 
   const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
 
@@ -3317,13 +3304,13 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     const pipeline = h.window.AssistantTurnPipeline;
 
     // Wire real turn/cancel listeners from resize-drag-and-api.js
-    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event) {";
+    const startAnchor = "        window.addEventListener('neko-assistant-turn-start', function (event";
     const endAnchor = '        // Refresh option list whenever an ordinary assistant turn finishes streaming.';
     const sliceStart = RESIZE_SRC.indexOf(startAnchor);
     const sliceEnd = RESIZE_SRC.indexOf(endAnchor, sliceStart);
     assert.ok(sliceStart >= 0 && sliceEnd > sliceStart);
     vm.runInNewContext(
-      `(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`,
+      transpileTsSource(`(function () { ${RESIZE_SRC.slice(sliceStart, sliceEnd)} })()`, 'resize-drag-and-api.ts', { repoRoot: ROOT }),
       { window: h.window, I: h.I, Date, Object, String, Boolean, Array },
     );
 
@@ -3385,7 +3372,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     vm.runInNewContext(
       `(function () {
           var _thisSocket = S.socket;
-          ${onMsgGuardSlice}
+          S.socket.onmessage = function (event) { ${onMsgGuardSlice}
           };
       })()`,
       {

@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_UI_DIR = REPO_ROOT / "static" / "app" / "app-ui"
 TS_UI_DIR = REPO_ROOT / "frontend" / "app-shell" / "src" / "ui"
@@ -30,6 +32,17 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-chat-shell.iife.js",
     "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     "static/dist/app-shell/neko-minimized-preview.iife.js",
+    "static/dist/app-shell/neko-guide-core.iife.js",
+    "static/dist/app-shell/neko-chat-sync.iife.js",
+    "static/dist/app-shell/neko-drawing-guess.iife.js",
+    "static/dist/app-shell/neko-visit-persona.iife.js",
+    "static/dist/app-shell/neko-terminal-boot.iife.js",
+    "static/dist/app-shell/neko-prompt-shared.iife.js",
+    "static/dist/app-shell/neko-agent-hud.iife.js",
+    "static/dist/app-shell/neko-crop-overlay.iife.js",
+    "static/dist/app-shell/neko-screen-inspection.js",
+    "static/dist/app-shell/neko-settings-window.iife.js",
+    "static/dist/app-shell/neko-storage-location.iife.js",
     "static/dist/app-shell/init.js",
 )
 
@@ -118,7 +131,7 @@ def test_domain_sources_manifest_and_entries_register_ui_contract():
 
 
 def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
-    """Verify index.html and chat.html load ui init.js after app-state.js and before downstream scripts."""
+    """Verify index.html and chat.html load ui init.js after app-state and before downstream scripts."""
     cases = (
         (
             INDEX_TEMPLATE,
@@ -133,14 +146,14 @@ def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
         '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
         'data-init-domain="ui"></script>'
     )
-    predecessor_tag = '/static/app/app-state.js?v={{ static_asset_version }}'
+    predecessor_tag = 'data-init-domain="app-state"'
     successor_tags = (
-        '/static/app/app-chat-text-utils.js?v={{ static_asset_version }}',
+        'data-init-domain="app-chat-text-utils"',
         'data-init-domain="interpage"',
     )
 
     for template_path, bundle_tag in cases:
-        html = template_path.read_text(encoding="utf-8")
+        html = expand_init_domains(template_path.read_text(encoding="utf-8"))
         assert "/static/app/app-ui/" not in html, (
             f"Legacy app-ui script tag still present in {template_path.name}"
         )
@@ -173,7 +186,7 @@ def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
 
 
 def test_pages_router_removes_legacy_ui_glob_and_tracks_app_shell_dist():
-    """Verify pages_router drops legacy app-ui glob and versions all 5 app-shell artifacts."""
+    """Verify pages_router drops legacy app-ui glob and versions all app-shell artifacts."""
     router_text = PAGES_ROUTER.read_text(encoding="utf-8")
     assert "static/app/app-ui" not in router_text
 

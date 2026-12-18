@@ -1637,13 +1637,12 @@ def test_chat_adapter_multi_window_and_task_media_deduplication() -> None:
     if not node_path:
         pytest.skip("node not found")
 
-    adapter_path = REPO_ROOT / "static" / "app" / "app-chat-adapter.js"
+    helper = REPO_ROOT / "tests" / "helpers" / "flat-domain-source.cjs"
     script = f"""
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const vm = require('node:vm');
-
-const source = fs.readFileSync({str(adapter_path)!r}, 'utf8');
+const {{ flatDomainScript }} = require({str(helper)!r});
+const source = flatDomainScript('static/app/app-chat-adapter.js', {{ preserveSource: true }});
 function sourceBetween(startMarker, endMarker) {{
     const s = source.indexOf(startMarker);
     assert.notEqual(s, -1, 'missing ' + startMarker);

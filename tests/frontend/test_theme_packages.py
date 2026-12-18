@@ -12,7 +12,7 @@ from pathlib import Path
 import uvicorn
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from playwright.sync_api import BrowserContext, Page, expect
@@ -20,6 +20,7 @@ from playwright.sync_api import BrowserContext, Page, expect
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
 from services.theme_packages import ThemePackage, ThemePackageStore
+from tests.chat_styles import read_chat_styles
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -93,7 +94,7 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             reads.append(route.request.url)
             route.fulfill(body=stylesheet, content_type="text/css")
         elif path == "/chat.css":
-            route.fulfill(path=ROOT / "frontend/react-neko-chat/src/styles.css", content_type="text/css")
+            route.fulfill(body=read_chat_styles(), content_type="text/css")
         elif path == "/host.css":
             route.fulfill(path=ROOT / "static/css/index.css", content_type="text/css")
         elif path == "/theme-packages.js":
@@ -250,7 +251,7 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, t
           </div>
         </html>
     """)
-    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=read_chat_styles())
     page.add_style_tag(content=stylesheet)
     page.add_script_tag(path=ROOT / "static/theme-manager.js")
     measure_alphas = """() => {
@@ -314,7 +315,7 @@ def test_restyled_full_composer_prefers_theme_package_and_follows_chat_opacity(p
     } if themed else {}
     page.set_content(_RESTYLED_FULL_COMPOSER)
     page.add_style_tag(path=ROOT / "static/css/neko-ui.css")
-    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=read_chat_styles())
     if themed:
         page.add_style_tag(content=ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet())
     page.add_script_tag(path=ROOT / "static/theme-manager.js")
@@ -459,7 +460,7 @@ def theme_settings_chat_app(theme_settings_app):
 
     @app.get("/chat-styles.css")
     def chat_styles():
-        return FileResponse(ROOT / "frontend/react-neko-chat/src/styles.css", media_type="text/css")
+        return Response(read_chat_styles(), media_type="text/css")
 
     @app.get("/theme-chat-preview")
     @app.get("/chat_full")

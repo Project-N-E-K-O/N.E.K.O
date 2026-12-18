@@ -1,7 +1,11 @@
-import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {test} from 'node:test';
+import testUtils from '../../static/app-part-test-utils.cjs';
+import flatDomains from '../helpers/flat-domain-source.cjs';
+
+const { readMigratedPartSource } = testUtils;
+const { flatDomainScript } = flatDomains;
 let completed = false;
 process.on('exit', () => {
     if (!completed) {
@@ -9,7 +13,7 @@ process.on('exit', () => {
         process.exitCode = 1;
     }
 });
-const code = await readFile(new URL('../../static/app/app-screen-inspection.js', import.meta.url),'utf8');
+const code = readMigratedPartSource('static/app/app-screen-inspection.js', { transpile: true, format: 'esm' });
 const {handleScreenInspection: run} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 global.WebSocket = {OPEN:1};
 function fixture() {
@@ -233,7 +237,7 @@ for (const [width,height,iccBytes] of [[7680,4320,0],[1920,1080,0],[7680,4320,80
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;
-    const helpers=await readFile(new URL('../../static/app/desktop-capture-provider.js',import.meta.url),'utf8');
+    const helpers = flatDomainScript('static/app/desktop-capture-provider.js');
     const savedNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator');
     Object.defineProperty(globalThis,'navigator',{configurable:true,value:{userAgent:'Linux'}});
     try {
@@ -452,8 +456,8 @@ for (const setup of ['restricted', 'remembered', 'window-op', 'empty']) {
 console.log('Frontend gate, mask and backend fallback scenarios passed');
 
 // Load the real source-selection and manual-sharing module for cross-module contracts.
-const appScreenCode = await readFile(new URL('../../static/app/app-screen.js', import.meta.url), 'utf8');
-const providerCode = await readFile(new URL('../../static/app/desktop-capture-provider.js', import.meta.url), 'utf8');
+const appScreenCode = flatDomainScript('static/app/app-screen.js');
+const providerCode = flatDomainScript('static/app/desktop-capture-provider.js');
 function sharingFixture({prompting = false, storage = {}, sources} = {}) {
     const f = fixture();
     const values = new Map(Object.entries(storage));

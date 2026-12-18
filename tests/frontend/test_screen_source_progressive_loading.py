@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
-DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
 # The screen-source list builds its buttons through window.NekoUI (shared components).
 NEKO_UI = ROOT / "static" / "neko-ui.js"
 
@@ -111,8 +111,8 @@ def _install_screen_source_harness(
         },
     )
     page.add_script_tag(path=str(NEKO_UI))
-    page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
-    page.add_script_tag(path=str(APP_SCREEN))
+    add_migrated_domain_bundle(page, "desktop-capture-provider")
+    add_migrated_domain_bundle(page, "app-screen")
 
 
 @pytest.mark.frontend

@@ -14,6 +14,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { getChatHostContext } from './context';
+
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
     return globalThis as any;
@@ -28,7 +30,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initSameWindowHost(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    var I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    var I: any = getChatHostContext(window);
     var VIEW_SHIFT_EVENT = 'neko:same-window-chat-view-shift';
 
     function isSameWindow() {

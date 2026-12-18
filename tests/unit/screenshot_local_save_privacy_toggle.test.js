@@ -1,6 +1,8 @@
 'use strict';
 
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -15,7 +17,7 @@ const LOCALES_DIR = path.join(REPO_ROOT, 'static/locales');
 const LANGS = ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'];
 
 const POPUP_SOURCE = fs.readFileSync(POPUP_PATH, 'utf8');
-const BUTTONS_SOURCE = fs.readFileSync(BUTTONS_PATH, 'utf8');
+const BUTTONS_SOURCE = flatDomainScript(BUTTONS_PATH);
 
 function deferred() {
     let resolve;
@@ -571,8 +573,8 @@ test('app-buttons skips /api/screenshot/save upload when probe generation change
 test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore neko:settings-changed on Bus disable and 403 terminal failure (#4950 CR R2 #4)', async () => {
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
-    const busSource = fs.readFileSync(busPath, 'utf8');
-    const storeSource = fs.readFileSync(storePath, 'utf8');
+    const busSource = foundationScript('cross-window-bus');
+    const storeSource = flatDomainScript(storePath);
 
     for (const loadButtonsFirst of [true, false]) {
         let serverAvailable = true;
@@ -787,8 +789,8 @@ test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore 
 test('app-buttons invalidates cached probe when public refreshScreenshotLocalSave succeeds after failed cross-partition disable notice (#4950 CR R3 pc=4955564228)', async () => {
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
-    const busSource = fs.readFileSync(busPath, 'utf8');
-    const storeSource = fs.readFileSync(storePath, 'utf8');
+    const busSource = foundationScript('cross-window-bus');
+    const storeSource = flatDomainScript(storePath);
 
     let availMode = 'enabled';
     const requests = [];

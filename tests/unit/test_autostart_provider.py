@@ -1,6 +1,5 @@
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,6 @@ def _run_autostart_provider_scenario(script_body: str) -> dict:
         pytest.skip("node not found")
 
     node_harness = f"""
-const fs = require('fs');
 const vm = require('vm');
 
 global.window = global;
@@ -74,7 +72,7 @@ global.console = {{
   }},
 }};
 
-const source = fs.readFileSync({json.dumps(str(AUTOSTART_PROVIDER_PATH))}, 'utf8');
+const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(AUTOSTART_PROVIDER_PATH))});
 vm.runInThisContext(source, {{ filename: {json.dumps(str(AUTOSTART_PROVIDER_PATH))} }});
 
 async function runScenario() {{

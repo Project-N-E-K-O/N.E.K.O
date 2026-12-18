@@ -414,7 +414,7 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert focused["outlineStyle"] == "none"
     assert focused["boxShadow"].startswith(tokens["primary-soft"]) and SKY_BLUE_FOCUS[4:-1] not in focused["boxShadow"]
     # ...and the panel really asks for it.
-    assert "'modal-input visit-persona-text nk-textarea'" in (ROOT / "static/app/visit-persona-panel.js").read_text(encoding="utf-8")
+    assert "'modal-input visit-persona-text nk-textarea'" in (ROOT / "frontend/app-shell/src/foundation/visit-persona-panel.ts").read_text(encoding="utf-8")
     page.evaluate("() => document.querySelector('.visit-persona-overlay').remove()")
 
     # An overlay that only borrows the class (the version survey) is left alone.

@@ -56,11 +56,8 @@ from nekopower.host.permissions import (
 from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import Reporter
-from nekopower.host.runtimes import (
-    RUNTIME_BUILTIN,
-    RUNTIME_DSH,
-    Runtimes,
-)
+from nekopower.runtime_drivers import InstalledRuntimeDriver
+from nekopower.host.runtimes import RUNTIME_BUILTIN, Runtimes
 from nekopower.host.tree_work import TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import RefCountFence
@@ -154,6 +151,7 @@ class TaskAgentManager(
         space: Any = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
+        runtime_driver: InstalledRuntimeDriver | None = None,
         conversation: Any = None,
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
@@ -247,18 +245,16 @@ class TaskAgentManager(
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
-        # The built-in runtime and, for a user who installed it, dsh
-        # (``dsh`` is the host's ``nekopower.dsh.DshInstallation``, or None).
-        # Each is created when a commission first runs in it.
+        # Construction stays lazy. Keep the legacy installation/factory inputs
+        # for embedders that construct TaskAgentManager without a service.
         self._runtimes = Runtimes(
             on_event=self._on_runtime_event,
             callbacks=self._callbacks,
             builtin_factory=runtime_factory,
+            driver=runtime_driver,
             dsh=dsh,
-            **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
+            dsh_factory=dsh_runtime_factory,
         )
-        # Told each command line that adds a plugin to dsh which the user said yes to, and where it runs.
-        self._confirm_plugins: Callable[[str, str], None] | None = dsh.plugin_manager.approve if dsh is not None else None
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
@@ -773,7 +769,6 @@ class TaskAgentManager(
         """
         import shutil
         import stat
-        from pathlib import Path
 
         def _is_reparse_or_link(path: Path) -> bool:
             try:
@@ -914,7 +909,7 @@ class TaskAgentManager(
     @property
     def dsh_error(self) -> str | None:
         """Why dsh could not be used the last time a commission was to run in it, if it could not."""
-        return self._runtimes.dsh_error
+        return self._runtimes.last_error
 
     def sessions_in(self, runtime_name: str) -> list[str]:
         """Return the commissions whose sessions are in a runtime right now."""
@@ -923,7 +918,7 @@ class TaskAgentManager(
     @property
     def dsh_runtime(self) -> Any:
         """The dsh runtime, if it was created and not ended since."""
-        return self._runtimes.get(RUNTIME_DSH)
+        return self._runtimes.get(self._runtimes.optional_name)
 
     async def stop_dsh(self, then: Any = None, *, clear: Any = None) -> bool:
         """End the dsh runtime and its process, unless a session is in it. Returns whether it is stopped.
@@ -934,7 +929,8 @@ class TaskAgentManager(
         well, which stops what is at work in dsh) it is ended whoever is in
         it: their sessions are closed, and go on when they are taken up again.
         """
-        return await self._runtimes.retire_dsh(lambda: bool(self.sessions_in(RUNTIME_DSH)), then, clear=clear)
+        name = self._runtimes.optional_name
+        return await self._runtimes.retire(lambda: bool(self.sessions_in(name)), then, clear=clear)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.

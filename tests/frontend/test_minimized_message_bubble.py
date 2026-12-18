@@ -13,7 +13,7 @@ Both are loaded here with no backend: files come from the repository through Pla
 the home page's chat host is a small stub, and the desktop shell is a fake bridge that resizes the
 viewport the way the shell resizes its window. Both pages also load the chat stylesheet, as the real
 ones do: its build output (static/react/neko-chat/neko-chat-window.css) is not in the repository, so
-it is served from its source, frontend/react-neko-chat/src/styles.css, which holds the message text
+the test expands the local imports of frontend/react-neko-chat/src/styles.css for the message text
 rules (font, pre-wrap, the theme package's font size and line height). A missing stylesheet fails
 the test. The tests check what people see:
 
@@ -39,10 +39,12 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page
 
+from tests.chat_styles import read_chat_styles
+from tests.frontend.chat_host_fixture import chat_host_fixture
+
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://bubble.test"
 CHAT_CSS = "/static/react/neko-chat/neko-chat-window.css"
-CHAT_CSS_SOURCE = ROOT / "frontend/react-neko-chat/src/styles.css"
 REQUIRED_CSS = {CHAT_CSS, "/static/css/neko-ui.css", "/static/css/minimized-chat-message.css"}
 SHADOW_INSET = 14
 WINDOW_WIDTH = 328 + 2 * SHADOW_INSET
@@ -75,13 +77,12 @@ WEB_HTML = """<!doctype html>
 <body class="nk-dialogs">
 <div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div>
 <div id="ball"></div>
-<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
-<script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-core,chat-host-surface"></script>
+<script src="/chat-host-fixture.js"></script>
 <script>
   const shell = document.getElementById('react-chat-window-shell');
   const overlay = document.getElementById('react-chat-window-overlay');
   const ball = document.getElementById('ball');
-  Object.assign(window.__appReactChatWindowParts, {
+  window.__parts = Object.assign(chatHostFixture.install({}), {
     minimized: true,
     getShell: () => shell,
     getOverlay: () => overlay,
@@ -92,9 +93,7 @@ WEB_HTML = """<!doctype html>
     dispatchHostEvent: () => {},
     getBallTasksPreview: () => [],
   });
-  window.__parts = window.__appReactChatWindowParts;
 </script>
-<script src="/static/app/app-react-chat-window/minimized-message-view.js"></script>
 </body>
 </html>
 """
@@ -153,8 +152,11 @@ def _route_repo(page: Page, html=None):
 
     def route(request_route):
         path = urlparse(request_route.request.url).path
+        if path == "/chat-host-fixture.js":
+            request_route.fulfill(status=200, body=chat_host_fixture(), content_type="application/javascript; charset=utf-8")
+            return
         if path == CHAT_CSS:
-            request_route.fulfill(status=200, body=CHAT_CSS_SOURCE.read_bytes(), content_type="text/css; charset=utf-8")
+            request_route.fulfill(status=200, body=read_chat_styles(), content_type="text/css; charset=utf-8")
             return
         if path == "/" and html is not None:
             request_route.fulfill(content_type="text/html; charset=utf-8", body=html)
@@ -222,6 +224,8 @@ def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_widt
     page.set_viewport_size({"width": WINDOW_WIDTH, "height": 72 + 2 * SHADOW_INSET})
     page.goto(f"{ORIGIN}/static/minimized-chat-message-preview.html", wait_until="load")
     _assert_styles_loaded(missing)
+    assert page.evaluate("() => window.__NEKO_APP_SHELL__.listInitializedDomains()") == ["minimized-message-view"]
+    assert page.evaluate("() => !('reactChatWindowHost' in window) && !('__appReactChatWindowParts' in window)")
     message = {"key": "reply-1", "text": text, "previewSide": "above", "tailOffset": tail_offset,
                "shadowInset": SHADOW_INSET, "dark": theme == "dark", "previewOpen": True, "openId": 1,
                "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": tasks or [],
@@ -265,7 +269,7 @@ def test_close_button_sits_beside_the_first_line(page: Page, host):
 
 def test_close_button_follows_a_theme_package_that_enlarges_the_text(page: Page):
     # A theme package (Theme Studio) may set the chat text's size and line height; the bubble's text
-    # follows them (frontend/react-neko-chat/src/styles.css, .message-block-text), so must the button.
+    # follows them (frontend/react-neko-chat/src/styles/messages-and-markdown.css, .message-block-text), so must the button.
     _open_web(page, TWO_LINES, theme_package=":root { --nts-font-size: 24px; --nts-line-height: 2; }")
     m = page.evaluate(MEASURE)
     first = m["lines"][0]

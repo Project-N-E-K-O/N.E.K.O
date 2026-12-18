@@ -99,13 +99,7 @@ HTTP sentence workers (Gemini, MiniMax, CogTTS/GLM, Doubao, MiMo, and the Qwen t
 
 Interruption is initiated by the session/turn handling path when new user activity preempts current speech; it is not a generic provider `on_interrupt` callback.
 
-`_clear_tts_pipeline()`:
-
-1. drains queued response audio;
-2. sends `__interrupt__` to a live worker;
-3. resets text normalizer and stripper state;
-4. waits briefly for the worker to mute its callbacks;
-5. drains any late audio and clears pending text.
+`_clear_tts_pipeline()` drains queued audio, sends `__interrupt__` to the live worker and resets the text normalizer. It waits up to the configured deadline for the matching `__interrupt_ack__`. Draining preserves handler wakeups and other acknowledgements. The interrupt must still own the output before clearing late audio or pending text.
 
 The frontend also receives user-activity data containing the interrupted `speech_id`, allowing playback to stop the correct utterance. Worker liveness, not `use_tts`, gates interruption because mirror-speech features can keep an external worker alive even during a native-audio session.
 
@@ -115,7 +109,7 @@ Workers convert provider output to mono, signed 16-bit little-endian PCM at 48,0
 
 The browser receives a JSON `audio_chunk` header followed by raw binary audio. `speech_id` is carried in the header, not inside the PCM frame.
 
-The independent microphone-input queue is bounded at 300 messages and drops the oldest entry when full. That queue belongs to session input streaming and should not be confused with the TTS request/response queues.
+The separate microphone input queue holds up to two seconds of audio and 256 frames. When full, ingress yields once and rechecks the route. If a valid retry still fails, it clears the backlog and aborts the interrupted turn.
 
 ## Error recovery
 
@@ -142,7 +136,9 @@ The clone endpoint is not DashScope-only. It has explicit, symmetric branches fo
 
 | Concern | File |
 |---|---|
-| Path selection, queues, interruption, delivery | `main_logic/core/tts_runtime.py` |
+| Path selection, text normalization and audio frames | `main_logic/core/tts_runtime.py` |
+| Worker admission, queue handoff, interruptions and delivery | `main_logic/core/tts_pipeline.py` |
+| Retirement and ownership records | `main_logic/core/tts_lifecycle.py`, `main_logic/core/tts_records.py` |
 | Provider dispatch and registration | `main_logic/tts_client/__init__.py` |
 | Provider workers | `main_logic/tts_client/workers/` |
 | Preconnect spare socket, HTTP keep-alive pool | `main_logic/tts_client/_preconnect.py`, `main_logic/tts_client/_http_pool.py` |

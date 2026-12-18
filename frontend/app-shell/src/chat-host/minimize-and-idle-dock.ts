@@ -7,10 +7,11 @@
  * - Owns window open/close/minimize/drag state
  * - Owns chat view props + messages state
  * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext } from './context';
 
 declare const _isAnyNekoIdleCat1PlaygroundDropActive: (() => boolean) | undefined;
 
@@ -29,7 +30,7 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = getChatHostContext(window);
     // 网页/手机：毛线球直径 51；同窗的桌面聊天页和条里那颗一样大（58，不再按屏幕缩放）。
     I.MINIMIZED_SIZE = (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) ? 58 : 51;
     var ELECTRON_CHAT_MINIMIZED_FALLBACK_WINDOW_SIZE = 83; // chat.html BALL fallback: 51px visible ball + transparent carrier

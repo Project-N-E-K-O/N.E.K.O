@@ -709,7 +709,7 @@ def test_the_per_turn_callers_use_the_async_twin():
 
 _PER_TURN_CALL_SITES = (
     "main_logic/omni_offline_client/_lifecycle.py",
-    "main_logic/core/proactive.py",
+    "main_logic/core/proactive_stream.py",
 )
 
 

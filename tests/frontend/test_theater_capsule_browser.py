@@ -84,6 +84,9 @@ def test_recovery_is_not_injected_and_generated_suggestions_submit_normally(mock
         status=200, content_type='application/json', body=json.dumps({
             'success': True, 'state': {'status': 'completed'}})))
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This test exercises the capsule's own suggestion buttons. With the curtain
+    # enabled the choices move to the stage as soon as its scripts finish loading.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
     mock_page.goto(f'{running_server}{page_path}', wait_until='domcontentloaded')
     mock_page.wait_for_function('() => window.nekoTheaterRuntime && window.reactChatWindowHost')
     mock_page.evaluate("""() => {
@@ -672,9 +675,13 @@ def test_theater_capsule_stops_ordinary_voice_before_launch(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+@pytest.mark.parametrize("disconnected", [False, True], ids=["rejected", "disconnected"])
 def test_theater_capsule_restores_committed_turn_after_end_failure(
     mock_page: Page,
     running_server: str,
+    language: str,
+    disconnected: bool,
 ):
     """If ending fails during typewriter playback, restore the complete body and recommended input."""  # noqa: DOCSTRING_CJK
 
@@ -705,16 +712,26 @@ def test_theater_capsule_restores_committed_turn_after_end_failure(
             fulfill(route, payload)
             return
         if path.endswith("/api/theater-numeric/session/end"):
-            fulfill(route, {"ok": False, "reason": "numeric_end_failed"})
+            if disconnected:
+                route.abort("connectionrefused")
+            else:
+                fulfill(route, {"ok": False, "reason": "numeric_end_failed"})
             return
         route.continue_()
 
     mock_page.route("**/api/theater-numeric/**", handler)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This case checks the capsule's suggestions. An active curtain owns the choices instead.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
+    mock_page.route(
+        "**/api/config/steam_language",
+        lambda route: route.fulfill(json={"success": True, "uiLanguage": language}),
+    )
     mock_page.goto(f"{running_server}/", wait_until="domcontentloaded")
     mock_page.wait_for_function(
-        "() => window.reactChatWindowHost && window.nekoTheaterRuntime"
+        "() => window.reactChatWindowHost && window.nekoTheaterRuntime && window.i18n?.isInitialized"
     )
+    assert mock_page.evaluate("() => window.i18n.language") == language
     mock_page.evaluate(
         """() => {
             window.isMainUIHiddenByModelManager = () => false;
@@ -760,9 +777,12 @@ def test_theater_capsule_restores_committed_turn_after_end_failure(
     assert state["history"][-1]["text"] == performance
     assert state["suggestedInputs"] == turn["suggested_inputs"]
     expect(mock_page.locator(".composer-galgame-option")).to_have_count(2)
-    expect(mock_page.locator(".compact-theater-history-error")).to_contain_text(
-        "当前演绎状态无法结束"
-    )
+    # A rejected end must not be reported as a lost connection, or vice versa.
+    error_key = "theater.endConnectionFailed" if disconnected else "theater.endStateFailed"
+    expected_error = mock_page.evaluate("key => window.t(key)", error_key)
+    assert expected_error and expected_error != error_key
+    assert state["errorMessage"] == expected_error
+    expect(mock_page.locator(".compact-theater-history-error")).to_have_text(expected_error)
 
 
 @pytest.mark.frontend
@@ -1184,6 +1204,8 @@ def test_desktop_pet_relays_restart_to_the_visible_compact_chat_runtime(
     context.route("**/api/theater-numeric/**", handler)
     context.add_init_script(
         """(() => {
+            if (location.protocol === 'about:') return;
+            window.__NEKO_MULTI_WINDOW__ = true;
             const originalUserAgent = window.navigator.userAgent;
             Object.defineProperty(window.navigator, 'userAgent', {
                 configurable: true,
@@ -1195,6 +1217,9 @@ def test_desktop_pet_relays_restart_to_the_visible_compact_chat_runtime(
     mock_page.goto(f"{running_server}/", wait_until="domcontentloaded")
     chat_page = context.new_page()
     try:
+        # The desktop shell forwards the pet socket to the chat renderer. Keep
+        # this browser fixture from opening a second, read-only terminal.
+        chat_page.route_web_socket("**/ws/**", lambda _socket: None)
         chat_page.goto(f"{running_server}/chat", wait_until="domcontentloaded")
         mock_page.wait_for_function("() => window.nekoTheaterRuntime")
         chat_page.wait_for_function(
@@ -1502,6 +1527,9 @@ def test_theater_capsule_keeps_chat_draft_and_speaks_dialogue_only(
 
     mock_page.route("**/api/theater-numeric/**", handler)
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'seen')")
+    # This test exercises the capsule's own suggestion buttons. With the curtain
+    # enabled the choices move to the stage as soon as its scripts finish loading.
+    mock_page.add_init_script("window.localStorage.setItem('neko.galCurtain.enabled', 'off')")
     mock_page.goto(f"{running_server}{page_path}", wait_until="domcontentloaded")
     mock_page.wait_for_function(
         "() => window.reactChatWindowHost && window.nekoTheaterRuntime"
@@ -2187,8 +2215,24 @@ def test_launch_is_invalidated_while_stopping_ordinary_voice(mock_page: Page, ru
 def test_bridge_hides_theater_options_without_a_registered_callback(mock_page: Page, running_server: str):
     # This exercises the React bridge without an inactive runtime overwriting
     # the deliberately injected presentation on a late localechange event.
-    mock_page.route('**/static/app/app-theater-runtime.js*', lambda route: route.fulfill(
-        status=200, content_type='application/javascript', body=''))
+    def omit_theater(route):
+        response = route.fetch()
+
+        def without_theater(match):
+            domains = match.group(1).split(",")
+            return 'data-init-domain="' + ",".join(
+                domain for domain in domains if domain.strip() != "app-theater-runtime"
+            ) + '"'
+
+        html, count = re.subn(
+            r'data-init-domain="([^"]*\bapp-theater-runtime\b[^"]*)"',
+            without_theater,
+            response.text(),
+        )
+        assert count == 1
+        route.fulfill(response=response, body=html)
+
+    mock_page.route("**/chat", omit_theater)
     mock_page.goto(f'{running_server}/chat', wait_until='domcontentloaded')
     mock_page.wait_for_function('() => window.reactChatWindowHost')
     mock_page.evaluate('''() => {

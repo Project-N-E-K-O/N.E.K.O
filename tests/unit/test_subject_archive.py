@@ -1125,3 +1125,40 @@ async def test_sweep_runs_fact_reactivation_check_even_when_fact_targets_empty(t
     assert {r["id"] for r in await re._aload_reflections_full("小天")} == {"rs_only"}
     persona = await pm.aensure_persona("小天")
     assert {e["id"] for e in persona[SUBJ_STALE.persona_section_key]["facts"]} == {"p_only"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flat_state", ["pending", "committed", "corrupt"])
+async def test_subject_restore_checks_pending_reflection_copies(tmp_path, flat_state):
+    from memory.archive_shards import MIGRATION_SENTINEL_FILENAME
+    from utils.file_utils import atomic_write_json
+
+    _, fs, pm, re, _, _ = _install(str(tmp_path))
+    directory = re._reflections_archive_dir("小天")
+    os.makedirs(directory, exist_ok=True)
+    base = _scoped_reflection("shared", "shard", SUBJ_STALE, created_at=_iso(200))
+    base.update(status="archived", archived_at=_iso(60))
+    atomic_write_json(os.path.join(directory, "2026-06-01_aaaaaaaa.json"), [base])
+    legacy_path = tmp_path / "小天" / "reflections_archive.json"
+    legacy = [
+        {**base, "id": ["invalid"]},
+        {**base, "id": "other", **SUBJ_ACTIVE.as_entry_fields()},
+        {**base, "id": "terminal", "status": "denied"},
+        {**base, "text": "newer", "archived_at": _iso(10)},
+        {**base, "id": "flat", "text": "legacy"},
+    ]
+    if flat_state == "corrupt":
+        legacy_path.write_bytes(b"\xff")
+    else:
+        atomic_write_json(legacy_path, legacy)
+    if flat_state == "committed":
+        atomic_write_json(os.path.join(directory, MIGRATION_SENTINEL_FILENAME), {"entries": 5})
+    original = legacy_path.read_bytes()
+
+    result = await arestore_scoped_subject(
+        "小天", SUBJ_STALE, fact_store=fs, persona_manager=pm, reflection_engine=re,
+    )
+    expected = {"shared": "newer", "flat": "legacy"} if flat_state == "pending" else {"shared": "shard"}
+    assert result["reflections"] == len(expected)
+    assert {r["id"]: r["text"] for r in await re.aload_reflections("小天")} == expected
+    assert legacy_path.read_bytes() == original

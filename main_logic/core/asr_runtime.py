@@ -4,7 +4,8 @@ This module owns Core session, MicLease, queue, hot-swap, and transcript
 delivery concerns. Provider sessions and endpointing remain encapsulated by
 ``main_logic.asr_client.runtime.IndependentAsrRuntime``.
 
-Domain implementations are organized into registered owner submodules
+AsrPipelineCoordinator owns shared input objects and orchestrates connection,
+closure and recovery. Other owners handle each stream separately
 (``asr_multimodal``, ``asr_activation``, ``asr_audio_ingress``,
 ``asr_turn_dispatch``) while ``AsrRuntimeMixin`` remains the single mixin
 class and test-patch facade. Extracted helpers resolve patchable facade
@@ -17,7 +18,6 @@ from main_logic.voice_turn.transcript_admission import assess_transcript, Transc
 
 import asyncio
 import bisect
-import json
 import math
 import os
 import struct
@@ -30,13 +30,13 @@ from websockets import exceptions as web_exceptions
 from main_logic.asr_client import (
     AsrConfigRead,
     VoiceIdentityActivationResult,
-    get_asr_core_capabilities,
+    get_asr_core_capabilities,  # noqa: F401 - late-bound by asr_pipeline
     read_asr_config,
 )
 from main_logic.asr_client.runtime import (
-    ASR_CONNECT_TOTAL_BUDGET_SECONDS,
+    ASR_CONNECT_TOTAL_BUDGET_SECONDS,  # noqa: F401 - late-bound by asr_pipeline
     AsrRuntimeCallbacks,
-    AsrStartStatus,
+    AsrStartStatus,  # noqa: F401 - late-bound by asr_pipeline
     IndependentAsrRuntime,
     SpeakerShadowFactory,
 )
@@ -93,7 +93,7 @@ from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
 )
 from utils.game_route_state import get_active_game_route_generation_identity
-from main_logic import core as _core_facade
+from main_logic import core as _core_facade  # noqa: F401 - compatibility hook for the ASR bridge
 
 from ._shared import logger
 from .multimodal_turn import (
@@ -126,6 +126,7 @@ from main_logic.voice_turn.audio_delivery import (
     AudioDeliveryTag, AudioDeliverySpan, observe_delivery_spans, notify_delivery_observers,
 )
 from main_logic.voice_input.interception_output_state import InterceptionOutputState
+from .asr_pipeline import AsrPipelineCoordinator
 from . import asr_activation as _asr_activation
 from . import asr_audio_ingress as _asr_audio_ingress
 from . import asr_multimodal as _asr_multimodal
@@ -339,6 +340,50 @@ class _HotSwapAudioBuffer:
 
 class AsrRuntimeMixin:
     """Core manager facade for microphone input and independent ASR."""
+
+    @property
+    def asr_pipeline_coordinator(self) -> AsrPipelineCoordinator:
+        return AsrPipelineCoordinator.for_manager(self)
+
+    @property
+    def _audio_stream_queue(self) -> _AudioDurationQueue:
+        return self.asr_pipeline_coordinator.ingress_queue
+
+    @_audio_stream_queue.setter
+    def _audio_stream_queue(self, value: _AudioDurationQueue) -> None:
+        self.asr_pipeline_coordinator.ingress_queue = value
+
+    @property
+    def _voice_input_audio_pipeline(self) -> VoiceInputAudioPipeline:
+        return self.asr_pipeline_coordinator.audio_pipeline
+
+    @_voice_input_audio_pipeline.setter
+    def _voice_input_audio_pipeline(self, value: VoiceInputAudioPipeline) -> None:
+        self.asr_pipeline_coordinator.audio_pipeline = value
+
+    @property
+    def _voice_session_activation_runtime(self) -> VoiceSessionActivationRuntime | None:
+        return self.asr_pipeline_coordinator.activation_runtime
+
+    @_voice_session_activation_runtime.setter
+    def _voice_session_activation_runtime(self, value: VoiceSessionActivationRuntime | None) -> None:
+        self.asr_pipeline_coordinator.activation_runtime = value
+
+    @property
+    def _core_multimodal_turns(self) -> dict[str, _CoreMultimodalTurnRecord]:
+        return self.asr_pipeline_coordinator.turns
+
+    @_core_multimodal_turns.setter
+    def _core_multimodal_turns(self, value: dict[str, _CoreMultimodalTurnRecord]) -> None:
+        self.asr_pipeline_coordinator.turns = value
+
+    @property
+    def _voice_input_registry(self) -> VoiceInputRegistry:
+        return self.asr_pipeline_coordinator.registry
+
+    @_voice_input_registry.setter
+    def _voice_input_registry(self, value: VoiceInputRegistry) -> None:
+        self.asr_pipeline_coordinator.registry = value
 
     def _init_asr_runtime_state(self) -> None:
         self._voice_lease_generation = -1
@@ -1365,386 +1410,14 @@ class AsrRuntimeMixin:
         provider_preference_override=...,
         connect_budget_seconds: float | None = None,
     ) -> None:
-        """Resolve the microphone route for one session start.
-
-        ``handshake_override`` carries the start_session handshake belonging to
-        THIS start operation, snapshotted by ``start_session`` before its first
-        await. Ellipsis means "not supplied" — the internal re-entry paths
-        (hot-swap, device change) have no request of their own and reuse the
-        accepted live session's optimization choice.
-
-        ``connect_budget_seconds`` bounds only the PROVIDER CONNECT. A caller
-        working against a deadline (the dedupe reroute) passes what is left of
-        it; when that cannot cover a whole connect-and-retry phase this returns
-        with the route on its blocked placeholder rather than produce a verdict
-        nobody is still listening for. Checked here rather than at the call site
-        on purpose: the cheap outcomes -- independent ASR disabled by handshake
-        or by the persisted setting, or a Core that owns recognition natively --
-        settle on ``native`` without connecting to anything, and gating those on
-        a connect budget would strand a microphone that had nothing to wait for
-        (Codex P2).
-        """
-        self._ensure_asr_runtime_state()
-        if input_mode == "audio" and preview_isolation_registry.is_manager_isolated(self):
-            await self._send_voice_control_status(json.dumps({
-                "code": "VOICE_INPUT_PREVIEW_BUSY", "details": {"reason": "preview_busy"}}))
-            return
-        operation_generation = self._begin_asr_route_operation()
-        await self._close_independent_asr(
-            next_route_mode="blocked",
+        return await AsrPipelineCoordinator.for_manager(self)._start_independent_asr_if_enabled(
+            input_mode,
             preserve_hot_swap_audio=preserve_hot_swap_audio,
-            operation_generation=operation_generation,
+            handshake_override=handshake_override,
+            resource_optimization_override=resource_optimization_override,
+            provider_preference_override=provider_preference_override,
+            connect_budget_seconds=connect_budget_seconds,
         )
-        if not self._asr_route_operation_matches(operation_generation):
-            return
-        self._omni_mic_audio_bytes = 0
-        core_type = str(getattr(self, "core_api_type", "") or "").strip().lower()
-        core_asr_capabilities = get_asr_core_capabilities(core_type)
-        supports_independent_asr = bool(
-            core_asr_capabilities is None
-            or core_asr_capabilities.supports_independent_asr
-        )
-        self._independent_asr_route_key = core_type
-        session_epoch = self._capture_ingress_token().session_epoch
-        start_connection_id = self._voice_lease_connection_id
-        start_session_ref = getattr(self, "session", None)
-
-        def route_operation_unclaimed() -> bool:
-            # No competing route operation has run or completed: the route is
-            # still the blocked placeholder this start installed.
-            return bool(
-                self._asr_route_operation_matches(operation_generation)
-                and self._asr_route_mode == "blocked"
-                and self._independent_asr_route_key == core_type
-                and self._independent_asr_provider is None
-                and str(getattr(self, "core_api_type", "") or "").strip().lower()
-                == core_type
-                and getattr(self, "session", None) is start_session_ref
-            )
-
-        def core_start_is_current() -> bool:
-            # Route setup is fenced on competing route operations and on
-            # websocket replacement. Lease state (owner/mute/focus) gates PCM
-            # at ingress, not routing: the frontend flips owner to "core"
-            # only after session_started, so a lease-state gate here would
-            # permanently block every cold start.
-            return bool(
-                route_operation_unclaimed()
-                and self._voice_lease_connection_id == start_connection_id
-            )
-
-        if input_mode != "audio":
-            self._set_microphone_route("blocked")
-            # A text session blocks the route for its whole life, so revoke the
-            # lease rather than let a client that missed session_started keep
-            # uploading into it -- but deliver the mic-stop ack to the lease
-            # holder first, and re-fence in between. The chokepoint owns that
-            # order; the notice is the only thing specific to this exit.
-            await self._fail_closed_voice_route(
-                "text_session_active",
-                operation_generation=operation_generation,
-                voice_owner_notice=(
-                    {"type": "session_started", "input_mode": "text"}
-                    if input_mode == "text"
-                    else None
-                ),
-            )
-            return
-        # The speech-recognition slot (API settings) overrides the Core's ASR
-        # on every Core, the free Core included, and does not depend on the
-        # microphone panel's independent-ASR toggle: configuring it is the
-        # user's choice to route the microphone through it.
-        try:
-            asr_config = await asyncio.to_thread(self._read_asr_config)
-        except Exception:
-            asr_config = AsrConfigRead(config=None)
-        # Unknown is not "unset": while the config cannot be read a configured
-        # slot may exist, so treat it as active and never pick the native
-        # route. The same read goes to the provider resolver, which owns what
-        # may run then (only a route that keeps the audio on this machine)
-        # and fails the start otherwise; it never re-reads and finds "no slot".
-        asr_slot_active = asr_config.slot_may_override
-        if not core_start_is_current():
-            return
-        try:
-            # strict=True or this except branch is unreachable for the failure
-            # it exists to catch: the plain read swallows every IO/JSON error
-            # and returns the SAME empty dict as a file that simply has no
-            # settings yet, so an unreadable or malformed user_preferences.json
-            # fell through to `enabled = False` below and quietly selected the
-            # native Omni route -- overriding a persisted choice that required
-            # independent ASR, which is the opposite of fail-closed. An absent
-            # file still returns {} under strict, so a genuine first run keeps
-            # defaulting normally.
-            settings = await _core_facade.aload_global_conversation_settings(strict=True)
-        except Exception:
-            if asr_slot_active:
-                # Routing an active slot does not depend on these preferences
-                # (it ignores the panel toggle and the local-ASR choice), so
-                # start it rather than taking the microphone away. Noise
-                # reduction still shapes the audio contract, so keep the DSP
-                # as it is: a default here could contradict the installed
-                # activation contract and close both routes.
-                settings = {
-                    "noiseReductionEnabled": self._voice_input_noise_reduction_enabled,
-                }
-            else:
-                # Fail-closed is only the safe answer for a user who WANTS
-                # independent ASR: for them the persisted read is the authority and
-                # falling back to native would override their choice. A user whose
-                # frontend handshake says the feature is OFF has no such choice to
-                # protect, and this path runs for EVERY audio session -- so
-                # revoking here would kill the microphone of someone who never
-                # enabled the feature, over a settings file they may not even know
-                # exists. Before this PR that case simply used the native route;
-                # keep it that way. The handshake is read early because the
-                # unreadable settings cannot answer the question at all.
-                unreadable_handshake = (
-                    self._independent_asr_handshake_override
-                    if handshake_override is ...
-                    else handshake_override
-                )
-                if not supports_independent_asr or unreadable_handshake is False:
-                    if not core_start_is_current():
-                        return
-                    # Same landing as the ordinary `not enabled` path below.
-                    self._set_microphone_route("native")
-                    await self._send_core_asr_status(
-                        AsrStatusEvent(
-                            code="ASR_INDEPENDENT_DISABLED",
-                            provider=core_type or "unknown",
-                            session_epoch=session_epoch,
-                        )
-                    )
-                    return
-                # The persisted choice cannot be read, but the handshake still
-                # requires independent ASR. Fail closed for raw visual delivery
-                # before any later failure handling or callback can run.
-                if not core_start_is_current():
-                    return
-                self._visual_route_mode = "independent"
-                self._sync_realtime_visual_delivery_mode("independent")
-                await self._fail_closed_voice_route(
-                    "asr_settings_unreadable",
-                    operation_generation=operation_generation,
-                    still_current=core_start_is_current,
-                    status=AsrStatusEvent(
-                        code="ASR_INDEPENDENT_FAILED",
-                        provider=core_type or "unknown",
-                        session_epoch=session_epoch,
-                    ),
-                )
-                return
-        if not core_start_is_current():
-            return
-        nr_enabled = settings.get("noiseReductionEnabled", True) is not False
-        pipeline_cleanup = None
-        async with self._voice_input_pipeline_transition_lock:
-            if not core_start_is_current():
-                return
-            if self._voice_input_audio_pipeline.nr_enabled != nr_enabled:
-                pipeline_cleanup = AsrRuntimeMixin._replace_voice_input_audio_pipeline(
-                    self,
-                    nr_enabled=nr_enabled,
-                )
-            # Publish the DSP contract only after replacement succeeds. A
-            # constructor failure leaves both the old pipeline and its contract.
-            self._voice_input_noise_reduction_enabled = nr_enabled
-        if pipeline_cleanup is not None:
-            await asyncio.shield(pipeline_cleanup)
-            if not core_start_is_current():
-                return
-        # Prefer this operation's own snapshot; a concurrent start_session can
-        # have replaced or cleared the shared field during the awaits above.
-        handshake_enabled = (
-            self._independent_asr_handshake_override
-            if handshake_override is ...
-            else handshake_override
-        )
-        if asr_slot_active:
-            # An active slot requires independent ASR regardless of the Core
-            # capability and the handshake; it never falls back to native.
-            enabled = True
-        elif not supports_independent_asr:
-            # Some Core routes own speech recognition natively. Their route
-            # capability takes precedence over both the persisted preference
-            # and the per-session handshake, so a stale enabled toggle cannot
-            # turn a healthy native voice session into a blocked one.
-            enabled = False
-        elif handshake_enabled is not None:
-            # The start_session handshake carries the frontend's authoritative
-            # toggle; it overrides the persisted read, which is stale when the
-            # settings POST failed or was still in flight at session start.
-            enabled = handshake_enabled
-        else:
-            enabled = bool(settings.get("independentAsrEnabled", False))
-        optimization_handshake = resource_optimization_override
-        if resource_optimization_override is ...:
-            optimization_handshake = getattr(
-                self,
-                "_voice_input_resource_optimization_session_value",
-                None,
-            )
-            if optimization_handshake is None:
-                optimization_handshake = getattr(
-                    self,
-                    "_voice_input_resource_optimization_handshake_override",
-                    None,
-                )
-        optimization_value = (
-            optimization_handshake
-            if optimization_handshake is not None
-            else settings.get("voiceInputResourceOptimizationEnabled", True)
-        )
-        resolved_optimization_value = optimization_value is not False
-        if resource_optimization_override is not ...:
-            # Only an accepted start_session call supplies this argument.
-            # Losing/deduplicated requests may still overwrite the manager-level
-            # handshake field, so internal provider restarts must use this
-            # session-owned snapshot instead.
-            self._voice_input_resource_optimization_session_value = (
-                resolved_optimization_value
-            )
-        # Same precedence as the resource-optimization choice: this start's own
-        # handshake snapshot, else the accepted session value (internal
-        # re-entries such as hot swap), else the shared handshake field, else
-        # the persisted setting. The handshake wins because the persisted value
-        # is stale while the settings POST is still in flight or has failed.
-        if provider_preference_override is ...:
-            provider_preference_handshake = getattr(
-                self,
-                "_independent_asr_provider_preference_session_value",
-                None,
-            )
-            if provider_preference_handshake is None:
-                provider_preference_handshake = getattr(
-                    self,
-                    "_independent_asr_provider_preference_handshake_override",
-                    None,
-                )
-        else:
-            provider_preference_handshake = (
-                normalize_independent_asr_provider_preference_handshake(
-                    provider_preference_override
-                )
-            )
-        provider_preference = (
-            provider_preference_handshake
-            if provider_preference_handshake is not None
-            else normalize_independent_asr_provider_preference_handshake(
-                settings.get("independentAsrProviderPreference", "auto")
-            )
-        )
-        if provider_preference_override is not ...:
-            # Only an accepted start_session supplies this argument; internal
-            # provider restarts reuse its resolved value instead of the shared
-            # field that a losing or deduplicated request may have overwritten.
-            self._independent_asr_provider_preference_session_value = (
-                provider_preference
-            )
-        if not enabled:
-            self._set_microphone_route("native")
-            await self._send_core_asr_status(
-                AsrStatusEvent(
-                    code="ASR_INDEPENDENT_DISABLED",
-                    provider=core_type or "unknown",
-                    session_epoch=session_epoch,
-                )
-            )
-            return
-        # Close the raw-image path as soon as the independent-ASR choice is
-        # authoritative. Provider connection may take seconds or fail; neither
-        # window may let screen/camera or callback images reach Realtime raw.
-        self._visual_route_mode = "independent"
-        self._sync_realtime_visual_delivery_mode("independent")
-        if (
-            connect_budget_seconds is not None
-            and connect_budget_seconds < ASR_CONNECT_TOTAL_BUDGET_SECONDS
-        ):
-            # Out of budget: leave the route on the blocked placeholder installed
-            # above, which is exactly the state the caller would have re-acked
-            # without re-deciding at all.
-            logger.info(
-                "[%s] independent ASR connect skipped: %.2fs of budget left,"
-                " under the %.1fs connect ceiling",
-                self.lanlan_name,
-                connect_budget_seconds,
-                ASR_CONNECT_TOTAL_BUDGET_SECONDS,
-            )
-            return
-        start_kwargs: dict[str, object] = {
-            "route_key": core_type,
-            "resource_optimization_enabled": resolved_optimization_value,
-            # Session language follows the Core-tracked user language; the
-            # asr_client factory maps it per provider and falls back to
-            # automatic detection when it is unset or unsupported.
-            "user_language": getattr(self, "user_language", None),
-            # Provider choice ("auto" follows the Core route): handshake first,
-            # persisted setting as the fallback. The route capability check
-            # above already ran, so a Core without independent-ASR support
-            # never reaches this preference.
-            "provider_preference": provider_preference,
-            # The read the slot decision above was made on.
-            "asr_config": asr_config,
-        }
-        if self._speaker_shadow_factory is not None:
-            start_kwargs["speaker_shadow_factory"] = self._speaker_shadow_factory
-        result = await self._asr_runtime.start(**start_kwargs)
-        current_epoch = self._capture_ingress_token().session_epoch
-        if not core_start_is_current():
-            route_fields_still_ours = bool(
-                self._asr_route_operation_matches(operation_generation)
-                and self._asr_route_mode == "blocked"
-                and self._independent_asr_route_key == core_type
-                and self._independent_asr_provider is None
-            )
-            if route_fields_still_ours:
-                # Websocket replacement or session swap without a competing
-                # route operation: nobody else owns the runtime, so close the
-                # candidate and clear the route key so a later reconcile
-                # retries.
-                await self._abort_independent_asr("stale_core_start")
-                # Re-check after the abort await: a competing start may have
-                # installed its own blocked placeholder meanwhile, and
-                # clearing that key would silently kill it before it even
-                # reaches the native fallback.
-                if (
-                    self._asr_route_operation_matches(operation_generation)
-                    and self._independent_asr_route_key == core_type
-                ):
-                    self._independent_asr_route_key = None
-            return
-        if result.failure_code == "ASR_START_STALE":
-            # Runtime-level invalidation (e.g. a new websocket connection)
-            # without a competing route operation: clear the route key so a
-            # later reconcile retries instead of treating the route as done.
-            self._independent_asr_route_key = None
-            return
-        if result.session_epoch != current_epoch:
-            self._independent_asr_route_key = None
-            return
-        self._independent_asr_provider = result.provider
-        if result.status is AsrStartStatus.READY:
-            self._set_microphone_route("independent")
-        else:
-            # Independent ASR was ENABLED and failed to start (provider connect,
-            # credentials, config). Unlike a runtime failure this emits no
-            # BLOCKED lifecycle event -- IndependentAsrRuntime.start can never
-            # reach _handle_independent_asr_error, the only emitter -- so the
-            # client sees a toast and nothing else. Revoke after the route is
-            # pinned: _set_microphone_route re-arms the resync suppression for
-            # every non-blocked mode.
-            self._set_microphone_route("blocked")
-            # Generation-only fence on purpose: core_start_is_current() cannot
-            # be reused here because _independent_asr_provider was just
-            # assigned from the result above, so route_operation_unclaimed()'s
-            # "provider is None" clause is deliberately false by now. Nothing
-            # awaits between the check above and this call, so the generation
-            # is exactly as strong as the original inline revoke.
-            await self._fail_closed_voice_route(
-                "asr_start_failed",
-                operation_generation=operation_generation,
-            )
 
     async def _rerun_route_for_deduped_start(
         self,
@@ -1756,72 +1429,13 @@ class AsrRuntimeMixin:
         resource_optimization_override=...,
         provider_preference_override=...,
     ) -> None:
-        """Re-decide the microphone route for a deduplicated same-mode start.
-
-        A same-mode start that collides with an in-flight one starts nothing of
-        its own and only re-acks, so it inherits the in-flight start's verdict.
-        That verdict can already be void for THIS requester: a second window
-        claims the voice lease (websocket_router does it synchronously before
-        firing start_session), which invalidates the in-flight ASR start. That
-        start then returns ASR_START_STALE and returns early, leaving the route
-        on the "blocked" placeholder its own teardown installed -- and emitting
-        no status at all, since the stale exit is upstream of every emitter.
-        The ack carries that placeholder, so both windows latch fail-closed and
-        the microphone never opens for the session that did start, with nothing
-        on screen to explain it. Nothing re-decides in-session either: the only
-        other entry is the core-change reconcile.
-
-        Runs while no start is in flight (the caller waits for the count to
-        reach 0), so the fence inside ``_start_independent_asr_if_enabled`` sees
-        a settled, self-consistent state -- and the handshake passed down is
-        this request's own snapshot rather than whatever the shared field holds
-        by now.
-
-        Blocked routes only. A settled native/independent verdict is valid for
-        whoever ends up holding the microphone, and re-running would tear down
-        a healthy provider mid-session for nothing.
-
-        ``lease_connection_id`` is the caller's pre-wait snapshot: the wait is
-        seconds long, and a THIRD audio start claiming the microphone during it
-        would otherwise get its route configured from this superseded window's
-        handshake (Codex P2). The new holder runs this same path with a snapshot
-        that does match, so skipping here loses nothing.
-
-        ``remaining_deadline_seconds`` is what is left of the frontend's start
-        deadline, handed down as the connect budget. A connect-and-retry phase
-        can run to ASR_CONNECT_TOTAL_BUDGET_SECONDS, so starting one without room
-        for it would push the re-ack past the point where the client gives up --
-        and its timeout fires end_session, tearing down the session that did
-        start (Codex P2). Out of budget the bare re-ack is the better trade: it
-        is the pre-existing behaviour, and it still reaches the requester in
-        time. The budget stops the CONNECT only, never the cheap native
-        outcomes -- see _start_independent_asr_if_enabled.
-        """
-        if input_mode != "audio":
-            return
-        self._ensure_asr_runtime_state()
-        if self._voice_lease_connection_id != lease_connection_id:
-            logger.info(
-                "[%s] dedupe reroute skipped: voice lease moved on during the wait",
-                self.lanlan_name,
-            )
-            return
-        # The in-flight start's OWN mode is the authority, not this request's:
-        # the dedupe branch treats a missing ``_starting_input_mode`` as a match,
-        # so an audio request can land here against an in-flight text start. Its
-        # route is legitimately blocked for the text session's whole life, and
-        # re-deciding would hand a live microphone to a session that has no
-        # audio path at all.
-        if str(getattr(self, "input_mode", "") or "") != "audio":
-            return
-        if self._asr_route_mode != "blocked":
-            return
-        await self._start_independent_asr_if_enabled(
+        return await AsrPipelineCoordinator.for_manager(self)._rerun_route_for_deduped_start(
             input_mode,
+            lease_connection_id=lease_connection_id,
+            remaining_deadline_seconds=remaining_deadline_seconds,
             handshake_override=handshake_override,
             resource_optimization_override=resource_optimization_override,
             provider_preference_override=provider_preference_override,
-            connect_budget_seconds=remaining_deadline_seconds,
         )
 
     def _hold_owed_wrap_up_for_voice_turn(self, turn_id: str) -> None:
@@ -1895,33 +1509,10 @@ class AsrRuntimeMixin:
         *,
         still_current: Callable[[], bool] | None = None,
     ) -> None:
-        """Abort the independent run and drop the audio that belonged to it.
-
-        ``still_current`` is for callers that no longer hold the pipeline
-        transition lock across this: ``self._asr_runtime.abort`` is an await,
-        and a session restart or route replacement landing inside it installs
-        a NEW route. Invalidating afterwards would then clear the successor's
-        queued and hot-swap audio and drop its microphone input. Re-checked
-        after the await for exactly that reason -- checking only on entry
-        would leave the window this argument exists to close.
-        """
-
-        if still_current is not None and not still_current():
-            return
-        correction = self._current_wake_name_correction()
-        keep_turns = await self._asr_runtime.abort(reason)
-        if still_current is not None and not still_current():
-            return
-        if (
-            correction is not None
-            and self._wake_name_correction is correction
-            and correction.turn_token in keep_turns
-        ):
-            # abort may advance audio generation before Core tears down the
-            # activation. Preserve eligibility captured before that await.
-            correction.preserved_final = True
-        self._invalidate_voice_pcm_sync(reason, keep_turns=keep_turns)
-        await self._voice_input_registry.wait_idle()
+        return await AsrPipelineCoordinator.for_manager(self)._abort_independent_asr(
+            reason,
+            still_current=still_current,
+        )
 
     async def _reset_native_audio_turn(
         self,
@@ -1929,36 +1520,10 @@ class AsrRuntimeMixin:
         *,
         route_mode: str | None = None,
     ) -> None:
-        """Discard the native provider's pending input audio after a PCM hole.
-
-        A native turn is segmented by the provider's server VAD over one
-        continuously appended input buffer, so microphone PCM dropped
-        mid-utterance is invisible to it: speech from both sides of the hole
-        gets concatenated into a single incorrect transcript. Clearing the
-        server-side input buffer drops the pre-hole partial utterance
-        instead -- the native-route equivalent of invalidating the whole
-        candidate turn on the independent route. No-op for sessions without
-        an input-buffer clear (text sessions, Gemini).
-        """
-
-        if (route_mode or self._asr_route_mode) != "native":
-            return
-        session_ref = getattr(self, "session", None)
-        if getattr(session_ref, "_fatal_error_occurred", False):
-            return
-        clear_buffer = getattr(session_ref, "clear_audio_buffer", None)
-        if not callable(clear_buffer):
-            return
-        try:
-            await clear_buffer()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning(
-                "[%s] native audio turn reset failed reason=%s",
-                self.lanlan_name,
-                reason,
-            )
+        return await AsrPipelineCoordinator.for_manager(self)._reset_native_audio_turn(
+            reason,
+            route_mode=route_mode,
+        )
 
     async def _invalidate_interrupted_voice_turn(
         self,
@@ -1966,40 +1531,13 @@ class AsrRuntimeMixin:
         *,
         abort: "asyncio.Future[None] | None" = None,
     ) -> None:
-        """Invalidate whichever route owns a turn broken by dropped PCM.
-
-        The independent abort runs first on purpose: its synchronous prefix
-        bumps the audio generation, so a pre-hole frame still in flight in
-        the worker fails its ingress-token check instead of being appended
-        after the buffer clear. The clear must not simply await the abort to
-        completion, though: the abort's first real suspension is a frontend
-        status send, under exactly the congestion that caused the overflow.
-        So the abort is scheduled, given one loop tick to run its prefix, and
-        only re-joined at the end.
-
-        ``abort`` lets a caller that dispatches this method with
-        ``_fire_task`` create the abort task itself. That is load-bearing, not
-        cosmetic: creating it inside this coroutine puts it one task-
-        scheduling layer deeper than the caller, so the caller resumes before
-        the abort's first step ever runs and the ordering above is silently
-        lost (CodeRabbit). Callers that ``await`` this method directly can
-        leave it None.
-        """
-
-        owns_abort = abort is None
-        if abort is None:
-            abort = asyncio.ensure_future(self._abort_independent_asr(reason))
-        try:
-            if owns_abort:
-                await asyncio.sleep(0)
-            await self._reset_native_audio_turn(reason)
-        finally:
-            await abort
+        return await AsrPipelineCoordinator.for_manager(self)._invalidate_interrupted_voice_turn(
+            reason,
+            abort=abort,
+        )
 
     async def _suspend_independent_asr(self, reason: str) -> None:
-        await self._asr_runtime.suspend(reason)
-        self._invalidate_voice_pcm_sync(reason)
-        await self._voice_input_registry.wait_idle()
+        return await AsrPipelineCoordinator.for_manager(self)._suspend_independent_asr(reason)
 
     async def _close_independent_asr(
         self,
@@ -2008,141 +1546,18 @@ class AsrRuntimeMixin:
         preserve_hot_swap_audio: bool = False,
         operation_generation: int | None = None,
     ) -> None:
-        self._ensure_asr_runtime_state()
-        if operation_generation is None:
-            operation_generation = self._begin_asr_route_operation()
-        elif not self._asr_route_operation_matches(operation_generation):
-            return
-        del next_route_mode
-        provider = self._independent_asr_provider
-        omni_audio_bytes = self._omni_mic_audio_bytes
-        self._set_microphone_route("blocked")
-        if not preserve_hot_swap_audio:
-            self._invalidate_voice_pcm_sync("independent_asr_close")
-        else:
-            self._voice_input_registry.invalidate_utterance(
-                reason="independent_asr_close",
-            )
-        async def finish_close() -> None:
-            async with self._voice_input_pipeline_transition_lock:
-                if not self._asr_route_operation_matches(operation_generation):
-                    return
-                pipeline_cleanup = (
-                    AsrRuntimeMixin._replace_voice_input_audio_pipeline(
-                        self,
-                        nr_enabled=self._voice_input_noise_reduction_enabled,
-                    )
-                )
-            self._independent_asr_provider = None
-            self._independent_asr_route_key = None
-            await self._voice_input_registry.wait_idle()
-            # A successor start advances the route generation and installs its
-            # own cancellation-safe close before its first suspension. Once
-            # that happens, this retired operation must not re-read the shared
-            # runtime and close the successor it no longer owns.
-            if self._asr_route_operation_matches(operation_generation):
-                await self._asr_runtime.close()
-            await asyncio.shield(pipeline_cleanup)
-            if omni_audio_bytes:
-                logger.info(
-                    "[%s] microphone route metrics provider=%s omni_mic_audio_bytes=%d",
-                    self.lanlan_name,
-                    provider or "blocked",
-                    omni_audio_bytes,
-                )
-
-        close_cleanup = self._schedule_core_asr_cleanup(
-            finish_close(),
-            name="core-independent-asr-close",
+        return await AsrPipelineCoordinator.for_manager(self)._close_independent_asr(
+            next_route_mode=next_route_mode,
+            preserve_hot_swap_audio=preserve_hot_swap_audio,
+            operation_generation=operation_generation,
         )
-        # Original images in this speech window belong only to this route. Previously cleanup waited for the next
-        # _begin_core_multimodal_turn; ending an episode with sharing active before speech
-        # could retain eight full-size base64 images on the persistent character manager, and
-        # next episode's ASR buffers mixed in old frames, displacing its own opening frames.
-        # Route-identity boundaries end their lifecycle.
-        #
-        # Clear synchronously: no await from operation_generation check above to here,
-        # and create_task has not yielded, so no identity recheck is needed. Provider/route_key
-        # clearing, _asr_runtime.close(), pipeline shutdown, and metrics belong to main's
-        # finish_close(), whose transition lock and operation_generation fence distinguish
-        # successor turns on the same connection more precisely than duplicated checks here.
-        self._prerecord_visual_frames = []
-        self._latest_independent_visual_frame = None
-        await asyncio.shield(close_cleanup)
 
     async def apply_voice_input_noise_reduction(self, enabled: bool) -> bool:
-        """Make a mid-session noise-reduction toggle reach the live microphone.
-
-        The settings endpoint used to update only
-        ``OmniRealtimeClient._audio_processor``, but every microphone frame now
-        passes through this Core-owned :class:`VoiceInputAudioPipeline` FIRST,
-        and that pipeline is built once per session start. It also downsamples
-        PC audio to 16 kHz, so the Omni processor downstream sees 16 kHz and
-        skips RNNoise entirely -- and independent-ASR routes never reach the
-        Omni processor at all. The toggle therefore did nothing at all until
-        some later session rebuilt this pipeline, while the endpoint reported
-        success (Codex P2).
-
-        Replacing rather than mutating is deliberate and already the house
-        pattern here: session start does exactly this when the persisted value
-        differs, and the PCM ingress paths guard on
-        ``self._voice_input_audio_pipeline is not pipeline_ref``, so frames
-        in flight against the old processor are discarded instead of being
-        mixed with the new one. A DSP stage being switched on or off mid-stream
-        is precisely when dropping the in-flight frame is what you want.
-
-        Returns True when the pipeline was actually rebuilt.
-        """
-
-        self._ensure_asr_runtime_state()
-        nr_enabled = bool(enabled)
-        transition_lock = getattr(
-            self,
-            "_voice_input_pipeline_transition_lock",
-            None,
-        )
-        if transition_lock is None:
-            transition_lock = asyncio.Lock()
-            self._voice_input_pipeline_transition_lock = transition_lock
-
-        async def transition() -> bool:
-            async with transition_lock:
-                if self._voice_input_audio_pipeline.nr_enabled == nr_enabled:
-                    self._voice_input_noise_reduction_enabled = nr_enabled
-                    return False
-                pipeline_cleanup = (
-                    AsrRuntimeMixin._replace_voice_input_audio_pipeline(
-                        self,
-                        nr_enabled=nr_enabled,
-                    )
-                )
-                # Registry/PCM gates read this field as the installed contract,
-                # never as intent. Keep the old value if construction fails.
-                self._voice_input_noise_reduction_enabled = nr_enabled
-            await asyncio.shield(pipeline_cleanup)
-            return True
-
-        transition_task = AsrRuntimeMixin._schedule_core_asr_cleanup(
-            self,
-            transition(),
-            name="core-voice-input-pipeline-transition",
-        )
-        return await asyncio.shield(transition_task)
+        """Make a mid-session noise-reduction toggle reach the live microphone."""
+        return await AsrPipelineCoordinator.for_manager(self).apply_voice_input_noise_reduction(enabled)
 
     async def _reconcile_independent_asr_after_core_change(self) -> None:
-        self._ensure_asr_runtime_state()
-        core_type = str(getattr(self, "core_api_type", "") or "").strip().lower()
-        if core_type == self._independent_asr_route_key:
-            # A same-provider hot swap can promote a fresh Realtime session
-            # while the microphone route key remains unchanged. Reapply the
-            # current abstract route so the replacement inherits the visual
-            # delivery policy without restarting ASR or touching PCM routing.
-            self._set_microphone_route(self._asr_route_mode)
-            return
-        await self._start_independent_asr_if_enabled(
-            str(getattr(self, "input_mode", "audio") or "audio"),
-            preserve_hot_swap_audio=True,
-        )
+        return await AsrPipelineCoordinator.for_manager(self)._reconcile_independent_asr_after_core_change()
 
     def _ensure_audio_stream_worker(self) -> None:
         return _asr_audio_ingress._ensure_audio_stream_worker(self)
@@ -2898,220 +2313,14 @@ class AsrRuntimeMixin:
         return await _asr_turn_dispatch._handle_core_asr_failure(self, event)
 
     def _asr_recovery_notice_is_current(self, event) -> bool:
-        """Recovery notices retain their captured lease, including after failure."""
-        return event.recovery_id is None or (
-            event.lease_generation is not None
-            and event.lease_generation == self._voice_lease_generation
-            and event.route_generation is not None
-            and event.route_generation == self._capture_ingress_token().route_generation
-            and self._voice_lease_owner == "core"
-            and not self._voice_lease_hard_muted
-        )
+        return AsrPipelineCoordinator.for_manager(self)._asr_recovery_notice_is_current(event)
 
     @staticmethod
     def _asr_recovery_notice_details(event) -> dict:
-        if event.recovery_id is None:
-            return {}
-        return {
-            "recovery_id": event.recovery_id,
-            "lease_generation": event.lease_generation,
-            "route_generation": event.route_generation,
-            "session_epoch": (
-                event.recovery_session_epoch
-                if event.recovery_session_epoch is not None else event.session_epoch
-            ),
-            "buffering": event.buffering,
-        }
+        return AsrPipelineCoordinator._asr_recovery_notice_details(event)
 
     async def _send_core_asr_status(self, event: AsrStatusEvent) -> None:
-        source_identity = self._capture_core_asr_operation_identity()
-        async with self._asr_notification_lock:
-            current_token = self._core_asr_identity_ingress_token(source_identity)
-            if (
-                not self._core_asr_operation_identity_matches(source_identity)
-                or event.session_epoch
-                != current_token.session_epoch
-                or (
-                    event.ingress_token is not None
-                    and event.code
-                    in {
-                        "ASR_INDEPENDENT_FAILED",
-                        "ASR_INDEPENDENT_PROVIDER_UNAVAILABLE",
-                    }
-                    and not self._voice_input_recovery_failure_is_current(
-                        source_identity,
-                        event.session_epoch,
-                        event.ingress_token,
-                    )
-                )
-            ):
-                return
-            if not self._asr_recovery_notice_is_current(event):
-                return
-            delivery_failure = event.code in {
-                "ASR_INPUT_DELIVERY_FAILED", "ASR_INPUT_DELIVERY_UNCERTAIN",
-            }
-            # Independent-ASR failures can arrive through two notification
-            # paths for the same runtime event: the failure callback emits the
-            # status before revoking the lease, then the worker callback may
-            # publish its queued status after that callback returns.  Keep the
-            # pre-revoke ordering, but keep separate per-plane delivery
-            # ledgers for the primary and recovery notices.  A retry can then
-            # fill only the plane that failed, while the route-operation
-            # generation lets a later recovery episode reuse the same session
-            # epoch without being hidden by an old ledger.
-            independent_failure_notice = None
-            independent_failure_progress = None
-            if event.code in {
-                "ASR_INDEPENDENT_FAILED",
-                "ASR_INDEPENDENT_PROVIDER_UNAVAILABLE",
-            }:
-                independent_failure_notice = (
-                    event.code,
-                    event.provider,
-                    event.session_epoch,
-                    self._asr_route_operation_generation,
-                )
-                stored_progress = getattr(
-                    self, "_voice_independent_failure_delivery", None
-                )
-                if (
-                    stored_progress is None
-                    or stored_progress[0] != independent_failure_notice
-                ):
-                    stored_progress = (
-                        independent_failure_notice,
-                        {"primary": set(), "recovery": set()},
-                    )
-                    self._voice_independent_failure_delivery = stored_progress
-                independent_failure_progress = stored_progress[1]
-                if all(
-                    plane in independent_failure_progress["primary"]
-                    for plane in ("display_delivered", "voice_owner_settled")
-                ) and all(
-                    plane in independent_failure_progress["recovery"]
-                    for plane in ("display_delivered", "voice_owner_settled")
-                ):
-                    return
-            # The failure callback may rebase the token's route generation
-            # while moving the route to ``blocked``.  The subsequent worker
-            # status still carries the original token, so using the full
-            # event/operation identity here would treat one failure as two
-            # notices.  Session epoch plus code/provider is the stable
-            # identity of one runtime failure; a later recovery creates a
-            # new epoch before it can reuse this key.
-            notice = (event.code, event.provider, event.session_epoch)
-            if (delivery_failure
-                    and getattr(self, "_voice_delivery_failure_notice", None) == notice):
-                return
-            status_details = {
-                "provider": event.provider,
-                "session_epoch": event.session_epoch,
-            }
-            if event.reason:
-                status_details["reason"] = event.reason
-            if event.code in {
-                "ASR_INDEPENDENT_FAILED",
-                "ASR_INDEPENDENT_PROVIDER_UNAVAILABLE",
-            }:
-                status_details["lease_generation"] = (
-                    event.ingress_token.lease_generation
-                    if event.ingress_token is not None
-                    else self._voice_lease_generation
-                )
-            delivered = await self._send_voice_control_status(
-                json.dumps(
-                    {
-                        "code": event.code,
-                        "details": {
-                            **status_details,
-                            **self._asr_recovery_notice_details(event),
-                        },
-                    }
-                ),
-                progress=(None, independent_failure_progress["primary"])
-                if independent_failure_progress is not None
-                else None,
-                still_current=lambda: (
-                    self._core_asr_operation_identity_matches(source_identity)
-                    and self._asr_recovery_notice_is_current(event)
-                ),
-            )
-            if (delivery_failure and any(delivered)
-                    and self._core_asr_operation_identity_matches(source_identity)):
-                self._voice_delivery_failure_notice = notice
-            if event.code == "ASR_INDEPENDENT_READY":
-                logger.info("[voice-recovery] transport_ready session_epoch=%s", event.session_epoch)
-                # A transport-ready callback is not sufficient on its own:
-                # the lease or route may have changed while the ASR task was
-                # connecting.  Only advertise readiness for the currently
-                # owned, unmuted independent route and a live session.
-                ready_allowed = self._voice_input_ready_is_current(
-                    source_identity,
-                    event.session_epoch,
-                )
-                if not ready_allowed:
-                    logger.info("[voice-recovery] ready_suppressed session_epoch=%s", event.session_epoch)
-                    return
-                # Re-capture immediately before emission to fence changes
-                # made while preparing the notification.
-                if not self._voice_input_ready_is_current(
-                    source_identity,
-                    event.session_epoch,
-                ):
-                    logger.info("[voice-recovery] ready_suppressed_stale session_epoch=%s", event.session_epoch)
-                    return
-                logger.info("[voice-recovery] ready_emitting session_epoch=%s lease_generation=%s", event.session_epoch, self._voice_lease_generation)
-                await self._send_voice_control_status(
-                    json.dumps({"code": "VOICE_INPUT_READY", "details": {"session_epoch": event.session_epoch, "lease_generation": self._voice_lease_generation}}),
-                    still_current=lambda: self._voice_input_ready_is_current(
-                        source_identity,
-                        event.session_epoch,
-                    ),
-                )
-            elif event.code in {"ASR_INDEPENDENT_FAILED", "ASR_INDEPENDENT_PROVIDER_UNAVAILABLE"}:
-                logger.info("[voice-recovery] failure session_epoch=%s code=%s", event.session_epoch, event.code)
-                # The original status send above is an await; re-check before
-                # publishing the recovery-failure identity used by the frontend.
-                recovery_lease_generation = (
-                    event.ingress_token.lease_generation
-                    if event.ingress_token is not None
-                    else self._voice_lease_generation
-                )
-                if not self._voice_input_recovery_failure_is_current(
-                    source_identity,
-                    event.session_epoch,
-                    event.ingress_token,
-                ):
-                    logger.info(
-                        "[voice-recovery] failure_suppressed_stale session_epoch=%s lease_generation=%s",
-                        event.session_epoch,
-                        recovery_lease_generation,
-                    )
-                    return
-                logger.info(
-                    "[voice-recovery] failure_emitting session_epoch=%s lease_generation=%s",
-                    event.session_epoch,
-                    recovery_lease_generation,
-                )
-                await self._send_voice_control_status(
-                    json.dumps(
-                        {
-                            "code": "VOICE_INPUT_RECOVERY_FAILED",
-                            "details": {
-                                "session_epoch": event.session_epoch,
-                                "lease_generation": recovery_lease_generation,
-                                "reason": "ASR_INDEPENDENT_FAILED",
-                            },
-                        }
-                    ),
-                    progress=(None, independent_failure_progress["recovery"]),
-                    still_current=lambda: self._voice_input_recovery_failure_is_current(
-                        source_identity,
-                        event.session_epoch,
-                        event.ingress_token,
-                    ) and self._asr_recovery_notice_is_current(event),
-                )
+        return await AsrPipelineCoordinator.for_manager(self)._send_core_asr_status(event)
 
     async def _send_core_asr_lifecycle(
         self,

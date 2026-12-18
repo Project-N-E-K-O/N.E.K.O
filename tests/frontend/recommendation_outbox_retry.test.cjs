@@ -1,14 +1,14 @@
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
-const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const { JSDOM, VirtualConsole } = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'))('jsdom');
 const source = process.env.RECOMMENDATIONS_REVISION
-    ? execFileSync('git', ['show', `${process.env.RECOMMENDATIONS_REVISION}:static/app/app-recommendations.js`], { cwd: root, encoding: 'utf8' })
-    : fs.readFileSync(path.join(root, 'static/app/app-recommendations.js'), 'utf8');
+    ? flatDomainScriptAtRevision('static/app/app-recommendations.js', process.env.RECOMMENDATIONS_REVISION)
+    : flatDomainScript('static/app/app-recommendations.js');
 const A = '00000000-0000-4000-8000-000000000001';
 const B = '00000000-0000-4000-8000-000000000002';
 const C = '00000000-0000-4000-8000-000000000003';

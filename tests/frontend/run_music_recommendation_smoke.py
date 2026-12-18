@@ -1,7 +1,7 @@
 """Muted Electron + real HTTP/SQLite/APlayer smoke test; no real account/model.
 
 Usage: uv run python tests/frontend/run_music_recommendation_smoke.py <electron.exe>
-Build frontend/react-neko-chat first. All runtime data goes into a new temp dir.
+Build frontend/react-neko-chat and frontend/app-shell first. All runtime data goes into a new temp dir.
 """
 import asyncio
 import io
@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 from main_routers import recommendation_router as routes
 from main_routers.system_router import _shared
+from tests.frontend.chat_host_fixture import chat_host_fixture
 
 
 def main():
@@ -45,6 +46,10 @@ def main():
         wav.setsampwidth(2)
         wav.setframerate(8000)
         wav.writeframes(b"\0\0" * 8000 * 10)
+
+    @fixture_app.get("/chat-host-fixture.js")
+    def host_script():
+        return Response(chat_host_fixture(), media_type="application/javascript")
 
     @fixture_app.get("/api/music/domains")
     def domains():
@@ -95,10 +100,12 @@ def main():
         return {'count': len(meme_requests)}
     locale = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))
     html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+    <link rel="stylesheet" href="/static/css/neko-ui.css">
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css">
     <link rel="stylesheet" href="/static/libs/APlayer.min.css"><link rel="stylesheet" href="/static/css/music_ui.css">
     <style>body{margin:0;background:#faf8ff}#root{height:100vh}</style></head><body><div id="root"></div>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js"></script>
+    <script src="/chat-host-fixture.js"></script>
     <script src="/static/libs/APlayer.min.js"></script><script>
     const locale = LOCALE;
     window.t=(key)=>key.split('.').reduce((o,k)=>o&&o[k],locale)||key;
@@ -113,21 +120,20 @@ def main():
         updateMessage(id,p){const m=messages.find(x=>x.id===id);if(m)Object.assign(m,p);render();}};
     render();</script><script type="module">
     await import('/static/js/APlayer/main.js');
-    await import('/static/app/cross-window-chat-mirror.js');
+    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
+    window.__NEKO_APP_SHELL__.initDomain('cross-window-chat-mirror');
     await import('/static/jukebox/music_ui.js');
-    await import('/static/app/app-recommendations.js');
+    window.__NEKO_APP_SHELL__.initDomain('app-recommendations');
     window.smokeContentRecommendations = CONTENT_SEEDS;
     window.smokeMusicRecommendations = SEEDS;
-    window.__appReactChatWindowParts = {
+    const host = chatHostFixture.install({
       $:id=>document.getElementById(id==='react-chat-window-root'?'root':id),
       isHomeCompactMinimizeBallRoute:()=>true,isCompactHomeMinimizeBallEnabled:()=>surfaceMode==='compact',
       isElectronCompactExternalBallEnabled:()=>false,getElectronCompactLayoutOverride:()=>null,
       getCurrentChatSurfaceMode:()=>surfaceMode,getCurrentCompactChatState:()=> 'default',getRoot:()=>document.getElementById('root'),
       normalizeCompactDomRect:r=>r&&r.width>0&&r.height>0?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}:null
-    };
-    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
-    window.__NEKO_APP_SHELL__.initDomain('chat-host-surface');
-    window.smokeGeometry=()=>{window.__appReactChatWindowParts.syncCompactInteractionGeometry();return window.__nekoCompactInteractionGeometry;};
+    });
+    window.smokeGeometry=()=>{host.syncCompactInteractionGeometry();return window.__nekoCompactInteractionGeometry;};
     window.dispatchMusicPlayDetailed=(track,options)=>window.sendMusicMessageDetailed(track,true,options);
     if(!new URLSearchParams(location.search).has('follower')) {
         for(const rec of SEEDS)window.nekoMusicRecommendations.offer(rec,'smoke-turn');

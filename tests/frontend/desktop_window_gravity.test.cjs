@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -1399,7 +1400,7 @@ async function installIdleClock(r) {
     r.tierChanges.push(event.detail);
     r.button.setAttribute('data-neko-idle-tier', event.detail.tier);
   });
-  vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-auto-goodbye.js'), 'utf8'), context);
+  vm.runInContext(flatDomainScript('static/app/app-auto-goodbye.js'), context);
   await Promise.resolve(); await Promise.resolve();
   r.idleTick = () => [...intervals.values()].forEach(fn => fn());
   r.idleState = () => window.nekoAutoGoodbye.getState();

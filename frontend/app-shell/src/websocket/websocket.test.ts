@@ -1,0 +1,398 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AppShellRegistry } from '@neko/shared-contracts';
+import { createAssistantTurn } from './assistant-turn';
+import { appShellTestBuild, readBuiltShell, repoPath } from '../../test/built-shell';
+
+const { JSDOM } = createRequire(import.meta.url)('jsdom');
+const bundles = new Map<string, string>();
+
+beforeAll(() => {
+    for (const file of appShellTestBuild().entries) {
+        bundles.set(file, readBuiltShell(file));
+    }
+});
+
+class Socket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = Socket.CONNECTING;
+    sent: string[] = [];
+    url: string;
+    onopen!: () => void;
+    onclose!: () => void;
+    onmessage!: (event: { data: unknown }) => void;
+    _nekoDroppedTurnTerminal?: boolean;
+    _nekoDroppedClosedGameSessionIds?: Record<string, boolean>;
+
+    constructor(url: string) { this.url = url; }
+    send(value: string) { this.sent.push(value); }
+    deliver(payload: unknown) { this.onmessage({ data: JSON.stringify(payload) }); }
+    open() { this.readyState = Socket.OPEN; this.onopen(); }
+}
+
+function renderer(pathname: string, initSrc?: string) {
+    const page = pathname === '/' ? 'pet' : 'chat';
+    const file = 'neko-' + page + '-shell.iife.js';
+    const listeners = new Map<string, ((event: unknown) => void)[]>();
+    const order: string[] = [];
+    const events: unknown[] = [];
+    const errors = vi.fn();
+    const fetch = vi.fn((_url: string) => new Promise<unknown>(() => {}));
+    const loadInspection = vi.fn(async (_url: string) => ({ handleScreenInspection: vi.fn() }));
+    const intervals = new Map<number, () => void>();
+    const timeouts = new Map<number, { fn: () => void; delay: number }>();
+    let sequence = 0;
+    const host = {
+        location: { protocol: 'https:', host: 'neko.test', pathname },
+        __NEKO_MULTI_WINDOW__: true,
+        lanlan_config: { lanlan_name: '猫' },
+        t: (key: string) => key,
+        fetch,
+        addEventListener(name: string, listener: (event: unknown) => void) {
+            listeners.set(name, [...listeners.get(name) || [], listener]);
+        },
+        dispatchEvent(event: { type: string; detail: unknown }) {
+            order.push(event.type);
+            events.push(event.detail);
+            for (const listener of listeners.get(event.type) || []) listener(event);
+        },
+        nekoVisitParentBridge: { onStateChange() { order.push('parent'); } },
+        nekoVisitChat: { handleFrame() { order.push('visit'); } },
+        enqueueIncomingAudioBlob: vi.fn(),
+        appendReactChatBlocks: vi.fn(),
+        handleCatgirlSwitch: vi.fn(),
+        changeLanguage: vi.fn(),
+        handleReactTaskOutcomeStage: vi.fn(),
+        handleReactTaskOutcomeCommit: vi.fn(),
+        connectWebSocket: undefined as unknown as () => void,
+        appWebSocket: undefined as unknown as Record<string, (...args: unknown[]) => unknown>,
+        __NEKO_APP_SHELL__: undefined as unknown as AppShellRegistry,
+    };
+    const state = {
+        socket: null as Socket | null,
+        suppressAssistantStreamUntilNextSession: true,
+        settingsHydrated: true,
+        independentAsrAuthoritative: true,
+        independentAsrEnabled: true,
+    };
+    const context = vm.createContext({
+        window: host,
+        navigator: {},
+        document: {
+            baseURI: 'https://neko.test' + pathname,
+            currentScript: null,
+            documentElement: { setAttribute() {} },
+            querySelectorAll: () => [],
+            getElementById: () => null,
+            addEventListener() {},
+        },
+        console: { log() {}, warn() {}, error: errors },
+        fetch, Blob, URL, loadInspection, WebSocket: Socket,
+        CustomEvent: class {
+            type: string;
+            constructor(type: string, init: object) { this.type = type; Object.assign(this, init); }
+        },
+        setInterval(fn: () => void) { intervals.set(++sequence, fn); return sequence; },
+        clearInterval(id: number) { intervals.delete(id); },
+        setTimeout(fn: () => void, delay: number) { timeouts.set(++sequence, { fn, delay }); return sequence; },
+        clearTimeout(id: number) { timeouts.delete(id); },
+    });
+    // Intercept only the lazy loader. The built handler still computes its real URL.
+    const source = bundles.get(file)!;
+    const code = initSrc === undefined ? source : source.replace(
+        /\bimport\((?=["']\/static\/dist\/app-shell\/neko-screen-inspection\.js["'])/, 'loadInspection(',
+    );
+    vm.runInContext(code, context, { filename: '/static/dist/app-shell/' + file + '?v=123' });
+    const registry = host.__NEKO_APP_SHELL__;
+    const init = () => {
+        context.document.currentScript = { src: initSrc, dataset: { initDomain: 'websocket' } };
+        try { vm.runInContext(bundles.get('init.js')!, context); }
+        finally { context.document.currentScript = null; }
+    };
+    function activate() {
+        Object.assign(host, { appState: state, appConst: { HEARTBEAT_INTERVAL: 20_000 } });
+        init();
+    }
+    return { host, registry, state, init, activate, listeners, order, events, fetch, intervals, timeouts, errors, loadInspection };
+}
+
+function agentWarmupPage() {
+    const { host, state, activate, fetch } = renderer('/chat');
+    activate();
+    const agent = Object.assign(host, {
+        _agentStatusSnapshot: { flags: { marker: 'initial' } },
+        _agentTaskMap: new Map<string, unknown>(),
+        _agentBuiltinActivity: {} as Record<string, { marker: string }>,
+        agentStateMachine: { updateCache: vi.fn() },
+        AgentHUD: { showAgentTaskHUD: vi.fn(), updateAgentTaskHUD: vi.fn() },
+    });
+    host.connectWebSocket();
+    const socket = state.socket!;
+    function open(marker: string) {
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        const data: Record<string, unknown> = {
+            '/api/agent/health': {},
+            '/api/agent/flags': { success: true, analyzer_enabled: true, agent_flags: { marker } },
+            '/api/agent/state': { success: true, snapshot: { active_tasks: [
+                { id: marker, status: 'running' },
+                { id: 'foreign', lanlan_name: 'Other', status: 'running' },
+            ] } },
+            '/api/agent/builtin/activity': { activity: [{ group: 'browser', state: 'started', marker }] },
+        };
+        fetch.mockImplementation(url => url in data
+            ? ready.then(() => ({ ok: true, json: () => data[url] }))
+            : new Promise(() => {}));
+        socket.open();
+        return async () => {
+            release();
+            await new Promise<void>(resolve => setImmediate(resolve));
+        };
+    }
+    return { agent, state, socket, open };
+}
+
+describe('Agent warmup ownership', () => {
+    it.each(['replacement', 'character switch', 'closing socket'])('ignores a delayed response after %s', async reason => {
+        const { agent, state, socket, open } = agentWarmupPage();
+        const finish = open('stale');
+        if (reason === 'replacement') {
+            state.socket = null;
+            agent.connectWebSocket();
+            expect(state.socket).not.toBe(socket);
+        } else if (reason === 'character switch') {
+            agent.lanlan_config.lanlan_name = 'New';
+        } else {
+            socket.readyState = 2;
+        }
+        await finish();
+        expect(agent._agentStatusSnapshot.flags.marker).toBe('initial');
+        expect(agent._agentBuiltinActivity.browser).toBeUndefined();
+        expect(agent._agentTaskMap.size).toBe(0);
+        expect(agent.agentStateMachine.updateCache).not.toHaveBeenCalled();
+        expect(agent.AgentHUD.updateAgentTaskHUD).not.toHaveBeenCalled();
+    });
+
+    it('keeps the newest snapshot when the same desktop proxy opens again', async () => {
+        const { agent, open } = agentWarmupPage();
+        const finishOld = open('old');
+        const finishNew = open('new');
+        await finishNew();
+        await finishOld();
+        expect(agent._agentStatusSnapshot.flags.marker).toBe('new');
+        expect(agent._agentBuiltinActivity.browser.marker).toBe('new');
+        expect([...agent._agentTaskMap.keys()]).toEqual(['new']);
+        expect(agent.agentStateMachine.updateCache).toHaveBeenCalledTimes(1);
+        expect(agent.AgentHUD.updateAgentTaskHUD).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Assistant turn diagnostics', () => {
+    it.each([null, new Error('private response body')])('redacts subtitle and emotion failures (%#)', async failure => {
+        const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const logWarning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.useFakeTimers();
+        try {
+            const fullText = 'private synthetic subtitle';
+            const host = {
+                appState: {},
+                appConst: { HEARTBEAT_INTERVAL: 20_000, VOICE_TRANSCRIPT_MERGE_WINDOW: 300 },
+                _agentTaskMap: new Map(),
+                fetch: vi.fn(),
+                location: { hostname: 'neko.test' },
+                t: (key: string) => key,
+                AssistantTurnPipeline: { getSnapshot: () => ({ fullText }) },
+                analyzeEmotion: vi.fn().mockRejectedValue(failure),
+                translateAndShowSubtitle: vi.fn().mockRejectedValue(failure),
+            };
+            const turn = createAssistantTurn({ window: host, S: host.appState, C: host.appConst, mod: {} });
+            turn.finalizeAssistantTurn('synthetic-turn');
+            await vi.advanceTimersByTimeAsync(101);
+            expect(host.translateAndShowSubtitle).toHaveBeenCalledWith(fullText);
+            expect(host.analyzeEmotion).toHaveBeenCalledWith(fullText);
+            expect(logError.mock.calls).toEqual([['console.translationProcessFailed']]);
+            expect(logWarning.mock.calls).toEqual([['console.emotionAnalysisFailed']]);
+        } finally {
+            vi.useRealTimers();
+            logError.mockRestore();
+            logWarning.mockRestore();
+        }
+    });
+});
+
+describe('WebSocket app-shell registration', () => {
+    it.each(['index', 'chat'])('activates synchronously in the %s template at the old dependency boundary', page => {
+        const html = fs.readFileSync(repoPath('templates', page + '.html'), 'utf8');
+        const fragment: DocumentFragment = JSDOM.fragment(html);
+        const dist = '/static/dist/app-shell/';
+        const slots = [...fragment.querySelectorAll('script[src]')].flatMap(script => {
+            const src = script.getAttribute('src')!.split('?')[0];
+            if (!src.startsWith(dist)) return [src];
+            expect(script.matches('[async],[defer],[nomodule],[type="module"]'), src).toBe(false);
+            if (src !== dist + 'init.js') return [src];
+            const names = (script.getAttribute('data-init-domain') ?? '').split(',').map(name => name.trim());
+            expect(names.every(Boolean), src).toBe(true);
+            return names;
+        });
+        const required = [
+            '/static/debug-health.js', dist + 'neko-terminal-boot.iife.js',
+            'app-readonly-lock', 'app-terminal-control', 'session-control-store',
+            dist + (page === 'index' ? 'neko-pet-shell.iife.js' : 'neko-chat-shell.iife.js'),
+            'app-state', 'interpage', 'app-settings', 'websocket',
+            'game-route-sync', 'app-telemetry', 'app-buttons', 'app',
+        ];
+        expect(slots.filter(slot => required.includes(slot))).toEqual(required);
+        expect(html).not.toContain('/static/app/app-websocket.js');
+        expect(fs.existsSync(repoPath('static/app/app-websocket.js'))).toBe(false);
+    });
+
+    it.each([
+        ['/', '/static/dist/app-shell/init.js?v=51', '?v=51'],
+        ['/chat', 'https://neko.test/static/dist/app-shell/init.js?unrelated=1&v=a%2Bb%26c#fragment', '?v=a%2Bb%26c'],
+        ['/chat_full', '/static/dist/app-shell/init.js?other=1', ''],
+        ['/chat', 'https://[invalid', ''],
+    ])('loads the inspection module lazily with the activation version on %s', (pathname, src, query) => {
+        const { activate, host, state, loadInspection } = renderer(pathname, src);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        expect(loadInspection).not.toHaveBeenCalled();
+        socket.deliver({ type: 'request_screen_inspection', operation: 'status', request_id: 'probe' });
+        expect(loadInspection.mock.calls).toEqual([['/static/dist/app-shell/neko-screen-inspection.js' + query]]);
+    });
+
+    it('excludes the socket from lightweight surfaces', () => {
+        for (const file of ['neko-terminal-boot.iife.js', 'neko-avatar-buttons-base.iife.js', 'neko-minimized-preview.iife.js']) {
+            const host: { __NEKO_APP_SHELL__?: AppShellRegistry } = {};
+            vm.runInNewContext(bundles.get(file)!, { window: host });
+            expect(host.__NEKO_APP_SHELL__?.hasDomain('websocket')).toBe(false);
+        }
+    });
+});
+
+describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
+    it('does not sample globals during bundle load, installs once and sends a version-safe handshake', () => {
+        const { host, registry, state, init, activate, listeners, intervals, fetch, errors } = renderer(pathname);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(listeners.size).toBe(0);
+        expect(registry.hasDomain('websocket')).toBe(true);
+        expect(registry.isDomainInitialized('websocket')).toBe(false);
+        expect(init).toThrow(/appState, appConst/);
+        activate();
+        const api = host.appWebSocket;
+        init();
+        expect(host.appWebSocket).toBe(api);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(listeners.get('neko:cat-greeting-check')).toHaveLength(1);
+        expect(host.connectWebSocket).toBe(api.connectWebSocket);
+        host.connectWebSocket();
+        const socket = state.socket!;
+        expect(socket.url).toBe('wss://neko.test/ws/%E7%8C%AB?caps=task_outcome,spoken_delta');
+        socket.open();
+        expect(state.suppressAssistantStreamUntilNextSession).toBe(false);
+        host.connectWebSocket();
+        expect(state.socket).toBe(socket);
+        socket.send(JSON.stringify({ action: 'start_session', request_id: 'same-id' }));
+        const handshake = JSON.parse(socket.sent.at(-1)!);
+        expect(handshake).toMatchObject({ action: 'start_session', request_id: 'same-id', independent_asr_enabled: true });
+        expect(handshake.lifecycle_trace).toMatch(/^app-(pet|chat)-shell\.js:\d+:\d+(;app-[a-z-]+\.js:\d+:\d+){0,3}$/);
+        expect(intervals.size).toBe(1);
+        for (const tick of intervals.values()) tick();
+        expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ action: 'ping' });
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {
+        const { host, state, activate, order, errors } = renderer(pathname);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.deliver({ type: 'visit_state_change', state: 'ready' });
+        expect(order).toEqual(pathname === '/'
+            ? ['neko-visit-frame', 'parent', 'visit']
+            : ['neko-visit-frame', 'visit']);
+        socket.deliver({ type: 'visit_future_feature' });
+        expect(order.slice(-1)).toEqual(['neko-visit-frame']);
+        for (const type of ['future_event', 'constructor', 'toString', '__proto__']) socket.deliver({ type });
+        const audio = new Blob(['audio']);
+        socket.onmessage({ data: audio });
+        expect(host.enqueueIncomingAudioBlob).toHaveBeenCalledWith(audio);
+        // Display-only posts and task outcomes are independent of stream suppression.
+        socket.deliver({ type: 'chat_blocks', id: 'post' });
+        socket.deliver({ type: 'task_outcome_stage', id: 'task' });
+        socket.deliver({ type: 'task_outcome_commit', id: 'task' });
+        expect(host.appendReactChatBlocks).toHaveBeenCalledWith({ type: 'chat_blocks', id: 'post' });
+        expect(host.handleReactTaskOutcomeStage).toHaveBeenCalledTimes(1);
+        expect(host.handleReactTaskOutcomeCommit).toHaveBeenCalledTimes(1);
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('keeps browser pairing on the live controlling window and clears it on handover', () => {
+        const { host, state, activate, errors } = renderer(pathname);
+        const pairing = { reset: vi.fn(), receive: vi.fn() };
+        const finish = vi.fn();
+        const rollback = vi.fn();
+        let readonly = false;
+        Object.assign(host, {
+            nekoBrowserPairing: pairing,
+            nekoTerminalControl: { urlQuery: () => 'tid=local', isReadonly: () => readonly, receive: vi.fn() },
+            appButtons: { finishPairingPrompt: finish },
+            reactChatWindowHost: { clearPendingRollbackDraft: rollback },
+        });
+        activate();
+        host.connectWebSocket();
+        const current = state.socket!;
+        expect(pairing.reset).toHaveBeenCalledTimes(1);
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(false);
+        current.open();
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(true);
+        expect(JSON.parse(current.sent.at(-1)!)).toEqual({
+            action: 'browser_pairing', op: 'forget', request_id: 'r', pairing_id: 'p',
+        });
+        current.deliver({ type: 'browser_pairing', prompt: true, request_id: 'r' });
+        expect(finish).toHaveBeenCalledWith('r');
+        expect(rollback).toHaveBeenCalledWith('r');
+        expect(pairing.receive).toHaveBeenCalledTimes(1);
+        current.deliver({ type: 'terminal_control', event: 'handover_pending' });
+        expect(pairing.reset).toHaveBeenCalledTimes(2);
+        readonly = true;
+        expect(host.appWebSocket.sendBrowserPairing('forget', 'r', 'p')).toBe(false);
+        current.onclose();
+        expect(pairing.reset).toHaveBeenCalledTimes(3);
+        expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('rejects retired socket output, retaining switch and dropped terminal evidence across reconnects', () => {
+        const { host, state, activate, errors, timeouts } = renderer(pathname);
+        activate();
+        host.connectWebSocket();
+        const old = state.socket!;
+        old.deliver({ type: 'conversation_settings_changed', ui_language: 'ja', ui_language_revision: 4 });
+        host.lanlan_config.lanlan_name = 'New';
+        host.connectWebSocket();
+        const live = state.socket!;
+        live.deliver({ type: 'conversation_settings_changed', ui_language: 'es', ui_language_revision: 3 });
+        expect(host.changeLanguage.mock.calls).toEqual([['ja']]);
+        old.open();
+        old.onmessage({ data: new Blob(['retired']) });
+        old.deliver({ type: 'chat_blocks' });
+        old.deliver({ type: 'system', data: 'turn end' });
+        old.deliver({ type: 'game_window_state_change', action: 'closed', session_id: 'g1', game_type: 'd' });
+        old.deliver({ type: 'catgirl_switched', new_catgirl: 'Stale' });
+        old.deliver({ type: 'catgirl_switched', new_catgirl: 'New', old_catgirl: '猫', switch_revision: 5 });
+        old.onclose();
+        expect(host.enqueueIncomingAudioBlob).not.toHaveBeenCalled();
+        expect(host.appendReactChatBlocks).not.toHaveBeenCalled();
+        expect(old._nekoDroppedTurnTerminal).toBe(true);
+        expect(old._nekoDroppedClosedGameSessionIds?.g1).toBe(true);
+        expect(host.handleCatgirlSwitch.mock.calls).toEqual([['New', '猫', { switchRevision: 5 }]]);
+        expect(state.suppressAssistantStreamUntilNextSession).toBe(true);
+        expect(state.socket).toBe(live);
+        expect([...timeouts.values()].some(timer => timer.delay === 3000)).toBe(false);
+        expect(errors).not.toHaveBeenCalled();
+    });
+});

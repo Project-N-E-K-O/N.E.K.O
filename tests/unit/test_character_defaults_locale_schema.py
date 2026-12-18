@@ -128,7 +128,7 @@ def test_app_chat_js_resolves_localized_master_nicknames():
     node_path = shutil.which("node")
     if node_path is None:
         pytest.skip("node executable not available")
-    js_path = REPO_ROOT / "static" / "app" / "app-chat-adapter.js"
+    helper = REPO_ROOT / "tests/helpers/flat-domain-source.cjs"
     script = (
         "const fs = require('fs');\n"
         "const vm = require('vm');\n"
@@ -157,7 +157,7 @@ def test_app_chat_js_resolves_localized_master_nicknames():
         "    };\n"
         "    ctx.window.window = ctx.window;\n"
         "    vm.createContext(ctx);\n"
-        f"    vm.runInContext(fs.readFileSync({json.dumps(str(js_path))}, 'utf8'), ctx);\n"
+        f"    vm.runInContext(require({json.dumps(str(helper))}).flatDomainScript('static/app/app-chat-adapter.js'), ctx);\n"
         "    const resolved = await ctx.window.appChat.ensureUserDisplayName();\n"
         "    assert.strictEqual(resolved, expectedDisplay);\n"
         "    assert.strictEqual(ctx.window.master_display_name, expectedDisplay);\n"

@@ -1,0 +1,566 @@
+"""Collect wire discriminators reaching application WebSocket send sites.
+
+The def-use analysis follows mappings, serializers, aliases, local functions,
+directly imported frame factories and display adapters.
+Opaque external values are pass-throughs; a newly constructed frame with an
+unresolved discriminator is an error. No application code is imported.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Iterator
+
+
+@dataclass(frozen=True)
+class Event:
+    protocol: str
+    name: str | None
+    line: int
+    fields: frozenset[str] | None = None
+    source: Path | None = None
+    reference_only: bool = False
+
+
+def _name(expr: ast.AST) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    if isinstance(expr, ast.Call) and _name(expr.func) == "getattr" and len(expr.args) > 1:
+        return _string(expr.args[1]) or ""
+    return ""
+
+
+def _string(expr: ast.AST | None) -> str | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    return None
+
+
+def _binding(expr: ast.AST) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute) and (owner := _binding(expr.value)):
+        return owner + "." + expr.attr
+    return ""
+
+
+def _arg(call: ast.Call, index: int, *names: str) -> ast.expr | None:
+    if index < len(call.args):
+        return call.args[index]
+    return next((kw.value for kw in call.keywords if kw.arg in names), None)
+
+
+# Direct WebSocket boundaries and application ports that forward a frame.
+_SINKS = {
+    "send_json": 0, "send_text": 0, "send_turn_end": 0, "send_frame": 0,
+    "_send_to_voice_owner": 0, "_send_to_socket_if_new": 1,
+    "_broadcast_to_all_connected": 0, "_broadcast_payload": 0, "_post_display": 0,
+}
+
+# These keyword arguments carry frames independently of the positional payload.
+_KEYWORD_FRAMES = {
+    "send_turn_end": "desktop_payload",
+    "_fail_closed_voice_route": "voice_owner_notice",
+}
+
+# These factories have callers in another module or feed a queue. Look only at
+# their returned top-level envelopes, never nested plugin or message content.
+_FACTORIES = {
+    "card_frame", "closed_frame", "chat_blocks_frame", "_control_frame",
+    "visit_line_payload", "visit_line_payload_from_record", "_audio_chunk_header",
+    "build_credentials_message", "to_ws", "_stream_payload", "bind_replay_frames",
+}
+
+_MARKERS = tuple(name.encode() for name in (
+    *_SINKS, *_KEYWORD_FRAMES, *_FACTORIES, ".send", "put_nowait", "_enqueue", "WsEventType",
+))
+
+
+def may_send(source: bytes) -> bool:
+    """Avoid parsing unrelated backend modules in the full-tree CI check."""
+    return any(marker in source for marker in _MARKERS)
+
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _main_dispatch_tests(endpoint: _Function) -> Iterator[ast.expr]:
+    """Only an endpoint's dispatch branches prove a main action is handled.
+
+    Early handlers finish the current frame. The remaining if/elif chain has
+    a fallback for unknown actions. Nested read-only/superseded filters,
+    ingress checks and logging must still be spell-checked, but cannot stand
+    in for the active connection's handler.
+    """
+    for loop in ast.walk(endpoint):
+        if not isinstance(loop, ast.While):
+            continue
+        for stmt in loop.body:
+            if not isinstance(stmt, ast.If):
+                continue
+            branches = [stmt]
+            while len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
+                stmt = stmt.orelse[0]
+                branches.append(stmt)
+            for branch in branches:
+                if stmt.orelse or isinstance(branch.body[-1], (ast.Continue, ast.Return, ast.Break)):
+                    yield branch.test
+
+
+class _Flow(ast.NodeVisitor):
+    def __init__(self, path: Path, root: Path | None = None):
+        self.path = path.as_posix()
+        self.root = root
+        self.imports: dict[ast.AST, tuple[str, ...]] = {}
+        self.modules: dict[Path, _Flow] = {}
+        self.env: dict[str, list[ast.AST]] = {}
+        self.sources: dict[ast.AST, list[ast.AST]] = {}
+        self.updates: dict[ast.AST, list[ast.expr]] = defaultdict(list)
+        self.functions: dict[str, list[_Function]] = defaultdict(list)
+        self.returns: dict[_Function | ast.Lambda, list[ast.expr]] = defaultdict(list)
+        self.arguments: dict[ast.Call, dict[ast.arg, ast.expr]] = defaultdict(dict)
+        self.unbound: list[ast.Name] = []
+        self.function: _Function | None = None
+        self.calls: list[ast.Call] = []
+        self.comparisons: list[tuple[str, ast.Compare]] = []
+
+    def visit_FunctionDef(self, node: _Function) -> None:
+        self.functions[node.name].append(node)
+        outer, self.function = self.function, node
+        env, self.env = self.env, self.env.copy()
+        pending = len(self.unbound)
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            self.env[arg.arg] = [arg]
+        for stmt in node.body:
+            self.visit(stmt)
+        # A closure can refer to an outer payload assigned after its definition.
+        for reference in self.unbound[pending:]:
+            if reference.id in self.env:
+                self.sources.setdefault(reference, self.env[reference.id])
+        self.env, self.function = env, outer
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        env, self.env = self.env, self.env.copy()
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            self.env[arg.arg] = [arg]
+        self.visit(node.body)
+        self.returns[node].append(node.body)
+        self.env = env
+
+    def visit_Return(self, node: ast.Return) -> None:
+        if self.function and node.value:
+            self.returns[self.function].append(node.value)
+            self.visit(node.value)
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        before = self.env.copy()
+        for stmt in node.body:
+            self.visit(stmt)
+        yes, self.env = self.env, before
+        for stmt in node.orelse:
+            self.visit(stmt)
+        for name, values in yes.items():
+            self.env[name] = list(dict.fromkeys([*values, *self.env.get(name, [])]))
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, ast.Load):
+            if node.id in self.env:
+                self.sources[node] = self.env[node.id]
+            elif self.function:
+                self.unbound.append(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.visit(node.value)
+        if isinstance(node.ctx, ast.Load) and (symbol := _binding(node)) in self.env:
+            self.sources[node] = self.env[symbol]
+
+    def visit_withitem(self, node: ast.withitem) -> None:
+        self.visit(node.context_expr)
+        if node.optional_vars:
+            self._bind(node.optional_vars, node.context_expr)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for item in node.names:
+            parts = tuple(item.name.split("."))
+            local = item.asname or parts[0]
+            symbol = ast.Name(id=local, lineno=node.lineno)
+            self.imports[symbol] = parts if item.asname else parts[:1]
+            self.env[local] = [symbol]
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        parent = Path(self.path).parts[:-node.level] if node.level else ()
+        module = tuple(node.module.split(".")) if node.module else ()
+        for item in node.names:
+            symbol = ast.Name(id=item.name, lineno=node.lineno)
+            self.imports[symbol] = (*parent, *module, item.name)
+            self.env[item.asname or item.name] = [symbol]
+
+    def _imported(self, node: ast.AST) -> Iterator[tuple[Path, _Flow, ast.expr]]:
+        """Follow one import edge to a module constant or builder return.
+
+        Keep this lazy and bounded: inspect only values that actually reach a
+        send. Nested imports and dynamic module attributes stay opaque.
+        """
+        if not self.root:
+            return
+        called = isinstance(node, ast.Call)
+        for target in self.origins(node.func if called else node):
+            tail = []
+            while isinstance(target, ast.Attribute):
+                tail.append(target.attr)
+                target = target.value
+            for head in self.origins(target):
+                if head not in self.imports:
+                    continue
+                *module, member = (*self.imports[head], *reversed(tail))
+                if not module:
+                    continue
+                relative = Path(*module).with_suffix(".py")
+                if relative not in self.modules:
+                    path = self.root / relative
+                    if not path.is_file():
+                        continue
+                    flow = _Flow(relative)
+                    flow.visit(ast.parse(path.read_bytes(), filename=str(relative)))
+                    flow.link_calls()
+                    self.modules[relative] = flow
+                flow = self.modules[relative]
+                if called:
+                    for fn in flow.functions.get(member, ()):
+                        for expr in flow.returns[fn]:
+                            yield relative, flow, expr
+                else:
+                    for expr in flow.env.get(member, ()):
+                        yield relative, flow, expr
+
+    def _bind(self, target: ast.expr, value: ast.expr) -> None:
+        if symbol := _binding(target):
+            self.env[symbol] = [value]
+        elif isinstance(target, ast.Subscript):
+            self.visit(target.value)
+            self.visit(target.slice)
+            patch = ast.Dict(keys=[target.slice], values=[value], lineno=target.lineno)
+            for origin in self.origins(target.value):
+                self.updates[origin].append(patch)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+            for part, source in zip(target.elts, value.elts):
+                self._bind(part, source)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        for target in node.targets:
+            self._bind(target, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value:
+            self.visit(node.value)
+            self._bind(node.target, node.value)
+
+    visit_NamedExpr = visit_AnnAssign
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if isinstance(node.op, ast.BitOr) and isinstance(node.target, ast.Name):
+            self.visit(node.value)
+            for original in self.env.get(node.target.id, []):
+                for origin in self.origins(original):
+                    self.updates[origin].append(node.value)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        self.comparisons.append((self.function.name if self.function else "", node))
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.generic_visit(node)
+        self.calls.append(node)
+        # Visit replays send each item of the returned list to the display.
+        # Keep the append tied to its list so unrelated business data stays out.
+        if (self.function and self.function.name == "bind_replay_frames"
+                and isinstance(node.func, ast.Attribute) and node.func.attr == "append"):
+            for origin in self.origins(node.func.value):
+                if isinstance(origin, ast.List):
+                    self.updates[origin].extend(node.args)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in {"update", "setdefault"}:
+            patches = list(node.args)
+            if node.func.attr == "setdefault":
+                if len(node.args) != 2:
+                    return
+                patches = [ast.Dict(keys=[node.args[0]], values=[node.args[1]], lineno=node.lineno)]
+            elif node.keywords:
+                patches.append(_keyword_dict(node))
+            for origin in self.origins(node.func.value):
+                self.updates[origin].extend(patches)
+
+    def link_calls(self) -> None:
+        """Link unambiguous local helpers, including parameter forwarding."""
+        for call in self.calls:
+            for target in self.origins(call.func):
+                if isinstance(target, ast.Attribute) and _name(target.value) not in {"self", "cls"}:
+                    continue
+                functions = [target] if isinstance(target, ast.Lambda) else self.functions.get(_name(target), [])
+                if len(functions) != 1:
+                    continue
+                fn = functions[0]
+                if self.returns[fn]:
+                    self.sources[call] = self.returns[fn]
+                args = [*fn.args.posonlyargs, *fn.args.args]
+                if args and args[0].arg in {"self", "cls"}:
+                    args.pop(0)
+                for index, param in enumerate([*args, *fn.args.kwonlyargs]):
+                    supplied = _arg(call, index, param.arg)
+                    if supplied is not None:
+                        self.arguments[call][param] = supplied
+                        self.sources.setdefault(param, []).append(supplied)
+
+    def origins(self, node: ast.AST, *, at: int | None = None,
+                bindings: dict[ast.arg, ast.expr] | None = None) -> Iterator[ast.AST]:
+        pending = [(node, at)]
+        seen = set()
+        while pending:
+            item, limit = pending.pop()
+            if (item, limit) in seen:
+                continue
+            seen.add((item, limit))
+            if limit is not None:
+                pending.extend((v, limit) for v in self.updates.get(item, ()) if v.lineno <= limit)
+            if isinstance(item, ast.arg) and item in self.sources:
+                # A sender defined above its caller must see mutations up to
+                # the call site, not just up to the sender's definition.
+                supplied = [bindings[item]] if bindings and item in bindings else self.sources[item]
+                pending.extend((v, v.lineno if limit is not None else None) for v in supplied)
+            elif item in self.sources and not (limit is not None and isinstance(item, ast.Call)):
+                pending.extend((v, limit) for v in self.sources[item])
+            elif isinstance(item, ast.IfExp):
+                pending.extend(((item.body, limit), (item.orelse, limit)))
+            elif isinstance(item, ast.Await):
+                pending.append((item.value, limit))
+            elif isinstance(item, ast.NamedExpr):
+                pending.append((item.value, limit))
+            elif isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr):
+                pending.extend(((item.left, limit), (item.right, limit)))
+            else:
+                yield item
+
+    def _names(self, node: ast.AST) -> set[str]:
+        return {_name(target) for target in self.origins(node)}
+
+    def _tags(self, expr: ast.AST, bindings=None) -> Iterator[str | None]:
+        for source in self.origins(expr, bindings=bindings):
+            if isinstance(source, ast.Attribute):
+                member = source.value if source.attr == "value" else source
+                if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
+                    yield member.attr.lower()
+                    continue
+                if source.attr == "CONTROL_TYPE" and _name(source.value) in {"_terminals", "terminal_control"}:
+                    yield "terminal_control"
+                    continue
+            imported = list(self._imported(source))
+            if imported:
+                for _, flow, value in imported:
+                    yield from flow._tags(value)
+            else:
+                yield _string(source)
+
+    def _protocol(self, method: str, receiver: str) -> str:
+        if self.path.endswith("/vmc_router.py"):
+            return "VmcEventType"
+        if self.path.endswith(("/transport_ws.py", "/visit/outbox.py")):
+            return "VisitTransportEventType"
+        if method == "send" and receiver == "transport" and (
+            "/visit_router/" in self.path or "/visit/" in self.path
+        ):
+            return "VisitTransportEventType"
+        if self.path.endswith("/browser_viewing.py") and receiver in {"self", "channel"}:
+            return "BrowserViewingEventKind"
+        if self.path.endswith(("plugin/runs/websocket.py", "plugin/server/websocket/admin.py")):
+            return "PluginRpcEventType"
+        if self.path.endswith("plugin/server/routes/logs.py"):
+            return "PluginLogEventType"
+        return "WsEventType"
+
+    def _sinks(self, call: ast.Call) -> Iterator[tuple[str, ast.expr]]:
+        for target in self.origins(call.func):
+            method = _name(target)
+            receiver = _name(target.value) if isinstance(target, ast.Attribute) else ""
+            protocol = self._protocol(method, receiver)
+            index = _SINKS.get(method)
+            if method == "send" and protocol in {"VisitTransportEventType", "BrowserViewingEventKind"}:
+                index = 0
+            elif method == "send" and receiver in {"ws", "socket", "websocket"}:
+                # Raw client sends to upstream speech/model APIs and cloud chat
+                # sync share this method name but use their own protocols.
+                if any(isinstance(origin, ast.Call) and _name(origin.func) in {"connect", "ws_connect"}
+                       for origin in self.origins(target.value)):
+                    continue
+                if not any(part in self.path for part in (
+                    "/asr_client/", "/tts_client/", "/omni_realtime_client/",
+                    "/voice_preview.py", "/chat_sync/", "/connection/",
+                )):
+                    index = 0
+            elif method in {"put_nowait", "put"} and protocol == "PluginRpcEventType":
+                index = 0
+            elif method == "_enqueue" and self.path.endswith("/terminal_control.py"):
+                index = 1
+            if receiver in {"push_sock", "pub_sock"}:  # ZeroMQ
+                continue
+            if keyword := _KEYWORD_FRAMES.get(method):
+                for kw in call.keywords:
+                    if kw.arg == keyword:
+                        yield protocol, kw.value
+            if index is None:
+                continue
+            payload = _arg(call, index, "data", "payload", "message", "text", "frame")
+            if payload is not None:
+                yield protocol, payload
+
+    def _frames(self, protocol: str, value: ast.expr, at: int, *,
+                bindings=None, calls=frozenset(), whole=True) -> Iterator[Event]:
+        """Follow only whole-envelope expressions. Nested data is never a frame."""
+        todo = [(value, whole)]
+        seen = set()
+        tag = "kind" if protocol == "BrowserViewingEventKind" else "type"
+        while todo:
+            expr, complete = todo.pop()
+            origins = list(self.origins(expr, at=at, bindings=bindings))
+            # Literal patches may add required keys before the send. Only flag
+            # keys missing from every possible mapping; arbitrary spreads and
+            # computed keys leave the envelope open.
+            fields = None
+            if complete and all(isinstance(origin, ast.Dict) for origin in origins):
+                keys = {_string(key) for origin in origins for key in origin.keys}
+                if None not in keys:
+                    fields = frozenset(keys)
+            complete = complete and len(origins) == 1
+            for node in origins:
+                if node in seen:
+                    continue
+                seen.add(node)
+                if isinstance(node, ast.Dict):
+                    for key, item in zip(node.keys, node.values):
+                        if key is None:
+                            todo.append((item, False))
+                        elif any(_string(origin) == tag for origin in self.origins(key)):
+                            for name in self._tags(item, bindings):
+                                if name == "websocket.send":
+                                    todo.extend((v, True) for k, v in zip(node.keys, node.values) if _string(k) == "text")
+                                else:
+                                    yield Event(protocol, name, item.lineno, fields)
+                    continue
+                for path, flow, expr in self._imported(node):
+                    for event in flow._frames(protocol, expr, expr.lineno, whole=complete):
+                        yield replace(event, source=path)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    try:
+                        raw = json.loads(node.value)
+                    except ValueError:
+                        continue
+                    if isinstance(raw, dict) and tag in raw:
+                        yield Event(protocol, raw[tag] if isinstance(raw[tag], str) else None,
+                                    node.lineno, frozenset(raw) if complete else None)
+                if not isinstance(node, ast.Call):
+                    continue
+                if node in self.sources and node not in calls:
+                    # Only this invocation's arguments belong to a returned
+                    # frame. The same helper may build ordinary records too.
+                    active = {**(bindings or {}), **self.arguments[node]}
+                    for returned in self.sources[node]:
+                        yield from self._frames(protocol, returned, returned.lineno,
+                                                bindings=active, calls=calls | {node}, whole=complete)
+                names = self._names(node.func)
+                if names.intersection({"dict", "dumps", "_dumps", "copy", "deepcopy", "serialize"}):
+                    wrapped = _arg(node, 0) if "dict" in names else _arg(node, 0, "obj", "value")
+                    if wrapped is not None:
+                        todo.append((wrapped, complete and not ("dict" in names and node.keywords)))
+                    if "dict" in names and node.keywords:
+                        todo.append((_keyword_dict(node), complete and wrapped is None))
+                    if "copy" in names and isinstance(node.func, ast.Attribute):
+                        todo.append((node.func.value, complete))
+                for target in self.origins(node.func):
+                    if not isinstance(target, ast.Attribute) or target.attr != "frame":
+                        continue
+                    for member in self.origins(target.value):
+                        if isinstance(member, ast.Attribute) and "WsEventType" in self._names(member.value):
+                            keywords = {kw.arg for kw in node.keywords}
+                            yield Event(protocol, member.attr.lower(), node.lineno,
+                                        None if None in keywords else frozenset(keywords))
+
+    def _actions(self) -> Iterator[Event]:
+        """Match comparisons against the inbound discriminator, not business data."""
+        if self.path.endswith("/websocket_router.py"):
+            protocol, key = "WsAction", "action"
+        elif self.path.endswith("/vmc_router.py"):
+            protocol, key = "VmcAction", "type"
+        elif self.path.endswith("/transport_ws.py"):
+            protocol, key = "VisitTransportAction", "type"
+        elif self.path.endswith("/browser_viewing.py"):
+            protocol, key = "BrowserViewingActionKind", "kind"
+        elif self.path.endswith(("plugin/runs/websocket.py", "plugin/server/websocket/admin.py")):
+            protocol, key = "PluginRpcAction", "type"
+        else:
+            return
+        dispatch = {
+            test for fn in self.functions.get("websocket_endpoint", ())
+            for test in _main_dispatch_tests(fn)
+        }
+        for function, node in self.comparisons:
+            if protocol == "VisitTransportAction" and function != "_handle_frame":
+                continue
+            if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                continue
+            reference_only = protocol == "WsAction" and (
+                node not in dispatch or not isinstance(node.ops[0], (ast.Eq, ast.In))
+            )
+            for test, value in [(node.left, node.comparators[0]), (node.comparators[0], node.left)]:
+                if protocol == "BrowserViewingActionKind" and _name(test) == "body" and isinstance(value, ast.Dict):
+                    for field, item in zip(value.keys, value.values):
+                        if _string(field) == key:
+                            yield Event(protocol, _string(item), item.lineno)
+                for origin in self.origins(test):
+                    if isinstance(origin, ast.Call) and isinstance(origin.func, ast.Attribute) and origin.func.attr == "get":
+                        receiver, field = origin.func.value, _arg(origin, 0)
+                    elif isinstance(origin, ast.Subscript):
+                        receiver, field = origin.value, origin.slice
+                    else:
+                        continue
+                    if _string(field) != key or (protocol == "VisitTransportAction" and _name(receiver) != "msg"):
+                        continue
+                    for item in self.origins(value):
+                        options = item.elts if isinstance(item, (ast.Tuple, ast.List, ast.Set)) else [item]
+                        for option in options:
+                            for tag in self._tags(option):
+                                yield Event(protocol, tag, option.lineno, reference_only=reference_only)
+
+    def collect(self) -> set[Event]:
+        self.link_calls()
+        events = set(self._actions())
+        for call in self.calls:
+            for protocol, value in self._sinks(call):
+                events.update(self._frames(protocol, value, call.lineno))
+        for fn, expressions in self.returns.items():
+            if not isinstance(fn, ast.Lambda) and fn.name in _FACTORIES:
+                for expr in expressions:
+                    events.update(self._frames(self._protocol("", ""), expr, expr.lineno))
+        return events
+
+
+def _keyword_dict(node: ast.Call) -> ast.Dict:
+    return ast.Dict(
+        keys=[ast.Constant(kw.arg) if kw.arg else None for kw in node.keywords],
+        values=[kw.value for kw in node.keywords],
+        lineno=node.lineno,
+    )
+
+
+def scan_source(path: Path, source: str | bytes, *, root: Path | None = None) -> set[Event]:
+    """Return wire names, known payload keys and non-dispatch references."""
+    flow = _Flow(path, root)
+    flow.visit(ast.parse(source, filename=str(path)))
+    return flow.collect()

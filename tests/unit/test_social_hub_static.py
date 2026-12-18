@@ -1,12 +1,13 @@
 from pathlib import Path
-from tests.static_app_parts import read_path_or_parts
+from tests.support.shell_template import expand_init_domains
+from tests.static_app_parts import read_path_or_parts, read_visit_chat_sources
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_social_hub_assets_are_loaded_before_primary_click_handler():
-    template = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates" / "index.html").read_text(encoding="utf-8"))
     assert "/static/css/social-hub.css" in template
     assert "/static/social-hub.js" in template
     assert template.index("/static/social-hub.js") < template.index(
@@ -96,9 +97,7 @@ def test_hub_has_targeted_friend_flow_without_invite_code_entry():
 
 def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "deliverIncomingToChat" in hub
     assert "visit.presentDirectInvitation" in hub
@@ -154,7 +153,7 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     assert present_direct.index("/question?catgirl=") < present_direct.rindex("await deliverLegacyInvitationQuestion(presentation")
     assert "directInvitationExpired(payload)" in direct_action
     assert "connectInvitationInvalid(result)" in direct_action
-    invalid_result = chat.split("function connectInvitationInvalid(result)", 1)[1].split(
+    invalid_result = chat.split("function connectInvitationInvalid(result:", 1)[1].split(
         "async function decideDirectInvitation", 1
     )[0]
     assert "result.status === 404 || result.status === 410" in invalid_result
@@ -162,11 +161,11 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
     assert "try {\n            result = await joinDirect(visitId, true, payload.visit_mode);" in direct_action
     assert "pending.busy = false" in direct_action
     assert "resolvedDirectInvitationIds.has(notificationId)" in present_direct
-    assert "!releaseEnabled || !userSwitchOn()" in present_direct
+    assert "!session.releaseEnabled || !userSwitchOn()" in present_direct
     assert "if (inVisit())" in present_direct
-    assert "if (visit.visitId === visitId)" in present_direct
+    assert "if (session.visit.visitId === visitId)" in present_direct
     poll_direct = chat[chat.index("async function pollDirectInvitations") : chat.index(
-        "async function startJoin"
+        "function closeInviteDialog"
     )]
     assert "result.body.notifications_ok === true" in poll_direct
     assert "incoming_invite_ids" in poll_direct
@@ -176,9 +175,7 @@ def test_incoming_friend_invitation_is_asked_by_the_current_catgirl_in_chat():
 
 def test_friend_invitation_status_follows_the_real_visit_lifecycle():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "invitations: new Map()" in hub
     assert "'neko-visit-status-change'" in hub
@@ -188,16 +185,14 @@ def test_friend_invitation_status_follows_the_real_visit_lifecycle():
     for copy in ("正在准备邀请", "等待回应", "正在连接", "等待接待", "正在串门", "正在道别", "正在收尾"):
         assert copy in hub
 
-    assert "visit_id: visit.visitId || null" in chat
+    assert "visit_id: session.visit.visitId || null" in chat
     assert "dispatchVisitStatus(frame);" in chat
     assert "getState: publicVisitState" in chat
     assert "new CustomEvent('neko-visit-status-change'" in chat
 
 
 def test_invite_code_join_is_a_public_visit_chat_capability():
-    source = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    source = read_visit_chat_sources()
     export_start = source.index("window.nekoVisitChat = {")
     public_exports = source[export_start : export_start + 700]
     assert "joinWithCode: joinWithCode" in public_exports
@@ -435,15 +430,13 @@ def test_hub_preserves_friend_scroll_and_focus_across_renders():
 
 def test_waiting_direct_invitation_can_be_cancelled():
     hub = (ROOT / "static" / "social-hub.js").read_text(encoding="utf-8")
-    chat = (
-        ROOT / "static" / "app" / "app-react-chat-window" / "visit-chat.js"
-    ).read_text(encoding="utf-8")
+    chat = read_visit_chat_sources()
 
     assert "canCancel: true" in hub
     assert "async function cancelInvitation(friendId, invitation)" in hub
     assert "bridge.cancelDirectInvite(visitId)" in hub
     assert "visit.cancelDirectInvitation(visitId)" in hub
-    assert "async function cancelDirectInvitation(visitId)" in chat
+    assert "async function cancelDirectInvitation(visitId:" in chat
     assert "cancelDirectInvitation: cancelDirectInvitation" in chat
     assert "await cancelDirectVisit(createdVisitId)" in hub
     assert "!restoredVisitId" in hub

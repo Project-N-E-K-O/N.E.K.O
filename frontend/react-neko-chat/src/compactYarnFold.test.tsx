@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import App from './App';
 import { CompactYarnFold } from './compactYarnFold';
-import chatStyles from './styles.css?raw';
+import chatStyles from './styles.css?inline';
 import { initYarnBall } from '../../app-shell/src/chat-host/yarn-ball';
 
 initYarnBall();

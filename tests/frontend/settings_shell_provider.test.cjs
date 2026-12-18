@@ -1,5 +1,5 @@
 // The settings source that reads and writes through the desktop shell
-// (static/app/app-settings-shell-provider.js), used by the standalone settings window.
+// (frontend/app-shell/src/settings/app-settings-shell-provider.ts), used by the standalone settings window.
 //
 // It knows no desktop key itself: keys come from the desktop-keys table when it exists,
 // then from the pet page's preferences in the shell snapshot. The table may be missing
@@ -7,11 +7,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings-shell-provider.js'), 'utf8');
-const storeSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings-store.js'), 'utf8');
+const source = flatDomainScript('static/app/app-settings-shell-provider.js');
+const storeSource = flatDomainScript('static/app/app-settings-store.js');
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 

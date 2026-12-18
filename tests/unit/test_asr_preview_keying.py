@@ -18,15 +18,12 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js, websocket_handlers
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_WEBSOCKET_PATH = REPO_ROOT / "static" / "app" / "app-websocket.js"
 ASR_RUNTIME_PATH = REPO_ROOT / "main_logic" / "core" / "asr_runtime.py"
 ASR_TURN_DISPATCH_PATH = REPO_ROOT / "main_logic" / "core" / "asr_turn_dispatch.py"
-
-PREVIEW_BRANCH_MARKER = "} else if (response.type === 'user_transcript_preview') {"
-TRANSCRIPT_BRANCH_MARKER = "// -------- user_transcript --------"
 
 
 def _slice(source: str, start: str, end: str) -> str:
@@ -34,8 +31,7 @@ def _slice(source: str, start: str, end: str) -> str:
 
 
 def _preview_branch_body() -> str:
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    return _slice(source, PREVIEW_BRANCH_MARKER, TRANSCRIPT_BRANCH_MARKER)
+    return websocket_handlers()["user_transcript_preview"]
 
 
 def test_preview_clear_is_keyed_by_asr_turn_id():
@@ -58,8 +54,7 @@ def test_user_transcript_removal_is_repaired_backend_side():
     # user_transcript is emitted by main_logic/core/turn.py without any turn
     # identity, so the frontend cannot key it; the negative half of the fix
     # lives in Core, which re-sends the newer turn's preview behind it.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    final_block = source.split(TRANSCRIPT_BRANCH_MARKER, 1)[1].split("// --------", 1)[0]
+    final_block = websocket_handlers()["user_transcript"]
     assert "removeExternalAsrPreview();" in final_block
     assert "_restore_core_asr_preview_after_final" in final_block
 
@@ -93,7 +88,7 @@ def test_stale_clear_keeps_newer_turn_preview_harness():
     # Behavioral pin: drive the real upsert/remove helpers and the real
     # user_transcript_preview branch. A turn-7 clear arriving after turn 8
     # already rendered must be a no-op; turn 8's own clear must still remove.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_js()
     upsert_fn = "function upsertExternalAsrPreview(text) {" + _slice(
         source,
         "function upsertExternalAsrPreview(text) {",

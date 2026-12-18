@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // Behavioral tests for ChatShellStateMachine (bootstrap-02-shell-state-machine.js)
 // and ChatWindowLaunchCoordinator (bootstrap-03-launch-coordinator.js) wired into
@@ -12,11 +13,10 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
-const { runJsPartsInNewContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { initChatHostInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
-const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const CHAT_HTML = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8').replace(/\r\n/g, '\n');
-const ADAPTER_JS = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8').replace(/\r\n/g, '\n');
+const ADAPTER_JS = flatDomainScript('static/app/app-chat-adapter.js').replace(/\r\n/g, '\n');
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -173,15 +173,11 @@ async function createHostPage(t, options = {}) {
     page.modes.push(event.detail.mode);
   });
 
-  // Preserve internal parts handle before resize-drag-and-api.js deletes the global.
-  page.parts = w.__appReactChatWindowParts = {};
   if (adapter) {
     w.eval(ADAPTER_JS);
   }
   const vmContext = dom.getInternalVMContext();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
-  runMigratedPartInContext('frontend/app-shell/src/chat-host/surface.ts', vmContext).initChatHostSurfaceDomain();
-  runJsPartsInNewContext(PARTS_DIR, vmContext);
+  page.parts = initChatHostInContext(vmContext);
   page.parts.waitForAssistantBubblesFlushed = () => Promise.resolve();
   page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     page.galgameFetches += 1;

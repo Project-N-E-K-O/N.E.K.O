@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,10 +9,15 @@ const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const {
+    readMigratedPartSource,
     runMigratedPartInContext,
 } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 
 function readRepoFile(relPath) {
+    if (relPath === 'static/app/app-buttons.js' || relPath === 'static/app/app-audio-playback.js') {
+        return flatDomainScript(relPath);
+    }
+    if (relPath === 'static/app/app-character.js') return flatDomainScript(relPath);
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 
@@ -335,7 +341,8 @@ function createHostVm(scripts, winExtra = {}, sandboxExtra = {}) {
 
     const ctx = vm.createContext(sandbox);
     for (const relPath of scripts) {
-        vm.runInContext(readRepoFile(relPath), ctx, { filename: path.join(REPO_ROOT, relPath) });
+        const script = relPath === 'static/app/app-chat-sync.js' ? flatDomainScript(relPath) : readRepoFile(relPath);
+        vm.runInContext(script, ctx, { filename: path.join(REPO_ROOT, relPath) });
     }
     return { win, doc, ctx, sandbox, cleanup };
 }
@@ -3731,7 +3738,7 @@ test('16. R12 cloud-pr-review R3 fixes: roll-forward resumes paused PNGTuber ren
             gbVm.cleanup();
         }
         // Sidebar return action must also clear _isInReturnState for MMD & VRM symmetrically alongside PNGTuber.
-        const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-buttons.js'), 'utf8');
+        const buttonsSrc = readMigratedPartSource('static/app/app-buttons.js', { transpile: false });
         assert.ok(
             buttonsSrc.includes("if (kind === 'pngtuber' || kind === 'mmd' || kind === 'vrm')"),
             'handleReturnSessionAction must reset _isInReturnState symmetrically for pngtuber, mmd, and vrm'

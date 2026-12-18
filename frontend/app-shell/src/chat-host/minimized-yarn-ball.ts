@@ -8,10 +8,12 @@
  * Desktop builds show their own native ball window, so nothing here runs in the Electron chat window,
  * except the same-window desktop chat page (the bar and the ball share one page on top of the avatar
  * window): there this ball is the only one, and it plays the appear motion below when it lands.
- * Classic global script, loaded after minimize-and-idle-dock.js and before resize-drag-and-api.js.
+ * Installed between the idle dock and the public host API.
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { getChatHostContext } from './context';
 
 function getDefaultWindow(): any {
     if (typeof window !== 'undefined') return window;
@@ -27,7 +29,7 @@ function getDefaultDocument(targetWindow: any): any {
 export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any): void {
     const window: any = targetWindow || getDefaultWindow();
     const document: any = targetDocument || getDefaultDocument(window);
-    var I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    var I: any = getChatHostContext(window);
     var Y = window.NekoYarnBall;
     if (!Y) return;
 

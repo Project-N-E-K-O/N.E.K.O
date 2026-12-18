@@ -18,6 +18,7 @@ const JS_TO_TS_EXTENSION_MAP = new Map([
 
 let cachedDefaultEsbuild = null;
 const contextModuleCaches = new WeakMap();
+const transformCache = new Map();
 
 
 function toPosixRelative(targetPath, repoRoot) {
@@ -1684,12 +1685,23 @@ function transpileTsSource(source, filename, options = {}) {
         esbuildError = err;
     }
     if (esbuild) {
+        // A suite can start hundreds of isolated windows from the same files.
+        // Reuse only the generated text. Each VM still runs its own module
+        // wrapper and owns its own exports in contextModuleCaches.
+        const key = format + ':' + filename;
+        const cached = transformCache.get(key);
+        if (cached && cached.compiler === esbuild && cached.source === source) {
+            return cached.code;
+        }
         const result = esbuild.transformSync(source, {
             loader,
             format,
             target: 'es2020',
             sourcefile: filename,
         });
+        if (typeof source === 'string') {
+            transformCache.set(key, { compiler: esbuild, source, code: result.code });
+        }
         return result.code;
     }
     return transpileTsWithNodeBuiltin(source, filename, {
@@ -1877,7 +1889,16 @@ function jsPartPaths(directory, options = {}) {
 
 function readJsParts(directory, options = {}) {
     const source = domainSourcePaths(directory, options)
-        .map((partPath) => fs.readFileSync(partPath, 'utf8'))
+        .map((partPath) => {
+            const text = fs.readFileSync(partPath, 'utf8');
+            if (!options.stripTypes || !isTypeScriptPath(partPath)) return text;
+            // Slices executed by node:vm need JS with the original comments and
+            // marker positions, even when esbuild is available in node_modules.
+            return transpileTsWithNodeBuiltin(text, partPath, {
+                format: 'esm', loader: 'ts',
+                esbuildError: new Error('Reading typed source fragments requires node:module.stripTypeScriptTypes'),
+            });
+        })
         .join('\n');
     if (options.contractView === false) return source;
     return source
@@ -2053,7 +2074,29 @@ function runMigratedPartInContext(legacyPath, context, options = {}) {
 }
 
 
+// Use the same module cache and the same WindowProxy as the VM under test.
+// The host context is private to the app-shell bundle in production.
+function chatHostContext(context, initial) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const host = runMigratedPartInContext('frontend/app-shell/src/chat-host/context.ts', sandbox);
+    return host.getChatHostContext(vm.runInContext('window', sandbox), initial);
+}
+
+function initChatHostInContext(context) {
+    const sandbox = vm.isContext(context) ? context : vm.createContext(context);
+    const hostModule = (name) => runMigratedPartInContext(
+        'frontend/app-shell/src/chat-host/' + name + '.ts', sandbox,
+    );
+    const parts = hostModule('index').initChatHostCoreDomain();
+    hostModule('surface').initChatHostSurfaceDomain();
+    hostModule('interactions').initChatHostFeaturesDomain();
+    hostModule('resize-drag-and-api').initResizeDragAndApi();
+    return parts;
+}
+
 module.exports = {
+    chatHostContext,
+    initChatHostInContext,
     domainSourcePaths,
     jsPartPaths,
     readJsParts,

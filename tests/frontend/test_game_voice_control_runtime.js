@@ -1,4 +1,5 @@
-const fs = require('fs');
+const { sessionControlModule } = require('./foundation-source.cjs');
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const path = require('path');
 const vm = require('vm');
 
@@ -67,7 +68,7 @@ async function main() {
   let socketOpen = true;
   const sentWsMessages = [];
   const stopMicCaptureCalls = [];
-  const storeModule = require(path.resolve(__dirname, '../../static/app/session-control-store.js'));
+  const storeModule = sessionControlModule();
   const sessionControl = storeModule.createSessionControlStore({ document: null });
   let startVoiceCount = 0;
   function registerDefaultStartVoiceHandler() {
@@ -174,7 +175,7 @@ async function main() {
   };
 
   const sourcePath = path.resolve(__dirname, '../../static/app/app-game-voice-control.js');
-  vm.runInThisContext(fs.readFileSync(sourcePath, 'utf8'), { filename: sourcePath });
+  vm.runInThisContext(flatDomainScript(sourcePath), { filename: sourcePath });
   const channel = global.__gameVoiceChannel;
   assert(channel?.name === 'neko_game_voice_control_channel', 'host channel was not created');
   assert(intervals.size === 1, 'bounded state synchronization timer was not installed');

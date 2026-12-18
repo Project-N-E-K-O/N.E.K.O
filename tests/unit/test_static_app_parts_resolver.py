@@ -1,4 +1,4 @@
-"""Contract tests for app-shell 1B-C0 test bridges, 5-entry alignment, and CI wiring."""
+"""Contract tests for app-shell 1B-C0 test bridges, entry alignment, and CI wiring."""
 
 from __future__ import annotations
 
@@ -30,6 +30,17 @@ EXPECTED_APP_SHELL_BUNDLES = (
     "neko-chat-shell.iife.js",
     "neko-avatar-buttons-base.iife.js",
     "neko-minimized-preview.iife.js",
+    "neko-guide-core.iife.js",
+    "neko-chat-sync.iife.js",
+    "neko-drawing-guess.iife.js",
+    "neko-visit-persona.iife.js",
+    "neko-terminal-boot.iife.js",
+    "neko-prompt-shared.iife.js",
+    "neko-agent-hud.iife.js",
+    "neko-crop-overlay.iife.js",
+    "neko-screen-inspection.js",
+    "neko-settings-window.iife.js",
+    "neko-storage-location.iife.js",
     "init.js",
 )
 
@@ -476,7 +487,7 @@ assert.equal(bareExports.depValue, 42);
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_app_shell_five_bundle_manifest_aligned_across_build_packaging_and_router() -> None:
+def test_app_shell_bundle_manifest_aligned_across_build_packaging_and_router() -> None:
     build_mjs = (REPO_ROOT / "frontend" / "app-shell" / "scripts" / "build.mjs").read_text(encoding="utf-8")
     build_sh = (REPO_ROOT / "build_frontend.sh").read_text(encoding="utf-8")
     build_bat_bytes = (REPO_ROOT / "build_frontend.bat").read_bytes()
@@ -540,6 +551,7 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     nonascii = _load_module("nonascii_1bc0", "scripts/check_no_nonascii_asset_names.py")
     assert "frontend/app-shell/src" in nonascii.BUNDLED_ROOTS
     assert "frontend/shared-contracts" in nonascii.BUNDLED_ROOTS
+    assert "frontend/shared-yui-guide" in nonascii.BUNDLED_ROOTS
 
     build_desktop = (REPO_ROOT / ".github" / "workflows" / "build-desktop.yml").read_text(encoding="utf-8")
     assert "cd ../app-shell" in build_desktop
@@ -558,22 +570,34 @@ def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> No
     unit_wf = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "unit-tests.yml").read_text(encoding="utf-8")
     )
-    assert "app-shell-checks" in unit_wf["jobs"]
-    assert unit_wf["jobs"]["app-shell-checks"]["if"] == "github.event_name != 'pull_request'"
+    post_merge = unit_wf["jobs"]["app-shell-checks"]
+    assert post_merge["if"] == "github.event_name != 'pull_request'"
+    assert post_merge["uses"] == "./.github/workflows/frontend-app-shell.yml"
 
     pr_wf = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "frontend-app-shell.yml").read_text(encoding="utf-8")
     )
-    assert "app-shell-checks" in pr_wf["jobs"]
     on_cfg = pr_wf.get("on", pr_wf.get(True))
+    assert "workflow_call" in on_cfg
+    steps = pr_wf["jobs"]["app-shell-checks"]["steps"]
+    commands = [step["run"] for step in steps if step.get("working-directory") == "frontend/app-shell"]
+    assert commands == [
+        "npm ci", "npm run typecheck", "npm run check:playground", "npm test",
+        "node --test scripts/check-entrypoints.test.mjs", "npm run build", "node scripts/check-entrypoints.mjs",
+    ]
+    emitted = next(step["run"] for step in steps if "static/dist/app-shell/$file" in step.get("run", ""))
+    for filename in EXPECTED_APP_SHELL_BUNDLES:
+        assert filename in emitted
     assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
+    assert "frontend/shared-yui-guide/**" in on_cfg["pull_request"]["paths"]
 
     for dockerfile_name in ("Dockerfile", "Dockerfile.full"):
         dockerfile_text = (REPO_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
         assert "COPY frontend/shared-contracts /src/frontend/shared-contracts" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/shared-contracts into frontend-builder"
         )
+        assert "COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide" in dockerfile_text
         assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
             f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
         )

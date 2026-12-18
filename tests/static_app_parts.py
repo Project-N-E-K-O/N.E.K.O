@@ -22,6 +22,17 @@ _ACTIVATE_DOMAIN_JS = """(domainName) => {
 }"""
 
 
+def production_frontend_script_paths() -> list[Path]:
+    """Scan real implementations once, whether loaded directly or via an app-shell entry."""
+    static = REPO_ROOT / "static"
+    generated = static / "dist" / "app-shell"
+    paths = {path for path in static.rglob("*.js") if generated not in path.parents}
+    for path in (REPO_ROOT / "frontend/app-shell/src").rglob("*"):
+        if path.suffix in {".ts", ".js"} and not path.name.endswith((".d.ts", ".test.ts", ".test.js")):
+            paths.add(path)
+    return sorted(paths)
+
+
 def _normalize_repo_rel_key(target: Path, repo_root: Path) -> str | None:
     try:
         rel = target.resolve().relative_to(repo_root.resolve())
@@ -246,6 +257,16 @@ def domain_source_paths(
     part_paths = tuple(sorted(directory.glob("*.js")))
     assert part_paths, f"no JavaScript parts found under {directory}"
     return part_paths
+
+
+def read_visit_chat_sources() -> str:
+    """Read the visit coordinator and its message and invitation modules in domain order."""
+    paths = domain_source_paths(REPO_ROOT / "static" / "app" / "app-react-chat-window")
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in paths
+        if path.stem == "visit-chat" or path.stem.startswith("visit-chat-")
+    )
 
 
 def js_part_paths(

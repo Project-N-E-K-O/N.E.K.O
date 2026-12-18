@@ -484,6 +484,35 @@ def _resolve_session_language(session_language: Optional[str]) -> str:
 _TURN_CHECKS_REMEMBERED = 256
 _turn_checks_seen: "OrderedDict[str, None]" = OrderedDict()
 _turn_check_fallbacks_seen: "OrderedDict[str, None]" = OrderedDict()
+# The 256-entry history can roll over during a slow check. Keep one ID per
+# live handler, separate from the history so new work never loses a slot.
+_turn_checks_active: set[str] = set()
+_turn_check_fallbacks_active: set[str] = set()
+
+
+def _remember_turn_check(event_id: str, seen: OrderedDict[str, None]) -> None:
+    seen[event_id] = None
+    seen.move_to_end(event_id)
+    while len(seen) > _TURN_CHECKS_REMEMBERED:
+        seen.popitem(last=False)
+
+
+def _release_turn_check(
+    event_id: str, active: set[str], seen: OrderedDict[str, None], *, started: bool,
+) -> None:
+    if not event_id:
+        return
+    active.discard(event_id)
+    if not active:
+        active.clear()  # Release the backing table after a burst.
+    if started:
+        # A slow check may have fallen out of the recent-ID window before
+        # completing. Keep it covered for a delayed retry after it settles.
+        _remember_turn_check(event_id, seen)
+    else:
+        # Host acquisition failed before a business operation existed. Let a
+        # resend retry it. After dispatch, an error may follow side effects.
+        seen.pop(event_id, None)
 
 
 async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
@@ -496,11 +525,9 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
     event_id = str(event.get("event_id") or "")
     if event_id:
         _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
-        if event_id in _turn_checks_seen:
+        if event_id in _turn_checks_seen or event_id in _turn_checks_active:
             return
-        _turn_checks_seen[event_id] = None
-        while len(_turn_checks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_checks_seen.popitem(last=False)
+        _remember_turn_check(event_id, _turn_checks_seen)
     if not nekopower_on() or not lanlan_name:
         return
     user_text = event.get("user_text")
@@ -522,9 +549,12 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         if isinstance(raw_turn_serial, int) and not isinstance(raw_turn_serial, bool)
         else None
     )
+    if event_id:
+        _turn_checks_active.add(event_id)
+    operation = None
     try:
         host = await ready_host()
-        result = await host.check_turn(
+        operation = host.check_turn(
             lanlan_name=str(lanlan_name),
             user_text=user_text,
             reply_text=reply_text,
@@ -537,6 +567,7 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             user_turn_serial=user_turn_serial,
             builtin_toolkit=event.get("builtin_toolkit") is not False,
         )
+        result = await operation
         logger.info(
             "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",
             lanlan_name,
@@ -548,6 +579,10 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         )
     except Exception as e:
         logger.warning("[TurnCheck] failed (exc_type=%s)", type(e).__name__)
+    finally:
+        _release_turn_check(
+            event_id, _turn_checks_active, _turn_checks_seen, started=operation is not None,
+        )
 
 
 async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
@@ -556,11 +591,9 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
     event_id = str(event.get("event_id") or "")
     if event_id:
         _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
-        if event_id in _turn_check_fallbacks_seen:
+        if event_id in _turn_check_fallbacks_seen or event_id in _turn_check_fallbacks_active:
             return
-        _turn_check_fallbacks_seen[event_id] = None
-        while len(_turn_check_fallbacks_seen) > _TURN_CHECKS_REMEMBERED:
-            _turn_check_fallbacks_seen.popitem(last=False)
+        _remember_turn_check(event_id, _turn_check_fallbacks_seen)
     if not nekopower_on() or not lanlan_name:
         return
     verdict = str(event.get("verdict") or "").strip()
@@ -578,9 +611,12 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         created_at = float(raw_created) if raw_created is not None else None
     except (TypeError, ValueError):
         created_at = None
+    if event_id:
+        _turn_check_fallbacks_active.add(event_id)
+    operation = None
     try:
         host = await ready_host()
-        result = await host.complete_external_turn_check(
+        operation = host.complete_external_turn_check(
             lanlan_name=str(lanlan_name),
             verdict=verdict,
             task=task if isinstance(task, str) else "",
@@ -593,6 +629,7 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
             looked_up_status=bool(event.get("looked_up_status")),
             created_at=created_at,
         )
+        result = await operation
         logger.info(
             "[TurnCheckFallback] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
             lanlan_name,
@@ -603,9 +640,14 @@ async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
         )
     except Exception as e:
         logger.warning("[TurnCheckFallback] failed (exc_type=%s)", type(e).__name__)
+    finally:
+        _release_turn_check(
+            event_id, _turn_check_fallbacks_active, _turn_check_fallbacks_seen, started=operation is not None,
+        )
 
 
-async def _on_session_event(event: Dict[str, Any]) -> None:
+async def _on_session_event(event: Dict[str, Any]) -> asyncio.Task | None:
+    """Dispatch immediately and return delegated turn checks for direct delivery to drain."""
     event_type = (event or {}).get("event_type")
     if event_type == "agent_intent_restore_signal":
         # First-real-client-session signal from main_server (sent on
@@ -635,10 +677,9 @@ async def _on_session_event(event: Dict[str, Any]) -> None:
         _forward_conversation_fact(event)
         return
     if event_type == "turn_check_request":
-        _create_tracked_task(_handle_turn_check_request(event))
-        return
+        return _create_tracked_task(_handle_turn_check_request(event))
     if event_type == "turn_check_external_fallback":
-        _create_tracked_task(_handle_turn_check_external_fallback(event))
+        return _create_tracked_task(_handle_turn_check_external_fallback(event))
 
 
 async def _settle_region() -> None:

@@ -368,13 +368,27 @@ class EvidenceFlowMixin:
         migration. Worst case: the flat file stays in place and the next
         boot re-tries.
         """
-        from memory.archive_shards import amigrate_flat_archive_to_shards
-        flat_path = self._reflections_legacy_archive_path(lanlan_name)
-        archive_dir = self._reflections_archive_dir(lanlan_name)
+        from memory.archive_shards import migrate_flat_archive_to_shards_sync
+        from utils.cloudsave_runtime import cloudsave_writable_transaction
+
+        def _migrate() -> tuple[bool, int, int]:
+            target = f"memory/{lanlan_name}/reflections_archive.json"
+            # An active maintenance owner can be awaiting this worker. Do
+            # not wait for its transaction when the write is already fenced.
+            assert_cloudsave_writable(self._config_manager, operation="archive", target=target)
+            source = self._reflections_legacy_archive_path(lanlan_name)
+            if not os.path.isfile(source):
+                return False, 0, 0
+            # The cloud guard and all file operations must run on one worker.
+            with cloudsave_writable_transaction(
+                self._config_manager, operation="archive", target=target,
+            ):
+                return migrate_flat_archive_to_shards_sync(
+                    source, self._reflections_archive_dir(lanlan_name),
+                )
+
         try:
-            migrated, n_entries, n_shards = await amigrate_flat_archive_to_shards(
-                flat_path, archive_dir,
-            )
+            migrated, n_entries, n_shards = await asyncio.to_thread(_migrate)
         except Exception as e:
             logger.warning(
                 f"[Reflection] {lanlan_name}: 旧 reflections_archive 迁移失败 "

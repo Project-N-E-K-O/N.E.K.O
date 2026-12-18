@@ -567,14 +567,15 @@ def test_shard_count_follows_selected_share(share_of_total, shards):
 def test_shards_are_balanced_and_cover_every_file_once():
     weights = _weights(300)
     files = sorted(weights)
-    plan = sel.plan_shards(files, weights, total_weight=sum(weights.values()))
+    share = 1 / sel.MAX_SHARDS
+    plan = sel.plan_shards(files, weights, total_weight=sum(weights.values()), share=share)
     assert len(plan) == sel.MAX_SHARDS
     flat = [f for shard in plan for f in shard]
     assert sorted(flat) == files and len(flat) == len(set(flat))
     loads = [sum(weights[f] for f in shard) for shard in plan]
     # Greedy longest-first: no shard exceeds another by more than the heaviest file.
     assert max(loads) - min(loads) <= max(weights.values())
-    assert plan == sel.plan_shards(list(reversed(files)), weights, total_weight=sum(weights.values()))
+    assert plan == sel.plan_shards(list(reversed(files)), weights, total_weight=sum(weights.values()), share=share)
 
 
 def test_no_files_means_no_shards():
@@ -716,7 +717,14 @@ def test_cli_falls_back_to_the_full_suite_when_the_diff_fails(git_repo, tmp_path
     report = json.loads((out / "selection.json").read_bytes().decode("utf-8"))
     assert report["mode"] == "full"
     assert report["selected_files"] == ALL_CANDIDATES
-    assert "count=0" not in gh_output.read_bytes().decode("utf-8")
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert int(outputs["count"]) == len(ALL_CANDIDATES)
+    assert report["cost_basis"] == "test count"
+    matrix = json.loads(outputs["matrix"])
+    assert matrix == [1, 2, 3, 4, 5, 6]
+    files = [(out / f"shard-{i}.args").read_text(encoding="utf-8").splitlines() for i in matrix]
+    assert all(files)
+    assert sorted(path for shard in files for path in shard) == ALL_CANDIDATES
 
 
 def test_cli_reports_nothing_to_run_for_a_docs_change(git_repo, tmp_path):
