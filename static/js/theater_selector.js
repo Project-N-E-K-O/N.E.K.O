@@ -253,7 +253,11 @@
         if (castSaveInFlight) castOptionsRereadPending = true;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || requestCharacterEpoch !== characterEpoch) {
+            // 保存期间作废的读取都可能带回保存前的旧值（不管发起于保存前还是保存中），保存收尾要按服务端再读一次。
+            if (castSaveInFlight) castOptionsRereadPending = true;
+            return false;
+        }
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
         if (readSeq < castOptionsAppliedSeq) return false;

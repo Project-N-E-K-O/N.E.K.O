@@ -664,6 +664,28 @@ def _ensure_current_catgirl(session: Any, config_manager: Any) -> dict[str, str]
     )
 
 
+def _resolved_retraction_binding(
+    config_manager: Any,
+    receipt: Mapping[str, Any],
+    *,
+    fallback: Mapping[str, str],
+) -> dict[str, str]:
+    """Name the receipt's character answers to right now, so a rename mid-retraction is followed.
+
+    The memory service is addressed by character name and the round trip deliberately runs
+    without the character lock, so the name can change while a retraction is in flight. Falls
+    back to the name the retraction already used once the character no longer resolves.
+    """  # noqa: DOCSTRING_CJK
+
+    try:
+        return _current_catgirl_binding(
+            config_manager,
+            str(receipt.get("character_id") or ""),
+        )
+    except ValueError:
+        return dict(fallback)
+
+
 async def _json_object(request: Request) -> dict[str, Any]:
     try:
         payload = await request.json()
@@ -2387,7 +2409,7 @@ async def skip_numeric_session_archive(request: Request):
                         str(receipt.get("character_id") or "") or None,
                     )
                 except ValueError:
-                    # A character that is no longer current or castable keeps the mismatch answer below.
+                    # A character that is no longer current or castable keeps the mismatch answer.
                     binding = _current_catgirl_binding(config_manager)
                 if receipt.get("character_id") != binding["character_id"]:
                     return None, _error("numeric_end_receipt_character_mismatch", 409), binding
@@ -2428,11 +2450,36 @@ async def skip_numeric_session_archive(request: Request):
                 await _drain_queued_retractions(config_manager, store, binding)
                 if retract or carried:
                     await _assert_numeric_writable(config_manager, "memory")
-                    if not await _retract_carried_episodes(binding, receipt) or (
-                        retract and not await _retract_archived_episode(binding, receipt)
-                    ):
-                        # Nothing changed locally: the receipt keeps its status and
-                        # staged copy, so retrying skip (or choosing to remember) is safe.
+                    # The memory service is addressed by character name and this round trip stays
+                    # out of the character lock, so a rename can land between resolving the name
+                    # and the retraction. Retract again under the name the character has now rather
+                    # than report a refused summary as skipped while it is still recallable under
+                    # the new name; the retraction is fenced by request id and attempt, so
+                    # repeating it is idempotent.
+                    retraction_binding = binding
+                    for _ in range(3):
+                        if not await _retract_carried_episodes(
+                            retraction_binding, receipt
+                        ) or (
+                            retract
+                            and not await _retract_archived_episode(
+                                retraction_binding, receipt
+                            )
+                        ):
+                            # Nothing changed locally: the receipt keeps its status and
+                            # staged copy, so retrying skip (or choosing to remember) is safe.
+                            return _error("numeric_archive_memory_failed", 502)
+                        renamed = _resolved_retraction_binding(
+                            config_manager,
+                            receipt,
+                            fallback=retraction_binding,
+                        )
+                        if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
+                            break
+                        retraction_binding = renamed
+                    else:
+                        # The name kept changing under the retraction; the receipt stays pending so
+                        # a retry can take it back once the character settles.
                         return _error("numeric_archive_memory_failed", 502)
                 async with character_config_mutation_lock, numeric_v2_story_session_guard(
                     _numeric_root(config_manager),

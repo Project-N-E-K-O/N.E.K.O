@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pytest
 
@@ -462,6 +463,48 @@ def test_archiving_a_cast_session_after_the_switch_turns_off_reports_a_character
     assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
     # Nothing reached the memory service: this was never a memory write failure.
     assert posted == []
+
+
+def test_skip_retracts_again_under_the_renamed_cast_character(tmp_path, monkeypatch):
+    """A rename during the retraction must not leave a refused summary hidden behind "skipped"."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    locked_while_retracting: list[bool] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            locked_while_retracting.append(numeric_theater_router.character_config_mutation_lock.locked())
+            if len(retractions) == 1:
+                # The rename lands while the first retraction runs under the old name.
+                manager.cast_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        # The archive attempt fails, leaving the summary staged as possibly written.
+        return SimpleNamespace(is_success=False, content=b"{}", json=lambda: {"ok": False})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={"story_id": _STORY_ID, "session_id": "cast_session", "base_revision": 0, "base_lifecycle_revision": 0},
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        assert client.post(f"{_BASE}/session/archive", json=body).status_code == 502
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json() == {"ok": True, "status": "skipped"}
+    # The retraction follows the rename instead of leaving the summary under the new name.
+    assert len(retractions) == 2, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    # The memory round trip stays out of the character lock, as the current-character path does.
+    assert locked_while_retracting == [False, False]
 
 
 def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_path, monkeypatch):
