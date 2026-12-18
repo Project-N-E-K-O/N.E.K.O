@@ -422,10 +422,22 @@ export async function run(game, character, ui = {}) {
         const response = await startRuntime();
         if(stale())return;
         if (!response.ok || response.data?.ok === false) throw Error(response.data?.reason || 'Scene start failed');
-        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled})
-          .then(started=>{watch=started.id;});
-        try { await watchStarting; } finally { watchStarting=null; }
+        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled,report_superseded:true})
+          .then(started=>{
+            if(started.status==='superseded')return false;
+            watch=started.id;
+            return true;
+          });
+        let accepted;
+        try { accepted=await watchStarting; } finally { watchStarting=null; }
         if(stale())return;
+        if(!accepted) {
+          // A newer source played while this pick was pending. Do not let
+          // automatic playback retry it or choose another film in its place.
+          status(t('ready'));
+          await stopAutomatic();
+          return;
+        }
         await refreshWatches();
         if(stale())return;
         const controller=new AbortController();mountingController=controller;

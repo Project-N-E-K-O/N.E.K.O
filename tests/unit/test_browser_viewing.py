@@ -299,36 +299,42 @@ async def test_old_builtin_video_ending_only_retires_its_own_source(desk, event,
         await task
 
 
-@pytest.mark.parametrize("order", ["invited", "ready", "playing", "finished", "builtin_last", "other_role"])
-async def test_builtin_pick_finishing_late_respects_newer_browser_choice(desk, monkeypatch, order):
+@pytest.mark.parametrize("order", ["invited", "ready", "playing", "finished", "legacy", "builtin_last", "other_role"])
+async def test_builtin_pick_finishing_late_respects_newer_browser_choice(desk, monkeypatch, tmp_path, order):
     from threading import Event
 
+    from fastapi import HTTPException
+
+    from main_logic.watch_together.library import Library
     from main_routers import watch_together_router as scene
 
     alice, bob, host = desk
     builtin = bob if order == "other_role" else alice
     route = {"game_route_active": True}
     started, release = Event(), Event()
+    library = Library(tmp_path / "library")
 
-    def library(method, *args):
-        if method == "start_watch":
-            started.set()
-            assert release.wait(5)
-            return "local"
-        assert method == "record_watch"
+    def wait_for_manifest(*args):
+        started.set()
+        assert release.wait(5)
+        return {}
 
     async def watch(**body):
         data = {"lanlan_name": builtin.manager.lanlan_name, **body}
         return await scene.watch(SimpleNamespace(headers={}, json=AsyncMock(return_value=data)))
 
     monkeypatch.setattr(scene, "_active_scene_state", lambda _: route)
-    monkeypatch.setattr(scene, "_library_call", library)
+    monkeypatch.setattr(scene, "application_library", lambda: library)
+    monkeypatch.setattr(library, "manifest", wait_for_manifest)
     sock = Socket()
     remote = None
     pick = None
+    payload = {"action": "start", "job": "job", "version": "v"}
+    if order != "legacy":
+        payload["report_superseded"] = True
     try:
         if order != "builtin_last":
-            pick = asyncio.create_task(watch(action="start", job="job", version="v"))
+            pick = asyncio.create_task(watch(**payload))
             await until(started.is_set)
         say(alice, "/neko watch")
         if order != "invited":
@@ -336,29 +342,53 @@ async def test_builtin_pick_finishing_late_respects_newer_browser_choice(desk, m
             if order != "ready":
                 sock.frame(0, kind="resume")
                 await until(lambda: host.active and not host.active.paused)
-            if order == "finished":
+            if order in ("finished", "legacy"):
                 sock.inbox.put_nowait({"kind": "revoke"})
                 await remote
         if order == "builtin_last":
-            pick = asyncio.create_task(watch(action="start", job="job", version="v"))
+            pick = asyncio.create_task(watch(**payload))
             await until(started.is_set)
 
         release.set()
-        assert await pick == {"id": "local"}
-        assert route["watch_together_id"] == "local"
-        assert await watch(id="local", position=17, event={"type": "progress"}) == {"ok": True}
+        superseded = order in ("playing", "finished", "legacy")
+        if order == "legacy":
+            with pytest.raises(HTTPException) as err:
+                await pick
+            assert err.value.status_code == 409
+            pick = None
+        else:
+            result = await pick
+        row, = library.watches()
+        original = row["id"]
+        if order != "legacy":
+            assert result == ({"status": "superseded"} if superseded else {"id": original})
+        if superseded:
+            assert "watch_together_id" not in route
+            with pytest.raises(HTTPException) as err:
+                await watch(id=original, position=17, event={"type": "progress"})
+            assert err.value.status_code == 409
+            assert not library.watch_brief(original)["played"]
+            assert library.watch_brief(original)["progress"] is None
+        else:
+            assert route["watch_together_id"] == original
+            assert await watch(id=original, position=17, event={"type": "progress"}) == {"ok": True}
         if order == "invited":
             assert alice.component("viewing").invitation is not None
             remote = await sock.start(host)
-        if order in ("finished", "builtin_last"):
+        if order in ("finished", "legacy", "builtin_last"):
             assert alice.component("viewing").browser is None
         else:
             assert host.active is not None and host.active.current()
         read = say(builtin, "看到哪了？")
-        if order in ("playing", "finished"):
+        if superseded:
             assert not read or "last_reported_video_position_s" not in (read() or "")
-        else:
-            assert json.loads(read())["character_activity"]["last_reported_video_position_s"] == 17
+            # A fresh user click still starts the same film and reports its own progress.
+            again = (await watch(**payload))["id"]
+            assert original != again
+            assert await watch(id=again, position=17, event={"type": "progress"}) == {"ok": True}
+            assert library.watch_brief(again)["played"] and not library.watch_brief(original)["played"]
+            read = say(builtin, "看到哪了？")
+        assert json.loads(read())["character_activity"]["last_reported_video_position_s"] == 17
     finally:
         release.set()
         sock.inbox.put_nowait({"kind": "revoke"})

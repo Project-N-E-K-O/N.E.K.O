@@ -246,6 +246,12 @@ async def watch(request: Request):
             viewing = _viewing(data["lanlan_name"])
             started = viewing.selection_snapshot() if viewing is not None else None
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
+            if viewing is not None and not viewing.selected(identifier, started=started):
+                # A library entry alone is not permission to mount a stale movie.
+                # Old scenes mount every successful response, so fail closed there.
+                if data.get("report_superseded") is True:
+                    return {"status": "superseded"}
+                raise HTTPException(409, "Viewing session mismatch")
             # Read only now: two overlapping starts both waited above, and the
             # one that resumes second replaces what the first one set, not
             # what was there when both began.
@@ -253,8 +259,6 @@ async def watch(request: Request):
             # Both set before anything else can run: an event of the new video
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
-            if viewing is not None:
-                viewing.selected(identifier, started=started)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:

@@ -149,11 +149,13 @@ class Viewing:
     def selection_snapshot(self) -> tuple[int, Invitation | None]:
         return self._browser_choice, self.invitation
 
-    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None):
-        """A completed library request can replace only what it started over."""
+    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None) -> bool:
+        """Return false only when newer browser playback superseded this pick."""
         choice, invitation = started if started is not None else self.selection_snapshot()
-        if not self.owner.current() or self._browser_observed > choice:
-            return
+        if self._browser_observed > choice:
+            return False
+        if not self.owner.current():
+            return True  # standalone playback remains available without a role
         if self.invitation is invitation:
             self.withdraw_invitation()
         if self.browser is not None and self._browser_choice == choice:
@@ -161,6 +163,7 @@ class Viewing:
         # A newer invitation or ready channel can still be declined. Keep
         # this local movie until the browser's first actual playback sample.
         self.clear_local_source(identifier)
+        return True
 
     def record(self, identifier: str, kind: str, position: float, observed: float):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
