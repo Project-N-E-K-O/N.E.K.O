@@ -16,8 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from config import MAX_MULTIMODAL_TURN_IMAGES
-import main_logic.omni_realtime_client as omni_pkg
 from main_logic.omni_realtime_client import (
+    OmniRealtimeClient,
+    RealtimeImagePayloadTooLargeError,
     _protocol_capabilities,
     _response_arbiter,
     _responses,
@@ -33,7 +34,6 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
-OmniRealtimeClient = omni_pkg.OmniRealtimeClient
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PKG_DIR = _REPO_ROOT / "main_logic" / "omni_realtime_client"
@@ -502,7 +502,7 @@ async def test_external_turns_late_binding_sentinels(monkeypatch):
         multimodal_turn_delivery=_protocol_capabilities.MultimodalTurnDelivery.DIRECT_ATOMIC
     )
     ws_client._try_shrink_image_payload = lambda *_a: None
-    with pytest.raises(omni_pkg.RealtimeImagePayloadTooLargeError):
+    with pytest.raises(RealtimeImagePayloadTooLargeError):
         await ws_client.submit_multimodal_turn("look", _DUMMY_JPEG_B64, turn_id="t-ws")
 
 
@@ -547,7 +547,7 @@ async def test_gemini_quarantine_late_binding_sentinels(monkeypatch):
     client._tool_tasks = {pending_tool}
     client._TOOL_TASK_CANCEL_TIMEOUT_S = 0.01
     client._TOOL_BATCH_POLL_CEILING_S = 0.05
-    client._retired_tool_tasks = lambda: set()
+    client._retired_tool_tasks = set
     client._abandon_tool_calls_for_gemini_proactive = AsyncMock()
     try:
         settled = await client._settle_tools_before_gemini_proactive()

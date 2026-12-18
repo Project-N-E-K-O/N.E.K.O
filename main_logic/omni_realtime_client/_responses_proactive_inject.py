@@ -94,7 +94,7 @@ class _ResponseProactiveInjectMixin:
         if self._fatal_error_occurred:
             raise RuntimeError("realtime session has fatal_error_occurred set")
         if not text or not text.strip():
-            return
+            return None
 
         if self._is_gemini:
             # Symmetric with create_response → _create_response_gemini.
@@ -269,7 +269,7 @@ class _ResponseProactiveInjectMixin:
                 self._fire_task(
                     self._expire_gemini_proactive_outcome(outcome_token, 60.0)
                 )
-            return
+            return None
         # Qwen follows the WebSocket path documented above. Its older
         # function_call_output-only documentation is stale; do not restore a
         # Qwen exclusion without rechecking the live API.
