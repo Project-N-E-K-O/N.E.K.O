@@ -2036,7 +2036,9 @@ export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any
         var kind = BALL_MARK_OF_MODE[state.mode] || '';
         if (state.mode !== 'none') {
             var badge = ensureNekoPowerAskBadge(shell);
-            if (badge.getAttribute('data-kind') !== kind) {
+            // 记号里该有图标却还空着的也重画：图标登记表可能比这段脚本晚加载（chat.html 里就是），
+            // 那时只写上了 data-kind、没画出字形；不补这一条，同一种状态之后的刷新都会被跳过，记号一直是空圈
+            if (badge.getAttribute('data-kind') !== kind || (BALL_MARK_ICON[kind] && !badge.firstElementChild)) {
                 badge.setAttribute('data-kind', kind);
                 fillBallMark(badge, kind);
             }
