@@ -416,3 +416,108 @@ async def test_direct_admission_requires_signed_startup_and_live_drain(monkeypat
         finally:
             main.close()
             agent.close()
+
+
+def _turn_lane(monkeypatch, kind, ready):
+    from collections import OrderedDict
+
+    from app.agent_server import api_runtime
+
+    acks = []
+
+    async def acknowledge(_kind, _character, *, event_id):
+        acks.append(event_id)
+
+    name = "_turn_checks" if kind == "request" else "_turn_check_fallbacks"
+    seen = OrderedDict()
+    active = set()
+    monkeypatch.setattr(api_runtime, name + "_seen", seen)
+    monkeypatch.setattr(api_runtime, name + "_active", active, raising=False)
+    monkeypatch.setattr(api_runtime, "ready_host", ready)
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "_resolve_session_language", lambda _: "en")
+    monkeypatch.setattr(api_runtime, "_emit_main_event", acknowledge)
+    handler = getattr(api_runtime, "_handle_turn_check_" + kind)
+
+    async def send(event_id):
+        await handler({
+            "event_id": event_id, "lanlan_name": "test", "verdict": "unable",
+            "user_text": "fixture", "reply_text": "fixture",
+        })
+
+    return send, acks, seen, active
+
+
+@pytest.mark.parametrize("kind", ["request", "external_fallback"])
+async def test_turn_check_inflight_outlives_recent_ids_without_rejecting_new_work(monkeypatch, kind):
+    calls = 0
+    release = asyncio.Event()
+
+    async def check(**kwargs):
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready():
+        return SimpleNamespace(check_turn=check, complete_external_turn_check=check)
+
+    send, acks, seen, active = _turn_lane(monkeypatch, kind, ready)
+    tasks = [asyncio.create_task(send(str(i))) for i in range(257)]
+    try:
+        await _until(lambda: calls == 257)
+        assert calls == 257 and len(seen) == 256 and "0" not in seen
+        # Resend the oldest item as if its ACK had been lost.
+        tasks.append(asyncio.create_task(send("0")))
+        await _until(lambda: acks.count("0") == 2)
+        assert calls == 257 and acks.count("0") == 2
+        assert len(active) == 257
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert not active and len(seen) == 256
+
+
+@pytest.mark.parametrize("kind", ["request", "external_fallback"])
+@pytest.mark.parametrize("before_dispatch", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_turn_check_inflight_cleanup_preserves_retry_boundary(monkeypatch, kind, before_dispatch, cancel):
+    calls = 0
+    fail = True
+    entered = asyncio.Event()
+
+    async def interrupt():
+        entered.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise RuntimeError("fixture failure")
+
+    async def check(**kwargs):
+        nonlocal calls
+        calls += 1
+        if fail:
+            await interrupt()
+        return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready():
+        if fail and before_dispatch:
+            await interrupt()
+        return SimpleNamespace(check_turn=check, complete_external_turn_check=check)
+
+    send, acks, seen, active = _turn_lane(monkeypatch, kind, ready)
+    task = asyncio.create_task(send("same"))
+    await _until(entered.is_set)
+    if cancel:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+    assert not active
+    assert ("same" in seen) is not before_dispatch
+
+    fail = False
+    await send("same")
+    await _until(lambda: len(acks) == 2)
+    assert acks == ["same", "same"]
+    assert calls == 1 and not active
