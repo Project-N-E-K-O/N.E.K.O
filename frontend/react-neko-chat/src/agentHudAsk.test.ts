@@ -1,5 +1,5 @@
 // @ts-nocheck -- runs the page's own scripts from disk with Node's modules, which this package's types leave out
-import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask.js';
+import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask';
 import { createAgentTaskSync } from '../../app-shell/src/websocket/agent-task-sync';
 import { createAgentTasksHandlers } from '../../app-shell/src/websocket/handlers/agent-tasks';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The task HUD with the question of a task that waits for the user drawn under its row: the scripts as
 // the page loads them. static/common-ui-hud.js (AgentHUD) hands the tasks to the HUD's view
 // (static/agent-hud/agent-hud-view.js), which draws them with the style library's controls
-// (static/neko-ui.js); what a task asks is drawn and answered by frontend/app-shell/src/features/app-nekopower-ask.js.
+// (static/neko-ui.js); what a task asks is drawn and answered by frontend/app-shell/src/features/app-nekopower-ask.ts.
 // The system asks for reduced motion here, so the view puts everything in place at once (no Web Animations in jsdom).
 const read = (file) => readFileSync(resolve(process.cwd(), '../../' + file), 'utf8');
 const iconsSource = read('static/avatar/avatar-ui-icons.js');

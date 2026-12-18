@@ -1,30 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseChatMessage } from './message-schema';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { parseChatMessage, type MessageBlock, type PowerDetailRef as ChatDetailRef } from './message-schema';
+import type { AgentQuestion, AskBlock, AskView, NekoPowerAsk as Asks, PowerDetailRef, QuestionFrame } from '../../app-shell/src/features/nekopower-ask-types';
+import type { AskQuestion, GovernanceApprovalView, SettingChangeView } from './NekoPowerAskBlock';
 
-import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask.js';
+import { init as initAsk } from '../../app-shell/src/features/app-nekopower-ask';
 
-// The host side of the question cards (frontend/app-shell/src/features/app-nekopower-ask.js): the script the main
+// The host side of the question cards (frontend/app-shell/src/features/app-nekopower-ask.ts): the script the main
 // page loads, run here as it is. It draws the question inside a card of the task HUD, keeps the
 // cards of the chat window, and sends every answer.
 
-type Asks = {
-  render: (options: Record<string, unknown>) => HTMLElement;
-  receive: (frame: Record<string, unknown>) => void;
-  sync: () => Promise<void>;
-  view: (question: unknown) => Record<string, unknown>;
-  answer: (taskId: string, questionId: string, given: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  SETTLE_MS: number;
-  RECHECK_MS: number;
-  RECHECKS: number;
-  RECHECK_SLOW_MS: number;
-  READ_MS: number;
-  waiting: () => Promise<unknown[] | null>;
-};
 type Message = { id: string; blocks: Array<Record<string, unknown>> };
 
 const LONG = `cd D:/blog && npm run build -- ${'--flag '.repeat(30)}--last`;
 const permission = { kind: 'permission', id: 'q1', category: 'run_command', options: ['always', 'session', 'once', 'deny'],
-  detail: { command: 'npm test' }, line: 'run the command npm test', line_cut: false };
+  detail: { command: 'npm test' }, line: 'run the command npm test', line_cut: false } satisfies AgentQuestion;
 const confirmation = { kind: 'confirmation', id: 'q2', question: 'Send it to the group?' };
 const twoQuestions = { kind: 'questions', id: 'q4', questions: [
   { id: 'same', question: 'Deploy where?', options: ['Vercel', 'Not now'] },
@@ -87,6 +76,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   document.body.innerHTML = '';
+});
+
+it('keeps the HUD question and message payload compatible with the React chat renderer', () => {
+  expectTypeOf<AskBlock>().toExtend<Extract<MessageBlock, { type: 'nekopower_ask' }>>();
+  expectTypeOf<PowerDetailRef>().toEqualTypeOf<ChatDetailRef>();
+  expectTypeOf<AskView['questions']>().toExtend<AskQuestion[]>();
+  expectTypeOf<AskView['settingChange']>().toEqualTypeOf<SettingChangeView | null>();
+  expectTypeOf<AskView['governanceApproval']>().toEqualTypeOf<GovernanceApprovalView | null>();
+  asks.receive({ task_id: 'c1', question: confirmation });
+  expect(parseChatMessage(messages[0]).blocks[0]).toMatchObject({
+    type: 'nekopower_ask', questionId: confirmation.id, state: 'pending', question: confirmation,
+  });
 });
 
 describe('the question inside a card of the task HUD', () => {
@@ -598,7 +599,7 @@ describe('the question inside a card of the task HUD', () => {
 });
 
 describe('the cards of the chat window', () => {
-  const frame = (question: Record<string, unknown> | null, more: Record<string, unknown> = {}) =>
+  const frame = (question: AgentQuestion | null, more: Partial<QuestionFrame> = {}): QuestionFrame =>
     ({ type: 'nekopower_question', task_id: 'c1', title: 'build the site', question, question_id: '', ...more });
 
   it('shows a question as a message the chat can draw, once', () => {
@@ -1475,7 +1476,7 @@ describe('the cards of the chat window', () => {
   });
 
   it('routes cron_schedule permissions to heavy tier in HUD without exposing once approval', () => {
-    const cronAsk = {
+    const cronAsk: AgentQuestion = {
       kind: 'permission',
       id: 'q-cron-hud',
       category: 'cron_schedule',

@@ -1,5 +1,5 @@
 /**
- * app-agent.js — Agent integration module
+ * app-agent.ts — Agent integration module
  * Extracted from app.js lines 6786-8532.
  *
  * Provides:
@@ -19,19 +19,98 @@
  *   window.maybeShowContentFilterModal
  *   window.appAgent  (module namespace)
  */
-export function init() {
-    'use strict';
+type PopupState = 'IDLE' | 'CHECKING' | 'ONLINE' | 'OFFLINE' | 'PROCESSING';
+type AgentCapability = 'computer_use' | 'browser_use' | 'user_plugin';
+type AgentFlags = Partial<Record<'agent_enabled' | `${AgentCapability}_enabled`, boolean>>;
+type AgentCheckbox = HTMLInputElement & { _updateStyle?(): void };
+type AgentStatus = HTMLElement & { _statusResetTimer?: ReturnType<typeof setTimeout> };
 
-    const mod = {};
-    // Shared state & constants (populated by app-state.js)
-    // const S = window.appState;
-    // const C = window.appConst;
+interface HudTask {
+    status: 'running' | 'queued' | 'waiting_user' | 'completed' | 'failed' | 'cancelled' | 'blocked';
+    terminal_at?: number;
+    familiar?: { leveled?: boolean };
+    has_artifacts?: boolean;
+}
+
+interface AgentStateMachine {
+    _state: PopupState;
+    _operationSeq: number;
+    _checkSeq: number;
+    _lastCheckTime: number;
+    _cachedServerOnline: boolean | null;
+    _cachedFlags: AgentFlags | null;
+    _popupOpen: boolean;
+    _checkLock: boolean;
+    MIN_CHECK_INTERVAL: number;
+    getState(): PopupState;
+    nextSeq(): number;
+    isSeqExpired(seq: number): boolean;
+    nextCheckSeq(): number;
+    getCheckSeq(): number;
+    isCheckSeqExpired(seq: number): boolean;
+    transition(newState: PopupState, reason: string): void;
+    openPopup(): void;
+    closePopup(): void;
+    startOperation(): number;
+    endOperation(success: boolean, serverOnline?: boolean): void;
+    canCheck(): boolean;
+    recordCheck(): void;
+    releaseCheckLock(): void;
+    updateCache(serverOnline: boolean, flags?: AgentFlags | null): void;
+    isAgentActive(): boolean;
+    _updateUI(): void;
+}
+
+export interface AgentModule {
+    AgentPopupState: { [S in PopupState]: S };
+    setFloatingAgentStatus(message: string, status?: string): void;
+    maybeShowContentFilterModal(message: unknown): void;
+    checkToolServerHealth(): Promise<boolean>;
+    checkCapability(kind: AgentCapability, showError?: boolean): Promise<boolean>;
+    setupAgentCheckboxListeners(): void;
+    checkAndToggleTaskHUD(event?: Event): void;
+}
+
+// These services are installed at different template slots on Pet and Chat.
+declare const window: Pick<Window, 'addEventListener'> & {
+    appAgent: AgentModule;
+    agentStateMachine: AgentStateMachine;
+    _agentStatusSnapshot?: { flags?: AgentFlags } | null;
+    _agentTaskMap?: ReadonlyMap<string, HudTask>;
+    _agentTaskTimeUpdateInterval?: ReturnType<typeof setInterval> | null;
+    agent_ui_v2_state?: { optimistic?: AgentFlags };
+    t?(key: string, vars?: { name: string }): string;
+    showAlert?(message: string, title: string): void | Promise<unknown>;
+    isNekoGoodbyeModeActive?(): boolean;
+    isNekoGoodbyeResourceSuspendingOrSuspended?(): boolean;
+    initAgentUiV2?(): void;
+    NekoPluginViews?: { hasContent(): boolean };
+    AgentHUD?: {
+        createAgentTaskHUD?(): void;
+        showAgentTaskHUD(): void;
+        hideAgentTaskHUD?(): void;
+        tickTaskTimes?(): void;
+        isStickyTerminalTask?(task: HudTask): boolean;
+    };
+    stopAgentAvailabilityCheck(): void;
+    startAgentTaskPolling(): void;
+    stopAgentTaskPolling(): void;
+    updateTaskRunningTimes(): void;
+    checkAndToggleTaskHUD: AgentModule['checkAndToggleTaskHUD'];
+    setFloatingAgentStatus: AgentModule['setFloatingAgentStatus'];
+    maybeShowContentFilterModal: AgentModule['maybeShowContentFilterModal'];
+};
+
+export function init(): void {
+    'use strict';
 
     /**
      * Helper: find agent checkbox across Live2D / VRM / MMD / PNGTuber prefixes.
      * Only one model type is active at a time, so the first found wins.
      */
-    function getAgentEl(suffix) {
+    function getAgentEl(suffix: 'status'): HTMLElement | null;
+    function getAgentEl(suffix: 'master' | 'keyboard' | 'browser' | 'user-plugin'): AgentCheckbox | null;
+    function getAgentEl(suffix: string): HTMLElement | null {
         return document.getElementById('live2d-agent-' + suffix)
             || document.getElementById('vrm-agent-' + suffix)
             || document.getElementById('mmd-agent-' + suffix)
@@ -41,19 +120,18 @@ export function init() {
     // ====================================================================
     // Agent Popup State enum
     // ====================================================================
-    const AgentPopupState = {
+    const AgentPopupState: AgentModule['AgentPopupState'] = {
         IDLE: 'IDLE',
         CHECKING: 'CHECKING',
         ONLINE: 'ONLINE',
         OFFLINE: 'OFFLINE',
         PROCESSING: 'PROCESSING'
     };
-    mod.AgentPopupState = AgentPopupState;
 
     // ====================================================================
     // Agent State Machine
     // ====================================================================
-    const agentStateMachine = {
+    const agentStateMachine: AgentStateMachine = {
         _state: AgentPopupState.IDLE,
         _operationSeq: 0,
         _checkSeq: 0,
@@ -144,7 +222,7 @@ export function init() {
             const userPlugin = getAgentEl('user-plugin');
             const status = getAgentEl('status');
 
-            const syncUI = (cb) => {
+            const syncUI = (cb: AgentCheckbox) => {
                 if (cb && typeof cb._updateStyle === 'function') cb._updateStyle();
             };
 
@@ -218,25 +296,26 @@ export function init() {
     // ====================================================================
     // Module-level state
     // ====================================================================
-    let agentCheckInterval = null;
+    let agentCheckInterval: ReturnType<typeof setInterval> | null = null;
 
     // ====================================================================
     // Floating agent status helper
     // ====================================================================
-    function setFloatingAgentStatus(msg, taskStatus) {
+    function setFloatingAgentStatus(msg: string, taskStatus?: string) {
         ['live2d-agent-status', 'vrm-agent-status', 'mmd-agent-status', 'pngtuber-agent-status'].forEach(id => {
-            const statusEl = document.getElementById(id);
+            const statusEl: AgentStatus | null = document.getElementById(id);
             if (statusEl) {
                 statusEl.textContent = msg || '';
                 // 移除 data-i18n 防止语言刷新覆盖动态状态文本
                 statusEl.removeAttribute('data-i18n');
-                const colorMap = {
+                const colorMap: Partial<Record<string, string>> = {
                     completed: '#52c41a',
                     partial: '#faad14',
                     failed: '#ff4d4f',
                 };
-                if (taskStatus && colorMap[taskStatus]) {
-                    statusEl.style.color = colorMap[taskStatus];
+                const color = taskStatus && colorMap[taskStatus];
+                if (color) {
+                    statusEl.style.color = color;
                     clearTimeout(statusEl._statusResetTimer);
                     statusEl._statusResetTimer = setTimeout(() => {
                         statusEl.style.color = 'var(--neko-popup-accent, #2a7bc4)';
@@ -248,7 +327,6 @@ export function init() {
             }
         });
     }
-    mod.setFloatingAgentStatus = setFloatingAgentStatus;
     window.setFloatingAgentStatus = setFloatingAgentStatus;
 
     // ====================================================================
@@ -257,7 +335,7 @@ export function init() {
     let _contentFilterModalOpen = false;
     let _contentFilterModalCooldownUntil = 0;
 
-    function _isContentFilterError(text) {
+    function _isContentFilterError(text: unknown) {
         if (!text) return false;
         const s = String(text).toLowerCase();
         return (
@@ -271,7 +349,7 @@ export function init() {
         );
     }
 
-    function maybeShowContentFilterModal(rawMessage) {
+    function maybeShowContentFilterModal(rawMessage: unknown) {
         if (!_isContentFilterError(rawMessage)) return;
         if (typeof window.showAlert !== 'function') return;
 
@@ -292,7 +370,6 @@ export function init() {
                 _contentFilterModalOpen = false;
             });
     }
-    mod.maybeShowContentFilterModal = maybeShowContentFilterModal;
     window.maybeShowContentFilterModal = maybeShowContentFilterModal;
 
     // ====================================================================
@@ -312,12 +389,11 @@ export function init() {
         }
         return false;
     }
-    mod.checkToolServerHealth = checkToolServerHealth;
 
     // ====================================================================
     // Capability check
     // ====================================================================
-    async function checkCapability(kind, showError = true) {
+    async function checkCapability(kind: AgentCapability, showError = true) {
         const apis = {
             computer_use: { url: '/api/agent/computer_use/availability', nameKey: 'keyboardControl' },
             browser_use: { url: '/api/agent/browser_use/availability', nameKey: 'browserUse' },
@@ -328,7 +404,7 @@ export function init() {
         try {
             const r = await fetch(config.url);
             if (!r.ok) return false;
-            const j = await r.json();
+            const j: { ready: boolean; reasons?: string[] } = await r.json();
             if (!j.ready) {
                 if (showError) {
                     const name = window.t ? window.t(`settings.toggles.${config.nameKey}`) : config.nameKey;
@@ -341,7 +417,6 @@ export function init() {
             return false;
         }
     }
-    mod.checkCapability = checkCapability;
 
     // ====================================================================
     // Stop availability check (agentStateMachine.closePopup still calls it)
@@ -367,13 +442,12 @@ export function init() {
             }
         }
     };
-    mod.setupAgentCheckboxListeners = setupAgentCheckboxListeners;
 
     // ====================================================================
     // Agent Task HUD polling
     // ====================================================================
-    let agentTaskPollingInterval = null;
-    let agentTaskTimeUpdateInterval = null;
+    let agentTaskPollingInterval: ReturnType<typeof setInterval> | null = null;
+    let agentTaskTimeUpdateInterval: ReturnType<typeof setInterval> | null = null;
 
     function isGoodbyeAgentUiSuppressed() {
         try {
@@ -476,7 +550,7 @@ export function init() {
         const timeElements = taskList.querySelectorAll('[id^="task-time-"]');
         timeElements.forEach(timeEl => {
             const taskId = timeEl.id.replace('task-time-', '');
-            const card = document.querySelector(`.task-card[data-task-id="${taskId}"]`);
+            const card = document.querySelector<HTMLElement>(`.task-card[data-task-id="${taskId}"]`);
             if (!card) return;
 
             const startTimeStr = card.dataset.startTime;
@@ -493,21 +567,22 @@ export function init() {
     // ====================================================================
     // checkAndToggleTaskHUD
     // ====================================================================
-    function checkAndToggleTaskHUD(event) {
+    function getEl(ids: string[]): AgentCheckbox | null {
+        for (const id of ids) {
+            const el = document.getElementById(id);
+            if (el) return el as AgentCheckbox;
+        }
+        return null;
+    }
+
+    function checkAndToggleTaskHUD(event?: Event) {
         if (isGoodbyeAgentUiSuppressed()) {
             window.stopAgentTaskPolling();
             return;
         }
-        const getEl = (ids) => {
-            for (let id of ids) {
-                const el = document.getElementById(id);
-                if (el) return el;
-            }
-            return null;
-        };
-
-        const changedCheckbox = event && event.target && /^(live2d|vrm|mmd|pngtuber)-agent-taskhud$/.test(event.target.id)
-            ? event.target
+        const target = event?.target as AgentCheckbox | null | undefined;
+        const changedCheckbox = target && /^(live2d|vrm|mmd|pngtuber)-agent-taskhud$/.test(target.id)
+            ? target
             : null;
         const taskhudCheckbox = changedCheckbox || getEl(['live2d-agent-taskhud', 'vrm-agent-taskhud', 'mmd-agent-taskhud', 'pngtuber-agent-taskhud']);
         let taskhudOn = true;
@@ -533,13 +608,13 @@ export function init() {
 
         const flags = (snap && snap.flags && Object.keys(snap.flags).length > 0) ? snap.flags : machineFlags;
 
-        let optMaster = undefined;
+        let optMaster: boolean | undefined;
         if (window.agent_ui_v2_state && window.agent_ui_v2_state.optimistic) {
             const opt = window.agent_ui_v2_state.optimistic;
             if ('agent_enabled' in opt) optMaster = !!opt.agent_enabled;
         }
 
-        let isMasterOn = false;
+        let isMasterOn: boolean | null = false;
 
         const isUiInteractive = masterCheckbox && !masterCheckbox.disabled;
 
@@ -556,7 +631,7 @@ export function init() {
         } else {
             const LINGER_MS = 25000;
             const now = Date.now();
-            const isSticky = (t) => {
+            const isSticky = (t: HudTask) => {
                 if (window.AgentHUD && typeof window.AgentHUD.isStickyTerminalTask === 'function') {
                     return window.AgentHUD.isStickyTerminalTask(t);
                 }
@@ -594,7 +669,6 @@ export function init() {
     }
 
     window.checkAndToggleTaskHUD = checkAndToggleTaskHUD;
-    mod.checkAndToggleTaskHUD = checkAndToggleTaskHUD;
     window.updateTaskRunningTimes = updateTaskRunningTimes;
 
     // ====================================================================
@@ -602,14 +676,6 @@ export function init() {
     // ====================================================================
     window.addEventListener('live2d-floating-buttons-ready', () => {
         const bindHUD = () => {
-            const getEl = (ids) => {
-                for (let id of ids) {
-                    const el = document.getElementById(id);
-                    if (el) return el;
-                }
-                return null;
-            };
-
             const keyboardCheckbox = getEl(['live2d-agent-keyboard', 'vrm-agent-keyboard', 'mmd-agent-keyboard', 'pngtuber-agent-keyboard']);
             const browserCheckbox = getEl(['live2d-agent-browser', 'vrm-agent-browser', 'mmd-agent-browser', 'pngtuber-agent-browser']);
             const userPluginCheckbox = getEl(['live2d-agent-user-plugin', 'vrm-agent-user-plugin', 'mmd-agent-user-plugin', 'pngtuber-agent-user-plugin']);
@@ -646,5 +712,8 @@ export function init() {
     // ====================================================================
     // Expose module
     // ====================================================================
-    window.appAgent = mod;
+    window.appAgent = {
+        AgentPopupState, setFloatingAgentStatus, maybeShowContentFilterModal,
+        checkToolServerHealth, checkCapability, setupAgentCheckboxListeners, checkAndToggleTaskHUD,
+    };
 }

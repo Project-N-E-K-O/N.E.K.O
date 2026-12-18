@@ -857,8 +857,10 @@ test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () 
     assert.doesNotMatch(WS_SOURCE, /window\._agentTaskRemoveTimers\.delete\(id\);\s*\}, 10000\)/);
     assert.doesNotMatch(WS_SOURCE, /var LINGER_MS = 10000;/);
 
-    assert.match(AGENT_SOURCE, /const LINGER_MS = 25000;/);
-    assert.doesNotMatch(AGENT_SOURCE, /const LINGER_MS = 10000;/);
+    // esbuild can print the numeric literal as 25e3. Check the source spelling here.
+    const agentSource = readMigratedPartSource('static/app/app-agent.js', { repoRoot: ROOT, transpile: false });
+    assert.match(agentSource, /const LINGER_MS = 25000;/);
+    assert.doesNotMatch(agentSource, /const LINGER_MS = 10000;/);
 });
 
 test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () => {

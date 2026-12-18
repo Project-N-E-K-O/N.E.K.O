@@ -45,7 +45,9 @@ function loadAppAgent() {
   };
 
   const timers = [];
+  const storage = new Map();
   const context = {
+    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     window: windowObj,
     document: documentObj,
     console: { log() {}, warn() {}, error() {} },
@@ -92,4 +94,57 @@ test('F0587: exposes setFloatingAgentStatus and maybeShowContentFilterModal on w
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].title, 't:common.alert');
   assert.equal(alerts[0].msg, 't:agent.contentFilterError');
+});
+
+test('Agent popup keeps pending operations while closing and ignores superseded checks', () => {
+  const { windowObj } = loadAppAgent();
+  const machine = windowObj.agentStateMachine;
+  const states = windowObj.appAgent.AgentPopupState;
+  const master = { checked: false, disabled: false, title: '' };
+  windowObj.document.getElementById = (id) => id === 'pngtuber-agent-master' ? master : null;
+  assert.equal(machine.getState(), states.IDLE);
+  machine.openPopup();
+  assert.equal(machine.getState(), states.CHECKING);
+  assert.equal(master.disabled, true);
+  const earlier = machine.nextCheckSeq();
+  machine.nextCheckSeq();
+  assert.equal(machine.isCheckSeqExpired(earlier), true);
+  const operation = machine.startOperation();
+  machine.closePopup();
+  assert.equal(machine.getState(), states.PROCESSING);
+  assert.equal(machine.isSeqExpired(operation), false);
+  machine.endOperation(true);
+  assert.equal(master.disabled, false);
+  machine.updateCache(true, { agent_enabled: true });
+  assert.equal(machine.isAgentActive(), true);
+  machine.closePopup();
+  assert.equal(machine.getState(), states.IDLE);
+  assert.equal(master.disabled, true);
+});
+
+test('Task HUD honors user changes before optimistic master and cached flags', () => {
+  const { windowObj } = loadAppAgent();
+  const calls = [];
+  const hud = { id: 'mmd-agent-taskhud', checked: false };
+  const master = { checked: false, disabled: true };
+  windowObj.document.getElementById = (id) => {
+    if (id === hud.id) return hud;
+    return id === 'mmd-agent-master' ? master : null;
+  };
+  windowObj.startAgentTaskPolling = () => calls.push('show');
+  windowObj.stopAgentTaskPolling = () => calls.push('hide');
+  windowObj.agentStateMachine.updateCache(true, { agent_enabled: false });
+  windowObj.agent_ui_v2_state = { optimistic: { agent_enabled: true } };
+  windowObj.checkAndToggleTaskHUD({ target: hud });
+  windowObj.checkAndToggleTaskHUD();
+  assert.equal(hud.checked, false);
+  hud.checked = true;
+  windowObj.checkAndToggleTaskHUD({ target: hud });
+  windowObj.agent_ui_v2_state.optimistic = {};
+  windowObj.checkAndToggleTaskHUD();
+  windowObj._agentStatusSnapshot = { flags: { agent_enabled: true } };
+  windowObj.checkAndToggleTaskHUD();
+  master.disabled = false;
+  windowObj.checkAndToggleTaskHUD();
+  assert.deepEqual(calls, ['hide', 'hide', 'show', 'hide', 'show', 'hide']);
 });

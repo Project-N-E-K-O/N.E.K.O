@@ -15,7 +15,17 @@
  *   - `questions`: `questions` (each `{header?, header_key?, question, question_key?, question_params?, options?, multi_select?}`);
  *   - anything else (`report`): `question`, `details`; answered in words.
  */
-export function init() {
+import type {
+    AgentQuestion, Answer, AnswerResponse, AnswerResult, AskBlock, AskBox, AskButton, AskCard, AskChatHost,
+    AskControls, AskMessage, AskOption, AskQuestion, AskTarget, AskView, AskWindow, ButtonVariant, ChatMessage,
+    PowerDetailRef, QuestionFrame, QuestionsResponse, RenderOptions, SettingChangeView, SettingConflictWarning,
+    TranslationParams, WaitingQuestion, WaitingSnapshot,
+} from './nekopower-ask-types';
+
+declare const window: AskWindow;
+type InlineStyle = Partial<CSSStyleDeclaration>;
+
+export function init(): void {
     'use strict';
 
     var SETTLE_MS = 900;
@@ -32,14 +42,13 @@ export function init() {
     // How long what waits is read for, in milliseconds, the body of the answer included: a read
     // that never ends would keep every later one waiting on it, and nothing looked into.
     var READ_MS = 8000;
-    var WIDE_CHOICES = ['always', 'session'];
     var SETTING_CHOICES = ['once', 'deny'];
     // A command or path longer than this is not read at a glance: it is shown whole before an
     // approval that holds for more than this once is offered.
     var GLANCE_CHARS = 80;
     var SETTING_DIFF_LONG_CHARS = 80;
 
-    function tr(key, fallback, vars) {
+    function tr(key: string, fallback: string, vars?: TranslationParams): string {
         var arg = vars ? Object.assign({}, vars, { defaultValue: fallback }) : fallback;
         var text = '';
         try {
@@ -54,15 +63,15 @@ export function init() {
         } catch (_) { text = ''; }
         if (typeof text !== 'string' || !text || text === key) text = fallback;
         if (vars && typeof vars === 'object') {
-            text = text.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
+            text = text.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl?: string, sgl?: string) {
                 var name = dbl || sgl;
-                return Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
+                return name && Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match;
             });
         }
         return text;
     }
 
-    var WORDS = {
+    var WORDS: Record<string, [string, string]> = {
         title: ['agent.ask.title', '喵能力 · 等你回话'],
         always: ['agent.ask.always', '始终允许'],
         session: ['agent.ask.session', '这件事里都允许'],
@@ -94,13 +103,13 @@ export function init() {
         heavyQuestionsHint: ['agent.ask.heavyQuestionsHint', '包含多项选择，请在聊天窗中完成'],
         heavyQuestionsSummary: ['agent.ask.heavyQuestionsSummary', '{{count}} 个问题待确认']
     };
-    function word(name, vars) { return tr(WORDS[name][0], WORDS[name][1], vars); }
+    function word(name: string, vars?: TranslationParams) { return tr(WORDS[name][0], WORDS[name][1], vars); }
 
-    function text(value) { return typeof value === 'string' ? value.trim() : ''; }
+    function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 
     var PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
 
-    function formatRawSettingValue(value, field) {
+    function formatRawSettingValue(value: unknown, field?: string): string {
         if (value === null) {
             return tr('agent.ask.settings.defaultValue', 'Default');
         }
@@ -122,7 +131,7 @@ export function init() {
         try { return JSON.stringify(value); } catch (_) { return String(value); }
     }
 
-    function formatSettingValue(value, options) {
+    function formatSettingValue(value: unknown, options?: { inherited?: boolean; field: string }) {
         var opts = options && typeof options === 'object' ? options : null;
         if (opts && opts.inherited) {
             var defaultLabel = tr('agent.ask.settings.defaultValue', 'Default');
@@ -134,12 +143,12 @@ export function init() {
         return formatRawSettingValue(value, opts ? opts.field : '');
     }
 
-    function settingFieldLabel(field) {
+    function settingFieldLabel(field: string) {
         if (!field) return '';
         return tr('agent.ask.settings.settingKeys.' + field, field);
     }
 
-    function settingSummaryLine(settingChange) {
+    function settingSummaryLine(settingChange: SettingChangeView) {
         if (!settingChange) return '';
         var keyLabel = settingChange.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
         var head = keyLabel && settingChange.targetName
@@ -157,14 +166,14 @@ export function init() {
         return head ? (head + ': ' + changeText) : changeText;
     }
 
-    var DEFAULT_CONFLICT_LOCATIONS = {
+    var DEFAULT_CONFLICT_LOCATIONS: Partial<Record<string, string>> = {
         privacy_mode_blocks_vision: 'privacy',
         custom_prompt_conflicts_with_preset: 'character_editor',
         voice_incompatible_or_starting: 'api_settings'
     };
     var MISSING_LOCATION_SENTINEL = '__NEKO_MISSING_LOCATION__';
 
-    function settingConflictText(warning) {
+    function settingConflictText(warning: SettingConflictWarning) {
         var locId = warning.uiLocationId || DEFAULT_CONFLICT_LOCATIONS[warning.code] || '';
         var location = locId ? tr('agent.ask.settings.uiLocations.' + locId, locId) : '';
         if (location) {
@@ -181,7 +190,7 @@ export function init() {
         return rendered;
     }
 
-    function settingChangeOf(asked, detail) {
+    function settingChangeOf(asked: AgentQuestion, detail: NonNullable<AgentQuestion['detail']>): SettingChangeView | null {
         var raw = detail && detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change)
             ? detail.setting_change
             : null;
@@ -219,7 +228,7 @@ export function init() {
                     message: text(item.message)
                 };
             })
-            .filter(Boolean);
+            .filter(item => item !== null);
         var directWarning = text(raw.warning);
         if (directWarning && !conflictWarnings.some(function (item) { return item.message === directWarning; })) {
             conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
@@ -239,7 +248,7 @@ export function init() {
                     after: formatSettingValue(afterVal, { field: field })
                 };
             })
-            .filter(Boolean);
+            .filter(item => item !== null);
         var hasLongDiff = diffs.some(function (item) {
             return item.before.length > SETTING_DIFF_LONG_CHARS
                 || item.after.length > SETTING_DIFF_LONG_CHARS
@@ -260,49 +269,43 @@ export function init() {
         };
     }
 
-    function isPlanReviseOption(option, index, total) {
-        if (option && (option.role === 'revise' || option.value === 'revise')) return true;
-        if (option && (option.role === 'approve' || option.value === 'approve_keep' || option.value === 'approve_clear')) return false;
-        return total > 1 && index === total - 1;
-    }
-
     var PERMISSION_WORDING_PATTERN = /^[a-z0-9_]+$/;
     var ROLE_PRESET_PATTERN = /^[a-z_]+$/;
     var MISSING_PERMISSION_WORDING_SENTINEL = '__NEKO_MISSING_PERMISSION_WORDING__';
     var DEFAULT_PERMISSION_CUT_MARK = ' …[middle left out, not shown in full]… ';
 
-    function collapseInlineWs(value) {
+    function collapseInlineWs(value: unknown) {
         if (value === null || value === undefined) return '';
         return String(value).trim().replace(/\s+/g, ' ');
     }
 
-    function toI18nParams(raw) {
+    function toI18nParams(raw?: TranslationParams) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
         var keys = Object.keys(raw);
         if (!keys.length) return undefined;
-        var out = {};
+        var out: Record<string, string> = {};
         keys.forEach(function (k) {
             out[k] = raw[k] == null ? '' : String(raw[k]);
         });
         return out;
     }
 
-    function permissionPiece(raw, cut, parts, cutMark) {
+    function permissionPiece(raw: string | undefined, cut: boolean | undefined, parts: string[] | undefined, cutMark: string) {
         if (cut === true && Array.isArray(parts) && parts.length === 2) {
             return String(parts[0] == null ? '' : parts[0]) + cutMark + String(parts[1] == null ? '' : parts[1]);
         }
         return typeof raw === 'string' ? raw : '';
     }
 
-    function renderPermissionTemplate(key, fallback, params) {
+    function renderPermissionTemplate(key: string, fallback: string, params: Record<string, string>) {
         var keys = Object.keys(params || {});
         var joinedValues = keys.map(function (k) { return String(params[k]); }).join('\n');
         var nonce = '__NEKO_PERM_TOK_';
         while (joinedValues.indexOf(nonce) !== -1 || String(fallback || '').indexOf(nonce) !== -1) {
             nonce += '_';
         }
-        var tokenByKey = {};
-        var valueByToken = {};
+        var tokenByKey: Record<string, string> = {};
+        var valueByToken: Record<string, string> = {};
         keys.forEach(function (name) {
             var token = nonce + name + '__';
             tokenByKey[name] = token;
@@ -316,7 +319,7 @@ export function init() {
         });
     }
 
-    function localizedPermissionLine(asked) {
+    function localizedPermissionLine(asked: AgentQuestion) {
         var wording = text(asked && asked.wording);
         if (!wording || !PERMISSION_WORDING_PATTERN.test(wording)) return '';
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
@@ -354,9 +357,9 @@ export function init() {
     }
 
     /** The questions of an `ask_user_question` call, each named by where it stands among them. */
-    function questionsOf(question) {
-        var list = Array.isArray(question && question.questions) ? question.questions : [];
-        var made = [];
+    function questionsOf(question: AgentQuestion) {
+        var list = Array.isArray(question?.questions) ? question.questions : [];
+        var made: AskQuestion[] = [];
         list.forEach(function (item, index) {
             if (!item || typeof item !== 'object') return;
             var options = (Array.isArray(item.options) ? item.options : []).map(function (option) {
@@ -369,7 +372,7 @@ export function init() {
                     var descriptionKey = text(option.description_key);
                     var description = descriptionKey ? tr(descriptionKey, rawDesc) : rawDesc;
                     var role = text(option.role);
-                    var built = { label: label, description: description, role: role };
+                    var built: AskOption = { label: label, description: description, role: role };
                     if (value) built.value = value;
                     if (labelKey) built.labelKey = labelKey;
                     if (descriptionKey) built.descriptionKey = descriptionKey;
@@ -384,7 +387,7 @@ export function init() {
             var questionKey = text(item.question_key);
             var questionParams = toI18nParams(item.question_params);
             var questionText = questionKey ? tr(questionKey, rawQuestion, questionParams) : rawQuestion;
-            var entry = {
+            var entry: AskQuestion = {
                 id: String(index),
                 header: header,
                 text: questionText,
@@ -407,13 +410,13 @@ export function init() {
      * The same as `saidHere` in frontend/react-neko-chat/src/NekoPowerAskBlock.tsx: what is
      * changed in one is changed in the other.
      */
-    function saidHere(asked) {
+    function saidHere(asked: AgentQuestion) {
         var localized = localizedPermissionLine(asked);
         return { line: localized || text(asked.line), cut: asked.line_cut === true };
     }
 
     /** What a question is shown and answered by. */
-    function view(question) {
+    function view(question?: AgentQuestion | null): AskView {
         var asked = question && typeof question === 'object' ? question : {};
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
         var settingChange = settingChangeOf(asked, detail);
@@ -449,7 +452,7 @@ export function init() {
             return true;
         });
         var questions = questionsOf(asked);
-        var shape = options.length ? 'permission'
+        var shape: AskView['shape'] = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
                 : questions.some(function (item) { return item.options.length; }) ? 'questions' : 'words';
         var requireWholeBeforeApprove = shape === 'permission' && asked.category === 'cron_schedule';
@@ -514,7 +517,7 @@ export function init() {
      *   - 'words': free-text-only ask (report(waiting) / optionless question) — 1-line input + Send + Detail, no Deny button;
      *   - 'heavy': plan approval, permission requiring full inspection or plugin_dependencies, multi-question or multi-select — 2-line summary + Focus Chat + Detail + optional Deny.
      */
-    function classifyHudTier(question, shown) {
+    function classifyHudTier(question: AgentQuestion, shown?: AskView): 'light' | 'words' | 'heavy' {
         var asked = question && typeof question === 'object' ? question : {};
         var s = shown || view(asked);
         if (s.planApproval || Boolean(s.planText)) return 'heavy';
@@ -551,13 +554,14 @@ export function init() {
     }
 
     /** What an answer reads as once it is given: the button that was pressed, the words. */
-    function shownAnswer(given, shown) {
-        var parts = [];
+    function shownAnswer(given: Answer, shown?: AskView) {
+        var parts: string[] = [];
         if (given.choice && WORDS[given.choice]) parts.push(word(given.choice));
         var questions = shown && Array.isArray(shown.questions) ? shown.questions : null;
-        Object.keys(given.selected || {}).forEach(function (key) {
+        var selections = given.selected || {};
+        Object.keys(selections).forEach(function (key) {
             var q = questions ? questions.find(function (item) { return item && item.id === key; }) : null;
-            var pickedValues = given.selected[key] || [];
+            var pickedValues = selections[key] || [];
             pickedValues.forEach(function (val) {
                 var matched = q && Array.isArray(q.options)
                     ? q.options.find(function (opt) { return opt && ((opt.value || opt.label) === val); })
@@ -570,8 +574,8 @@ export function init() {
         return parts.join(' · ');
     }
 
-    async function mutationHeaders(anew) {
-        var headers = { 'Content-Type': 'application/json' };
+    async function mutationHeaders(anew: boolean) {
+        var headers: Record<string, string> = { 'Content-Type': 'application/json' };
         var security = window.nekoLocalMutationSecurity;
         // The page reads its token once and keeps it: asked for anew where the server turned
         // that one down (the read failed, or it is of an earlier launch).
@@ -591,33 +595,34 @@ export function init() {
      * answered, taken back or replaced meanwhile; `noteLost` when the answer is in and the
      * sentence added to it was not taken.
      */
-    async function answer(taskId, questionId, given) {
-        var body = { question_id: questionId || undefined };
+    async function answer(taskId: string, questionId: string, given: Answer): Promise<AnswerResult> {
+        var body: Answer & { question_id?: string } = { question_id: questionId || undefined };
         if (given.choice) body.choice = given.choice;
         if (text(given.text)) body.text = text(given.text);
         if (text(given.note)) body.note = text(given.note);
-        var selected = {};
-        Object.keys(given.selected || {}).forEach(function (key) {
-            if (given.selected[key] && given.selected[key].length) selected[key] = given.selected[key];
+        var selected: Record<string, string[]> = {};
+        var selections = given.selected || {};
+        Object.keys(selections).forEach(function (key) {
+            if (selections[key] && selections[key].length) selected[key] = selections[key];
         });
         if (Object.keys(selected).length) body.selected = selected;
         // At most ANSWER_MS in all, the token (asked for anew, maybe) included: one that never
         // comes does not keep the answer waiting either. Given up, the request is cut off, and
         // one not sent yet is not sent later.
-        var send = async function (anew) {
+        var send = async function (anew: boolean) {
             var gate = typeof AbortController === 'function' ? new AbortController() : null;
-            var timer = null;
-            var late = new Promise(function (_, fail) {
+            var timer: ReturnType<typeof setTimeout> | undefined;
+            var late = new Promise<never>(function (_, fail) {
                 timer = setTimeout(function () {
                     if (gate) gate.abort();
                     fail(new Error('no reply to the answer in time'));
                 }, ANSWER_MS);
             });
             var work = (async function () {
-                var init = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
+                var init: RequestInit = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
                 var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
-                var said = null;
+                var said: AnswerResponse | null = null;
                 try { said = await sent.json(); } catch (_) { said = null; }
                 return { response: sent, result: said };
             })();
@@ -656,12 +661,12 @@ export function init() {
         return waits ? { ok: false, stale: false, noteLost: false } : { ok: false, stale: false, noteLost: false, gone: true };
     }
 
-    function isLocalTaskId(taskId) {
+    function isLocalTaskId(taskId: string) {
         var id = String(taskId || '');
         return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
     }
 
-    function isSelfSettingsAsk(options, shown) {
+    function isSelfSettingsAsk(options: AskTarget, shown?: AskView) {
         var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
         var questionId = text(shown && shown.id);
         return taskId.indexOf('self-settings:') === 0
@@ -669,17 +674,17 @@ export function init() {
             || Boolean(shown && shown.isSelfSetting);
     }
 
-    function isGovernanceApprovalAsk(options, shown) {
+    function isGovernanceApprovalAsk(options: AskTarget, shown?: AskView) {
         var taskId = text(options && options.taskId != null ? String(options.taskId) : '');
         return taskId.indexOf('approval:') === 0 || Boolean(shown && shown.isGovernanceApproval);
     }
 
-    function isGovernanceTaskId(taskId) {
+    function isGovernanceTaskId(taskId: string) {
         return typeof taskId === 'string' && taskId.indexOf('approval:') === 0;
     }
 
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
-    async function whetherWaits(taskId, questionId) {
+    async function whetherWaits(taskId: string, questionId: string): Promise<boolean | null> {
         var snapshot = await readWaiting();
         if (!snapshot) return null;
         var found = snapshot.rows.some(function (row) {
@@ -696,7 +701,7 @@ export function init() {
      * `settled(false)` once it waits no more. Not given up while `wanted` says somebody still
      * wants to know (the card is there), only looked into less often after a while.
      */
-    function lookInto(taskId, questionId, wanted, settled, tried) {
+    function lookInto(taskId: string, questionId: string, wanted: () => boolean, settled: (waiting: boolean) => void, tried?: number) {
         var looks = tried || 0;
         setTimeout(function () {
             if (!wanted()) return;
@@ -709,24 +714,24 @@ export function init() {
     }
 
     /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
-    async function readWaiting() {
+    async function readWaiting(): Promise<WaitingSnapshot | null> {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
-        var timer = null;
+        var timer: ReturnType<typeof setTimeout> | undefined;
         // Given up on after a while: not read, which is not the same as nothing waiting.
-        var deadline = new Promise(function (resolve) {
+        var deadline = new Promise<null>(function (resolve) {
             timer = setTimeout(function () {
                 if (gate) gate.abort();
                 resolve(null);
             }, READ_MS);
         });
-        var fetchOpts = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
+        var fetchOpts: RequestInit = gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' };
         var read = (async function () {
             try {
                 var response = await fetch('/api/agent/questions', fetchOpts);
                 if (response.ok) {
-                    var result = await response.json();
+                    var result: QuestionsResponse = await response.json();
                     return {
-                        rows: Array.isArray(result && result.questions) ? result.questions : [],
+                        rows: Array.isArray(result?.questions) ? result.questions : [],
                         agentUnreadable: Boolean(result && result.agent_unreadable),
                         governanceUnavailable: Boolean(result && result.governance_unavailable)
                     };
@@ -736,9 +741,9 @@ export function init() {
                 // while agentUnreadable prevents wiping existing task cards.
                 var localResponse = await fetch('/api/agent/questions?local_only=1', fetchOpts);
                 if (!localResponse.ok) return null;
-                var localResult = await localResponse.json();
+                var localResult: QuestionsResponse = await localResponse.json();
                 return {
-                    rows: Array.isArray(localResult && localResult.questions) ? localResult.questions : [],
+                    rows: Array.isArray(localResult?.questions) ? localResult.questions : [],
                     agentUnreadable: true,
                     governanceUnavailable: true
                 };
@@ -761,7 +766,7 @@ export function init() {
     // The question inside a card of the task HUD: plain DOM, styled as the HUD styles itself.
     // ------------------------------------------------------------------------------------
 
-    function el(tag, style, content) {
+    function el<K extends keyof HTMLElementTagNameMap>(tag: K, style?: InlineStyle | null, content?: string) {
         var node = document.createElement(tag);
         if (style) Object.assign(node.style, style);
         if (content != null) node.textContent = content;
@@ -778,7 +783,7 @@ export function init() {
     var PLAIN = { borderColor: 'var(--neko-popup-border-color, rgba(0, 0, 0, 0.18))', color: 'var(--neko-popup-text-sub, #666)' };
     var ROW = { display: 'flex', flexWrap: 'wrap', gap: '4px' };
 
-    function buildDetailRef(options, shown) {
+    function buildDetailRef(options: AskTarget, shown?: AskView): PowerDetailRef | null {
         // Self-settings and messenger governance approval cards are not familiar commissions:
         // never route them to CommissionDetail.vue (which would 404).
         if (isSelfSettingsAsk(options, shown) || isGovernanceApprovalAsk(options, shown)) return null;
@@ -794,7 +799,7 @@ export function init() {
         };
     }
 
-    function openDetailFromAsk(options, shown) {
+    function openDetailFromAsk(options: AskTarget, shown: AskView) {
         var ref = buildDetailRef(options, shown);
         if (!ref) return false;
         if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
@@ -822,7 +827,7 @@ export function init() {
         return true;
     }
 
-    function focusChatForApproval(options, shown) {
+    function focusChatForApproval(options: AskTarget, shown?: AskView) {
         if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
             window.nekoPet.focusChatWindow({
                 reason: 'heavy_ask',
@@ -844,7 +849,7 @@ export function init() {
         return false;
     }
 
-    function extractConciseQuestionText(shown) {
+    function extractConciseQuestionText(shown: AskView) {
         if (shown.planApproval || shown.planText) {
             var trimmedPlan = shown.planText ? shown.planText.trim() : '';
             var firstQuestion = shown.questions && shown.questions[0] ? shown.questions[0] : null;
@@ -886,12 +891,12 @@ export function init() {
      * what came of it. Without `look` it is drawn as before, with inline styles.
      * The returned node always exposes `box.settle()`.
      */
-    function render(options) {
+    function render(options: RenderOptions): AskBox {
         var shown = view(options.question);
         var tier = classifyHudTier(options.question, shown);
-        var nk = options.look === 'nk' && Boolean(window.NekoUI && typeof window.NekoUI.createButton === 'function');
+        var nk = options.look === 'nk' && typeof window.NekoUI?.createButton === 'function' ? window.NekoUI : null;
         // Inline styles of the old look; the new look styles by class.
-        var css = function (style) { return nk ? null : style; };
+        var css = function (style: InlineStyle) { return nk ? null : style; };
         var box = el('div', css({ display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px', fontSize: '12px', lineHeight: '1.45' }));
         box.className = nk ? 'task-ask nkh-askbox' : 'task-ask';
         box.dataset.questionId = shown.id;
@@ -915,12 +920,12 @@ export function init() {
         var settingDiffOpen = Boolean(
             settingChange && (hasApproveButton || settingChange.isPersona || !settingChange.hasLongDiff)
         );
-        var buttons = [];
-        var input = null;
+        var buttons: AskButton[] = [];
+        var input: HTMLInputElement | null = null;
         // New look: the answer that was taken. Its button stays lit (a disabled primary button is
         // drawn unlit), the others are faded by the HUD while it folds the question away.
         var taken = false;
-        var pressed = null;
+        var pressed: AskButton | null = null;
 
         function refresh() {
             buttons.forEach(function (btn) {
@@ -950,10 +955,13 @@ export function init() {
         }
         // kind: the style library's button for the new look (primary / secondary / ghost);
         // style: the inline style of the old look.
-        function button(label, style, press, navOnly, kind, iconName) {
-            var node;
+        function button(
+            label: string, style: InlineStyle | null, press: (node: AskButton) => void,
+            navOnly: boolean, kind: ButtonVariant, iconName?: string,
+        ) {
+            var node: AskButton;
             if (nk) {
-                node = window.NekoUI.createButton({ label: label, variant: kind || 'secondary', size: 'sm', icon: iconName });
+                node = nk.createButton({ label: label, variant: kind || 'secondary', size: 'sm', icon: iconName });
             } else {
                 node = el('button', Object.assign({}, BUTTON, style || {}), label);
                 node.type = 'button';
@@ -966,7 +974,7 @@ export function init() {
         }
         // The same in the new look: which setting and how risky on one line, the warnings as lines
         // with a dot, the changes before and after in a soft box that opens and closes.
-        function buildSettingChangeBlockNk() {
+        function buildSettingChangeBlockNk(ui: AskControls) {
             var settingWrap = el('div');
             settingWrap.className = 'task-ask-setting';
             settingWrap.dataset.askSetting = 'true';
@@ -989,7 +997,7 @@ export function init() {
                 }
                 settingWrap.appendChild(metaRow);
             }
-            var warnings = [];
+            var warnings: Array<{ code: string; text: string }> = [];
             (settingChange ? settingChange.conflictWarnings : []).forEach(function (warning) {
                 warnings.push({ code: warning.code, text: settingConflictText(warning) });
             });
@@ -1039,7 +1047,7 @@ export function init() {
                         ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
                         : tr('agent.ask.settings.diffToggleShow', 'Show changes');
                 };
-                var diffToggle = window.NekoUI.createButton({ label: toggleLabel(), variant: 'secondary', size: 'sm' });
+                var diffToggle = ui.createButton({ label: toggleLabel(), variant: 'secondary', size: 'sm' });
                 diffToggle.dataset.askSettingDiff = 'toggle';
                 diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
                 diffToggle.addEventListener('click', function () {
@@ -1059,7 +1067,7 @@ export function init() {
         }
         function buildSettingChangeBlock() {
             if (!settingChange && !personaDiffMissing) return null;
-            if (nk) return buildSettingChangeBlockNk();
+            if (nk) return buildSettingChangeBlockNk(nk);
             var settingWrap = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' });
             settingWrap.className = 'task-ask-setting';
             settingWrap.dataset.askSetting = 'true';
@@ -1089,7 +1097,7 @@ export function init() {
                 settingWrap.appendChild(metaRow);
             }
 
-            var warnings = [];
+            var warnings: Array<{ code: string; text: string }> = [];
             (settingChange ? settingChange.conflictWarnings : []).forEach(function (warning) {
                 warnings.push({ code: warning.code, text: settingConflictText(warning) });
             });
@@ -1176,7 +1184,7 @@ export function init() {
 
             return settingWrap;
         }
-        async function give(given, node) {
+        async function give(given: Answer, node: AskButton) {
             if (busy || done || settling || unknown || taken) return;
             if (personaDiffMissing && given && given.choice && given.choice !== 'deny') return;
             // The new look: whoever shows it lights the pressed button first, and may say not now
@@ -1308,7 +1316,7 @@ export function init() {
                     quickRow.appendChild(node);
                 });
             } else if (shown.shape === 'confirmation') {
-                [['yes', null], ['no', DENY]].forEach(function (pair) {
+                ([['yes', null], ['no', DENY]] as const).forEach(function (pair) {
                     var node = button(word(pair[0]), pair[1], function (pressedNode) { give({ choice: pair[0] }, pressedNode); },
                         false, pair[0] === 'no' ? 'ghost' : 'secondary');
                     node.dataset.confirm = pair[0];
@@ -1320,7 +1328,7 @@ export function init() {
                 singleQ.options.forEach(function (option) {
                     var submitValue = option.value || option.label;
                     var node = button(option.label, null, function (pressedNode) {
-                        var selected = {};
+                        var selected: Record<string, string[]> = {};
                         selected[singleQ.id] = [submitValue];
                         give({ selected: selected }, pressedNode);
                     }, false, 'secondary');
@@ -1343,7 +1351,7 @@ export function init() {
             var say = el('div', css({ display: 'flex', gap: '4px', alignItems: 'center' }));
             if (nk) {
                 say.className = 'nkh-ask__reply';
-                var field = window.NekoUI.createField({ placeholder: word('reply'), ariaLabel: word('reply'), width: '100%' });
+                var field = nk.createField({ placeholder: word('reply'), ariaLabel: word('reply'), width: '100%' });
                 input = field.input;
                 input.classList.add('task-ask-input');
                 say.appendChild(field.element);
@@ -1360,13 +1368,14 @@ export function init() {
                 say.appendChild(input);
             }
 
-            var send;
+            var send: AskButton;
+            const wordsInput = input;
             var sendWords = function () {
-                if (!text(input.value)) {
-                    if (nk) { try { input.focus({ preventScroll: true }); } catch (_) {} }
+                if (!text(wordsInput.value)) {
+                    if (nk) { try { wordsInput.focus({ preventScroll: true }); } catch (_) {} }
                     return;
                 }
-                give({ text: input.value }, send);
+                give({ text: wordsInput.value }, send);
             };
             // 「发送」 is the main button of a typed answer.
             send = button(word('send'), null, sendWords, false, 'primary');
@@ -1453,7 +1462,7 @@ export function init() {
         status.setAttribute('role', 'status');
         box.appendChild(status);
 
-        var settleTimer = null;
+        var settleTimer: ReturnType<typeof setTimeout> | undefined;
         function settle() {
             settling = true;
             refresh();
@@ -1461,9 +1470,9 @@ export function init() {
             settleTimer = setTimeout(function () { settling = false; refresh(); }, SETTLE_MS);
         }
         if (settling) settle();
-        box.settle = settle;
+        const askBox = Object.assign(box, { settle });
         refresh();
-        return box;
+        return askBox;
     }
 
     // ------------------------------------------------------------------------------------
@@ -1472,25 +1481,25 @@ export function init() {
 
     var PREFIX = 'nekopower-ask-';
     // By task: the card of what it asks now (`{message, questionId}`); the cards are the chat's to keep.
-    var open = new Map();
-    var queued = [];
+    var open = new Map<string, AskCard>();
+    var queued: Array<Parameters<typeof show>> = [];
     // The ids of questions whose cards were closed or answered here (the latest few hundred): a
     // report of one of them that arrives late (it was on its way as the answer came) shows no card.
-    var over = [];
+    var over: string[] = [];
     // The cards whose answers are on their way, by task and question, whatever became of the
     // card meanwhile (taken out of the chat as the page was turned to another character, and
     // turned back): a question shown again while its answer is on its way is that card, as it
     // stands, and not a new one to be answered a second time.
-    var flying = new Map();
-    function isOver(questionId) { return Boolean(questionId) && over.indexOf(questionId) !== -1; }
-    function setOver(questionId) {
+    var flying = new Map<string, AskCard>();
+    function isOver(questionId: string) { return Boolean(questionId) && over.indexOf(questionId) !== -1; }
+    function setOver(questionId: string) {
         if (!questionId || isOver(questionId)) return;
         over.push(questionId);
         if (over.length > 300) over.shift();
     }
     // When each task was last told of by the page's connection (a count, not a time): what a read
     // that began before that says of the task is older, and is not gone by.
-    var told = new Map();
+    var told = new Map<string, { at: number; whole: number; closed: string }>();
     var tellings = 0;
 
     function character() {
@@ -1502,7 +1511,7 @@ export function init() {
         return api && typeof api.appendMessage === 'function' && typeof api.updateMessage === 'function' ? api : null;
     }
     /** Whether the chat still has a message; true where that cannot be told. */
-    function inChat(api, messageId) {
+    function inChat(api: AskChatHost, messageId: string) {
         try {
             var state = typeof api.getState === 'function' ? api.getState() : null;
             if (!state || !Array.isArray(state.messages)) return true;
@@ -1511,7 +1520,7 @@ export function init() {
             return true;
         }
     }
-    function patch(card, changes) {
+    function patch(card: AskCard, changes: Partial<Pick<AskBlock, 'state' | 'answer' | 'notice'>>) {
         var api = host();
         card.message = Object.assign({}, card.message, {
             blocks: [Object.assign({}, card.message.blocks[0], changes)]
@@ -1521,7 +1530,7 @@ export function init() {
         if (api) api.updateMessage(card.message.id, { blocks: card.message.blocks });
     }
     /** Close the card of a task's question: all of that task's, or the one that asked `questionId`. */
-    function close(taskId, questionId) {
+    function close(taskId: string, questionId?: string) {
         queued = queued.filter(function (args) {
             if (args[0] !== taskId || (questionId && view(args[2]).id !== questionId)) return true;
             // One that only waited for the window is over like the rest: a late report of it is not shown.
@@ -1534,9 +1543,9 @@ export function init() {
         } else {
             // Whatever the task asked is over: also what its card was taken out of the chat
             // with (an answer on its way, or one nothing is known of), which is not put back.
-            Array.from(flying.keys()).forEach(function (key) {
+            Array.from(flying.entries()).forEach(function ([key, sent]) {
                 if (key.indexOf(taskId + ':') !== 0) return;
-                setOver(flying.get(key).questionId);
+                setOver(sent.questionId);
                 flying.delete(key);
             });
         }
@@ -1552,14 +1561,14 @@ export function init() {
         patch(card, card.looking ? { state: 'closed', notice: word('goneUnsure') } : { state: 'closed' });
     }
     /** Whether something is of another character than `mine`, the one this page is with. */
-    function ofAnother(mine, name) {
+    function ofAnother(mine: string, name?: string) {
         return Boolean(mine && name && name !== mine);
     }
     /**
      * Take the card of a task out of the chat without its question being over: it is another
      * character's, and waits on her page (it got here while the page was being turned to this one).
      */
-    function takeAway(taskId) {
+    function takeAway(taskId: string) {
         var card = open.get(taskId);
         if (!card) return;
         open.delete(taskId);
@@ -1567,7 +1576,7 @@ export function init() {
         if (api && typeof api.removeMessage === 'function') api.removeMessage(card.message.id);
         else if (card.message.blocks[0].state === 'pending' || card.message.blocks[0].state === 'sending') patch(card, { state: 'closed' });
     }
-    function show(taskId, title, question, route, whose) {
+    function show(taskId: string, title: string | undefined, question: AgentQuestion, route?: string, whose?: string) {
         var shown = view(question);
         // Before anything is let go of for it: a late report of a question that is over must not
         // take the place of the next one, which waits for the window.
@@ -1616,9 +1625,9 @@ export function init() {
         // A task asks one thing at a time. A new question of it is shown: whatever else an
         // answer of this task is on its way to (its card out of the chat) is over, and a late
         // report of that one does not take the place of this one.
-        Array.from(flying.keys()).forEach(function (key) {
+        Array.from(flying.entries()).forEach(function ([key, sent]) {
             if (key.indexOf(taskId + ':') !== 0) return;
-            setOver(flying.get(key).questionId);
+            setOver(sent.questionId);
             flying.delete(key);
         });
         var now = new Date();
@@ -1629,7 +1638,7 @@ export function init() {
                 : (shown.isGovernanceApproval
                     ? tr('agent.ask.governance.title', text(title) || 'Approval required')
                     : text(title)));
-        var message = {
+        var message: AskMessage = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',
             author: word('title'),
@@ -1645,9 +1654,10 @@ export function init() {
     }
 
     /** A `nekopower_question` frame of the main server: a question to show, or (none) one that is over. */
-    function receive(frame) {
+    function receive(frame: QuestionFrame) {
         if (!frame || !frame.task_id) return;
-        var closing = !frame.question || typeof frame.question !== 'object';
+        const question = frame.question;
+        const closing = !question || typeof question !== 'object';
         // What a question that is over was (its report came late): not shown, and nothing new
         // of its task, so what is read of the task meanwhile stands.
         if (!closing && isOver(view(frame.question).id)) return;
@@ -1669,12 +1679,17 @@ export function init() {
             takeAway(String(frame.task_id));
             return;
         }
-        show(String(frame.task_id), frame.title, frame.question, frame.route, frame.lanlan_name);
+        show(String(frame.task_id), frame.title, question, frame.route, frame.lanlan_name);
     }
 
-    var syncing = null;
+    var syncing: Promise<void> | null = null;
     var again = false;
     var restoringWebAsk = false;
+
+    function isAskMessage(message: ChatMessage): message is AskMessage {
+        return !!message && Array.isArray(message.blocks) && message.blocks[0]?.type === 'nekopower_ask';
+    }
+
     /**
      * Adopt ask cards already present in the chat window (for example after Electron hands chat
      * history over between compact and full windows, or Web mode restores answered cards).
@@ -1682,14 +1697,13 @@ export function init() {
     function rehydrateFromChat() {
         var api = host();
         if (!api || typeof api.getState !== 'function') return;
-        var state = null;
+        var state: { messages?: ChatMessage[] } | null = null;
         try { state = api.getState(); } catch (_) { state = null; }
         var list = state && Array.isArray(state.messages) ? state.messages : [];
         if (!list.length) return;
         list.forEach(function (message) {
-            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return;
+            if (!isAskMessage(message)) return;
             var block = message.blocks[0];
-            if (!block || block.type !== 'nekopower_ask') return;
             var taskId = String(block.taskId || '');
             var questionId = text(block.questionId);
             if (block.state === 'answered' || block.state === 'closed') {
@@ -1705,9 +1719,8 @@ export function init() {
         });
         for (var i = list.length - 1; i >= 0; i -= 1) {
             var message = list[i];
-            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) continue;
+            if (!isAskMessage(message)) continue;
             var block = message.blocks[0];
-            if (!block || block.type !== 'nekopower_ask') continue;
             if (block.state !== 'pending' && block.state !== 'sending') continue;
             var taskId = String(block.taskId || '');
             var questionId = text(block.questionId);
@@ -1728,7 +1741,7 @@ export function init() {
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
-    function sync() {
+    function sync(): Promise<void> {
         var api = host();
         if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
             restoringWebAsk = true;
@@ -1752,7 +1765,7 @@ export function init() {
                 var rows = snapshot.rows;
                 var agentUnreadable = snapshot.agentUnreadable;
                 var governanceUnavailable = snapshot.governanceUnavailable;
-                var asked = new Map();
+                var asked = new Map<string, WaitingQuestion>();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
                 });
@@ -1760,18 +1773,20 @@ export function init() {
                 // is over): the read is older than that, and is not gone by for the task. That one
                 // named question of it is over is no such word: that one is closed already, and
                 // the others of the task are as the read says.
-                var fresh = function (taskId) { return (told.get(taskId) || { whole: 0 }).whole > since; };
+                var fresh = function (taskId: string) { return (told.get(taskId) || { whole: 0 }).whole > since; };
                 // For what the read says a task asks: nor where that very question was closed since.
-                var newerThan = function (taskId, questionId) {
+                var newerThan = function (taskId: string, questionId: string) {
                     var said = told.get(taskId);
                     return fresh(taskId) || Boolean(said && said.at > since && said.closed === questionId);
                 };
                 Array.from(open.keys()).forEach(function (taskId) {
+                    const card = open.get(taskId);
+                    if (!card) return;
                     var row = asked.get(taskId);
                     // A card of another character's question: a read that came back while the page
                     // was being turned to this one (the chat is emptied some moments before the
                     // page knows whom it is with) put it here. Taken out, whatever was said since.
-                    if (ofAnother(mine, (row && row.lanlan_name) || open.get(taskId).whose)) {
+                    if (ofAnother(mine, (row && row.lanlan_name) || card.whose)) {
                         takeAway(taskId);
                         return;
                     }
@@ -1782,7 +1797,7 @@ export function init() {
                     // Governance approvals could not be read: preserve open approval cards rather than
                     // treating the partial list as "no pending approvals".
                     if (governanceUnavailable && isGovernanceTaskId(taskId)) return;
-                    if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
+                    if (!row || view(row.question).id !== card.questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
                 queued = queued.filter(function (args) {
@@ -1814,7 +1829,7 @@ export function init() {
         // read, the card is put back as it stands (not to be answered a second time), and what
         // comes of the answer is said on it.
         Array.from(open.keys()).forEach(function (taskId) {
-            if (open.get(taskId).message.blocks[0].state !== 'sending') open.delete(taskId);
+            if (open.get(taskId)?.message.blocks[0].state !== 'sending') open.delete(taskId);
         });
         queued = [];
         sync();
@@ -1825,7 +1840,7 @@ export function init() {
      * is shown. Taken out of the chat it is left be (`watched` says so), and looked into again
      * once it is shown again.
      */
-    function lookFor(card, flight) {
+    function lookFor(card: AskCard, flight: string) {
         var block = card.message.blocks[0];
         card.looking = true;
         card.watched = true;
@@ -1861,11 +1876,8 @@ export function init() {
         if (action.action !== 'nekopower_ask_answer') return;
         var payload = action.payload || {};
         var taskId = String(payload.taskId || '');
-        var card = open.get(taskId);
-        if (!card) {
-            rehydrateFromChat();
-            card = open.get(taskId);
-        }
+        if (!open.has(taskId)) rehydrateFromChat();
+        const card = open.get(taskId);
         if (!card || card.questionId !== text(payload.questionId)) return;
         var block = card.message.blocks[0];
         if (block.state !== 'pending') return;
@@ -1935,7 +1947,7 @@ export function init() {
     // Once the chat window is there: what waited for it is shown. The page's connection reads
     // what was asked before it opened (`sync`, from `app-websocket.js` as it connects).
     var tries = 0;
-    var draining = null;
+    var draining: ReturnType<typeof setTimeout> | null = null;
     function drain() {
         draining = null;
         if (!queued.length) return;

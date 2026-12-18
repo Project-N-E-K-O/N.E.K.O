@@ -1,5 +1,5 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { init as initAgent } from './app-agent.js';
+import { init as initAgent } from './app-agent';
 import { init as initAutoGoodbye } from './app-auto-goodbye';
 import { init as initAutostartPrompt } from './app-autostart-prompt';
 import { init as initAutostartProvider } from './app-autostart-provider';
@@ -7,7 +7,7 @@ import { init as initCatMindDebug } from './app-cat-mind-debug';
 import { init as initCatMind } from './app-cat-mind.js';
 import { init as initContextPrompt } from './app-context-prompt';
 import { init as initMusicDispatch } from './app-music-dispatch';
-import { init as initNekopowerAsk } from './app-nekopower-ask.js';
+import { init as initNekopowerAsk } from './app-nekopower-ask';
 import { init as initPluginViews } from './app-plugin-views';
 import { init as initProactive } from './app-proactive.js';
 import { init as initPromptShared } from './app-prompt-shared';
