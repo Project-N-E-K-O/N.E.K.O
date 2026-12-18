@@ -649,6 +649,9 @@ def test_thought_bubble_pop_shares_audio_and_animation_deadline(page: Page, tier
     _add_avatar_buttons_base_bundle(page, expose_test_internals=True)
     page.add_script_tag(path=str(backend_script))
     page.clock.install()
+    # Freeze before starting playback. The clock otherwise includes wall time
+    # spent on the click, DOM checks and cross-process round trips.
+    page.clock.pause_at((page.evaluate("Date.now()") + 1000) / 1000)
 
     page.evaluate(
         """
@@ -2041,14 +2044,26 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
         const hull = NekoCatResourceRegistry.getAppearanceVisibleInsets(art.src);
         return [idle.top, idle.bottom - idle.height * hull.bottom];
     }""")
+    # Keep the 6.75 s action timer and actual WebP frame scheduler on one clock.
+    # A busy renderer can spend more than 40 ms rasterizing one frame.
+    page.clock.install()
+    page.clock.pause_at((page.evaluate("Date.now()") + 1000) / 1000)
+    page.evaluate("""() => {
+        window.hissFrames = 0;
+        new MutationObserver(() => {
+            if (art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered')) {
+                hissFrames++;
+            }
+        }).observe(art, {attributes: true, attributeFilter: ['data-neko-cat-frame-rendered']});
+    }""")
     assert page.evaluate("NekoCatIdlePresentation.requestCat1Hiss()")
-    page.wait_for_function("art.src.includes('cat1-hiss.webp') && art.hasAttribute('data-neko-cat-frame-rendered')")
     # Sample the decoded image, independently of its registered collision bounds.
     page.evaluate("""() => {
         window.hissSample = () => {
             const canvas = layer.querySelector('canvas');
             const path = layer.querySelector('path');
-            if (!canvas || !path || !art.src.includes('cat1-hiss.webp')) return null;
+            if (!canvas || !path || !art.src.includes('cat1-hiss.webp') ||
+                !art.hasAttribute('data-neko-cat-frame-rendered')) return null;
             const {width, height} = canvas;
             const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
             let i = pixels.length - 1;
@@ -2059,13 +2074,26 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
                 art.getBoundingClientRect().top];
         };
     }""")
+    # The asset alternates 40/50 ms frames. Let ImageDecoder finish the
+    # previous paint before advancing the clock by another frame.
+    frame_ms = 50
+    previous = 0
     for raw_bottom in (245, 231, 245):
-        sample = page.wait_for_function(
-            "y => { const v = hissSample(); return v?.[0] === y && v; }", arg=raw_bottom, timeout=6000
-        ).json_value()
+        for _ in range(6000 // frame_ms):
+            page.clock.run_for(frame_ms)
+            previous, sample = page.wait_for_function(
+                "n => (!n || hissFrames > n) && [hissFrames, hissSample()]",
+                arg=previous,
+                timeout=6000,
+            ).json_value()
+            if sample and sample[0] == raw_bottom:
+                break
+        else:
+            pytest.fail(f"Missing hiss frame at bottom {raw_bottom} within 6000 ms")
         assert sample[1:] == pytest.approx([baseline, baseline, idle_top], abs=0.1)
         if gravity:
             assert page.evaluate("catBody.grounded")
+    page.clock.resume()
     page.wait_for_function("!cat.__nekoIdleCat1VisualActionState?.active")
     assert page.evaluate("art.getBoundingClientRect().top") == pytest.approx(idle_top, abs=0.1)
 
