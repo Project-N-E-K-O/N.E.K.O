@@ -134,7 +134,7 @@ EXPECTED_COMPAT_IMPORTS = frozenset({
 
 _PATCH_CALL_NAMES = frozenset({"setattr", "delattr", "patch", "object", "multiple"})
 _PATCH_MULTIPLE_CONTROL_KWARGS = frozenset(
-    {"target", "spec", "create", "spec_set", "autospec", "new_callable", "values"}
+    {"target", "spec", "create", "spec_set", "autospec", "new_callable"}
 )
 
 
@@ -365,12 +365,16 @@ def _harvest_facade_patch_targets(
                 if is_str_facade or _is_facade_expr(obj_target, params):
                     for kw in node.keywords:
                         if kw.arg is None:
+                            if isinstance(kw.value, ast.Dict):
+                                for key in kw.value.keys:
+                                    if (
+                                        isinstance(key, ast.Constant)
+                                        and isinstance(key.value, str)
+                                        and key.value
+                                    ):
+                                        _note(key.value)
                             continue
-                        if kw.arg == "values" and isinstance(kw.value, ast.Dict):
-                            for key in kw.value.keys:
-                                if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value:
-                                    _note(key.value)
-                        elif kw.arg not in _PATCH_MULTIPLE_CONTROL_KWARGS:
+                        if kw.arg not in _PATCH_MULTIPLE_CONTROL_KWARGS:
                             _note(kw.arg)
             elif obj_target is not None and _is_facade_expr(obj_target, params):
                 attr_node: ast.AST | None = node.args[1] if len(node.args) >= 2 else None
@@ -480,7 +484,7 @@ def _check_patch_routing_in_tree(
                     f"{filename}:{sub.lineno}: bare read of patched symbol {sub.id!r} in {context}"
                 )
 
-    def _visit_body(node: ast.AST, scopes: list[set[str]], local_owner_aliases: set[str]) -> None:
+    def _visit_body(node: ast.AST, scopes: list[set[str]], local_owner_aliases: dict[str, int]) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in node.decorator_list:
                 _check_def_time_expr(dec, f"decorator of {node.name}")
@@ -490,7 +494,7 @@ def _check_patch_routing_in_tree(
                 _check_def_time_expr(kw_default, f"kw-default arg of {node.name}")
             # Annotations are stringified via ``from __future__ import annotations`` and are not evaluated.
             inner = _collect_fn_bound(node)
-            fn_owner_aliases = set(local_owner_aliases)
+            fn_owner_aliases = dict(local_owner_aliases)
             for stmt in node.body:
                 _visit_body(stmt, [*scopes, inner], fn_owner_aliases)
             return
@@ -563,7 +567,7 @@ def _check_patch_routing_in_tree(
             if _is_facade_import_from(node):
                 for alias in node.names:
                     if alias.name in OWNER_SUBMODULES:
-                        local_owner_aliases.add(alias.asname or alias.name)
+                        local_owner_aliases[alias.asname or alias.name] = len(scopes)
             else:
                 for alias in node.names:
                     if alias.name in patched_symbols:
@@ -576,7 +580,7 @@ def _check_patch_routing_in_tree(
         if scopes and isinstance(node, ast.Import):
             for alias in node.names:
                 if any(alias.name == f"{FACADE_MODULE_PATH}.{om}" for om in OWNER_SUBMODULES):
-                    local_owner_aliases.add(alias.asname or alias.name)
+                    local_owner_aliases[alias.asname or alias.name] = len(scopes)
                 elif alias.name in patched_symbols:
                     violations.append(
                         f"{filename}:{node.lineno}: in-function import of patched module "
@@ -587,8 +591,9 @@ def _check_patch_routing_in_tree(
         if isinstance(node, ast.Attribute) and node.attr in patched_symbols:
             chain = _dotted_attr_chain(node.value)
             if chain in local_owner_aliases:
+                owner_depth = local_owner_aliases[chain]
                 root_name = chain.split(".", 1)[0]
-                if not any(root_name in s for s in scopes):
+                if not any(root_name in s for s in scopes[owner_depth:]):
                     violations.append(
                         f"{filename}:{node.lineno}: read of patched symbol {node.attr!r} through owner module "
                         f"{chain!r} bypasses the facade"
@@ -609,7 +614,7 @@ def _check_patch_routing_in_tree(
     for stmt in tree.body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             continue
-        _visit_body(stmt, [], set(owner_aliases))
+        _visit_body(stmt, [], {alias: 0 for alias in owner_aliases})
 
     return violations
 
@@ -1234,13 +1239,13 @@ async def test_single_writer_executor_runs_off_event_loop_thread(tmp_path: Path)
 
 
 def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains(tmp_path: Path) -> None:
-    """Self-test: AST harvester collects ``patch.multiple`` targets and guard catches dotted owner reads."""
+    """Self-test: AST harvester collects ``patch.multiple`` (kwargs + ``**dict``) and guard catches in-function & dotted owner reads."""
     sample_test = tmp_path / "test_sample_multiple.py"
     sample_test.write_text(
         "from unittest.mock import patch\n"
         "import nekopower.host.ledger as ledger_mod\n"
         "def test_demo():\n"
-        "    with patch.multiple('nekopower.host.ledger', sqlite3=1, values={'body_hash': 2}, create=False):\n"
+        "    with patch.multiple('nekopower.host.ledger', sqlite3=1, **{'body_hash': 2}, create=False):\n"
         "        pass\n"
         "    with patch.multiple(ledger_mod, new_commission_id=lambda: 'c1'):\n"
         "        pass\n",
@@ -1255,7 +1260,15 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         "def f():\n"
         "    return nekopower.host.ledger.schema.sqlite3\n"
         "def g(x=nekopower.host.ledger.schema.sqlite3):\n"
-        "    return x\n",
+        "    return x\n"
+        "def h():\n"
+        "    from . import schema as s\n"
+        "    return s.sqlite3\n"
+        "def k():\n"
+        "    import nekopower.host.ledger.schema\n"
+        "    return nekopower.host.ledger.schema.sqlite3\n"
+        "def shadowed(nekopower):\n"
+        "    return nekopower.host.ledger.schema.sqlite3\n",
         filename="bad_dotted.py",
     )
     violations = _check_patch_routing_in_tree(
@@ -1263,5 +1276,8 @@ def test_patch_harvester_and_guard_handle_patch_multiple_and_dotted_owner_chains
         filename="bad_dotted.py",
         patched_symbols=frozenset({"sqlite3"}),
     )
-    assert any("through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
-    assert any("def-time owner read nekopower.host.ledger.schema.sqlite3" in v for v in violations), violations
+    assert any("bad_dotted.py:3:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
+    assert any("bad_dotted.py:4:" in v and "def-time owner read nekopower.host.ledger.schema.sqlite3" in v for v in violations), violations
+    assert any("bad_dotted.py:8:" in v and "through owner module 's'" in v for v in violations), violations
+    assert any("bad_dotted.py:11:" in v and "through owner module 'nekopower.host.ledger.schema'" in v for v in violations), violations
+    assert not any("bad_dotted.py:13:" in v for v in violations), violations
