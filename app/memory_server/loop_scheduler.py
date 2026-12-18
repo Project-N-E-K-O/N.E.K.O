@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
+import contextlib
 from dataclasses import dataclass
 import math
 import threading
@@ -258,26 +259,97 @@ def _discard_pending_cross_loop_cancel(task: Any) -> None:
             pass
 
 
-def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | None = None) -> bool:
-    """Cancel ``task`` once without raising on closed or foreign event loops."""
+def _is_task_in_cancelled_set(
+    task: Any,
+    cancelled_tasks: weakref.WeakSet[Any] | None,
+    lock: threading.Lock | None,
+) -> bool:
+    if cancelled_tasks is None:
+        return False
+
+    def _check_and_reconcile() -> bool:
+        try:
+            if task not in cancelled_tasks:
+                return False
+        except TypeError:
+            return False
+        cancelling_fn = getattr(task, "cancelling", None)
+        if callable(cancelling_fn):
+            try:
+                if cancelling_fn() == 0:
+                    cancelled_tasks.discard(task)
+                    return False
+            except RuntimeError:
+                # Some custom/closed task implementations raise RuntimeError from
+                # cancelling(); fall back to the scheduler-owned tracking state.
+                return True
+        return True
+
+    if lock is not None:
+        with lock:
+            return _check_and_reconcile()
+    return _check_and_reconcile()
+
+
+def _mark_task_in_cancelled_set(
+    task: Any,
+    cancelled_tasks: weakref.WeakSet[Any] | None,
+    lock: threading.Lock | None,
+) -> None:
+    if cancelled_tasks is None:
+        return
+
+    def _add() -> None:
+        # Some test doubles/custom task objects are not weak-referenceable;
+        # skip tracking them rather than failing cancellation.
+        with contextlib.suppress(TypeError):
+            cancelled_tasks.add(task)
+
+    if lock is not None:
+        with lock:
+            _add()
+        return
+    _add()
+
+
+def _cancel_task_safely(
+    task: Any,
+    current_loop: asyncio.AbstractEventLoop | None = None,
+    *,
+    scheduler_cancelled: weakref.WeakSet[Any] | None = None,
+    scheduler_cancelled_lock: threading.Lock | None = None,
+) -> bool:
+    """Cancel ``task`` once without raising on closed or foreign event loops.
+
+    Duplicate suppression is driven by scheduler-owned tracking
+    (``scheduler_cancelled`` plus ``_PENDING_CROSS_LOOP_CANCELS``) rather than
+    ``task.cancelling() > 0`` so an inner ``asyncio.timeout`` firing on the
+    same event-loop tick can never swallow a shutdown or eviction cancel. If a
+    previously scheduler-cancelled task swallows ``CancelledError`` and calls
+    ``uncancel()`` down to ``cancelling() == 0``, it is evicted from
+    ``scheduler_cancelled`` so a subsequent stop call can cancel it again.
+
+    When called synchronously with ``current_loop is None`` and
+    ``not task_loop.is_running()``, ``task.cancel()`` is invoked directly
+    (assuming ``task_loop`` is not concurrently starting on another thread).
+    """
     if not _is_task_live(task):
         return False
-    cancelling_fn = getattr(task, "cancelling", None)
-    if callable(cancelling_fn):
-        try:
-            if cancelling_fn() > 0:
-                return False
-        except RuntimeError:
-            return False
+    if _is_task_in_cancelled_set(task, scheduler_cancelled, scheduler_cancelled_lock):
+        return False
     cancel_fn = getattr(task, "cancel", None)
     if not callable(cancel_fn):
         return False
     task_loop = _get_task_loop(task)
-    if (
+    is_running_fn = getattr(task_loop, "is_running", None) if task_loop is not None else None
+    task_loop_running = bool(callable(is_running_fn) and is_running_fn())
+    needs_threadsafe_cancel = (
         task_loop is not None
         and task_loop is not current_loop
+        and (current_loop is not None or task_loop_running)
         and callable(getattr(task_loop, "call_soon_threadsafe", None))
-    ):
+    )
+    if needs_threadsafe_cancel:
         if task_loop.is_closed():
             return False
         tracked_weakly = False
@@ -294,16 +366,18 @@ def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | Non
             try:
                 if not _is_task_live(task):
                     return
-                if callable(cancelling_fn):
-                    try:
-                        if cancelling_fn() > 0:
-                            return
-                    except RuntimeError:
-                        return
+                if _is_task_in_cancelled_set(
+                    task, scheduler_cancelled, scheduler_cancelled_lock
+                ):
+                    return
                 try:
-                    cancel_fn()
+                    cancelled = bool(cancel_fn())
                 except RuntimeError:
                     return
+                if cancelled:
+                    _mark_task_in_cancelled_set(
+                        task, scheduler_cancelled, scheduler_cancelled_lock
+                    )
             finally:
                 if tracked_weakly:
                     _discard_pending_cross_loop_cancel(task)
@@ -316,9 +390,12 @@ def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | Non
                 _discard_pending_cross_loop_cancel(task)
             return False
     try:
-        return bool(cancel_fn())
+        cancelled = bool(cancel_fn())
     except RuntimeError:
         return False
+    if cancelled:
+        _mark_task_in_cancelled_set(task, scheduler_cancelled, scheduler_cancelled_lock)
+    return cancelled
 
 
 @dataclass(frozen=True)
@@ -359,6 +436,20 @@ class BackgroundLoopScheduler:
         self._task_generations: weakref.WeakKeyDictionary[Any, dict[str, int]] = (
             weakref.WeakKeyDictionary()
         )
+        self._scheduler_cancelled_lock = threading.Lock()
+        self._scheduler_cancelled_tasks: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def _cancel_managed_task(
+        self,
+        task: Any,
+        current_loop: asyncio.AbstractEventLoop | None = None,
+    ) -> bool:
+        return _cancel_task_safely(
+            task,
+            current_loop,
+            scheduler_cancelled=self._scheduler_cancelled_tasks,
+            scheduler_cancelled_lock=self._scheduler_cancelled_lock,
+        )
 
     def _discard_retiring_task(self, name: str, task: asyncio.Task[Any]) -> None:
         bucket = self._retiring_tasks.get(name)
@@ -379,7 +470,8 @@ class BackgroundLoopScheduler:
         if callable(add_cb):
             add_cb(lambda done_t: self._discard_retiring_task(name, done_t))
 
-    def _pop_live_retiring_tasks(self, name: str) -> list[asyncio.Task[Any]]:
+    def _snapshot_live_retiring_tasks(self, name: str) -> list[asyncio.Task[Any]]:
+        """Return a read-only snapshot of live retiring tasks, pruning only dead ones."""
         bucket = self._retiring_tasks.get(name)
         if not bucket:
             return []
@@ -544,7 +636,7 @@ class BackgroundLoopScheduler:
                 running_loop = asyncio.get_running_loop()
             except RuntimeError:
                 running_loop = None
-            _cancel_task_safely(previous, running_loop)
+            self._cancel_managed_task(previous, running_loop)
             self._register_retiring_task(name, previous)
 
         self._tasks[name] = task
@@ -645,7 +737,7 @@ class BackgroundLoopScheduler:
         if timeout is not None:
             timeout = _validate_non_negative_number(timeout, "timeout")
         task = self._prune_stale_task(name)
-        retiring = self._pop_live_retiring_tasks(name)
+        retiring = self._snapshot_live_retiring_tasks(name)
         if task is None and not retiring:
             return False
 
@@ -667,7 +759,7 @@ class BackgroundLoopScheduler:
                     "[LoopScheduler] loop %r belongs to a different event loop; sending cross-loop cancel without waiting",
                     name,
                 )
-                _cancel_task_safely(candidate, running_loop)
+                self._cancel_managed_task(candidate, running_loop)
                 if not _is_task_live(candidate):
                     if is_primary:
                         self._prune_stale_task(name)
@@ -682,7 +774,7 @@ class BackgroundLoopScheduler:
 
         for candidate in local_tasks:
             if candidate is task:
-                _cancel_task_safely(candidate, running_loop)
+                self._cancel_managed_task(candidate, running_loop)
 
         try:
             if timeout is None:
@@ -721,9 +813,10 @@ class BackgroundLoopScheduler:
         """Cancel all active managed loop tasks (and retiring evicted tasks) concurrently and await drain.
 
         Uses Python 3.11's native ``asyncio.timeout`` with ``asyncio.wait`` so
-        caller cancellation propagates cleanly, tasks receive exactly one
-        cancellation signal without timeout double-cancelling their cleanup,
-        and shutdown never stalls indefinitely on a stuck background task.
+        caller cancellation propagates cleanly, tasks receive at most one
+        scheduler-initiated cancellation signal while cancelling without
+        timeout double-cancelling their cleanup, and shutdown never stalls
+        indefinitely on a stuck background task.
         """
         if timeout is not None:
             timeout = _validate_non_negative_number(timeout, "timeout")
@@ -742,7 +835,7 @@ class BackgroundLoopScheduler:
                     "[LoopScheduler] loop %r belongs to a different event loop; sending cross-loop cancel without waiting",
                     name,
                 )
-                _cancel_task_safely(task, running_loop)
+                self._cancel_managed_task(task, running_loop)
                 if not _is_task_live(task):
                     self._prune_stale_task(name)
                 foreign_count += 1
@@ -750,7 +843,7 @@ class BackgroundLoopScheduler:
             local_items.append((name, task, True))
 
         for name in list(self._retiring_tasks.keys()):
-            for retiring_task in self._pop_live_retiring_tasks(name):
+            for retiring_task in self._snapshot_live_retiring_tasks(name):
                 if id(retiring_task) in seen_ids:
                     continue
                 seen_ids.add(id(retiring_task))
@@ -760,7 +853,7 @@ class BackgroundLoopScheduler:
                         "[LoopScheduler] retiring loop %r belongs to a different event loop; sending cross-loop cancel without waiting",
                         name,
                     )
-                    _cancel_task_safely(retiring_task, running_loop)
+                    self._cancel_managed_task(retiring_task, running_loop)
                     if not _is_task_live(retiring_task):
                         self._discard_retiring_task(name, retiring_task)
                     foreign_count += 1
@@ -772,7 +865,7 @@ class BackgroundLoopScheduler:
 
         for _, task, is_primary in local_items:
             if is_primary:
-                _cancel_task_safely(task, running_loop)
+                self._cancel_managed_task(task, running_loop)
 
         tasks = [task for _, task, _ in local_items]
         try:
@@ -862,11 +955,19 @@ class BackgroundLoopScheduler:
 
         current_task = asyncio.current_task()
         tracked_now = self._prune_stale_task(spec.name)
-        if current_task is not None and (
-            current_task in self._retiring_tasks.get(spec.name, ())
-            or (tracked_now is not None and tracked_now is not current_task)
-        ):
-            return
+        if current_task is not None:
+            if current_task in self._retiring_tasks.get(spec.name, ()):
+                logger.debug(
+                    "[LoopScheduler] loop %r exiting before start: task is already retiring",
+                    spec.name,
+                )
+                return
+            if tracked_now is not None and tracked_now is not current_task:
+                logger.warning(
+                    "[LoopScheduler] loop %r exiting before start: slot is already owned by another active task",
+                    spec.name,
+                )
+                return
 
         stats.running = True
         stats.cancelled = False
@@ -889,12 +990,24 @@ class BackgroundLoopScheduler:
                 tracked is None or tracked is current_task
             )
 
+        def _exit_if_generation_stale(phase: str) -> bool:
+            if _is_generation_current():
+                return False
+            logger.debug(
+                "[LoopScheduler] loop %r exiting after %s: generation %d superseded (current=%s)",
+                spec.name,
+                phase,
+                run_generation,
+                self._slot_generations.get(spec.name),
+            )
+            return True
+
         try:
             if not spec.sleep_first and effective_initial_delay is not None:
                 delay_val = _resolve_delay(effective_initial_delay, "initial_delay")
                 stats.last_delay_seconds = delay_val
                 await sleep_callable(delay_val)
-                if not _is_generation_current():
+                if _exit_if_generation_stale("initial_delay"):
                     return
 
             if spec.on_start is not None:
@@ -919,11 +1032,11 @@ class BackgroundLoopScheduler:
                             if next_delay is None
                             else next_delay
                         )
-                    if not _is_generation_current():
+                    if _exit_if_generation_stale("pre_sleep_check"):
                         return
                     stats.last_delay_seconds = sleep_val
                     await sleep_callable(sleep_val)
-                    if not _is_generation_current():
+                    if _exit_if_generation_stale("sleep_first"):
                         return
                 first_iteration = False
 
@@ -935,13 +1048,13 @@ class BackgroundLoopScheduler:
                     reraise=False,
                     run_generation=run_generation,
                 )
-                if not _is_generation_current():
+                if _exit_if_generation_stale("tick"):
                     return
 
                 if not spec.sleep_first:
                     stats.last_delay_seconds = next_delay
                     await sleep_callable(next_delay)
-                    if not _is_generation_current():
+                    if _exit_if_generation_stale("post_tick_sleep"):
                         return
         except asyncio.CancelledError:
             if _is_generation_current():

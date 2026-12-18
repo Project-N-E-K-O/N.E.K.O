@@ -52,14 +52,39 @@ def _find_method(path: Path, class_name: str, method_name: str) -> ast.FunctionD
 
 
 def _find_manager_method(method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    matches: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
     for path in sorted(PKG_DIR.glob("*.py")):
         tree = _parse_file(path)
         for node in tree.body:
             if isinstance(node, ast.ClassDef) and (node.name == "TaskAgentManager" or node.name.endswith("Mixin")):
                 for member in node.body:
                     if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == method_name:
-                        return member
-    raise AssertionError(f"Method TaskAgentManager.{method_name} not found across {PKG_DIR}")
+                        matches.append((f"{path.name}:{node.name}.{member.name}", member))
+    if not matches:
+        raise AssertionError(f"Method TaskAgentManager.{method_name} not found across {PKG_DIR}")
+    if len(matches) > 1:
+        locations = ", ".join(loc for loc, _ in matches)
+        raise AssertionError(
+            f"Duplicate definitions for TaskAgentManager.{method_name} across {PKG_DIR}: {locations}"
+        )
+    return matches[0][1]
+
+
+def test_find_manager_method_rejects_duplicate_definitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_find_manager_method`` fails loudly if two mixins define the same method name."""
+    (tmp_path / "alpha.py").write_text(
+        "class AlphaMixin:\n    def dup_probe(self):\n        return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "class BetaMixin:\n    def dup_probe(self):\n        return 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "PKG_DIR", tmp_path)
+    with pytest.raises(AssertionError, match="Duplicate definitions for TaskAgentManager.dup_probe"):
+        _find_manager_method("dup_probe")
 
 
 def _iter_self_attr_targets(target: ast.AST) -> list[str]:
