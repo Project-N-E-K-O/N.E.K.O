@@ -1,3 +1,5 @@
+import type { WsEventType as RegisteredEvent } from '../../../shared-contracts/ws-events';
+
 /**
  * The renderer progressively installs its classic-script APIs on window. Keep the
  * dynamic part at the host boundary: each controller's public methods and every
@@ -34,4 +36,4 @@ export interface WsFrame {
 }
 
 export type WsEventHandler = (response: WsFrame, socket: ChatSocket) => void;
-export type WsHandlers = Record<string, WsEventHandler>;
+export type WsHandlers = Partial<Record<RegisteredEvent, WsEventHandler>>;
