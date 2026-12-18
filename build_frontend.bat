@@ -118,7 +118,7 @@ if errorlevel 1 (
 )
 popd >nul
 
-for %%F in (neko-pet-shell.iife.js neko-chat-shell.iife.js neko-avatar-buttons-base.iife.js neko-minimized-preview.iife.js neko-guide-core.iife.js neko-chat-sync.iife.js init.js) do (
+for %%F in (neko-pet-shell.iife.js neko-chat-shell.iife.js neko-avatar-buttons-base.iife.js neko-minimized-preview.iife.js neko-guide-core.iife.js neko-chat-sync.iife.js neko-drawing-guess.iife.js neko-visit-persona.iife.js init.js) do (
   if not exist "%AS_DIST%\%%F" (
     echo [build_frontend] app-shell build output missing: %AS_DIST%\%%F
     exit /b 1

@@ -24,9 +24,11 @@
  *   - window.__nekoMirrorChatAppend(host, message)
  *   - window.__nekoMirrorChatUpdate(host, messageId, patch)
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+export function initCrossWindowChatMirror(): void {
     if (window.__nekoCrossWindowChatMirrorInstalled) {
         return;
     }
@@ -38,12 +40,12 @@
     const MAX_WIRE_BYTES = 512 * 1024;
     const CHAT_MIRROR_SENDER_ID = (Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
 
-    const AVATAR_DATA_URL_KEYS = Object.freeze({
+    const AVATAR_DATA_URL_KEYS: Record<string, boolean> = Object.freeze({
         avatarUrl: true,
         baseAvatarUrl: true,
         avatarDataUrl: true,
     });
-    const MEDIA_DATA_URL_KEYS = Object.freeze({
+    const MEDIA_DATA_URL_KEYS: Record<string, boolean> = Object.freeze({
         url: true,
         src: true,
         dataUrl: true,
@@ -62,21 +64,21 @@
     let switchedAt = 0;
     let committedEpoch = 0;
 
-    function isInlineDataUrl(value) {
+    function isInlineDataUrl(value: any) {
         return typeof value === 'string'
             && /^\s*data:(?:[\w.+-]+\/[\w.+-]+(?:;[^,\s]*)*|;base64),/i.test(value);
     }
 
-    function isSafeHttpOrRelativeUrl(value) {
+    function isSafeHttpOrRelativeUrl(value: any) {
         return typeof value === 'string' && /^(?:\/(?!\/)|https?:\/\/)/i.test(value.trim());
     }
 
-    function extractDataUrlMime(dataUrl) {
+    function extractDataUrlMime(dataUrl: any) {
         const match = /^\s*data:([^;,\s]+)/i.exec(String(dataUrl || ''));
         return match && match[1] ? match[1].toLowerCase() : 'application/octet-stream';
     }
 
-    function buildAvatarRef(sourceObj) {
+    function buildAvatarRef(sourceObj: any) {
         if (sourceObj && sourceObj.role === 'user') {
             return { kind: 'user-avatar-ref' };
         }
@@ -101,7 +103,7 @@
         if (uid) {
             const url = '/api/characters/by-uid/' + encodeURIComponent(String(uid)) + '/chat-avatar'
                 + (revision ? '?rev=' + encodeURIComponent(revision) : '');
-            const ref = {
+            const ref: Record<string, string> = {
                 kind: 'character-chat-avatar',
                 url: url,
                 uid: String(uid),
@@ -115,7 +117,7 @@
         };
     }
 
-    function findFallbackHttpUrl(obj) {
+    function findFallbackHttpUrl(obj: any) {
         if (!obj || typeof obj !== 'object') return '';
         for (let i = 0; i < FALLBACK_HTTP_URL_KEYS.length; i += 1) {
             const candidate = obj[FALLBACK_HTTP_URL_KEYS[i]];
@@ -126,7 +128,7 @@
         return '';
     }
 
-    function buildAttachmentRef(obj, fieldName, dataUrl, indexHint) {
+    function buildAttachmentRef(obj: any, fieldName: string, dataUrl: any, indexHint: number) {
         const rawKey = (obj && (obj.attachmentKey || obj.attachmentId || obj.attachment_id || obj.id))
             || ('inline-' + fieldName + '-' + String(indexHint));
         return {
@@ -136,7 +138,7 @@
         };
     }
 
-    function sanitizeWireValue(value, indexHint, depth) {
+    function sanitizeWireValue(value: any, indexHint: number, depth: number): unknown {
         if (depth > 32) return undefined;
         if (value === null || value === undefined) return value;
         const valueType = typeof value;
@@ -162,7 +164,7 @@
             }
             return next;
         }
-        const out = {};
+        const out: Record<string, any> = {};
         const keys = Object.keys(value);
         for (let i = 0; i < keys.length; i += 1) {
             const key = keys[i];
@@ -195,12 +197,12 @@
         return out;
     }
 
-    function sanitizeMirrorPayloadForWire(payload) {
+    function sanitizeMirrorPayloadForWire(payload: any) {
         if (!payload || typeof payload !== 'object') return {};
         return sanitizeWireValue(payload, 0, 0) || {};
     }
 
-    function resolveLocalAvatarFromRef(avatarRef, role) {
+    function resolveLocalAvatarFromRef(avatarRef: any, role: string) {
         if (!avatarRef || typeof avatarRef !== 'object' || role === 'user' || avatarRef.kind === 'user-avatar-ref') {
             return '';
         }
@@ -236,7 +238,7 @@
         return '';
     }
 
-    function hydrateMessageEntry(entry) {
+    function hydrateMessageEntry(entry: any) {
         if (!entry || typeof entry !== 'object') return entry;
         let cloned = null;
         if (entry.avatarRef) {
@@ -253,7 +255,7 @@
         if (Array.isArray(target.blocks)) {
             let blocksChanged = false;
             const hasResolver = typeof window.__nekoResolveMirrorAttachment === 'function';
-            const hydratedBlocks = target.blocks.map(function (block) {
+            const hydratedBlocks = target.blocks.map(function (block: any) {
                 if (!block || typeof block !== 'object' || block.url || !block.attachmentRef) return block;
                 if (hasResolver) {
                     try {
@@ -290,7 +292,7 @@
         return cloned || entry;
     }
 
-    function hydrateMirroredData(data) {
+    function hydrateMirroredData(data: any) {
         if (!data || typeof data !== 'object') return data;
         let next = data;
         if (data.message && typeof data.message === 'object') {
@@ -307,7 +309,7 @@
         }
         if (Array.isArray(data.messages)) {
             let changed = false;
-            const hydratedMessages = data.messages.map(function (msg) {
+            const hydratedMessages = data.messages.map(function (msg: any) {
                 const hydrated = hydrateMessageEntry(msg);
                 if (hydrated !== msg) changed = true;
                 return hydrated;
@@ -319,7 +321,7 @@
         return next;
     }
 
-    function measureWireBytes(value) {
+    function measureWireBytes(value: any) {
         try {
             const serialized = JSON.stringify(value);
             if (typeof serialized !== 'string') return Infinity;
@@ -350,21 +352,21 @@
 
     // Epochs are local to each window. Only the stable UID and current name
     // travel with a mirror. A patch without an author belongs to its append.
-    function differentPageRole(name) {
+    function differentPageRole(name: string) {
         const page = window.lanlan_config?.lanlan_name;
         const pin = window.nekoWindowRole?.pinnedName;
         return name && ((page && page !== name) || (pin && pin !== name));
     }
 
-    function changedOwner(id, identity) {
+    function changedOwner(id: string, identity: any) {
         const previous = visibleIds.get(id);
         return previous && (differentPageRole(previous.name)
             || (identity && (identity.uid !== previous.uid || identity.identityEpoch !== previous.identityEpoch)));
     }
 
-    function belongsHere(data, identity, fromPeer = false) {
+    function belongsHere(data: any, identity: any, fromPeer = false) {
         if (!identity || !data || (data.character && data.character !== identity.name)) return false;
-        const matches = msg => !msg?.author || msg.role === 'user' || msg.author === identity.name;
+        const matches = (msg: any) => !msg?.author || msg.role === 'user' || msg.author === identity.name;
         if (!matches(data.message) || !matches(data.patch)) return false;
         if (Array.isArray(data.messages) && !data.messages.every(matches)) return false;
         if (data.type === 'update') {
@@ -384,7 +386,7 @@
         return true;
     }
 
-    function prepareMirror(data) {
+    function prepareMirror(data: any) {
         if (!roleScoped) return data;
         const identity = currentIdentity();
         if (!belongsHere(data, identity)) return null;
@@ -396,7 +398,7 @@
         return (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') ? bus : null;
     }
 
-    function isElectronCrossWindowBus(bus) {
+    function isElectronCrossWindowBus(bus: any) {
         return !!(bus && typeof bus.getTransportMode === 'function' && bus.getTransportMode() === 'electron-ipc');
     }
 
@@ -405,7 +407,7 @@
         return (bridge && typeof bridge.send === 'function') ? bridge : null;
     }
 
-    function applyChatMirror(rawData) {
+    function applyChatMirror(rawData: any) {
         if (!rawData || typeof rawData !== 'object') return;
         const data = hydrateMirroredData(rawData);
         if (data.target && data.target !== CHAT_MIRROR_SENDER_ID) return;
@@ -450,11 +452,11 @@
     const useLegacyElectronBridge = !useElectronBus && !!getElectronBridge();
     const useUnifiedBus = !!(activeBus && !useLegacyElectronBridge);
 
-    let busUnsubscribe = null;
-    let chatMirrorChannel = null;
+    let busUnsubscribe: (() => void) | null = null;
+    let chatMirrorChannel: BroadcastChannel | null = null;
 
     if (useUnifiedBus) {
-        busUnsubscribe = activeBus.subscribe(CHAT_MIRROR_TOPIC, (envelope) => {
+        busUnsubscribe = activeBus.subscribe(CHAT_MIRROR_TOPIC, (envelope: { payload?: { sender?: string } }) => {
             const data = envelope && envelope.payload;
             if (!data || typeof data !== 'object') return;
             if (!data.sender || data.sender === CHAT_MIRROR_SENDER_ID) return;
@@ -476,7 +478,7 @@
         }
     }
 
-    function onElectronBridgeEvent(e) {
+    function onElectronBridgeEvent(e: any) {
         if (useElectronBus) return;
         const event = e && e.detail;
         if (!event || typeof event !== 'object') return;
@@ -491,14 +493,14 @@
             window.addEventListener(ELECTRON_BRIDGE_EVENT_NAME, onElectronBridgeEvent);
         }
         if (roleScoped) {
-            window.addEventListener('chat-avatar-display-updated', ({ detail }) => {
+            window.addEventListener('chat-avatar-display-updated', ({ detail }: Event & { detail?: any }) => {
                 if (detail?.reason === 'identity') committedEpoch = detail.identityEpoch;
             });
             window.addEventListener('neko-character-switch-settled', () => {
                 switchedAt = Date.now();
             });
         }
-        window.addEventListener('pagehide', (event) => {
+        window.addEventListener('pagehide', (event: PageTransitionEvent) => {
             if (event && event.persisted) return;
             try {
                 if (typeof busUnsubscribe === 'function') {
@@ -520,7 +522,7 @@
         });
     }
 
-    const sendMirror = (payload) => {
+    const sendMirror = (payload: any) => {
         const sanitizedPayload = sanitizeMirrorPayloadForWire(payload);
         if (useUnifiedBus) {
             const busPayload = Object.assign({ sender: CHAT_MIRROR_SENDER_ID, ts: Date.now() }, sanitizedPayload);
@@ -562,12 +564,12 @@
 
     // 对外暴露的"本地 append + 广播镜像"两合一 helper —— 供 app-proactive.js、
     // app-recommendations.js、music_ui.js 等在需要跨窗口同步 React chat 时调用。
-    const broadcastChatMirror = (data) => {
+    const broadcastChatMirror = (data: any) => {
         const payload = prepareMirror(data);
         if (payload) sendMirror(payload);
     };
 
-    const mirrorHostAppend = (host, message) => {
+    const mirrorHostAppend = (host: any, message: any) => {
         if (!message) return;
         // The local React host is usable before the cross-window identity is ready.
         const payload = prepareMirror({ type: 'append', message });
@@ -578,7 +580,7 @@
         if (payload) sendMirror(payload);
     };
 
-    const mirrorHostUpdate = (host, messageId, patch) => {
+    const mirrorHostUpdate = (host: any, messageId: string, patch: any) => {
         if (!messageId) return;
         const payload = prepareMirror({ type: 'update', messageId, patch: patch || {} });
         if (!payload && changedOwner(messageId, currentIdentity())) return;
@@ -591,4 +593,4 @@
     window.__nekoBroadcastChatMirror = broadcastChatMirror;
     window.__nekoMirrorChatAppend = mirrorHostAppend;
     window.__nekoMirrorChatUpdate = mirrorHostUpdate;
-})();
+}

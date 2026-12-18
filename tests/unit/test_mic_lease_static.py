@@ -5,7 +5,7 @@ from tests.support.websocket_source_harness import read_websocket_source
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
-STATE = ROOT / "static" / "app" / "app-state.js"
+STATE = ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
 
 

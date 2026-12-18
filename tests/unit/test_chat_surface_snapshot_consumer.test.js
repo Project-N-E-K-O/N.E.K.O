@@ -12,7 +12,9 @@
 
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -52,8 +54,8 @@ function loadChatPart(dom, relPath) {
   }
   dom.window.eval(read(relPath));
 }
-const CHAT_HTML = read('templates/chat.html');
-const INDEX_HTML = read('templates/index.html');
+const CHAT_HTML = expandInitDomains(read('templates/chat.html'));
+const INDEX_HTML = expandInitDomains(read('templates/index.html'));
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -230,7 +232,7 @@ async function createChatPage(t, options = {}) {
   };
 
   if (includeGameRouteSync) {
-    w.eval(read('static/app/game-route-sync.js'));
+    w.eval(foundationScript('game-route-sync'));
   }
   const vmContext = dom.getInternalVMContext();
   page.parts = initChatHostInContext(vmContext);
@@ -528,7 +530,7 @@ test('Pet GameRouteSync uploads reconcile-game-state({ active: false }) even whe
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   const sync = w.nekoGameRouteSync;
   assert.equal(sync.getRole(), 'pet');
   assert.equal(sync.isAuthoritativeUploader(), true);
@@ -599,7 +601,7 @@ test('GameRouteSync event-driven wait stops cleanly at 15s upper bound without i
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(w.nekoGameRouteSync.INIT_WAIT_TIMEOUT_MS, 15000);
   assert.equal(w.nekoGameRouteSync.getState().waitingForLanlan, true);
 
@@ -769,8 +771,8 @@ test('templates/chat.html and templates/index.html have zero legacy inline polli
   }
 
   assert.equal(INDEX_HTML.includes('syncGameWindowStateOnInit'), false, 'templates/index.html must not contain duplicated syncGameWindowStateOnInit');
-  assert.ok(INDEX_HTML.includes('/static/app/game-route-sync.js?v={{ static_asset_version }}'));
-  assert.ok(CHAT_HTML.includes('/static/app/game-route-sync.js?v={{ static_asset_version }}'));
+  assert.ok(INDEX_HTML.includes('data-init-domain="game-route-sync"'));
+  assert.ok(CHAT_HTML.includes('data-init-domain="game-route-sync"'));
 
   // Cross-repo convention V3-6: never hardcode `hostKind === 'pet'`.
   const guardedFiles = [
@@ -835,7 +837,7 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
   w.nekoChatSurfaceProtocol.connect();
   const standaloneInitResult = w.nekoStandaloneWindowAdapter.init();
   w.nekoGameLeaseBridge.init();
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Also simulate an unsolicited STATE_SNAPSHOT DOM event arriving on Pet.
@@ -887,7 +889,7 @@ test('GameRouteSync does not send active:false on HTTP 5xx/4xx transient failure
   let fetchResponse = { ok: false, status: 503, json: async () => ({ error: 'unavailable' }) };
   w.fetch = async () => fetchResponse;
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   assert.equal(
@@ -1054,7 +1056,7 @@ test('GameRouteSync invalidates in-flight bootstrap fetch when an external opene
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.ok(resolveBootstrapFetch, 'startup bootstrap fetch should be in flight');
 
   // WS reconnect reconciliation reports an active game WITHOUT bumping gameRouteStateRevision.
@@ -1616,7 +1618,7 @@ test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name af
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(fetched.length, 0);
 
   // Advance past the 15s timer ceiling with lanlan_name still empty -> zero timers remain.
@@ -1667,7 +1669,7 @@ test('index.html avatar-visibility listener replays cached active route when Gam
   };
 
   // 1. GameRouteSync loads at index.html:521 and its bootstrap fetch resolves BEFORE index.html:660 runs.
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(w.document.body.classList.contains('neko-game-active'), false);
   assert.equal(pausedCount, 0);
@@ -1715,7 +1717,7 @@ test('GameRouteSync defers local opened dispatch until DOMContentLoaded while do
   };
 
   // 1. GameRouteSync loads while document.readyState === 'loading' and fetch resolves before later scripts attach.
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Pet upstream reconcile-game-state MUST fire immediately without waiting for DOMContentLoaded.
@@ -1766,7 +1768,7 @@ test('GameRouteSync clears cached route when character switches before queued DO
 
   const lateEvents = [];
   w.addEventListener('neko-game-window-state-change', (ev) => lateEvents.push(ev.detail));
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
 
   // Character switches to charB before DOMContentLoaded fires.
@@ -1891,7 +1893,7 @@ test('GameRouteSync discards stale startup fetch on mid-fetch character switch (
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.ok(resolveFetchA, 'startup fetch for charA should be in flight');
 
   // User switches to charB BEFORE charA response returns -> late charA response is dropped
@@ -1959,7 +1961,7 @@ test('GameRouteSync dispatches local closed event when reconcileNow confirms act
     },
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(fetchStep, 1);
   assert.equal(localEvents.length, 0, 'initially inactive startup must not emit spurious local closed');
@@ -2077,7 +2079,7 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
   // 1) Direction A (Greptile P1): WS reconnect starts FIRST (seq=1), then GameRouteSync startup starts SECOND (seq=2).
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(pendingFetches.length, 1);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(pendingFetches.length, 2, 'startup fetch should start after WS reconnect fetch');
 
   // Newer startup fetch (seq=2) resolves FIRST with active: false + ended_route.
@@ -2255,7 +2257,7 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
     w.appState.gameRouteActive = !!(data && data.active);
   };
 
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   // 1) Startup succeeds during loading -> host updated, local dispatch + repair queued for DOMContentLoaded.
   pendingFetches[0]({
     ok: true,
@@ -2368,7 +2370,7 @@ test('Symmetric applied-watermark never blocks or drops valid replies when a new
   };
 
   mountRealWsGameRouteReconcileHelpers(w);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   assert.equal(pendingFetches.length, 1, 'startup fetch seq=1');
 
   // 1) Startup (seq=1) starts, WS reconnect (seq=2) starts and HANGS / later fails 503 (CodeRabbit #4945762929 & #4945424545):
@@ -2845,7 +2847,7 @@ test('game-route-sync gives explicit nekoChatWindow supportsSurfaceSnapshot:fals
       };
     };
 
-    w.eval(read('static/app/game-route-sync.js'));
+    w.eval(foundationScript('game-route-sync'));
     await flush();
 
     assert.equal(w.nekoGameRouteSync.getRole(), 'electron-chat');
@@ -2889,7 +2891,7 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   };
 
   mountRealWsGameRouteReconcileHelpers(w);
-  w.eval(read('static/app/game-route-sync.js'));
+  w.eval(foundationScript('game-route-sync'));
   await flush();
   assert.equal(fetchCalls.length, 1, 'initial Pet startup query for charA');
   assert.ok(fetchCalls[0].url.includes('lanlan_name=charA'));

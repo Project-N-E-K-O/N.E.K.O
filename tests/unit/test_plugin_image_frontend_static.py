@@ -6,6 +6,7 @@ from tests.static_app_parts import resolve_migrated_part_path
 from tests.support.shell_template import expand_init_domains
 
 
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -74,7 +75,7 @@ def test_chat_adapter_loads_before_the_chat_page_opens_its_websocket() -> None:
     template = expand_init_domains((ROOT / "templates/chat.html").read_text(encoding="utf-8"))
 
     assert template.index('data-init-domain="app-chat-adapter"') < template.index(
-        "/static/app/app.js"
+        'data-init-domain="app"'
     )
 
 

@@ -18,8 +18,11 @@
  *
  * Exposes window.nekoReadonlyLock = { lock, unlock, isLocked }.
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
+
+declare const window: FoundationWindow;
+
+export function initAppReadonlyLock(): void {
     if (window.nekoReadonlyLock) return;
 
     var LOCK_CLASS = 'neko-readonly-locked';
@@ -46,24 +49,24 @@
         'pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'contextmenu',
         'keydown', 'beforeinput', 'paste', 'drop', 'dragstart', 'submit', 'wheel'
     ];
-    var HISTORY_PASS_EVENTS = { wheel: true, pointerdown: true, mousedown: true, touchstart: true };
+    var HISTORY_PASS_EVENTS: Record<string, boolean> = { wheel: true, pointerdown: true, mousedown: true, touchstart: true };
     var TOAST_INTERVAL_MS = 4000;
 
     var locked = false;
-    var allowedDialogs = [];
+    var allowedDialogs: Element[] = [];
     var lastToastAt = 0;
     var styleInstalled = false;
-    var originals = null;
+    var originals: any = null;
     var loggedBlockedWrites = Object.create(null);
 
-    function closestMatch(target, selector) {
+    function closestMatch(target: any, selector: string) {
         var node = target;
         if (node && node.nodeType !== 1) node = node.parentElement;
         if (!node || typeof node.closest !== 'function') return null;
         try { return node.closest(selector); } catch (_) { return null; }
     }
 
-    function isAllowedKey(event) {
+    function isAllowedKey(event: any) {
         var key = event.key || '';
         var mod = event.ctrlKey || event.metaKey;
         if (mod && (key === 'c' || key === 'C' || key === 'Insert')) return true; // copy
@@ -75,7 +78,7 @@
         return false;
     }
 
-    function showLockedHint(event) {
+    function showLockedHint(event: any) {
         var eventType = event.type;
         // The terminal-control module shows a card with a "get control" button
         // (in the desktop pet window: a hint, and a second click asks).
@@ -95,7 +98,7 @@
         }
     }
 
-    function onUserEvent(event) {
+    function onUserEvent(event: any) {
         if (!locked) return;
         var target = event.target;
         if (closestMatch(target, ALLOW_SELECTOR)) return;
@@ -136,7 +139,7 @@
     // result is cached): a read-only page shows the controller's subtitles.
     var COMPUTE_ONLY_PATHS = ['/api/translate'];
 
-    function isSameOriginWrite(method, url) {
+    function isSameOriginWrite(method: string, url: string | URL | Request) {
         var m = String(method || 'GET').toUpperCase();
         if (m === 'GET' || m === 'HEAD') return false;
         try {
@@ -148,7 +151,7 @@
         }
     }
 
-    function noteBlockedWrite(method, url) {
+    function noteBlockedWrite(method: string, url: string | URL | Request) {
         var path = String(url);
         try { path = new URL(path, window.location.href).pathname; } catch (_) { /* keep raw */ }
         var key = String(method || '').toUpperCase() + ' ' + path;
@@ -167,7 +170,7 @@
         };
         if (typeof originals.fetch === 'function') {
             window.fetch = function (input, init) {
-                var method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
+                var method = (init && init.method) || (input && typeof input === 'object' && 'method' in input && input.method) || 'GET';
                 var url = (input && typeof input === 'object' && 'url' in input) ? input.url : input;
                 if (isSameOriginWrite(method, url)) {
                     noteBlockedWrite(method, url);
@@ -177,7 +180,7 @@
             };
         }
         if (originals.xhrOpen && originals.xhrSend) {
-            window.XMLHttpRequest.prototype.open = function (method, url) {
+            window.XMLHttpRequest.prototype.open = function (method: string, url: string | URL | Request) {
                 this.__nekoReadonlyRequest = { method: method, url: url };
                 return originals.xhrOpen.apply(this, arguments);
             };
@@ -223,7 +226,7 @@
     // that asked for it (the screen share checks the role when it arrives).
 
     var CAPTURE_CALLS = ['getUserMedia', 'getDisplayMedia'];
-    var captureOriginals = null;
+    var captureOriginals: Record<string, any> | null = null;
 
     function refusedCapture() {
         try {
@@ -236,12 +239,13 @@
     }
 
     function installCaptureGuard() {
-        var devices = navigator.mediaDevices;
+        var devices: any = navigator.mediaDevices;
         if (captureOriginals || !devices) return;
-        captureOriginals = {};
+        const installed: Record<string, { fn: unknown; own: boolean }> = {};
+        captureOriginals = installed;
         CAPTURE_CALLS.forEach(function (name) {
             if (typeof devices[name] !== 'function') return;
-            captureOriginals[name] = {
+            installed[name] = {
                 fn: devices[name],
                 own: Object.prototype.hasOwnProperty.call(devices, name)
             };
@@ -257,9 +261,10 @@
 
     function removeCaptureGuard() {
         if (!captureOriginals) return;
-        var devices = navigator.mediaDevices;
-        Object.keys(captureOriginals).forEach(function (name) {
-            var original = captureOriginals[name];
+        var devices: any = navigator.mediaDevices;
+        const installed = captureOriginals;
+        Object.keys(installed).forEach(function (name) {
+            var original = installed[name];
             try {
                 if (original.own) devices[name] = original.fn;
                 else delete devices[name];
@@ -281,9 +286,9 @@
     // inert, card included, and its own buttons are locked: one asked for
     // while locked opens once the page has control again.
 
-    var dialogOriginals = null;
-    var deferredModals = [];
-    var deferredPrompts = [];
+    var dialogOriginals: Record<string, any> | null = null;
+    var deferredModals: HTMLDialogElement[] = [];
+    var deferredPrompts: Array<() => void> = [];
 
     function openDialogOverlays() {
         try {
@@ -293,7 +298,7 @@
         }
     }
 
-    function allowDialog(overlay) {
+    function allowDialog(overlay: HTMLElement) {
         if (overlay.hasAttribute(ALLOW_ATTR)) return;
         overlay.setAttribute(ALLOW_ATTR, '');
         allowedDialogs.push(overlay);
@@ -384,7 +389,7 @@
         document.documentElement.classList.add(LOCK_CLASS);
         // A focused input could still receive IME composition text.
         try {
-            var active = document.activeElement;
+            var active = document.activeElement as HTMLElement | null;
             if (active && active !== document.body && typeof active.blur === 'function') active.blur();
         } catch (_) { /* noop */ }
         allowOpenDialogs();
@@ -428,4 +433,4 @@
         unlock: unlock,
         isLocked: function () { return locked; }
     };
-})();
+}

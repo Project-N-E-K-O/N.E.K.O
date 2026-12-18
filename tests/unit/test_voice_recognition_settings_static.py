@@ -6,7 +6,7 @@ from tests.support.websocket_source_harness import read_websocket_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
-APP_STATE = ROOT / "static" / "app" / "app-state.js"
+APP_STATE = ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
 AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"

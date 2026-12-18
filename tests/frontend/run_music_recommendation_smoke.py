@@ -120,7 +120,8 @@ def main():
         updateMessage(id,p){const m=messages.find(x=>x.id===id);if(m)Object.assign(m,p);render();}};
     render();</script><script type="module">
     await import('/static/js/APlayer/main.js');
-    await import('/static/app/cross-window-chat-mirror.js');
+    await import('/static/dist/app-shell/neko-chat-shell.iife.js');
+    window.__NEKO_APP_SHELL__.initDomain('cross-window-chat-mirror');
     await import('/static/jukebox/music_ui.js');
     await import('/static/app/app-recommendations.js');
     window.smokeContentRecommendations = CONTENT_SEEDS;

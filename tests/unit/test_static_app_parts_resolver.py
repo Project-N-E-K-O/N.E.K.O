@@ -32,6 +32,8 @@ EXPECTED_APP_SHELL_BUNDLES = (
     "neko-minimized-preview.iife.js",
     "neko-guide-core.iife.js",
     "neko-chat-sync.iife.js",
+    "neko-drawing-guess.iife.js",
+    "neko-visit-persona.iife.js",
     "init.js",
 )
 

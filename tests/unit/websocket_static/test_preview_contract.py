@@ -4,7 +4,7 @@ import pytest
 from tests.support.websocket_source_harness import read_websocket_source
 
 
-APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
+APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"
 
 pytestmark = pytest.mark.frontend_contract
 

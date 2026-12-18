@@ -10,6 +10,7 @@ from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER
 from tests.support.shell_template import expand_init_domains
 
 
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CAT_MIND_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind.js"
 CAT_MIND_DEBUG_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind-debug.js"
@@ -56,14 +57,14 @@ def test_cat_mind_contract_script_loads_before_behavior_modules():
     assert debug_script_tag in index_source
     assert debug_script_tag in chat_source
 
-    assert index_source.index('/static/app/app-state.js') < index_source.index('/static/app/app-cat-mind.js')
+    assert index_source.index('data-init-domain="app-state"') < index_source.index('/static/app/app-cat-mind.js')
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-cat-mind-debug.js')
     ui_domain_init = 'data-init-domain="ui"'
     assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(ui_domain_init)
     assert index_source.index(ui_domain_init) < index_source.index('data-init-domain="app-chat-text-utils"')
     assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('data-init-domain="websocket"')
     assert index_source.index('data-init-domain="websocket"') < index_source.index('/static/app/app-auto-goodbye.js')
-    assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
+    assert chat_source.index('data-init-domain="app-state"') < chat_source.index('/static/app/app-cat-mind.js')
     assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
     assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(ui_domain_init)
     assert chat_source.index(ui_domain_init) < chat_source.index('data-init-domain="app-chat-text-utils"')

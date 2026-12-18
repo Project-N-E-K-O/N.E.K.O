@@ -4,6 +4,7 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -60,7 +61,7 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
             ? flatDomainScript(name) : read(name),
         context, { filename: name },
     );
-    run('static/app/app-state.js');
+    vm.runInContext(foundationScript('app-state'), context, { filename: 'app-state.ts' });
     run('static/live2d/live2d-core.js');
     run('static/live2d/live2d-emotion.js');
     run('static/live2d/live2d-model.js');

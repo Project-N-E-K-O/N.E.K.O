@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../tests/support/shell-template.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hasOrderedDirectorScripts, readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
@@ -1329,8 +1330,8 @@ test('resistance controller support module is loaded before the director', () =>
 });
 
 test('interpage consumes common tutorial geometry before chat bridge scripts run', () => {
-    const indexTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8');
-    const chatTemplate = fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8');
+    const indexTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'index.html'), 'utf8'));
+    const chatTemplate = expandInitDomains(fs.readFileSync(path.join(repoRoot, 'templates', 'chat.html'), 'utf8'));
     const appInterpageSource = readInterpageContractSource();
     const interpageInitTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>';
     const petShellScript = '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}';
@@ -1366,10 +1367,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'chat.html should load neko-chat-shell.iife.js before init.js[data-init-domain="interpage"]'
     );
     assert.ok(
-        indexTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && indexTemplate.indexOf('/static/app/cross-window-bus.js') < indexTemplate.indexOf(interpageInitTag)
-            && indexTemplate.indexOf('/static/app/app-state.js') >= 0
-            && indexTemplate.indexOf('/static/app/app-state.js') < indexTemplate.indexOf(interpageInitTag)
+        indexTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && indexTemplate.indexOf('data-init-domain="cross-window-bus"') < indexTemplate.indexOf(interpageInitTag)
+            && indexTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && indexTemplate.indexOf('data-init-domain="app-state"') < indexTemplate.indexOf(interpageInitTag)
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && indexTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && indexTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < indexTemplate.indexOf('/static/tutorial/yui-guide/common.js')
@@ -1384,10 +1385,10 @@ test('interpage consumes common tutorial geometry before chat bridge scripts run
         'index.html should load cross-window-bus, app-state, scoped resources, and common helpers before interpage init.js'
     );
     assert.ok(
-        chatTemplate.indexOf('/static/app/cross-window-bus.js') >= 0
-            && chatTemplate.indexOf('/static/app/cross-window-bus.js') < chatTemplate.indexOf(interpageInitTag)
-            && chatTemplate.indexOf('/static/app/app-state.js') >= 0
-            && chatTemplate.indexOf('/static/app/app-state.js') < chatTemplate.indexOf(interpageInitTag)
+        chatTemplate.indexOf('data-init-domain="cross-window-bus"') >= 0
+            && chatTemplate.indexOf('data-init-domain="cross-window-bus"') < chatTemplate.indexOf(interpageInitTag)
+            && chatTemplate.indexOf('data-init-domain="app-state"') >= 0
+            && chatTemplate.indexOf('data-init-domain="app-state"') < chatTemplate.indexOf(interpageInitTag)
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') >= 0
             && chatTemplate.indexOf('/static/tutorial/core/guide-helpers.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')
             && chatTemplate.indexOf('/static/tutorial/core/scoped-resources.js') < chatTemplate.indexOf('/static/tutorial/yui-guide/common.js')

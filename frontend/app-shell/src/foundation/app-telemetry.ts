@@ -1,5 +1,5 @@
 /**
- * app-telemetry.js -- 前端埋点 SDK
+ * app-telemetry.ts -- 前端埋点 SDK
  *
  * 业务侧通过 ``window.appTelemetry.counter(name, value, dims)`` 等三 API 投递
  * 数据；本模块把它们打成 WS message（action="telemetry"）发回 Python 后端，
@@ -18,9 +18,11 @@
  * 依赖：window.appState（提供 S.socket）。在 app-state.js / app-websocket.js
  * 之后加载。
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+export function initAppTelemetry(): void {
     const S = window.appState;
 
     /**
@@ -51,7 +53,7 @@
         return !!(S && S.socket && S.socket.readyState === 1 /* OPEN */);
     }
 
-    function _send(payload) {
+    function _send(payload: any) {
         if (!_wsReady()) return false;
         try {
             S.socket.send(JSON.stringify(payload));
@@ -64,7 +66,7 @@
     // surface 系统注入字段必须**最后**写入，避免业务侧传 dims/fields 时
     // 不小心带了 'surface' key 把真值覆盖掉、污染分面统计。
     // 参数顺序记忆：dims/fields 在前，系统字段在后 = 后者赢。
-    function _withSurface(userDims) {
+    function _withSurface(userDims: Record<string, any>) {
         return Object.assign({}, userDims || {}, {surface: _surface()});
     }
 
@@ -78,7 +80,7 @@
      *
      * 用例：appTelemetry.counter('chat_message_sent', 1, {input_type: 'text'})
      */
-    function counter(name, value, dims) {
+    function counter(name: string, value: any, dims: Record<string, any>) {
         return _send({
             action: 'telemetry',
             kind: 'counter',
@@ -97,7 +99,7 @@
      *
      * 用例：appTelemetry.histogram('avatar_load_ms', performance.now() - t0)
      */
-    function histogram(name, value, dims) {
+    function histogram(name: string, value: any, dims: Record<string, any>) {
         var v = Number(value);
         if (!isFinite(v)) return false;
         return _send({
@@ -117,7 +119,7 @@
      *
      * 用例：appTelemetry.event('persona_picker_opened')
      */
-    function event(name, fields) {
+    function event(name: string, fields: Record<string, any>) {
         return _send({
             action: 'telemetry',
             kind: 'event',
@@ -132,4 +134,4 @@
         event: event,
         surface: _surface,
     };
-})();
+}

@@ -34,6 +34,8 @@ EXPECTED_APP_SHELL_ARTIFACTS = (
     "static/dist/app-shell/neko-minimized-preview.iife.js",
     "static/dist/app-shell/neko-guide-core.iife.js",
     "static/dist/app-shell/neko-chat-sync.iife.js",
+    "static/dist/app-shell/neko-drawing-guess.iife.js",
+    "static/dist/app-shell/neko-visit-persona.iife.js",
     "static/dist/app-shell/init.js",
 )
 
@@ -122,7 +124,7 @@ def test_domain_sources_manifest_and_entries_register_ui_contract():
 
 
 def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
-    """Verify index.html and chat.html load ui init.js after app-state.js and before downstream scripts."""
+    """Verify index.html and chat.html load ui init.js after app-state and before downstream scripts."""
     cases = (
         (
             INDEX_TEMPLATE,
@@ -137,7 +139,7 @@ def test_templates_use_zero_inline_ui_init_and_preserve_slot_order():
         '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
         'data-init-domain="ui"></script>'
     )
-    predecessor_tag = '/static/app/app-state.js?v={{ static_asset_version }}'
+    predecessor_tag = 'data-init-domain="app-state"'
     successor_tags = (
         'data-init-domain="app-chat-text-utils"',
         'data-init-domain="interpage"',

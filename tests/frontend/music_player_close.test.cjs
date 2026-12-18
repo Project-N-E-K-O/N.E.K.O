@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -22,8 +23,10 @@ const chatMirrorSource = (() => {
                 { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
             );
         } catch (_) {
-            // Revisions prior to extracting cross-window-chat-mirror.js still inline the mirror bus in music_ui.js.
-            return null;
+            if (/\bwindow\.__nekoMirrorChatAppend\s*=(?!=)/.test(source)) return null;
+            const ts = execFileSync('git', ['show', process.env.MUSIC_UI_REVISION +
+                ':frontend/app-shell/src/foundation/cross-window-chat-mirror.ts'], { cwd: root, encoding: 'utf8' });
+            return foundationScript('cross-window-chat-mirror', ts);
         }
     }
     if (process.env.MUSIC_UI_SOURCE_PATH) {
@@ -38,7 +41,7 @@ const chatMirrorSource = (() => {
             return fs.readFileSync(siblingMirrorPath, 'utf8');
         }
     }
-    return fs.readFileSync(path.join(root, 'static/app/cross-window-chat-mirror.js'), 'utf8');
+    return foundationScript('cross-window-chat-mirror');
 })();
 
 async function flush() {

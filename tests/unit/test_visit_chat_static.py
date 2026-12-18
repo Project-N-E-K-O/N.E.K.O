@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
 
 ROOT = Path(__file__).resolve().parents[2]
 DESIGN = ROOT / "docs" / "design" / "visit-infrastructure.md"
@@ -41,7 +42,7 @@ CAT_SCENE_CSS = ROOT / "static" / "css" / "visit-cat-scene.css"
 CAT_WORLD_CSS = ROOT / "static" / "css" / "visit-cat-world.css"
 CAT_RESOURCE_REGISTRY = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-resource-registry.js"
 IDLE_PLAYGROUND = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "idle-playground.js"
-PERSONA = ROOT / "static" / "app" / "visit-persona-panel.js"
+PERSONA = ROOT / "frontend/app-shell/src/foundation/visit-persona-panel.ts"
 ADAPTER = ROOT / "static" / "app" / "app-chat-adapter.js"
 SUBMIT = ROOT / "static" / "app" / "app-react-chat-window" / "message-bundle-actions-and-prompts.js"
 SCHEMA = ROOT / "frontend" / "react-neko-chat" / "src" / "message-schema.ts"
@@ -478,9 +479,9 @@ def test_index_css_has_the_tool_rules():
 
 @pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.name)
 def test_both_templates_load_the_chat_surface_before_the_host_api(template):
-    html = _read(template)
+    html = expand_init_domains(_read(template))
     chat = html.index('data-init-domain="chat-host-features"')
-    persona = html.index("/static/app/visit-persona-panel.js")
+    persona = html.index('data-init-domain="visit-persona-panel"')
     host_api = html.index('data-init-domain="chat-host-api"')
     assert chat < persona < host_api
 
@@ -606,7 +607,7 @@ def test_persona_panel_endpoints_and_review_flag():
     urls = set(re.findall(r"'(/api/visit/[^'?]*)", panel))
     assert urls == {"/api/visit/persona", "/api/visit/persona/regenerate"}
     assert "getMutationHeaders" in panel
-    assert "var body = { reviewed: true };" in _function_body(panel, "save")
+    assert re.search(r"var body(?:: \w+)? = \{ reviewed: true \};", _function_body(panel, "save"))
     assert "window.openVisitPersonaPreview = function" in panel
 
 
@@ -819,7 +820,7 @@ def test_persona_panel_is_reused_only_for_the_same_character():
     source = _read(PERSONA)
     assert "if (openPanel.catgirl === catgirl) return openPanel.result;" in source
     assert "openPanel.close(false);" in source
-    assert "panel.close = close;" in source
+    assert "close: close" in source
 
 
 def test_persona_panel_displays_the_real_character_name_instead_of_the_placeholder():

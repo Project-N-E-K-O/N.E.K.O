@@ -159,9 +159,8 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
             1,
         )
         html = html.replace('<div id="mmd-container" class="hidden">', '<div id="mmd-container" style="display: none;">', 1)
-        bootstrap = ('<script src="/static/app/cross-window-bus.js"></script>'
-                     '<script src="/static/app/app-state.js"></script>'
-                     '<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>'
+        bootstrap = ('<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>'
+                     '<script src="/static/dist/app-shell/init.js" data-init-domain="cross-window-bus,app-state"></script>'
                      '<script src="/static/js/index.js"></script>'
                      '<script>window.showStatusToast=()=>{};window.YuiGuideCommon=window.YuiGuideCommon||{};window.startPageConfigLoad();</script>')
         html = html.replace('<head>', '<head>' + bootstrap, 1)

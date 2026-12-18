@@ -6,6 +6,7 @@
 // exactly which pixels were covered.
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -1461,7 +1462,7 @@ test('reporter: scrolling (no DOM mutation) and text changes trigger a report', 
 
 // ---------------------------------------------------------------- review round 9: focus + user switch
 
-const stateSource = fs.readFileSync(path.join(repo, 'static/app/app-state.js'), 'utf8');
+const stateSource = foundationScript('app-state');
 const settingsSource = fs.readFileSync(path.join(repo, 'static/app/app-settings.js'), 'utf8');
 
 function spyReasons(w) {

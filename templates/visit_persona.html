@@ -42,6 +42,7 @@
         </div>
     </header>
     <main id="visit-persona-window-root" aria-live="polite"></main>
-    <script src="/static/app/visit-persona-panel.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/neko-visit-persona.iife.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version | default('0') }}" data-init-domain="visit-persona-panel"></script>
 </body>
 </html>

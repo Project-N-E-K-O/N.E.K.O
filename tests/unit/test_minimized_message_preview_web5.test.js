@@ -16,6 +16,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -30,7 +31,6 @@ const {
 const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const read = (relPath) => fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
 const CHAT_HTML = read('templates/chat.html');
-const GAME_ROUTE_SYNC_SCRIPT = 'static/app/game-route-sync.js';
 const OVERLAY_HTML = (() => {
   const { document } = new JSDOM(CHAT_HTML).window;
   return document.getElementById('react-chat-window-overlay').outerHTML;
@@ -567,7 +567,7 @@ async function createWeb5Harness(t, options = {}) {
     page.gestures.push(event.detail);
   });
 
-  if (!web) w.eval(read(GAME_ROUTE_SYNC_SCRIPT));
+  if (!web) w.eval(foundationScript('game-route-sync'));
   const vmContext = dom.getInternalVMContext();
   page.parts = initChatHostInContext(vmContext);
   await flush();

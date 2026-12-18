@@ -21,7 +21,7 @@ its way out, so whichever finished first wiped whoever owned it -- the newer
 start then hung on a promise nobody would settle, or lost its timeout.
 
 The owner token is the resolver function itself. These cases drive the real
-helpers from app-state.js rather than asserting on source text, because the
+helpers from app-state.ts rather than asserting on source text, because the
 property that matters is behavioural: a release by a superseded flow must be a
 no-op.
 """
@@ -37,11 +37,12 @@ from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import WEBSOCKET_DIR
 
 _STATIC_APP = Path(__file__).resolve().parents[2] / "static" / "app"
-APP_STATE_PATH = _STATIC_APP / "app-state.js"
+APP_STATE_PATH = _STATIC_APP.parents[1] / "frontend/app-shell/src/foundation/app-state.ts"
 START_FLOW_PATHS = (_STATIC_APP / "app-buttons.js", WEBSOCKET_DIR / "handlers/status.ts")
 START_FLOWS = {path.name: path for path in START_FLOW_PATHS}
 
 _HARNESS = r"""
+const { transpileTsSource } = require(__APP_UTILS__);
 const fs = require('node:fs');
 const vm = require('node:vm');
 
@@ -49,7 +50,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error('ASSERT: ' + msg);
 }
 
-// app-state.js is a large IIFE with browser dependencies; the ownership helpers
+// app-state.ts is a large IIFE with browser dependencies; the ownership helpers
 // and the cancel lever they are defined against are self-contained, so lift
 // just that section out and run it against a stub S. cancelPendingSessionStart
 // comes along deliberately: the epoch property below is about how the two
@@ -71,7 +72,7 @@ const S = {
 };
 const sandbox = { S, window: {}, clearTimeout: () => {}, console: { log() {}, warn() {} } };
 vm.createContext(sandbox);
-vm.runInContext(source.slice(start, end), sandbox, { filename: 'app-state-helpers.js' });
+vm.runInContext(transpileTsSource(source.slice(start, end), 'app-state.ts'), sandbox, { filename: 'app-state-helpers.js' });
 const W = sandbox.window;
 
 // --- displacing a start settles it ----------------------------------------
@@ -325,8 +326,8 @@ def test_a_superseded_flow_cannot_release_the_newer_starts_slot():
     # Mutation-verified: drop the identity check in releaseSessionStart and this
     # reddens on "a superseded flow releasing must be refused".
     harness = textwrap.dedent(_HARNESS).replace(
-        "__APP_STATE_PATH__", json.dumps(str(APP_STATE_PATH))
-    )
+        "__APP_UTILS__", json.dumps(str(_STATIC_APP.parent / "app-part-test-utils.cjs"))
+    ).replace("__APP_STATE_PATH__", json.dumps(str(APP_STATE_PATH)))
     result = _run(harness)
     assert result.returncode == 0, (
         "voice-start ownership harness failed\n"

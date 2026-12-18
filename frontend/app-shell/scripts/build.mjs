@@ -55,6 +55,18 @@ export const APP_SHELL_ENTRIES = Object.freeze([
     fileName: 'neko-chat-sync.iife.js',
   }),
   Object.freeze({
+    id: 'drawing-guess',
+    entry: 'src/entries/drawing-guess.ts',
+    globalName: '__NEKO_APP_SHELL_DRAWING_GUESS_BUNDLE__',
+    fileName: 'neko-drawing-guess.iife.js',
+  }),
+  Object.freeze({
+    id: 'visit-persona',
+    entry: 'src/entries/visit-persona.ts',
+    globalName: '__NEKO_APP_SHELL_VISIT_PERSONA_BUNDLE__',
+    fileName: 'neko-visit-persona.iife.js',
+  }),
+  Object.freeze({
     id: 'init',
     entry: 'src/entries/init.ts',
     globalName: '__NEKO_APP_SHELL_INIT_BUNDLE__',

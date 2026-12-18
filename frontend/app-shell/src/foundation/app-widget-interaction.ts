@@ -6,9 +6,20 @@
  * same lifecycle through BroadcastChannel without treating generic input,
  * focus, hover, or proactive assistant output as an interaction.
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+interface InteractionLease {
+    leaseId: string;
+    requestId: string;
+    turnId: string;
+    source: string;
+    turnEnded: boolean;
+    speechActive: boolean;
+}
+
+export function initAppWidgetInteraction(): void {
     if (window.NekoWidgetInteraction) return;
 
     const CHANNEL_NAME = 'neko-widget-interaction-v1';
@@ -19,20 +30,20 @@
     const state = {
         active: false,
         phase: 'idle',
-        lease: null,
-        settleTimer: 0,
-        watchdogTimer: 0,
+        lease: null as InteractionLease | null,
+        settleTimer: 0 as ReturnType<typeof setTimeout> | 0,
+        watchdogTimer: 0 as ReturnType<typeof setTimeout> | 0,
     };
     let messageSequence = 0;
-    let channel = null;
+    let channel: BroadcastChannel | null = null;
     const seenMessageIds = new Set();
 
-    function normalizeId(value) {
+    function normalizeId(value: any) {
         if (value === undefined || value === null) return '';
         return String(value).trim();
     }
 
-    function getMetaRequestId(detail) {
+    function getMetaRequestId(detail: any) {
         const meta = detail && detail.meta && typeof detail.meta === 'object'
             ? detail.meta
             : {};
@@ -45,7 +56,7 @@
         );
     }
 
-    function isExcludedUserContentSource(source) {
+    function isExcludedUserContentSource(source: string) {
         const normalized = normalizeId(source).toLowerCase();
         return normalized === 'agent'
             || normalized.startsWith('agent-')
@@ -59,7 +70,7 @@
             || normalized.startsWith('proactive-');
     }
 
-    function getSnapshot(reason) {
+    function getSnapshot(reason: string) {
         const lease = state.lease;
         return {
             active: state.active,
@@ -73,7 +84,7 @@
         };
     }
 
-    function dispatchLifecycle(kind, reason) {
+    function dispatchLifecycle(kind: string, reason: string) {
         const detail = getSnapshot(reason);
         try {
             window.dispatchEvent(new CustomEvent(`neko:widget-interaction-${kind}`, { detail }));
@@ -95,7 +106,7 @@
         state.watchdogTimer = 0;
     }
 
-    function cancelInteraction(reason) {
+    function cancelInteraction(reason: string) {
         if (!state.active && !state.lease) return false;
         clearSettleTimer();
         clearWatchdogTimer();
@@ -114,7 +125,7 @@
         }, WATCHDOG_MS);
     }
 
-    function startInteraction(detail) {
+    function startInteraction(detail: any) {
         const requestId = getMetaRequestId(detail);
         const source = normalizeId(detail && detail.source) || 'user';
         const wasActive = state.active;
@@ -134,7 +145,7 @@
         dispatchLifecycle(wasActive ? 'extend' : 'start', source);
     }
 
-    function matchesActiveLease(detail, allowUnboundRequestless) {
+    function matchesActiveLease(detail: any, allowUnboundRequestless: boolean) {
         const lease = state.lease;
         if (!state.active || !lease) return false;
         const requestId = getMetaRequestId(detail);
@@ -155,8 +166,8 @@
         return true;
     }
 
-    function noteAssistantTurnStart(detail) {
-        if (!matchesActiveLease(detail, true)) return;
+    function noteAssistantTurnStart(detail: any) {
+        if (!state.lease || !matchesActiveLease(detail, true)) return;
         const turnId = normalizeId(detail && (detail.turnId || detail.turn_id));
         if (!turnId) return;
         clearSettleTimer();
@@ -167,7 +178,7 @@
         dispatchLifecycle('extend', 'assistant-turn-start');
     }
 
-    function scheduleInteractionEnd(reason) {
+    function scheduleInteractionEnd(reason: string) {
         clearSettleTimer();
         state.phase = 'settling';
         dispatchLifecycle('extend', reason || 'settling');
@@ -183,8 +194,8 @@
         }, SETTLE_DELAY_MS);
     }
 
-    function noteAssistantTurnEnd(detail) {
-        if (!matchesActiveLease(detail, false)) return;
+    function noteAssistantTurnEnd(detail: any) {
+        if (!state.lease || !matchesActiveLease(detail, false)) return;
         state.lease.turnEnded = true;
         armWatchdog();
         if (!state.lease.speechActive) {
@@ -192,8 +203,8 @@
         }
     }
 
-    function noteAssistantSpeechStart(detail) {
-        if (!matchesActiveLease(detail, false)) return;
+    function noteAssistantSpeechStart(detail: any) {
+        if (!state.lease || !matchesActiveLease(detail, false)) return;
         const turnId = normalizeId(detail && (detail.turnId || detail.turn_id));
         if (turnId && !state.lease.turnId) state.lease.turnId = turnId;
         clearSettleTimer();
@@ -203,8 +214,8 @@
         dispatchLifecycle('extend', 'assistant-speech-start');
     }
 
-    function noteAssistantSpeechEnd(detail) {
-        if (!matchesActiveLease(detail, false)) return;
+    function noteAssistantSpeechEnd(detail: any) {
+        if (!state.lease || !matchesActiveLease(detail, false)) return;
         state.lease.speechActive = false;
         armWatchdog();
         if (state.lease.turnEnded) {
@@ -212,12 +223,12 @@
         }
     }
 
-    function noteAssistantSpeechCancel(detail) {
-        if (!matchesActiveLease(detail, false)) return;
+    function noteAssistantSpeechCancel(detail: any) {
+        if (!state.lease || !matchesActiveLease(detail, false)) return;
         cancelInteraction('assistant-speech-cancel');
     }
 
-    function applySemanticMessage(message) {
+    function applySemanticMessage(message: any) {
         if (!message || typeof message !== 'object') return;
         const messageId = normalizeId(message.id);
         if (messageId) {
@@ -250,7 +261,7 @@
         }
     }
 
-    function publish(type, detail) {
+    function publish(type: string, detail: any) {
         const message = {
             id: `${instanceId}-${++messageSequence}`,
             type,
@@ -267,34 +278,34 @@
     }
 
     function bindLocalEvents() {
-        window.addEventListener('neko:user-content-sent', function (event) {
+        window.addEventListener('neko:user-content-sent', function (event: Event & { detail?: any }) {
             const detail = Object.assign({ source: 'text' }, event && event.detail || {});
             if (!isExcludedUserContentSource(detail.source)) {
                 publish('user-start', detail);
             }
         });
-        window.addEventListener('neko:user-voice-content-received', function (event) {
+        window.addEventListener('neko:user-voice-content-received', function (event: Event & { detail?: any }) {
             publish('user-start', Object.assign({ source: 'voice' }, event && event.detail || {}));
         });
-        window.addEventListener('neko:avatar-interaction-sent', function (event) {
+        window.addEventListener('neko:avatar-interaction-sent', function (event: Event & { detail?: any }) {
             publish('user-start', Object.assign({ source: 'avatar-tool' }, event && event.detail || {}));
         });
-        window.addEventListener('neko-assistant-turn-start', function (event) {
+        window.addEventListener('neko-assistant-turn-start', function (event: Event & { detail?: any }) {
             publish('turn-start', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-turn-end', function (event) {
+        window.addEventListener('neko-assistant-turn-end', function (event: Event & { detail?: any }) {
             publish('turn-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-start', function (event) {
+        window.addEventListener('neko-assistant-speech-start', function (event: Event & { detail?: any }) {
             publish('speech-start', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-end', function (event) {
+        window.addEventListener('neko-assistant-speech-end', function (event: Event & { detail?: any }) {
             publish('speech-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-unavailable', function (event) {
+        window.addEventListener('neko-assistant-speech-unavailable', function (event: Event & { detail?: any }) {
             publish('speech-end', event && event.detail || {});
         });
-        window.addEventListener('neko-assistant-speech-cancel', function (event) {
+        window.addEventListener('neko-assistant-speech-cancel', function (event: Event & { detail?: any }) {
             publish('speech-cancel', event && event.detail || {});
         });
         window.addEventListener('neko:session-ended-by-server', function () {
@@ -303,7 +314,7 @@
         window.addEventListener('neko:websocket-disconnected', function () {
             publish('cancel', { reason: 'socket-disconnected' });
         });
-        window.addEventListener('neko:assistant-response-cancelled', function (event) {
+        window.addEventListener('neko:assistant-response-cancelled', function (event: Event & { detail?: any }) {
             const detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -317,7 +328,7 @@
         window.addEventListener('live2d-goodbye-click', function () {
             publish('cancel', { reason: 'goodbye' });
         });
-        window.addEventListener('neko:widget-mode-state-changed', function (event) {
+        window.addEventListener('neko:widget-mode-state-changed', function (event: Event & { detail?: any }) {
             const detail = event && event.detail && typeof event.detail === 'object'
                 ? event.detail
                 : {};
@@ -345,17 +356,17 @@
         }
     }
 
-    window.addEventListener('neko:electron-widget-interaction', function (event) {
+    window.addEventListener('neko:electron-widget-interaction', function (event: Event & { detail?: any }) {
         applySemanticMessage(event && event.detail);
     });
 
     window.NekoWidgetInteraction = {
         isActive: function () { return state.active === true; },
         getState: function () { return getSnapshot('snapshot'); },
-        cancel: function (reason) {
+        cancel: function (reason: string) {
             publish('cancel', { reason: normalizeId(reason) || 'manual' });
         },
     };
 
     bindLocalEvents();
-})();
+}

@@ -259,6 +259,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       'neko-minimized-preview.iife.js',
       'neko-guide-core.iife.js',
       'neko-chat-sync.iife.js',
+      'neko-drawing-guess.iife.js',
+      'neko-visit-persona.iife.js',
       'init.js',
     ]);
     for (const fileName of fileNames) {
@@ -274,6 +276,8 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     'neko-avatar-buttons-base.iife.js',
     'neko-minimized-preview.iife.js',
     'neko-chat-sync.iife.js',
+    'neko-drawing-guess.iife.js',
+    'neko-visit-persona.iife.js',
   ])(
     '%s evaluates in a bare window={} with 0 DOM/network/timer/global side effects',
     (fileName) => {
@@ -374,6 +378,71 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
       expect(host.AssistantTurnPipeline).toBeUndefined();
       expect(host.appChatExport).toBeUndefined();
     }
+  });
+
+  it.each(['pet', 'chat'])('%s activates the terminal lock before any page hooks', (shell) => {
+    const listeners: string[] = [];
+    const doc = {
+      readyState: 'loading',
+      currentScript: { dataset: { initDomain: '' } },
+      addEventListener: (name: string) => listeners.push('document:' + name),
+      getElementById: () => null,
+    };
+    const env = createStrictBareWindowSandbox({
+      document: doc,
+      existingWindowProps: {
+        document: doc,
+        addEventListener: (name: string) => listeners.push('window:' + name),
+      },
+    });
+    const bundle = fs.readFileSync(path.join(tempOutDir, 'neko-' + shell + '-shell.iife.js'), 'utf8');
+    const init = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
+    vm.runInContext(bundle, env.context);
+    const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(listeners).toEqual([]);
+    expect(registry.listInitializedDomains()).toEqual([]);
+    expect(registry.hasDomain('app-widget-mode')).toBe(shell === 'pet');
+    doc.currentScript.dataset.initDomain = 'app-readonly-lock,app-terminal-control,session-control-store';
+    vm.runInContext(init, env.context);
+    expect(listeners[0]).toBe('window:pointerdown');
+    expect(listeners.indexOf('window:voice-input-socket-open')).toBeGreaterThan(listeners.indexOf('window:click'));
+    expect(env.backing.nekoReadonlyLock).toBeDefined();
+    expect(env.backing.nekoTerminalControl).toBeDefined();
+    expect(env.backing.nekoSessionControl).toBeDefined();
+    expect(env.backing.appState).toBeUndefined();
+    expect(env.backing.init_app).toBeUndefined();
+
+    doc.currentScript.dataset.initDomain = 'app-state,app';
+    vm.runInContext(init, env.context);
+    const state = env.backing.appState;
+    expect(state).toBeDefined();
+    expect(typeof env.backing.init_app).toBe('function');
+    expect(typeof env.backing.initUniversalTutorialManagerAfterStorageBarrier).toBe('function');
+    expect(listeners).toContain('document:DOMContentLoaded');
+    const installed = [...listeners];
+    vm.runInContext(init, env.context);
+    expect(listeners).toEqual(installed);
+    expect(env.backing.appState).toBe(state);
+    expect(env.forbiddenHits).toEqual([]);
+  });
+
+  it.each([
+    ['drawing-guess', 'app-state', 'appState'],
+    ['visit-persona', 'visit-persona-panel', 'openVisitPersonaPreview'],
+  ])('%s initializes the requested subpage domain without the main windows', (page, domain, exposed) => {
+    const doc = { readyState: 'loading', addEventListener() {}, currentScript: { dataset: { initDomain: domain } } };
+    const env = createStrictBareWindowSandbox({ document: doc });
+    vm.runInContext(fs.readFileSync(path.join(tempOutDir, 'neko-' + page + '.iife.js'), 'utf8'), env.context);
+    const registry = env.backing[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(registry.hasDomain('app')).toBe(false);
+    expect(registry.hasDomain('app-terminal-control')).toBe(false);
+    expect(registry.hasDomain('app-state')).toBe(page === 'drawing-guess');
+    expect(registry.hasDomain('visit-persona-panel')).toBe(page === 'visit-persona');
+    expect(env.backing[exposed]).toBeUndefined();
+    vm.runInContext(fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8'), env.context);
+    expect(env.backing[exposed]).toBeDefined();
+    expect(registry.listInitializedDomains()).toEqual([domain]);
+    expect(env.forbiddenHits).toEqual([]);
   });
 
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {

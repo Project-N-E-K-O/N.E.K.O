@@ -1,10 +1,16 @@
 /**
- * app-state.js — 共享状态对象 & 常量
+ * app-state.ts — 共享状态对象 & 常量
  * 所有 app-*.js 模块通过 window.appState (S) 和 window.appConst (C) 访问
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+type StartMode = 'audio' | 'text';
+type StartOwner = (mode: StartMode) => void;
+interface StartNotification { request_id?: string }
+
+export function initAppState(): void {
     function isDesktopLinuxX11Runtime() {
         return !!(window.__NEKO_DESKTOP_RUNTIME__ && window.__NEKO_DESKTOP_RUNTIME__.isLinuxX11);
     }
@@ -195,23 +201,23 @@
         isTextSessionActive: false,
         suppressAssistantStreamUntilNextSession: false,
         isSwitchingMode: false,
-        sessionStartedResolver: null,
-        sessionStartedRejecter: null,
+        sessionStartedResolver: null as StartOwner | null,
+        sessionStartedRejecter: null as ((error: Error) => void) | null,
         // 本次正在 await session_started 的启动请求模式（'audio' / 'text'）。
         // session_started 处理用它校验到达的 input_mode 是否与用户请求的一致：
         // 不一致（典型是 proactive/greeting 并发自起的 text 会话发来的 ack）时
         // 忽略，避免错误模式的 ack 收口用户的启动 promise / 翻转会话状态。
-        _pendingSessionStartMode: null,
+        _pendingSessionStartMode: null as StartMode | null,
         // 本次 claim 的请求标识，随 start_session 发给后端、由 session_started
         // 原样带回。多窗口下 ack 会经 voice-lease fan-out 到达不是请求方的窗口
         // （抢麦的窗口会把 voice socket 换成自己的），标识就是「这条 ack 是不是
         // 在回应我」的唯一依据——没有它，一条为别人发出的 ack 会收口本窗口的
         // 启动 promise，而本窗口真正的 ack 到达时它已经放弃了。
-        _pendingSessionStartRequestId: null,
+        _pendingSessionStartRequestId: null as string | null,
         // 上一次 claim 的模式，释放后依然保留（_pendingSessionStartMode 会被清空）。
         // 用于判断"抢走槽位的那个启动是不是语音启动"——它可能已经 ack 完并释放，
         // 但仍然活着且正在驱动语音 UI，见 supersededByAudioStart。
-        _lastSessionStartMode: null,
+        _lastSessionStartMode: null as string | null,
         voiceSessionStartEpoch: 0,
         assistantTurnId: null,
         assistantTurnRequestId: null,
@@ -340,8 +346,8 @@
         );
     };
 
-    window.makeNekoSessionAbortError = function (reason) {
-        var error = new Error(reason || 'Session aborted');
+    window.makeNekoSessionAbortError = function (reason: string) {
+        var error: Error & { sessionStartCancelled?: boolean; voiceStartCancelled?: boolean } = new Error(reason || 'Session aborted');
         error.sessionStartCancelled = true;
         error.voiceStartCancelled = true;
         return error;
@@ -372,7 +378,7 @@
     // forward: "somebody claimed after me" survives their departure. The
     // WeakMap keeps it off the tokens themselves and out of GC's way.
     var startClaimSeq = 0;
-    var startClaimSeqByOwner = new WeakMap();
+    var startClaimSeqByOwner = new WeakMap<StartOwner, number>();
     // The sequence of the last AUDIO claim, tracked separately because "was the
     // takeover a voice start" is not the same question as "what claimed last":
     // a text send can claim after a newer audio start that is still acquiring
@@ -385,9 +391,9 @@
     // pending，不会误收口。窗口段随机，避免两个窗口的序号撞车。
     var startRequestIdSeq = 0;
     var startRequestIdWindowTag = Math.random().toString(36).slice(2, 10);
-    var startRequestIdByOwner = new WeakMap();
+    var startRequestIdByOwner = new WeakMap<StartOwner, string>();
 
-    window.claimSessionStart = function (mode, resolve, reject) {
+    window.claimSessionStart = function (mode: StartMode, resolve: StartOwner, reject: (error: Error) => void) {
         // Whoever we are about to displace can no longer be settled by anything
         // else, so settle them HERE. Their acknowledgement is dropped by the
         // cross-mode guard in the session_started handler once our mode is the
@@ -436,7 +442,7 @@
     };
 
     /** Release the slot only while ``owner`` still holds it. */
-    window.releaseSessionStart = function (owner) {
+    window.releaseSessionStart = function (owner: StartOwner | null) {
         if (!owner || S.sessionStartedResolver !== owner) return false;
         S.sessionStartedResolver = null;
         S.sessionStartedRejecter = null;
@@ -451,20 +457,20 @@
      * state: a flow displaced during its reconnect await would otherwise stamp
      * the newer start's id onto its own stale start_session.
      */
-    window.sessionStartRequestId = function (owner) {
+    window.sessionStartRequestId = function (owner: StartOwner | null) {
         return (owner && startRequestIdByOwner.get(owner)) || null;
     };
 
     // A local retired request is different from another window's live session:
     // observers must still synchronize the latter, including text-mode mic stop.
-    window.sessionStartNotificationIsRetired = function (response) {
+    window.sessionStartNotificationIsRetired = function (response: StartNotification) {
         var requestId = response && response.request_id;
         if (typeof requestId !== 'string'
                 || !requestId.startsWith(startRequestIdWindowTag + '-')) return false;
         return !S.sessionStartedResolver || requestId !== S._pendingSessionStartRequestId;
     };
 
-    window.sessionStartNotificationAnswersPending = function (response) {
+    window.sessionStartNotificationAnswersPending = function (response: StartNotification) {
         return !S.sessionStartedResolver || !S._pendingSessionStartRequestId
             || response.request_id === S._pendingSessionStartRequestId;
     };
@@ -481,17 +487,17 @@
     };
 
     /** True when any start has claimed since ``seq`` was taken. */
-    window.sessionStartsSince = function (seq) {
+    window.sessionStartsSince = function (seq: number) {
         return startClaimSeq > seq;
     };
 
     /** True when an AUDIO start has claimed since ``seq`` was taken. */
-    window.audioStartsSince = function (seq) {
+    window.audioStartsSince = function (seq: number) {
         return lastAudioClaimSeq > seq;
     };
 
     /** True while ``owner`` is still the pending start. */
-    window.sessionStartIsCurrent = function (owner) {
+    window.sessionStartIsCurrent = function (owner: StartOwner | null) {
         return !!owner && S.sessionStartedResolver === owner;
     };
 
@@ -510,7 +516,7 @@
      * resumes to an empty slot, and it must still clear the timeout it armed.
      * The claim sequence separates the two: it moved iff somebody else started.
      */
-    window.sessionStartSuperseded = function (owner) {
+    window.sessionStartSuperseded = function (owner: StartOwner | null) {
         var seq = owner ? startClaimSeqByOwner.get(owner) : undefined;
         // An owner we never minted (or none at all): all we can say is whether
         // somebody is pending right now.
@@ -533,7 +539,7 @@
      * touches none of that state and leaves the voice-start UI stranded
      * instead, so there the unwind must still run.
      */
-    window.supersededByAudioStart = function (owner) {
+    window.supersededByAudioStart = function (owner: StartOwner | null) {
         var seq = owner ? startClaimSeqByOwner.get(owner) : undefined;
         // "Did an audio start claim after me", not "was the last claim audio".
         // With A superseded by an audio B that is still acquiring and then by a
@@ -564,11 +570,11 @@
      * switch -- bumps it. A flow that snapshots it when it claims can check
      * after its await whether the user has moved on.
      */
-    window.voiceStartEpochIsCurrent = function (epoch) {
+    window.voiceStartEpochIsCurrent = function (epoch: number) {
         return S.voiceSessionStartEpoch === epoch;
     };
 
-    window.cancelPendingSessionStart = function (reason) {
+    window.cancelPendingSessionStart = function (reason: string) {
         if (window.sessionTimeoutId) {
             clearTimeout(window.sessionTimeoutId);
             window.sessionTimeoutId = null;
@@ -590,15 +596,15 @@
 
     // ======================== 工具函数 ========================
     /** 分贝转线性增益 */
-    function dbToLinear(db) {
+    function dbToLinear(db: number) {
         return Math.pow(10, db / 20);
     }
     /** 线性增益转分贝 */
-    function linearToDb(linear) {
+    function linearToDb(linear: number) {
         return 20 * Math.log10(linear);
     }
     /** 画质 → 鼠标追踪性能等级映射 */
-    function mapRenderQualityToFollowPerf(quality) {
+    function mapRenderQualityToFollowPerf(quality: string) {
         return quality === 'high' ? 'medium' : 'low';
     }
     /** 移动端检测 */
@@ -609,13 +615,13 @@
      * 带膝点的非线性滑块：轨道位置(0..1) → 数值。
      * knee 比例处映射到 base（标准锚点），右端到 max（增强区），左段与右段各自线性。
      */
-    function kneeTrackToValue(pos, base, max, knee) {
+    function kneeTrackToValue(pos: number, base: number, max: number, knee: number) {
         if (pos <= knee) return knee > 0 ? (pos / knee) * base : base;
         // knee >= 1 时无右段（增强区），整条轨道都是 [0, base]，膝点即终点
         return knee < 1 ? base + ((pos - knee) / (1 - knee)) * (max - base) : max;
     }
     /** kneeTrackToValue 的逆映射：数值 → 轨道位置(0..1)。 */
-    function valueToKneeTrack(value, base, max, knee) {
+    function valueToKneeTrack(value: number, base: number, max: number, knee: number) {
         if (value <= base) return base > 0 ? (value / base) * knee : 0;
         // max <= base 时无增强区，超过 base 的值一律钉在轨道末端
         return max > base ? knee + ((value - base) / (max - base)) * (1 - knee) : 1;
@@ -652,8 +658,8 @@
         settingsBridgeKeys.forEach(function (key) {
             try { delete window[key]; } catch (_) { /* noop */ }
             Object.defineProperty(window, key, {
-                get: function () { return S[key]; },
-                set: function (v) { S[key] = v; },
+                get: function () { return S[key as keyof typeof S]; },
+                set: function (v) { (S as Record<string, unknown>)[key] = v; },
                 configurable: true,
                 enumerable: true,
             });
@@ -685,4 +691,4 @@
 
     // 初始同步
     window.syncAudioGlobals();
-})();
+}

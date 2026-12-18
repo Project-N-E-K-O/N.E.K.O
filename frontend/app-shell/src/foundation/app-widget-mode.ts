@@ -1,9 +1,11 @@
 /**
- * app-widget-mode.js -- browser client for the Widget Mode enabled state.
+ * app-widget-mode.ts -- browser client for the Widget Mode enabled state.
  */
-(function () {
-    'use strict';
+import type { FoundationWindow } from './window';
 
+declare const window: FoundationWindow;
+
+export function initAppWidgetMode(): void {
     const API_STATE = '/api/widget-mode/state';
     const API_ENABLED = '/api/widget-mode/enabled';
     const API_STEALTH_ENABLED = '/api/widget-mode/stealth-enabled';
@@ -38,10 +40,10 @@
     const clientState = {
         enabled: false,
         stealthEnabled: false,
-        backendState: null,
+        backendState: null as Record<string, unknown> | null,
     };
 
-    function t(key, fallback, params) {
+    function t(key: string, fallback: string, params?: Record<string, unknown>) {
         let text = fallback;
         try {
             if (typeof window.t === 'function') {
@@ -52,11 +54,11 @@
         if (text === key) text = fallback;
         if (!params) return text || fallback;
         return String(text || fallback).replace(/\{(\w+)\}/g, function (_, name) {
-            return Object.prototype.hasOwnProperty.call(params, name) ? params[name] : _;
+            return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : _;
         });
     }
 
-    function showNotice(message, durationMs) {
+    function showNotice(message: any, durationMs?: number) {
         if (!message) return;
         if (typeof window.showStatusToast === 'function') {
             window.showStatusToast(message, durationMs || 6000, { priority: 70 });
@@ -81,7 +83,7 @@
         } catch (_) {}
     }
 
-    function applyBackendState(state) {
+    function applyBackendState(state: Record<string, unknown>) {
         if (!state || typeof state !== 'object') return;
         clientState.backendState = state;
         clientState.enabled = state.enabled === true;
@@ -90,7 +92,7 @@
     }
 
     async function getMutationHeaders() {
-        const headers = { 'Content-Type': 'application/json' };
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const security = window.nekoLocalMutationSecurity;
         if (!security) return headers;
         try {
@@ -110,7 +112,7 @@
         return headers;
     }
 
-    async function postJson(url, payload) {
+    async function postJson(url: any, payload: any) {
         const response = await fetch(url, {
             method: 'POST',
             headers: await getMutationHeaders(),
@@ -135,7 +137,7 @@
         return null;
     }
 
-    async function setEnabled(enabled, options) {
+    async function setEnabled(enabled: boolean, options: Record<string, any>) {
         const next = enabled === true;
         const silent = !!(options && options.silent === true);
         try {
@@ -158,7 +160,7 @@
         }
     }
 
-    async function setStealthEnabled(enabled, options) {
+    async function setStealthEnabled(enabled: boolean, options: Record<string, any>) {
         const next = enabled === true;
         const silent = !!(options && options.silent === true);
         try {
@@ -199,7 +201,7 @@
 
     function readFirstPeekNoticeAttempts() {
         try {
-            const count = parseInt(window.sessionStorage.getItem(FIRST_PEEK_NOTICE_ATTEMPTS_SESSION_KEY), 10);
+            const count = parseInt(window.sessionStorage.getItem(FIRST_PEEK_NOTICE_ATTEMPTS_SESSION_KEY) || '', 10);
             return Number.isFinite(count) && count > 0 ? count : 0;
         } catch (_) {
             return 0;
@@ -226,7 +228,7 @@
         return typeof showStatusToast === 'function' && showStatusToast.__nekoDomStatusToast !== true;
     }
 
-    function isStatusToastShowing(message) {
+    function isStatusToastShowing(message: any) {
         if (typeof window.showStatusToast !== 'function') return true;
         try {
             const textEl = document.getElementById('status-toast-text');
@@ -239,7 +241,7 @@
     // Sends the notice through the bridge and waits for the toast window's
     // receipt. Resolves true once confirmed, false on timeout, and null when the
     // receipt channel is unavailable (nothing can confirm the hand-off).
-    function showBridgeNoticeAndAwaitReceipt(message) {
+    function showBridgeNoticeAndAwaitReceipt(message: any) {
         let channel = null;
         try {
             if (typeof BroadcastChannel === 'function') {
@@ -253,8 +255,8 @@
             return Promise.resolve(null);
         }
         return new Promise((resolve) => {
-            let timer = null;
-            const finish = (value) => {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const finish = (value: any) => {
                 if (timer !== null) clearTimeout(timer);
                 timer = null;
                 try { channel.close(); } catch (_) {}
@@ -277,7 +279,7 @@
 
     // A bridge send that throws counts as not shown instead of rejecting the
     // caller's promise.
-    function trySendNotice(message) {
+    function trySendNotice(message: any) {
         try {
             showNotice(message, FIRST_PEEK_NOTICE_DURATION_MS);
             return true;
@@ -286,7 +288,7 @@
         }
     }
 
-    async function showFirstPeekNoticeViaBridge(message) {
+    async function showFirstPeekNoticeViaBridge(message: any) {
         firstPeekNoticePending = true;
         // Counted before sending, so a reload mid-attempt still spends it.
         recordFirstPeekNoticeAttempt();
@@ -303,7 +305,7 @@
         }
     }
 
-    function showFirstPeekNotice(event) {
+    function showFirstPeekNotice(event: any) {
         const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         // Only a freshly created anchor is a real peek; visibility toggles of an
         // existing anchor (stealth, interaction) are not.
@@ -349,4 +351,4 @@
     if (document.readyState !== 'loading') {
         void refreshState();
     }
-})();
+}

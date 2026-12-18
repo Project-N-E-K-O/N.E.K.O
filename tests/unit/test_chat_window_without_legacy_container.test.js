@@ -2,6 +2,7 @@ const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -23,7 +24,7 @@ function assertChatTemplateHasNoLegacyInlineController() {
 }
 
 function createSessionControlStore(options = {}) {
-  const src = fs.readFileSync(path.join(ROOT, 'static/app/session-control-store.js'), 'utf8');
+  const src = foundationScript('session-control-store');
   const win = options.window || {};
   const ctx = {
     window: win,
@@ -835,11 +836,11 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
     Promise,
   };
   appCtx.globalThis = appCtx;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app.js'), 'utf8'), appCtx, {
+  vm.runInNewContext(foundationScript('app'), appCtx, {
     filename: 'static/app/app.js',
     timeout: 5000,
   });
-  appCtx.init_app();
+  appCtx.window.init_app();
   assert.equal(appState.dom.statusElement, statusEl, 'app.js must continue caching S.dom.statusElement');
   assert.equal(appState.dom.statusToast, statusToastEl, 'app.js must continue caching S.dom.statusToast');
   for (const removedKey of ['micButton', 'muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton', 'chatContainer']) {
@@ -996,7 +997,7 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
   uiCtx.globalThis = uiCtx;
   vm.createContext(uiCtx);
 
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-terminal-control.js'), 'utf8'), uiCtx, {
+  vm.runInContext(foundationScript('app-terminal-control'), uiCtx, {
     filename: 'static/app/app-terminal-control.js',
     timeout: 5000,
   });

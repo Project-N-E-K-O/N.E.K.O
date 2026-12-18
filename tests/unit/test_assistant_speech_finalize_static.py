@@ -16,7 +16,7 @@
 
 The bug this guards (issue #1566) is a timing one: an empty audio queue means
 "nothing in hand right now", not "nothing more is coming".  Grepping the source
-cannot tell those apart, so this suite loads app-state.js and
+cannot tell those apart, so this suite loads app-state.ts and
 app-audio-playback.js into a node vm with controllable timers and drives the
 real state machine through each ordering.
 """
@@ -31,7 +31,7 @@ import pytest
 from tests.node_harness import run_node_script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-STATE_PATH = PROJECT_ROOT / "static" / "app" / "app-state.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 PLAYBACK_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-playback.js"
 
 
@@ -40,7 +40,7 @@ HARNESS = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const STATE_SRC = fs.readFileSync(__STATE_PATH__, 'utf8');
+const STATE_SRC = require(__FOUNDATION_HELPER__).foundationScript('app-state');
 const PLAYBACK_SRC = fs.readFileSync(__PLAYBACK_PATH__, 'utf8');
 
 class CustomEventLike {
@@ -107,7 +107,7 @@ function createHarness() {
     clearTimeout: win.clearTimeout,
   };
   vm.createContext(sandbox);
-  vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.js' });
+  vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.ts' });
   vm.runInContext(PLAYBACK_SRC, sandbox, { filename: 'app-audio-playback.js' });
 
   const S = win.appState;
@@ -335,7 +335,7 @@ def _report() -> dict:
 
     script = (
         HARNESS
-        .replace("__STATE_PATH__", json.dumps(str(STATE_PATH)))
+        .replace("__FOUNDATION_HELPER__", json.dumps(str(FOUNDATION_HELPER)))
         .replace("__PLAYBACK_PATH__", json.dumps(str(PLAYBACK_PATH)))
     )
     result: subprocess.CompletedProcess[str] = run_node_script(

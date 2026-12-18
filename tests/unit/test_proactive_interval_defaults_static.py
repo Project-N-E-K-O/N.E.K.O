@@ -18,7 +18,7 @@ import pytest
 from tests.support.websocket_source_harness import _run_settings_node_harness
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_STATE_PATH = REPO_ROOT / "static" / "app" / "app-state.js"
+APP_STATE_PATH = REPO_ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 POPUP_PATH = REPO_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 APP_SETTINGS_PATH = REPO_ROOT / "static" / "app" / "app-settings.js"
 
@@ -62,7 +62,7 @@ def _load_app_state(const_overrides: tuple = ()) -> dict:
     harness = textwrap.dedent(
         """
         const vm = require('node:vm');
-        const source = __SOURCE__;
+        const source = require(__FOUNDATION_HELPER__).foundationScript('app-state', __SOURCE__);
         const sandbox = { console: { log() {}, warn() {}, error() {} } };
         sandbox.window = sandbox;
         sandbox.navigator = { userAgent: '' };
@@ -81,6 +81,8 @@ def _load_app_state(const_overrides: tuple = ()) -> dict:
           },
         }));
         """
+    ).replace(
+        "__FOUNDATION_HELPER__", json.dumps(str(REPO_ROOT / "tests/frontend/foundation-source.cjs"))
     ).replace("__SOURCE__", json.dumps(_app_state_source(const_overrides)))
     return _run_node(harness)
 

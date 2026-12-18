@@ -11,12 +11,14 @@ from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
 
 
-APP_STATE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-state.js"
+from tests.support.shell_template import expand_init_domains
+
+APP_STATE_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/app-state.ts"
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js"
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-audio-capture.js"
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
-GAME_ROUTE_SYNC_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "game-route-sync.js"
+GAME_ROUTE_SYNC_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/game-route-sync.ts"
 APP_GAME_VOICE_CONTROL_PATH = (
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-game-voice-control.js"
 )
@@ -662,7 +664,7 @@ def test_reconnect_reconciliation_tombstones_the_route_the_server_finalized():
 def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     """The init-time /route/active read must not re-open a route that just closed.
 
-    Both templates load the unified ``static/app/game-route-sync.js`` module
+    Both templates load the unified ``game-route-sync`` module
     (instead of carrying duplicated inline bootstrap IIFEs), and that module
     captures and re-checks ``gameRouteStateRevision`` across the request so a
     snapshot landing after a close event is ignored.
@@ -670,9 +672,9 @@ def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     template_source = (TEMPLATES_DIR / template_name).read_text(encoding="utf-8")
     marker = "fetch('/api/game/route/active?lanlan_name="
     assert marker not in template_source, (
-        f"{template_name} should delegate /api/game/route/active bootstrap to static/app/game-route-sync.js"
+        f"{template_name} should delegate /api/game/route/active bootstrap to game-route-sync"
     )
-    assert '<script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>' in template_source
+    assert 'data-init-domain="game-route-sync"' in expand_init_domains(template_source)
 
     sync_source = GAME_ROUTE_SYNC_PATH.read_text(encoding="utf-8")
     fetch_marker = "fetchFn('/api/game/route/active?lanlan_name="
@@ -680,20 +682,20 @@ def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     fetch_at = sync_source.index(fetch_marker)
     prologue = sync_source[max(0, fetch_at - 1200):fetch_at]
     assert "readGameRouteStateRevision()" in prologue, (
-        "game-route-sync.js does not capture gameRouteStateRevision before /route/active fetch"
+        "game-route-sync.ts does not capture gameRouteStateRevision before /route/active fetch"
     )
     assert "advanceSharedQueryGeneration()" in prologue, (
-        "game-route-sync.js does not advance shared gameRouteQueryGeneration before /route/active fetch"
+        "game-route-sync.ts does not advance shared gameRouteQueryGeneration before /route/active fetch"
     )
     handler = sync_source[fetch_at:sync_source.index("dispatchLocalRouteEvent", fetch_at)]
     assert "readGameRouteStateRevision()" in handler, (
-        "game-route-sync.js dispatches its snapshot without re-checking gameRouteStateRevision"
+        "game-route-sync.ts dispatches its snapshot without re-checking gameRouteStateRevision"
     )
     assert "isSharedQuerySuperseded(" in handler, (
-        "game-route-sync.js dispatches its snapshot without re-checking shared gameRouteAppliedQueryGeneration"
+        "game-route-sync.ts dispatches its snapshot without re-checking shared gameRouteAppliedQueryGeneration"
     )
     assert "return null;" in handler, (
-        "game-route-sync.js compares gameRouteStateRevision but never bails out"
+        "game-route-sync.ts compares gameRouteStateRevision but never bails out"
     )
 
 def _block_after(js: str, opener: str) -> str:

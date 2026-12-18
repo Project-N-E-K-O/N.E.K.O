@@ -5,6 +5,7 @@
 // write must do what the row it replaced did: these tests pin the side effects.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -794,7 +795,7 @@ test('hydration barrier: unhydrated window broadcasts only explicitDirtyKeys and
 });
 
 test('window.* two-way shims unify NekoSettingsStore, app-state.js, and app-settings.js without duplicate bridges or periodic intervals', async () => {
-    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const appStateSource = foundationScript('app-state');
     const appSettingsSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings.js'), 'utf8');
     const storage = new Map();
     const intervals = [];
@@ -909,7 +910,7 @@ test('window.* two-way shims unify NekoSettingsStore, app-state.js, and app-sett
 });
 
 test('subtitleEnabled, userLanguage, and textGuardMaxLength stay consistent across store.set, direct appState mutations, and buildSyncPayload without polluting userLanguage in S', async () => {
-    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const appStateSource = foundationScript('app-state');
     const listeners = new Map();
     const sandbox = {
         console: { log() {}, warn() {}, error() {} },
@@ -968,7 +969,7 @@ test('subtitleEnabled, userLanguage, and textGuardMaxLength stay consistent acro
 });
 
 test('reverse load order (app-state.js before app-settings-store.js) still binds appState and window shims to one canonical slot', async () => {
-    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const appStateSource = foundationScript('app-state');
     const sandbox = {
         console: { log() {}, warn() {}, error() {} },
         navigator: { userAgent: 'node', language: 'en-US' },
@@ -1483,7 +1484,7 @@ test('C8 debounced save routing: proactiveChatInterval, proactiveVisionInterval,
 });
 
 test('CrossWindowBus settings-sync propagates backend toggles, deduplicates screenshot-local-save notices, and reconciles C9 deferred updates after pending settles', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
     const peers = new Map();
     const published = [];
     let msgSeq = 0;
@@ -1672,7 +1673,7 @@ test('CrossWindowBus settings-sync propagates backend toggles, deduplicates scre
 });
 
 test('1B-B1c #706 #4 & #709 #3: screenshotLocalSave HTTP 500 reconciles once (standalone & single-flight), timeout GET is not overwritten by older deferred Bus sync, slow 200 reconciles server truth, stale seq=1 deferred clears on seq=2, and privacyMode alias notifies symmetrically', async () => {
-    const busSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
     const published = [];
     const peers = new Map();
     let msgSeq = 0;
@@ -1954,7 +1955,7 @@ test('1B-B1c #706 #4 & #709 #3: screenshotLocalSave HTTP 500 reconciles once (st
 });
 
 test('1B-B1c #731 #1a & #1b: screenshotLocalSave post-settle GET 500 or superseded GET must NOT broadcast un-reconciled cache or drop pending broadcast', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
 
     function createIsolatedShotEnv() {
         const storage = new Map();
@@ -2285,7 +2286,7 @@ test('1B-B1c #731 #1a & #1b: screenshotLocalSave post-settle GET 500 or supersed
 });
 
 test('1B-B1c pageProvider.read guards backend GETs and in-memory switches against overwriting in-flight CrossWindowBus sync updates', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
     const busSubscribers = new Set();
     const hostBus = {
         publish: () => ({ ok: true }),
@@ -2520,7 +2521,7 @@ test('1B-B1c pageProvider.read guards backend GETs and in-memory switches agains
 });
 
 test('1B-B1c pc=4952635785 & pc=4952635815: public refreshScreenshotLocalSave flushes pending broadcast once on authoritative success; backend reconcile GET 500 retries bounded without unconfirmed broadcast and cancels retry on new set', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
 
     // (A) pc=4952635785: public refreshScreenshotLocalSave() flushes pending broadcast after failed post-settle GET.
     {
@@ -2796,7 +2797,7 @@ test('1B-B1c pc=4952635785 & pc=4952635815: public refreshScreenshotLocalSave fl
 });
 
 test('1B-B1c Round 7 (#828 P1-2 & #829): backendRefreshSeq blocks stale reconcile overwrite/retry after newer read(), preserves R1 when read() 503s, and resyncSnapshot awaits newer retry R2', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
 
     function createStoreHarness() {
         const listeners = new Map();
@@ -3069,7 +3070,7 @@ test('1B-B1c Round 7 (#828 P1-2 & #829): backendRefreshSeq blocks stale reconcil
 });
 
 test('1B-B1c Round 10 (#4950 CodeRabbit R2 #1/#2/#3 & Arch #1): concurrent read ordering, bounded resyncSnapshot re-check loop, failed-set reconcile retry restoration, and screenshot reconcile auto-retry', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
 
     function createHarness() {
         const listeners = new Map();
@@ -3503,7 +3504,7 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #1/#2/#3 & Arch #1): concurrent read 
 });
 
 test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564228/4955564241/4955564251): screenshot refresh local notify dedup, read() awaits replacement screenshot reconcile, and resyncSnapshot enforces total 5000ms wait budget', async () => {
-    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+    const busSrc = foundationScript('cross-window-bus');
 
     function createR15Harness(opts = {}) {
         const listeners = new Map();

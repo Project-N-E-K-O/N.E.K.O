@@ -9,12 +9,13 @@
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
+const SOURCE = foundationScript('app-terminal-control');
 const MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
 
 function memoryWindow() {
@@ -452,7 +453,7 @@ test('a read-only page finishes the subtitle of a plain reply without asking for
 
 test('a read-only page may still ask for subtitle translations, and nothing else is written', async () => {
   // Translation only computes; every other same-origin write stays blocked.
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const fetched = [];
   const context = {
     window: {
@@ -662,7 +663,7 @@ test('the locked card is an island of the desktop chat window and not shown in i
 // A read-only page with the page lock in front of the control module, as
 // loaded on the home page. `multiWindow` true: the desktop pet window.
 function lockedPage(multiWindow) {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { byId, doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const listeners = [];
@@ -958,7 +959,7 @@ test('a read-only page can still close a startup notice that covers it', () => {
   // The changelog / notice / survey overlays cover the whole page; in the
   // desktop pet window there is no card to take control first, so a click
   // inside them passes the lock (their writes to the server stay blocked).
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const listeners = [];
@@ -1358,7 +1359,7 @@ test('losing control cancels a screenshot being cropped', () => {
 });
 
 function lockedDialogPage() {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const { doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
   const overlay = () => {
@@ -1630,7 +1631,7 @@ test('a browser leave dialog that blocks this page for long still ends in a hand
 // ---- Capture while read-only -------------------------------------------------
 
 function lockModule() {
-  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const LOCK_SOURCE = foundationScript('app-readonly-lock');
   const proto = {
     getUserMedia: async () => 'mic-stream',
     getDisplayMedia: async () => 'screen-stream',

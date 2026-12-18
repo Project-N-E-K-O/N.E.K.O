@@ -19,7 +19,7 @@ The pacer runs in a node vm with a fake clock shared by the AudioContext and
 (``neko-speech-playback-state`` / ``neko-audio-stream-closed`` /
 ``neko-visit-bound`` / ``neko-visit-frame``) and reads back the
 ``visit_speech_progress`` frames written to the socket. A second harness loads
-the real ``app-state.js`` + ``app-audio-playback.js`` to pin the read-only
+the real ``app-state.ts`` + ``app-audio-playback.js`` to pin the read-only
 ``pendingAudioCountForSpeech`` query the pacer relies on.
 """
 
@@ -33,7 +33,7 @@ from tests.node_harness import run_node_script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PACER_PATH = PROJECT_ROOT / "static" / "visit" / "visit-pacer.js"
-STATE_PATH = PROJECT_ROOT / "static" / "app" / "app-state.js"
+FOUNDATION_HELPER = PROJECT_ROOT / "tests/frontend/foundation-source.cjs"
 PLAYBACK_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-playback.js"
 
 PACER_HARNESS = r"""
@@ -419,7 +419,7 @@ PLAYER_HARNESS = r"""
 'use strict';
 const fs = require('node:fs');
 const vm = require('node:vm');
-const STATE_SRC = fs.readFileSync(__STATE_PATH__, 'utf8');
+const STATE_SRC = require(__FOUNDATION_HELPER__).foundationScript('app-state');
 const PLAYBACK_SRC = fs.readFileSync(__PLAYBACK_PATH__, 'utf8');
 class CustomEventLike { constructor(t, i) { this.type = t; this.detail = (i || {}).detail; } }
 const listeners = new Map();
@@ -439,7 +439,7 @@ const sandbox = {
   CustomEvent: CustomEventLike, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout,
 };
 vm.createContext(sandbox);
-vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.js' });
+vm.runInContext(STATE_SRC, sandbox, { filename: 'app-state.ts' });
 vm.runInContext(PLAYBACK_SRC, sandbox, { filename: 'app-audio-playback.js' });
 const S = win.appState;
 const mod = win.appAudioPlayback;
@@ -580,7 +580,7 @@ def test_records_unsendable_after_a_socket_swap_are_dropped_and_ticking_stops(re
 
 def test_pending_audio_count_for_speech_is_a_read_only_query():
     script = (PLAYER_HARNESS
-              .replace("__STATE_PATH__", json.dumps(str(STATE_PATH)))
+              .replace("__FOUNDATION_HELPER__", json.dumps(str(FOUNDATION_HELPER)))
               .replace("__PLAYBACK_PATH__", json.dumps(str(PLAYBACK_PATH))))
     out = _run(script)
     # a: one meta (excluding skipped entries) + a blob awaiting decoding + audio_done for the unflushed tail + one decoded buffer; exclude old generations

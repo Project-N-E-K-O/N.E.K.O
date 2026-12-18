@@ -28,7 +28,7 @@ class JavaScriptParts:
 APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
     Path(__file__).resolve().parents[2] / "static" / "app" / "app-react-chat-window"
 )
-APP_JS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app.js"
+APP_JS_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/app.ts"
 APP_BUTTONS_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js"
 APP_CHAT_EXPORT_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-chat-export.js")
 APP_INTERPAGE_PATH = JavaScriptParts(

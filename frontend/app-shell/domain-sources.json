@@ -184,6 +184,115 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "app-readonly-lock": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-terminal-control": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-state": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-drawing-guess.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "cross-window-bus": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "cross-window-chat-mirror": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "game-route-sync": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "session-control-store": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "visit-persona-panel": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/neko-visit-persona.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-widget-interaction": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-widget-mode": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-telemetry": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -399,6 +508,18 @@
     "static/app/app-chat-export.js": "frontend/app-shell/src/chat/app-chat-export.js",
     "static/app/app-chat-sync.js": "frontend/app-shell/src/chat/app-chat-sync.ts",
     "static/app/app-chat-text-utils.js": "frontend/app-shell/src/chat/app-chat-text-utils.ts",
-    "static/app/app-reply-tail.js": "frontend/app-shell/src/chat/app-reply-tail.ts"
+    "static/app/app-reply-tail.js": "frontend/app-shell/src/chat/app-reply-tail.ts",
+    "static/app/app-readonly-lock.js": "frontend/app-shell/src/foundation/app-readonly-lock.ts",
+    "static/app/app-terminal-control.js": "frontend/app-shell/src/foundation/app-terminal-control.ts",
+    "static/app/app-state.js": "frontend/app-shell/src/foundation/app-state.ts",
+    "static/app/app.js": "frontend/app-shell/src/foundation/app.ts",
+    "static/app/cross-window-bus.js": "frontend/app-shell/src/foundation/cross-window-bus.ts",
+    "static/app/cross-window-chat-mirror.js": "frontend/app-shell/src/foundation/cross-window-chat-mirror.ts",
+    "static/app/game-route-sync.js": "frontend/app-shell/src/foundation/game-route-sync.ts",
+    "static/app/session-control-store.js": "frontend/app-shell/src/foundation/session-control-store.ts",
+    "static/app/visit-persona-panel.js": "frontend/app-shell/src/foundation/visit-persona-panel.ts",
+    "static/app/app-widget-interaction.js": "frontend/app-shell/src/foundation/app-widget-interaction.ts",
+    "static/app/app-widget-mode.js": "frontend/app-shell/src/foundation/app-widget-mode.ts",
+    "static/app/app-telemetry.js": "frontend/app-shell/src/foundation/app-telemetry.ts"
   }
 }

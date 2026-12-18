@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -67,13 +68,13 @@ function fixture(t) {
         if (injected) { w.__NEKO_MULTI_WINDOW__ = true; w.__nekoRequestConfigInjection = () => {}; }
         if (interactive) await settle();
         // These are the real /chat template's ordering and lifecycle listeners.
-        w.eval(read('static/app/cross-window-chat-mirror.js'));
+        w.eval(foundationScript('cross-window-chat-mirror'));
         w.eval(read('static/jukebox/music_ui.js'));
         if (interactive && !owner) w.eval(read('static/js/index.js'));
         w.eval(controller);
         if (!owner) {
             if (!interactive) w.eval(read('static/js/index.js'));
-            w.eval(read('static/app/app.js'));
+            w.eval(foundationScript('app'));
         }
         const s = { w, dom, messages, fetches,
             requests: () => wire.filter(item => item.label === label && item.data.type === 'recommendation_request'),

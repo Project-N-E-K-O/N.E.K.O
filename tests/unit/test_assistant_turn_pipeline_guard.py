@@ -605,7 +605,8 @@ def test_no_bare_streaming_global_writes_outside_adapter() -> None:
 def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() -> None:
     """Ensure all migrated peripheral modules use AssistantTurnPipeline instead of bare globals."""
     violations: list[str] = []
-    for js_file in [*(STATIC_APP_DIR / name for name in MIGRATED_PERIPHERAL_FILES), *_socket_sources()]:
+    migrated = [resolve_migrated_part_path(STATIC_APP_DIR / name) for name in MIGRATED_PERIPHERAL_FILES]
+    for js_file in [*migrated, *_socket_sources()]:
         filename = js_file.relative_to(REPO_ROOT).as_posix()
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))

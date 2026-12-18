@@ -28,12 +28,22 @@ def _read(relative: str) -> str:
 
 
 def _frontend_sources() -> dict[str, str]:
+    from tests.static_app_parts import load_domain_sources_manifest
+
+    # Keep the manifest names for existing allowlists, scanning every new
+    # source as well, without counting generated bundle copies a second time.
+    mapped = {value: key for key, value in load_domain_sources_manifest()["files"].items()}
     sources: dict[str, str] = {}
     for path in sorted((ROOT / "static").rglob("*.js")):
         relative = path.relative_to(ROOT).as_posix()
-        if "/libs/" in relative or ".min." in relative:
+        if relative.startswith("static/dist/") or "/libs/" in relative or ".min." in relative:
             continue
         sources[relative] = path.read_text(encoding="utf-8", errors="replace")
+    for path in sorted((ROOT / "frontend/app-shell/src").rglob("*.ts")):
+        if path.name.endswith(".test.ts"):
+            continue
+        relative = path.relative_to(ROOT).as_posix()
+        sources[mapped.get(relative, relative)] = path.read_text(encoding="utf-8")
     return sources
 
 
@@ -243,8 +253,8 @@ def _socket_pages() -> list[Path]:
 
 
 def test_page_scripts_skip_commented_out_tags() -> None:
-    assert {_SOCKET_SCRIPT, "/static/app/app-readonly-lock.js"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
-    html = '<!-- <script src="/static/app/app-readonly-lock.js?v=1"></script> -->\n<script src="/static/a.js?v=2"></script>'
+    assert {_SOCKET_SCRIPT, "/static/dist/app-shell/init.js#app-readonly-lock"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
+    html = '<!-- <script src="/static/dist/app-shell/init.js?v=1" data-init-domain="app-readonly-lock"></script> -->\n<script src="/static/a.js?v=2"></script>'
     assert _scripts_in(html) == ["/static/a.js"]
 
 
@@ -254,7 +264,7 @@ def test_pages_with_the_chat_socket_load_the_lock_first() -> None:
     for path in pages:
         scripts = _page_scripts(path)
         socket_at = scripts.index(_SOCKET_SCRIPT)
-        for module in ("/static/app/app-readonly-lock.js", "/static/app/app-terminal-control.js"):
+        for module in ("/static/dist/app-shell/init.js#app-readonly-lock", "/static/dist/app-shell/init.js#app-terminal-control"):
             assert module in scripts, f"{path.name} opens the chat socket without {module}"
             assert scripts.index(module) < socket_at, f"{path.name} must load {module} before the websocket domain"
 

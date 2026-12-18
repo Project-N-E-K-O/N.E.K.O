@@ -7,6 +7,8 @@ import pytest
 from main_routers import pages_router
 
 
+from tests.support.shell_template import expand_init_domains
+
 ROOT = Path(__file__).resolve().parents[2]
 DRAWING_GUESS_TEMPLATE = ROOT / "templates" / "drawing_guess.html"
 DRAWING_GUESS_SCRIPT = ROOT / "static" / "game" / "games" / "drawing_guess" / "drawing-guess.js"
@@ -409,7 +411,8 @@ def test_drawing_guess_static_route_contract():
         < html.index("/static/vrm/vrm-init.js")
     )
     assert html.index('data-init-domain="avatar-ui-buttons-base"') < html.index("/static/mmd/mmd-init.js")
-    assert "/static/app/app-state.js" in html
+    assert "/static/dist/app-shell/neko-drawing-guess.iife.js?v=" in html
+    assert 'data-init-domain="app-state"' in expand_init_domains(html)
     assert "/static/app/app-audio-playback.js" in html
     assert "/static/live2d/live2d-emotion.js" in html
     assert "/static/live2d/live2d-interaction.js" in html

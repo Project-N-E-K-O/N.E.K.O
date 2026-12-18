@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -571,7 +572,7 @@ test('app-buttons skips /api/screenshot/save upload when probe generation change
 test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore neko:settings-changed on Bus disable and 403 terminal failure (#4950 CR R2 #4)', async () => {
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
-    const busSource = fs.readFileSync(busPath, 'utf8');
+    const busSource = foundationScript('cross-window-bus');
     const storeSource = fs.readFileSync(storePath, 'utf8');
 
     for (const loadButtonsFirst of [true, false]) {
@@ -787,7 +788,7 @@ test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore 
 test('app-buttons invalidates cached probe when public refreshScreenshotLocalSave succeeds after failed cross-partition disable notice (#4950 CR R3 pc=4955564228)', async () => {
     const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
     const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
-    const busSource = fs.readFileSync(busPath, 'utf8');
+    const busSource = foundationScript('cross-window-bus');
     const storeSource = fs.readFileSync(storePath, 'utf8');
 
     let availMode = 'enabled';

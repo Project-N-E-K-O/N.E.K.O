@@ -1,14 +1,15 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../support/shell-template.cjs');
+const { foundationScript, sessionControlModule } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const STORE_PATH = path.join(REPO_ROOT, 'static', 'app', 'session-control-store.js');
-const { createSessionControlStore, ACTIONS } = require(STORE_PATH);
+const { createSessionControlStore, ACTIONS } = sessionControlModule();
 
 function makeFakeButton(id, { disabled = false, classes = [] } = {}) {
     const classSet = new Set(classes);
@@ -501,10 +502,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
         reset: { disabled: false },
         returnSession: { disabled: false }
     }, 'before-terminal-demote');
-    const terminalControlSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-terminal-control.js'),
-        'utf8'
-    );
+    const terminalControlSrc = foundationScript('app-terminal-control');
     win.nekoReadonlyLock = { lock() {}, unlock() {}, isLocked: () => false };
     win.history = { replaceState() {} };
     vm.runInContext(terminalControlSrc, ctx, { filename: 'static/app/app-terminal-control.js' });
@@ -522,9 +520,9 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
 
 test('templates load session-control-store.js before app-state/app-buttons and 4 core callers have zero synthetic button .click()', () => {
     for (const rel of ['templates/index.html', 'templates/chat.html']) {
-        const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-        const storeIdx = html.indexOf('/static/app/session-control-store.js?v={{ static_asset_version }}');
-        const stateIdx = html.indexOf('/static/app/app-state.js');
+        const html = expandInitDomains(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
+        const storeIdx = html.indexOf('data-init-domain="session-control-store"');
+        const stateIdx = html.indexOf('data-init-domain="app-state"');
         const buttonsIdx = html.indexOf('/static/app/app-buttons.js');
         assert.ok(storeIdx !== -1, `${rel} must load session-control-store.js`);
         assert.ok(storeIdx < stateIdx, `${rel} must load session-control-store.js before app-state.js`);
@@ -728,8 +726,8 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
     ctx.globalThis = ctx;
     vm.createContext(ctx);
 
-    const terminalControlSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
-    const storeSrc = fs.readFileSync(STORE_PATH, 'utf8');
+    const terminalControlSrc = foundationScript('app-terminal-control');
+    const storeSrc = foundationScript('session-control-store');
     // Match exact <head> load order: app-terminal-control.js -> session-control-store.js
     vm.runInContext(terminalControlSrc, ctx, { filename: 'static/app/app-terminal-control.js' });
     vm.runInContext(storeSrc, ctx, { filename: 'static/app/session-control-store.js' });
