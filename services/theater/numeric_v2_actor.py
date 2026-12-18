@@ -82,7 +82,7 @@ from .numeric_v2_context import (
     transition_delivery_references,
 )
 from .numeric_v2_fixed_narration import ENTRY_TRIGGER_ACTION_RULE, actor_note, add_entry, displayed_ids, has_pending_entry
-from .numeric_v2_identity import numeric_v2_authoring_names
+from .numeric_v2_identity import numeric_v2_cast_binding, numeric_v2_catgirl_binding, numeric_v2_authoring_names
 from .numeric_v2_actor_output import (
     NumericV2ActorError,
     NumericV2ActorOutputError,
@@ -252,11 +252,14 @@ async def _model_config(config_manager: Any) -> dict[str, Any]:
 class NumericV2Actor:
     """Orchestrate Actor narrative, recommendations, and transition intent without Session write authority."""  # noqa: DOCSTRING_CJK
 
-    def __init__(self, config_manager: Any, catgirl_name: str | None = None):
+    def __init__(self, config_manager: Any, catgirl_name: str | None = None, character_id: str | None = None):
         self.config_manager = config_manager
         # A cast Session performs as another installed character. The name always comes from a
         # server-resolved Session binding, so it is optional and never taken from client input.
         self.catgirl_name = str(catgirl_name or "").strip() or None
+        # The immutable id this Actor performs as: reading the name through it keeps a rename
+        # during the turn on the same card instead of a name that no longer exists.
+        self.character_id = str(character_id or "").strip() or None
         # Count actual provider requests by this Actor instance; narrative resampling and lightweight recommendation calls count separately.
         self.provider_call_count = 0
         # Distinguish recommendation triggers from real provider cost to identify optimization opportunities in stress testing.
@@ -279,12 +282,29 @@ class NumericV2Actor:
         return _load_character_profile(self.config_manager, name)
 
     def _current_catgirl_name(self) -> str:
+        if self.character_id:
+            resolved = self._name_for_character_id()
+            if resolved:
+                return resolved
         if self.catgirl_name:
             return self.catgirl_name
         try:
             return numeric_v2_authoring_names(self.config_manager)["catgirl_name"]
         except Exception as exc:
             raise NumericV2ActorUnavailableError("numeric_v2_actor_config_unavailable") from exc
+
+    def _name_for_character_id(self) -> str:
+        """Resolve the display name of the bound character by id, so renames keep the card readable."""
+
+        try:
+            current = numeric_v2_catgirl_binding(self.config_manager)
+            if str(current.get("character_id") or "") == self.character_id:
+                return str(current.get("catgirl_name") or "")
+            return str(numeric_v2_cast_binding(self.config_manager, self.character_id)["catgirl_name"])
+        except Exception:
+            # Binding gone (switch off, character removed, config unreadable): fall back to the
+            # name the turn started with so the caller's own validation reports it.
+            return ""
 
     async def _ensure_suggestions(
         self,

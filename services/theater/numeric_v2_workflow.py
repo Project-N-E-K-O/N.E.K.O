@@ -256,6 +256,7 @@ async def execute_numeric_v2_turn(
             actor = NumericV2Actor(
                 config_manager,
                 catgirl_name=str(generation_binding.get("catgirl_name") or ""),
+                character_id=str(generation_binding.get("character_id") or ""),
             )
             generation_profile = actor._character_profile()
             commit_options = dict(runtime=runtime, current=current, ensure_current_binding=ensure_current_binding,

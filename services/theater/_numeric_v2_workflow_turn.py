@@ -181,6 +181,7 @@ async def _execute_numeric_v2_turn_impl(
     actor = _wf.NumericV2Actor(
         config_manager,
         catgirl_name=str(resolved_binding.get("catgirl_name") or ""),
+        character_id=str(resolved_binding.get("character_id") or ""),
     )
     discovered_completion_facts: dict[str, CompletionFactBatch] = {}
     source_completion_reviews: dict[str, tuple[CompletionFactBatch, tuple[int, ...]]] = {}

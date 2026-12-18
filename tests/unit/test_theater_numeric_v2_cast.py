@@ -45,6 +45,21 @@ class _CastConfigManager(_ConfigManager):
         }
 
 
+class _RenamableCurrentManager(_ConfigManager):
+    """One installed character that can be renamed while keeping its character_id."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.current_name = "测试猫娘"
+
+    def load_characters(self, *, require_authoritative=False) -> dict:
+        return {
+            "当前猫娘": self.current_name,
+            "猫娘": {self.current_name: _cast_card(self.current_name, _CURRENT_ID, "安静而认真。")},
+            "主人": {"昵称": "哥哥"},
+        }
+
+
 def _cast_client(tmp_path, monkeypatch):
     manager = _CastConfigManager(tmp_path)
     return manager, _client(tmp_path, monkeypatch, config_manager=manager)
@@ -270,6 +285,51 @@ def test_a_renamed_cast_character_keeps_its_persona(tmp_path, monkeypatch):
         assert "活泼而坦率" in seen[-1]
 
 
+def test_a_rename_during_the_turn_does_not_discard_the_finished_turn(tmp_path, monkeypatch):
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    generate_turn = NumericV2Actor.generate_turn
+
+    async def renaming_turn(self, *args, **kwargs):
+        # The card is renamed while the model is still writing; the character_id never changes.
+        manager.cast_name = "改名猫娘"
+        return await generate_turn(self, *args, **kwargs)
+
+    monkeypatch.setattr(NumericV2Actor, "generate_turn", renaming_turn)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        submitted = _submit_turn(client, "cast_turn_renamed_midway")
+        # The commit-time persona check must read the card by character_id: an unchanged persona
+        # under a new name is not a persona change and must not discard the finished turn.
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()["participants"]["catgirl_name"] == "改名猫娘"
+
+
+def test_a_rename_of_the_current_character_during_the_turn_keeps_the_turn(tmp_path, monkeypatch):
+    manager = _RenamableCurrentManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager)
+    generate_turn = NumericV2Actor.generate_turn
+
+    async def renaming_turn(self, *args, **kwargs):
+        manager.current_name = "改名猫娘"
+        return await generate_turn(self, *args, **kwargs)
+
+    monkeypatch.setattr(NumericV2Actor, "generate_turn", renaming_turn)
+    with client:
+        # Casting stays off: the current character hosts the Session.
+        started = client.post(f"{_BASE}/session/start", json={"story_id": _STORY_ID, "session_id": "plain_session"})
+        assert started.status_code == 200, started.text
+        submitted = client.post(f"{_BASE}/session/input", json={
+            "story_id": _STORY_ID,
+            "session_id": "plain_session",
+            "client_turn_id": "plain_turn_renamed",
+            "base_revision": 0,
+            "message": "我在听。",
+        })
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()["participants"]["catgirl_name"] == "改名猫娘"
+
+
 def test_other_persona_is_readable_only_for_a_cast_character(tmp_path, monkeypatch):
     manager, client = _cast_client(tmp_path, monkeypatch)
     with client:
@@ -383,7 +443,56 @@ def test_archiving_a_cast_session_after_the_switch_turns_off_reports_a_character
     assert blocked.status_code == 409
     assert blocked.json()["reason"] == "catgirl_changed_requires_new_session"
     # Nothing reached the memory service: this was never a memory write failure.
-    assert [url for url in posted if url.endswith("/theater/archive")] == []
+    assert posted == []
+
+
+def test_a_cast_session_does_not_speak_through_the_cast_characters_player(tmp_path, monkeypatch):
+    """A cast Session has no voice: the bridge compares against the page's current character."""
+
+    from services.theater.tts_bridge import speak_committed_line as bridge
+
+    manager = _CastConfigManager(tmp_path)
+    client = _client(tmp_path, monkeypatch, config_manager=manager, opening_text="（她抬起眼睛）你回来了。（她让开门口）先进来吧。")
+    captured: dict = {}
+
+    async def capture_speech(*args, **kwargs):
+        captured.update(kwargs)
+        return {"audio_queued": True, "speech_id": "speech-cast"}
+
+    monkeypatch.setattr(numeric_theater_router, "speak_committed_line", capture_speech)
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        spoken = client.post(
+            f"{_BASE}/session/speak-block",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "revision": 0,
+                "block_index": 2,
+                "dialogue_block_indexes": [2, 4],
+                "playback_request_id": "cast-tts",
+                "lifecycle_revision": 0,
+            },
+        )
+        assert spoken.status_code == 200, spoken.text
+        assert captured["lanlan_name"] == "新猫娘"
+        # The page still shows the current character, so the bridge must skip instead of
+        # speaking through the cast character's player.
+        assert captured["resolve_current_catgirl"]() == "测试猫娘"
+        outcome = client.portal.call(
+            lambda: bridge(
+                "你回来了。",
+                session_id="cast_session",
+                state_revision=0,
+                lanlan_name=captured["lanlan_name"],
+                resolve_current_catgirl=captured["resolve_current_catgirl"],
+                get_session_manager=lambda: None,
+                metadata_kind="theater_numeric_v2_dialogue_block",
+                request_id="cast-tts-bridge",
+            )
+        )
+    assert outcome == {"ok": True, "skipped": "character_changed"}
 
 
 def test_forget_refuses_when_the_current_character_switched_while_waiting(tmp_path, monkeypatch):

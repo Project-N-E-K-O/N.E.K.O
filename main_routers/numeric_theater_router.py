@@ -2108,13 +2108,11 @@ async def speak_numeric_block(request: Request):
                     state_revision=revision,
                     # TTS uses the current name resolved from character_id; renamed characters have no voice config under old names.
                     lanlan_name=str(current_binding.get("catgirl_name") or ""),
-                    # Follow the character this Session is bound to. A cast Session has no voice of
-                    # its own: the bridge compares this name with the page's current character and
-                    # reports project_tts_unavailable, so the page falls back to reading pace.
-                    resolve_current_catgirl=lambda: _current_catgirl_binding(
-                        config_manager,
-                        str(stored.session.catgirl_binding.get("character_id") or ""),
-                    )["catgirl_name"],
+                    # Report the page's current character, not the Session's binding. A cast Session
+                    # has no voice of its own: the bridge compares that name with lanlan_name above
+                    # and answers character_changed, so the page falls back to reading pace instead
+                    # of speaking through the cast character's player.
+                    resolve_current_catgirl=lambda: _current_catgirl_binding(config_manager)["catgirl_name"],
                     get_session_manager=get_session_manager,
                     metadata_kind="theater_numeric_v2_dialogue_block",
                     request_id=playback_request_id,

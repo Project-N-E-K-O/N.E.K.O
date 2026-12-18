@@ -1175,6 +1175,7 @@ async def _execute_reinvitation(*, config_manager, runtime, current, turn, ensur
     actor = (_wf.NumericV2Actor(
         config_manager,
         catgirl_name=str((generation_binding or {}).get("catgirl_name") or ""),
+        character_id=str((generation_binding or {}).get("character_id") or ""),
     ) if dynamic else None)
     generation_profile = actor._character_profile() if actor is not None else ""
     if dynamic:

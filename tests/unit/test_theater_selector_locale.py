@@ -438,6 +438,77 @@ run().then(() => process.stdout.write('ok')).catch(error => { console.error(erro
 """
 
 
+_CAST_READ_ORDER_FAILURE_SCENARIO = r"""async function run() {
+  // 后发出的读取失败时，它不该作废先发出那次的有效结果。
+  function castReadIndexes() {
+    return requests.map((request, index) => (/\/cast\/options$/.test(request.url) ? index : -1))
+      .filter(index => index >= 0);
+  }
+  function settleAt(index, response) {
+    const [request] = requests.splice(index, 1);
+    request.resolve(response);
+    return tick().then(() => tick()).then(() => tick());
+  }
+  docListeners.DOMContentLoaded();
+  await tick(); await tick();
+  window.dispatchEvent({ type: 'message', origin: 'https://local.test', data: { action: 'catgirl_switched' } });
+  await tick(); await tick();
+  assert.equal(castReadIndexes().length, 2, '首次读取与切换后的读取都应在途');
+  // 后发出的读取失败：它没有结果可以生效。
+  await settleAt(castReadIndexes()[1], { status: 503, ok: false, json: async () => ({ ok: false }) });
+  // 先发出的读取随后成功：仍应采用，开关与下拉不能停在旧状态。
+  await settleAt(castReadIndexes()[0], { status: 200, ok: true, json: async () => ({
+    ok: true, enabled: true, character_id: 'cast_b', characters: [{ character_id: 'cast_b', name: '新猫娘' }],
+  }) });
+  assert.equal(element('#theater-cast-toggle').checked, true, '后发出的读取失败后，先发出那次的有效结果仍应采用');
+  assert.equal(element('#theater-cast-select').value, 'cast_b', '下拉应拿到先发出那次读取的结果');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_RECOVERY_READ_BINDING_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
+  // 服务端已记住 cast_b，但首次开关读取被延迟；用户在读取返回前自己打开开关，保存失败。
+  docListeners.DOMContentLoaded();
+  const toggle = element('#theater-cast-toggle');
+  const select = element('#theater-cast-select');
+  for (let i = 0; i < 3; i += 1) await tick();
+  assert.equal(requests.some(r => /\/cast\/options$/.test(r.url)), true, '首次读取应在途');
+  toggle.checked = true;
+  toggle.listeners.change.call(toggle);
+  await respondSave(500, { ok: false, reason: 'numeric_cast_options_save_failed' });
+  // 回退到当前角色：绑定没变，这一次不重载剧本。
+  assert.ok(!requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '回退后不应按 cast_b 重载');
+  // 保存期间被作废的首次读取先返回，内容不该再被采用。
+  await respond(/\/cast\/options$/, { ok: true, enabled: false, character_id: '', characters: [] });
+  assert.ok(!requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '作废的读取不得触发重载');
+  // 补读带回服务端记住的 cast_b：绑定变了，必须在恢复控件前按 cast_b 重新读取剧本。
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(select.value, 'cast_b', '补读带回的登台角色应当落到下拉框');
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)),
+    '补读改变了绑定后必须按 cast_b 重读剧本，否则下拉显示 cast_b 而请求仍发当前角色');
+  assert.equal(toggle.disabled, true, '补读触发的重载期间控件保持停用');
+  // 重载完成后开演：开场请求必须带补读回来的 cast_b，不能仍是当前角色 A。
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [
+    { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
+  ] });
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  element('#theater-start-btn').listeners.click();
+  await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
+  await tick(); await tick();
+  const start = requests.find(request => request.url.includes('/session/start'));
+  assert.ok(start, '应当发出开场请求');
+  assert.equal(JSON.parse(start.options.body).character_id, 'cast_b',
+    '下拉显示 cast_b 时，开场请求必须带 cast_b');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 def _run_node(script: str) -> None:
     node = shutil.which("node")
     if node is None:
@@ -485,3 +556,11 @@ def test_selector_names_the_cast_character_in_the_forget_confirmation():
 
 def test_selector_applies_only_the_latest_cast_options_read():
     _run_node(_OPTIONS_HARNESS + _CAST_READ_ORDER_SCENARIO)
+
+
+def test_selector_keeps_the_earlier_read_when_the_later_one_fails():
+    _run_node(_OPTIONS_HARNESS + _CAST_READ_ORDER_FAILURE_SCENARIO)
+
+
+def test_selector_reloads_when_the_recovery_read_restores_another_binding():
+    _run_node(_OPTIONS_HARNESS + _CAST_RECOVERY_READ_BINDING_SCENARIO)

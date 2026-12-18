@@ -230,6 +230,8 @@
     // 读取序号：并发的两次读取（例如首次加载与 catgirl_switched 各一次）只有最后发出的一次生效，
     // 先发出、后返回的那次不得把新角色的结果改回旧值。
     var castOptionsReadSeq = 0;
+    // 已提交的读取序号：后发的读取失败时不算数，先发那次的有效结果仍然可以采用。
+    var castOptionsAppliedSeq = 0;
     // 保存进行中发起的读取同样作废：它们可能在写入落盘前完成，带回来的仍是旧值。
     var castSaveInFlight = false;
     // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
@@ -243,8 +245,11 @@
         var requestEpoch = castOptionsEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (castSaveInFlight || requestEpoch !== castOptionsEpoch || readSeq !== castOptionsReadSeq) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
+        // 只有成功的读取才占位：后发的那次读失败时，先发那次的结果仍可采用，页面不会停在旧值。
+        if (readSeq < castOptionsAppliedSeq) return false;
+        castOptionsAppliedSeq = readSeq;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
         var bindingChanged = state.castEnabled !== result.enabled || rememberedId !== state.castCharacterId;
@@ -302,7 +307,9 @@
                 await reloadStoriesForCharacter();
             }
             // 首次读取若在保存期间作废，这里补读一次，否则下拉框没有已安装角色可选。
-            if (!castOptionsLoaded) await loadCastOptions();
+            // 补读带回的可能是服务端记住的另一个角色：绑定变了就按新绑定再重载一次，
+            // 否则下拉显示新角色、列表与进度仍停在旧角色上，开始演绎时发出去的还是旧绑定。
+            if (!castOptionsLoaded && await loadCastOptions()) await reloadStoriesForCharacter();
         } finally {
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
             if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);

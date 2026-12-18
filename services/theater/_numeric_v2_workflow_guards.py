@@ -400,6 +400,7 @@ async def generate_validated_opening(
     actor = _wf.NumericV2Actor(
         config_manager,
         catgirl_name=str(catgirl_binding.get("catgirl_name") or ""),
+        character_id=str(catgirl_binding.get("character_id") or ""),
     )
     opening_options = await _wf.aload_theater_module_options()
     opening = await actor.generate_opening(
