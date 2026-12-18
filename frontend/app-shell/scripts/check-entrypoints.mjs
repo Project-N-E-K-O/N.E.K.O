@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Script } from 'node:vm';
+import { createContext, Script } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { APP_SHELL_ENTRIES, REPO_ROOT } from './build.mjs';
 
@@ -202,6 +202,11 @@ function checkPage(page, html, bundles, used, initialized) {
   const available = new Set();
   const loaded = new Set();
   const order = [];
+  // A single window per page exposes one-shot schedulers and bundles that
+  // accidentally replace a registry installed by an earlier script.
+  const host = { document: {} };
+  host.window = host;
+  const context = createContext(host);
   if (page === PREVIEW) assert.equal(scripts.length, 2, `${page}: standalone CSP preview`);
 
   for (const tag of scripts) {
@@ -220,15 +225,22 @@ function checkPage(page, html, bundles, used, initialized) {
     const bundle = bundles.get(src);
     assert.ok(bundle && url.startsWith('/' + DIST), `${page}: unknown entry ${url}`);
     used.add(src);
+    host.document.currentScript = tag;
+    const registry = host[REGISTRY];
     const requested = tag.getAttribute('data-init-domain');
     if (bundle.id !== 'init') {
       assert.equal(requested, null, `${page}: expected init.js for ${requested}`);
       assert.ok(!loaded.has(src), `${page}: duplicate script ${src}`);
       loaded.add(src);
+      bundle.script.runInContext(context, VM_OPTIONS);
+      if (registry) assert.equal(host[REGISTRY], registry, `${page}: registry replaced by ${src}`);
       if (['guide-core', 'terminal-boot', 'pet-shell', 'chat-shell'].includes(bundle.id)) order.push('@' + bundle.id);
       for (const name of bundle.names) {
         assert.ok(!available.has(name), `${page}: duplicate provider for ${name}`);
         available.add(name);
+      }
+      if (available.size) {
+        assert.deepEqual(new Set(host[REGISTRY].listRegisteredDomains()), available, `${page}: registrations after ${src}`);
       }
       continue;
     }
@@ -238,15 +250,16 @@ function checkPage(page, html, bundles, used, initialized) {
     const names = requested?.split(',').map(s => s.trim());
     assert.ok(names?.every(Boolean), `${page}: empty init`);
     const calls = [];
-    const observer = { initDomain(name) {
-      assert.ok(available.has(name), `${page}: ${name} not registered before init`);
+    host[REGISTRY] = { ...registry, initDomain(name) {
+      assert.ok(registry?.hasDomain(name), `${page}: ${name} not registered before init`);
       assert.ok(!order.includes(name), `${page}: duplicate init ${name}`);
       order.push(name);
       calls.push(name);
       initialized.add(name);
       return true;
     } };
-    bundle.script.runInNewContext({ document: { currentScript: tag }, window: { [REGISTRY]: observer } }, VM_OPTIONS);
+    bundle.script.runInContext(context, VM_OPTIONS);
+    host[REGISTRY] = registry;
     assert.deepEqual(calls, names, `${page}: init.js dispatch ${requested}`);
   }
   assert.deepEqual(order, expected, `${page}: domain order`);
