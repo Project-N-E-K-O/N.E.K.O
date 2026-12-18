@@ -2,8 +2,8 @@ const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const source = flatDomainScript('static/app/app-chat-adapter.js');
-const fn = source.slice(source.indexOf('    function appendReactHtmlCard('), source.indexOf('    function appendReactChatBlocks('));
+const source = flatDomainScript('static/app/app-chat-adapter.js', { preserveSource: true });
+const fn = source.slice(source.indexOf('function appendReactHtmlCard('), source.indexOf('function appendReactChatBlocks('));
 
 function setup(mounted = true) {
     const messages = [];

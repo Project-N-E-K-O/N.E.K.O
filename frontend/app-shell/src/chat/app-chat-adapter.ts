@@ -1,5 +1,5 @@
 /**
- * app-chat-adapter.js — React-first chat adapter & AssistantTurnPipeline
+ * app-chat-adapter.ts — React-first chat adapter & AssistantTurnPipeline
  *
  * Loaded AFTER app-music-dispatch.js. Owns the single authoritative AssistantTurnPipeline
  * state machine for assistant streaming turns, exposes bidirectional
@@ -7,7 +7,23 @@
  * (returning live array references so in-place .push() callers stay intact),
  * and routes all chat message rendering directly to the React chat host API.
  */
-export function init() {
+import type {
+    AdapterWindow, AppChat, AppendOptions, AssistantTurnPipeline, BeginOptions, BubbleOptions,
+    CaptionEvent, CaptionOptions, CaptionSegment, ChatBlocksPayload, ChatMessage,
+    CompactCaption, DrainOptions, DrainPromise, DrainResult, DrainWaiter, GameWindowDetail,
+    HtmlCard, IngestOptions, LegacyTurnFields, MessageBlock, MessageStatus, MessageTarget,
+    MessageUpdateOptions, NoticePart, OutcomeFrame, OutcomeReceipt, PendingOutcome, PowerDetailRef,
+    PreparedOutcomes, QueuedMessage, QueueItem, ReactMessageHost, Role, StickerMessage,
+    SwitchSnapshot, TailPlacement, TaskOutcome, TrackedBubble, TurnEvent, TurnListener,
+    TurnOptions, TurnSnapshot, TurnStartDetail, TurnState, UiNotice, UserMessage, VisitLine,
+} from './adapter-contracts';
+
+declare const window: AdapterWindow;
+
+type MaybeHost = ReactMessageHost | null;
+type Profile = Record<string, unknown>;
+
+export function init(): void {
     'use strict';
 
     // ======================== 标记 adapter 激活 ========================
@@ -18,13 +34,13 @@ export function init() {
 
     var S = window.appState;
 
-    function getHost() {
+    function getHost(): MaybeHost {
         return window.reactChatWindowHost || null;
     }
 
     // ======================== AssistantTurnPipeline 单一状态源 ========================
 
-    var _state = {
+    const _state: TurnState = {
         // 16 个对外兼容的流式全局状态槽（保留加载前已挂在 window 上的初始值）
         queue: Array.isArray(window._realisticGeminiQueue) ? window._realisticGeminiQueue : [],
         version: typeof window._realisticGeminiVersion === 'number' && !isNaN(window._realisticGeminiVersion)
@@ -67,23 +83,23 @@ export function init() {
         resetEpoch: 0
     };
 
-    var _subscribers = [];
-    var _drainWaiters = [];
-    var _legacyGlobalWriteCounts = {};
+    const _subscribers: TurnListener[] = [];
+    let _drainWaiters: DrainWaiter[] = [];
+    const _legacyGlobalWriteCounts: Partial<Record<keyof LegacyTurnFields, number>> = {};
     var _turnSeq = 0;
     var _syncFlushSeq = 0;
-    var _suspendedSwitchSnapshot = null;
+    let _suspendedSwitchSnapshot: SwitchSnapshot | null = null;
     // Minigame caption revocation tracking (survives switch pipeline resets so a
     // failed switch rollback never re-publishes a mirrored minigame caption whose
     // game window closed between snapshot capture and rollback).
     var _activeTurnGameSessionTurnId = '';
     var _activeTurnGameSessionId = '';
     var _activeOpenGameSessionId = '';
-    var _closedGameSessionIds = Object.create(null);
-    var _revokedGameCaptionTurnIds = Object.create(null);
+    const _closedGameSessionIds: Record<string, boolean> = Object.create(null);
+    const _revokedGameCaptionTurnIds: Record<string, boolean> = Object.create(null);
     var _gameCaptionRevocationEpoch = 0;
 
-    function _arraysMatchSnapshotRefs(val, savedList) {
+    function _arraysMatchSnapshotRefs(val: readonly unknown[], savedList: readonly unknown[]) {
         if (!Array.isArray(val) || !Array.isArray(savedList) || val.length === 0 || savedList.length === 0) {
             return false;
         }
@@ -94,7 +110,7 @@ export function init() {
         return true;
     }
 
-    function _maybeRestoreSuspendedSwitchTurnId(matchedSnapshotField) {
+    function _maybeRestoreSuspendedSwitchTurnId(matchedSnapshotField: boolean) {
         if (!_suspendedSwitchSnapshot || _state.turnId || !matchedSnapshotField) return false;
         var appState = window.appState;
         var activeAppTurnId = (appState && appState.assistantTurnId)
@@ -133,7 +149,7 @@ export function init() {
         return !_state.isProcessingQueue && _state.queue.length === 0 && !_hasActiveSyncFlush();
     }
 
-    function _derivePhase() {
+    function _derivePhase(): TurnSnapshot['phase'] {
         if (_state.isProcessingQueue || _state.queue.length > 0 || _hasActiveSyncFlush()) {
             return _state.endSealed ? 'draining' : 'streaming';
         }
@@ -167,13 +183,13 @@ export function init() {
         return false;
     }
 
-    function getSnapshot() {
+    function getSnapshot(): TurnSnapshot {
         var activeBubbleId = (
             _state.activeBubble
             && _state.activeBubble.dataset
             && _state.activeBubble.dataset.reactChatMessageId
         ) ? String(_state.activeBubble.dataset.reactChatMessageId) : null;
-        var turnBubbleIds = [];
+        const turnBubbleIds: string[] = [];
         for (var i = 0; i < _state.turnBubbles.length; i++) {
             var b = _state.turnBubbles[i];
             var bid = b && b.dataset && b.dataset.reactChatMessageId
@@ -203,7 +219,7 @@ export function init() {
         };
     }
 
-    function subscribe(listener) {
+    function subscribe(listener: TurnListener) {
         if (typeof listener !== 'function') {
             return function () {};
         }
@@ -217,7 +233,7 @@ export function init() {
         };
     }
 
-    function _notifySubscribers(event) {
+    function _notifySubscribers(event: TurnEvent) {
         if (_subscribers.length === 0) return;
         var snap = getSnapshot();
         var list = _subscribers.slice();
@@ -230,10 +246,10 @@ export function init() {
         }
     }
 
-    function _resolveDrainWaiters(result, predicate) {
+    function _resolveDrainWaiters(result: DrainResult, predicate?: (waiter: DrainWaiter) => boolean) {
         if (_drainWaiters.length === 0) return;
-        var remaining = [];
-        var toResolve = [];
+        const remaining: DrainWaiter[] = [];
+        const toResolve: DrainWaiter[] = [];
         for (var i = 0; i < _drainWaiters.length; i++) {
             var waiter = _drainWaiters[i];
             if (!predicate || predicate(waiter)) {
@@ -264,16 +280,15 @@ export function init() {
         );
     }
 
-    function _cancelDrainWaiters(predicate) {
+    function _cancelDrainWaiters(predicate?: (waiter: DrainWaiter) => boolean) {
         _resolveDrainWaiters({ drained: false, cancelled: true }, predicate);
     }
 
-    function _attachNoopCancel(promise) {
-        promise.cancel = function () { return false; };
-        return promise;
+    function _attachNoopCancel(promise: Promise<DrainResult>): DrainPromise {
+        return Object.assign(promise, { cancel() { return false; } });
     }
 
-    function whenDrained(turnId, options) {
+    function whenDrained(turnId?: string | DrainOptions | null, options?: DrainOptions): DrainPromise {
         var resolvedTurnIdArg = turnId;
         var resolvedOptions = options;
         if (turnId && typeof turnId === 'object') {
@@ -295,10 +310,10 @@ export function init() {
         }
         var capturedVersion = _state.version;
         var cancelWaiter = function () { return false; };
-        var promise = new Promise(function (resolve) {
+        const promise = new Promise<DrainResult>(function (resolve) {
             var settled = false;
-            var onAbort = null;
-            var waiter = {
+            let onAbort: (() => void) | null = null;
+            const waiter: DrainWaiter = {
                 turnId: requestedTurnId,
                 version: capturedVersion,
                 settle: function (result) {
@@ -327,11 +342,10 @@ export function init() {
             }
             _drainWaiters.push(waiter);
         });
-        promise.cancel = cancelWaiter;
-        return promise;
+        return Object.assign(promise, { cancel: cancelWaiter });
     }
 
-    function _recordLegacyGlobalWrite(propName) {
+    function _recordLegacyGlobalWrite(propName: keyof LegacyTurnFields) {
         _legacyGlobalWriteCounts[propName] = (_legacyGlobalWriteCounts[propName] || 0) + 1;
         if (window.__NEKO_PIPELINE_DEV_WARN__ === true) {
             console.warn(
@@ -342,7 +356,9 @@ export function init() {
         }
     }
 
-    function _defineLegacyGlobalShim(propName, getter, setter) {
+    function _defineLegacyGlobalShim<K extends keyof LegacyTurnFields>(
+        propName: K, getter: () => LegacyTurnFields[K], setter: (value: LegacyTurnFields[K]) => void,
+    ) {
         var existingDesc = Object.getOwnPropertyDescriptor(window, propName);
         if (existingDesc && existingDesc.configurable === false) {
             return;
@@ -615,7 +631,7 @@ export function init() {
     // ======================== 工具函数与首次对话成就（原 app-chat.js 合并） ========================
 
     var _reactMessageSeq = 0;
-    var _userDisplayNamePromise = null;
+    let _userDisplayNamePromise: Promise<string> | null = null;
     var _isFirstUserInput = true;
     var _isFirstAIResponse = true;
     var _firstDialogueUnlockPending = false;
@@ -632,19 +648,19 @@ export function init() {
         });
     }
 
-    function sanitizeDisplayName(value) {
+    function sanitizeDisplayName(value: unknown) {
         if (value == null) return '';
         return String(value).trim();
     }
 
-    function getProfileNickname(profile) {
+    function getProfileNickname(profile: Profile) {
         if (!profile || typeof profile !== 'object') return '';
         for (var i = 0; i < MASTER_NICKNAME_KEYS.length; i += 1) {
             var val = sanitizeDisplayName(profile[MASTER_NICKNAME_KEYS[i]]);
             if (val) return val;
         }
         var keys = Object.keys(profile);
-        var folded = {};
+        const folded: Record<string, string> = {};
         for (var j = 0; j < keys.length; j += 1) {
             var rawKey = keys[j];
             var foldedKey = String(rawKey).toLowerCase();
@@ -662,7 +678,7 @@ export function init() {
         return '';
     }
 
-    function resolveMasterDisplayNameFromProfile(masterProfile) {
+    function resolveMasterDisplayNameFromProfile(masterProfile: Profile) {
         if (!masterProfile || typeof masterProfile !== 'object') return '';
         var nickname = getProfileNickname(masterProfile);
         if (nickname) {
@@ -687,7 +703,7 @@ export function init() {
                 if (!response.ok) {
                     throw new Error('HTTP ' + response.status);
                 }
-                var data = await response.json();
+                const data: Record<string, Profile> = await response.json();
                 var masterProfile = data && data['主人'];
                 var displayName = resolveMasterDisplayNameFromProfile(masterProfile);
                 var profileName = masterProfile && sanitizeDisplayName(masterProfile['档案名']);
@@ -827,7 +843,7 @@ export function init() {
         return 'You';
     }
 
-    function getRoleDisplayName(role, fallbackAuthor) {
+    function getRoleDisplayName(role: Role, fallbackAuthor?: string) {
         var r = sanitizeDisplayName(fallbackAuthor);
         if (r) return r;
         return role === 'user' ? getCurrentUserName() : getCurrentAssistantName();
@@ -844,12 +860,12 @@ export function init() {
         return first ? first.toUpperCase() : undefined;
     }
 
-    function nextReactMessageId(prefix) {
+    function nextReactMessageId(prefix?: string) {
         _reactMessageSeq += 1;
         return (prefix || 'msg') + '-' + Date.now() + '-' + _reactMessageSeq;
     }
 
-    function normalizeGeminiText(s) {
+    function normalizeGeminiText(s?: string) {
         return (s || '').replace(/\r\n/g, '\n');
     }
 
@@ -877,7 +893,7 @@ export function init() {
     // validation and takes its whole message with it.
     var STRUCTURED_BLOCK_TYPES = ['text', 'image', 'sticker', 'link', 'status', 'buttons', 'html_card', 'task_outcome'];
 
-    var TASK_OUTCOME_STATUSES = {
+    var TASK_OUTCOME_STATUSES: Record<string, TaskOutcome['status']> = {
         completed: 'completed',
         done: 'completed',
         failed: 'failed',
@@ -885,18 +901,22 @@ export function init() {
         cancelled: 'cancelled'
     };
 
-    var POWER_DETAIL_TABS = {
+    const POWER_DETAIL_TABS: Record<string, boolean> = {
         overview: true, trace: true, diff: true, plan: true, artifacts: true,
         familiars: true, activity: true, rules: true, notes: true, reviews: true, preferences: true
     };
 
     var SAFE_POWER_PLUGIN_ID_RE = /^(?!\.+$)(?!_)[A-Za-z0-9._-]{1,128}$/;
 
-    function normalizePowerDetailRef(raw) {
-        if (!raw || typeof raw !== 'object') return null;
-        var page = raw.page === 'commission' || raw.page === 'familiar' || raw.page === 'plugin' ? raw.page : '';
+    function isObjectRecord(value: unknown): value is Record<string, unknown> {
+        return typeof value === 'object' && value !== null;
+    }
+
+    function normalizePowerDetailRef(raw: unknown): PowerDetailRef | null {
+        if (!isObjectRecord(raw)) return null;
+        const page = raw.page === 'commission' || raw.page === 'familiar' || raw.page === 'plugin' ? raw.page : '';
         if (!page) return null;
-        var out = { page: page };
+        const out: PowerDetailRef = { page };
         if (typeof raw.commission === 'string' && raw.commission.trim()) out.commission = raw.commission.trim();
         if (typeof raw.familiar === 'string' && raw.familiar.trim()) out.familiar = raw.familiar.trim();
         if (typeof raw.plugin === 'string' && SAFE_POWER_PLUGIN_ID_RE.test(raw.plugin.trim())) {
@@ -908,11 +928,11 @@ export function init() {
         return out;
     }
 
-    function normalizeUiNoticePart(raw, depth) {
+    function normalizeUiNoticePart(raw: unknown, depth: number): NoticePart | null {
         if (depth > 8) return null;
         if (typeof raw === 'string') return raw;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-        var out = {};
+        if (!isObjectRecord(raw) || Array.isArray(raw)) return null;
+        const out: UiNotice = {};
         var hasField = false;
         if (typeof raw.key === 'string' && raw.key.trim()) {
             out.key = raw.key.trim();
@@ -935,7 +955,7 @@ export function init() {
             hasField = true;
         }
         if (Array.isArray(raw.parts)) {
-            var parts = [];
+            const parts: NoticePart[] = [];
             for (var i = 0; i < raw.parts.length; i++) {
                 var child = normalizeUiNoticePart(raw.parts[i], depth + 1);
                 if (child !== null) parts.push(child);
@@ -945,11 +965,12 @@ export function init() {
                 hasField = true;
             }
         }
-        if (raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params)) {
-            var params = {};
+        const values = raw.params;
+        if (isObjectRecord(values) && !Array.isArray(values)) {
+            const params: NonNullable<UiNotice['params']> = {};
             var hasParam = false;
-            Object.keys(raw.params).forEach(function (k) {
-                var v = raw.params[k];
+            Object.keys(values).forEach(function (k) {
+                const v = values[k];
                 if (v === null || v === undefined) return;
                 if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
                     params[k] = v;
@@ -970,8 +991,8 @@ export function init() {
         return hasField ? out : null;
     }
 
-    function normalizeTaskOutcomeBlock(raw) {
-        if (!raw || typeof raw !== 'object' || raw.type !== 'task_outcome') return null;
+    function normalizeTaskOutcomeBlock(raw: unknown): TaskOutcome | null {
+        if (!isObjectRecord(raw) || raw.type !== 'task_outcome') return null;
         var commissionId = String(raw.commissionId || raw.commission_id || '').trim();
         var title = String(raw.title || '').trim();
         var status = TASK_OUTCOME_STATUSES[String(raw.status || '').trim()] || '';
@@ -981,7 +1002,7 @@ export function init() {
             detailRef.commission = commissionId;
         }
 
-        var block = {
+        const block: TaskOutcome = {
             type: 'task_outcome',
             commissionId: commissionId,
             status: status,
@@ -989,10 +1010,10 @@ export function init() {
             detailRef: detailRef
         };
 
-        if (raw.familiar && typeof raw.familiar === 'object') {
+        if (isObjectRecord(raw.familiar)) {
             var famTitle = String(raw.familiar.title || '').trim();
             if (famTitle) {
-                var fam = { title: famTitle };
+                const fam: NonNullable<TaskOutcome['familiar']> = { title: famTitle };
                 if (typeof raw.familiar.preset === 'string' && raw.familiar.preset.trim()) {
                     fam.preset = raw.familiar.preset.trim();
                 }
@@ -1029,13 +1050,13 @@ export function init() {
         }
 
         if (Array.isArray(raw.artifacts)) {
-            var artifacts = [];
+            const artifacts: NonNullable<TaskOutcome['artifacts']> = [];
             for (var i = 0; i < raw.artifacts.length && artifacts.length < 4; i++) {
                 var art = raw.artifacts[i];
                 if (!art || typeof art !== 'object') continue;
                 var artUrl = typeof art.url === 'string' ? art.url.trim() : '';
                 if (!artUrl) continue;
-                var normalizedArt = { url: artUrl };
+                const normalizedArt: (typeof artifacts)[number] = { url: artUrl };
                 if (typeof art.caption === 'string' && art.caption.trim()) normalizedArt.caption = art.caption.trim();
                 if (typeof art.mime === 'string' && art.mime.trim()) normalizedArt.mime = art.mime.trim();
                 artifacts.push(normalizedArt);
@@ -1046,14 +1067,14 @@ export function init() {
         return block;
     }
 
-    function structuredBlocksFrom(list) {
+    function structuredBlocksFrom(list?: MessageBlock[]): MessageBlock[] {
         // Shared by both structured entry points. Checking only that `type` is
         // a string let '' and unknown values through, which routes the message
         // down the structured branch — skipping ordinary text handling — to
         // render nothing (CodeRabbit). Required fields are checked too, since a
         // block that survives here but fails the schema costs the message.
         if (!Array.isArray(list)) return [];
-        var out = [];
+        const out: MessageBlock[] = [];
         for (var i = 0; i < list.length; i++) {
             var block = list[i];
             if (!block || typeof block !== 'object') continue;
@@ -1087,7 +1108,7 @@ export function init() {
         return out;
     }
 
-    function createVirtualBubbleRef(messageId) {
+    function createVirtualBubbleRef(messageId: string): TrackedBubble {
         return {
             dataset: { reactChatMessageId: messageId },
             parentNode: null,
@@ -1099,7 +1120,7 @@ export function init() {
 
     // ======================== React 消息构建 ========================
 
-    function buildMessage(id, role, author, timeStr, text, status) {
+    function buildMessage(id: string, role: Role, author: string, timeStr: string, text: string, status: MessageStatus): ChatMessage | null {
         var cleanText = String(text || '')
             .replace(/^\[\d{2}:\d{2}:\d{2}\]\s+[\u{1F380}\u{1F4AC}]\s*/u, '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
@@ -1123,7 +1144,7 @@ export function init() {
         };
     }
 
-    function _syncCompactCaptionToHost(caption) {
+    function _syncCompactCaptionToHost(caption: CompactCaption | null) {
         var host = getHost();
         if (host && typeof host.setCompactCaption === 'function') {
             try {
@@ -1134,11 +1155,11 @@ export function init() {
         return false;
     }
 
-    function _cloneCompactCaptionSlice(caption) {
+    function _cloneCompactCaptionSlice(caption: Partial<CompactCaption> | null): CompactCaption | null {
         if (!caption || typeof caption !== 'object') return null;
         var turnId = caption.turnId ? String(caption.turnId) : '';
         if (!turnId) return null;
-        var clonedSegments = [];
+        const clonedSegments: CaptionSegment[] = [];
         if (Array.isArray(caption.segments)) {
             for (var i = 0; i < caption.segments.length; i += 1) {
                 var seg = caption.segments[i];
@@ -1158,14 +1179,14 @@ export function init() {
         var lastSeg = clonedSegments.length > 0 ? clonedSegments[clonedSegments.length - 1] : null;
         var isEnded = caption.isEnded === true;
         var isTurnEnded = isEnded && caption.isTurnEnded === true;
-        var out = {
+        const out: CompactCaption = {
             turnId: turnId,
             segmentId: caption.segmentId ? String(caption.segmentId) : (lastSeg ? lastSeg.segmentId : null),
             text: text,
             isEnded: isEnded,
             isTurnEnded: isTurnEnded
         };
-        if (clonedSegments.length > 0) {
+        if (lastSeg) {
             out.segments = clonedSegments;
             out.lastSegmentText = (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText)
                 ? caption.lastSegmentText
@@ -1174,7 +1195,7 @@ export function init() {
         return out;
     }
 
-    function _recordCaptionSegment(turnId, segmentId, cleanText) {
+    function _recordCaptionSegment(turnId: string, segmentId: string, cleanText: string) {
         if (_state.captionSegmentsTurnId !== turnId) {
             _state.captionSegmentsTurnId = turnId;
             _state.captionSegments = [];
@@ -1195,14 +1216,14 @@ export function init() {
         _state.captionSegments.push({ segmentId: resolvedSegId, text: cleanText });
     }
 
-    function _cleanCompactCaptionText(text) {
+    function _cleanCompactCaptionText(text: string) {
         return String(text || '')
             .replace(/\[play_music:[^\]]*(\]|$)/g, '')
             .replace(/\s+/g, ' ')
             .trim();
     }
 
-    function emitCompactCaptionUpdate(text, options) {
+    function emitCompactCaptionUpdate(text: string, options?: CaptionOptions) {
         var opts = options || {};
         var cleanText = _cleanCompactCaptionText(text);
         var turnId = _state.turnId ? String(_state.turnId) : '';
@@ -1220,7 +1241,7 @@ export function init() {
             isEnded: isEnded,
             isTurnEnded: isTurnEnded
         });
-        var detail = {
+        const detail: CaptionEvent = {
             turnId: turnId,
             segmentId: segmentId,
             text: cleanText,
@@ -1238,16 +1259,16 @@ export function init() {
 
     // ======================== 句子分割（从 app-chat.js 复刻） ========================
 
-    function splitIntoSentences(buffer) {
-        var sentences = [];
+    function splitIntoSentences(buffer: string) {
+        const sentences: string[] = [];
         var s = normalizeGeminiText(buffer);
         var start = 0;
 
-        function isPunctForBoundary(ch) {
+        function isPunctForBoundary(ch: string) {
             return ch === '\u3002' || ch === '\uFF01' || ch === '\uFF1F' || ch === '!' || ch === '?' || ch === '.' || ch === '\u2026';
         }
 
-        function isBoundary(ch, next) {
+        function isBoundary(ch: string, next: string) {
             if (ch === '\n') return true;
             if (isPunctForBoundary(ch) && next && isPunctForBoundary(next)) return false;
             if (isPunctForBoundary(ch) && !next) return false;
@@ -1275,7 +1296,7 @@ export function init() {
         return { sentences: sentences, rest: rest };
     }
 
-    function isFullWidthJoinPunctuation(ch) {
+    function isFullWidthJoinPunctuation(ch: string) {
         return ch === '\u3001' || ch === '\u3002' || ch === '\uFF0C' || ch === '\uFF01' ||
             ch === '\uFF1F' || ch === '\uFF1B' || ch === '\uFF1A' || ch === '\u2026' ||
             ch === '\u201D' || ch === '\u2019' || ch === ')' || ch === ']' || ch === '}' ||
@@ -1285,28 +1306,28 @@ export function init() {
             ch === '\u301B' || ch === '\u301E' || ch === '\u301F';
     }
 
-    function getRealisticQueueItemText(item) {
-        if (item && typeof item === 'object' && typeof item.text !== 'undefined') {
+    function getRealisticQueueItemText(item?: QueueItem) {
+        if (item && typeof item === 'object') {
             return normalizeGeminiText(item.text);
         }
         return normalizeGeminiText(item);
     }
 
-    function getRealisticQueueItemTurnId(item) {
+    function getRealisticQueueItemTurnId(item?: QueueItem) {
         if (item && typeof item === 'object' && item.turnId) {
             return String(item.turnId);
         }
         return getCurrentAssistantTurnId();
     }
 
-    function createRealisticQueueItem(text, turnId) {
+    function createRealisticQueueItem(text: string, turnId?: string | null) {
         return {
             text: normalizeGeminiText(text),
             turnId: turnId ? String(turnId) : getCurrentAssistantTurnId()
         };
     }
 
-    function getCommonRealisticQueueTurnId(queue) {
+    function getCommonRealisticQueueTurnId(queue: QueueItem[]) {
         var commonTurnId = '';
         for (var i = 0; i < queue.length; i++) {
             var turnId = getRealisticQueueItemTurnId(queue[i]);
@@ -1320,7 +1341,7 @@ export function init() {
         return commonTurnId;
     }
 
-    function joinRealisticPendingPieces(pieces) {
+    function joinRealisticPendingPieces(pieces: QueueItem[]) {
         var joined = '';
         for (var i = 0; i < pieces.length; i++) {
             var piece = getRealisticQueueItemText(pieces[i]).replace(/^\s+/, '').replace(/\s+$/, '');
@@ -1338,7 +1359,7 @@ export function init() {
         return joined;
     }
 
-    function isMiddleSplitBoundary(text, index) {
+    function isMiddleSplitBoundary(text: string, index: number) {
         var prev = text.charAt(index - 1);
         var next = text.charAt(index);
         return /\s/.test(prev) || /\s/.test(next) ||
@@ -1346,7 +1367,7 @@ export function init() {
             /[.!?;,]/.test(prev);
     }
 
-    function splitRealisticTextNearMiddle(text) {
+    function splitRealisticTextNearMiddle(text: string) {
         var normalized = normalizeGeminiText(text).replace(/^\s+/, '').replace(/\s+$/, '');
         if (!normalized) return [];
         if (normalized.length < 2) return [normalized];
@@ -1384,7 +1405,7 @@ export function init() {
             var nextItems = splitQueue.map(function (text) {
                 return createRealisticQueueItem(text, queueTurnId);
             });
-            _state.queue.splice.apply(_state.queue, [0, _state.queue.length].concat(nextItems));
+            _state.queue.splice(0, _state.queue.length, ...nextItems);
         }
     }
 
@@ -1397,14 +1418,14 @@ export function init() {
 
     // ======================== 结构化文本检测（委托给共享 util） ========================
 
-    function looksLikeStructuredRichText(text) {
+    function looksLikeStructuredRichText(text: string) {
         // 统一复用 app-chat-text-utils.js 里的唯一实现，避免与 DOM 路径分叉。
         return window.appChatTextUtils.looksLikeStructuredRichText(text);
     }
 
     // ======================== 音乐指令清洗（从 app-chat.js 复刻） ========================
 
-    function findPendingMusicCommand(text) {
+    function findPendingMusicCommand(text: string) {
         var match = text.match(/\[[^\]]*$/);
         if (!match) return null;
         var partial = match[0].toLowerCase();
@@ -1412,7 +1433,7 @@ export function init() {
         return partial.startsWith(command) || command.startsWith(partial) ? match : null;
     }
 
-    function cleanMusicFromChunk(rawText) {
+    function cleanMusicFromChunk(rawText: string) {
         var s = normalizeGeminiText(rawText);
         if (_state.pendingMusicCommand) {
             s = _state.pendingMusicCommand + s;
@@ -1442,16 +1463,15 @@ export function init() {
     // only ever drop its own oldest.
     var _PENDING_HOST_ASSISTANT_MAX = 50;
     var _PENDING_HOST_PLUGIN_MAX = 20;
-    var _PENDING_HOST_MESSAGES_MAX = _PENDING_HOST_ASSISTANT_MAX + _PENDING_HOST_PLUGIN_MAX;
-    var _pendingHostMessages = [];
-    var _activeSyncFlushDeliveredLists = [];
-    var _pendingFlushTimer = null;
+    let _pendingHostMessages: QueuedMessage[] = [];
+    const _activeSyncFlushDeliveredLists: QueuedMessage[][] = [];
+    let _pendingFlushTimer: ReturnType<typeof setInterval> | null = null;
 
-    function _isPluginPendingMessage(message) {
+    function _isPluginPendingMessage(message: QueuedMessage) {
         return !!message && message.role === 'system';
     }
 
-    function _queuePendingHostMessage(message) {
+    function _queuePendingHostMessage(message: QueuedMessage) {
         var isPlugin = _isPluginPendingMessage(message);
         var cap = isPlugin ? _PENDING_HOST_PLUGIN_MAX : _PENDING_HOST_ASSISTANT_MAX;
         var sameKind = 0;
@@ -1492,7 +1512,8 @@ export function init() {
                 _pendingFlushTimer = setInterval(function () {
                     _retryCount++;
                     if (_retryCount > 50 || _pendingHostMessages.length === 0) {
-                        clearInterval(_pendingFlushTimer); _pendingFlushTimer = null;
+                        if (_pendingFlushTimer !== null) clearInterval(_pendingFlushTimer);
+                        _pendingFlushTimer = null;
                         return;
                     }
                     _tryFlushPendingHostMessages();
@@ -1505,7 +1526,7 @@ export function init() {
         // 已耗尽重试次数的失败项丢弃并继续处理后续消息。
         if (_pendingFlushTimer) { clearInterval(_pendingFlushTimer); _pendingFlushTimer = null; }
         var batch = _pendingHostMessages.splice(0);
-        var remainingBatch = [];
+        let remainingBatch: QueuedMessage[] = [];
         for (var i = 0; i < batch.length; i++) {
             var pendingMsg = batch[i];
             if (
@@ -1590,7 +1611,8 @@ export function init() {
                 _pendingFlushTimer = setInterval(function () {
                     _failedRetryTicks++;
                     if (_failedRetryTicks > 3 || _pendingHostMessages.length === 0) {
-                        clearInterval(_pendingFlushTimer); _pendingFlushTimer = null;
+                        if (_pendingFlushTimer !== null) clearInterval(_pendingFlushTimer);
+                        _pendingFlushTimer = null;
                         return;
                     }
                     _tryFlushPendingHostMessages();
@@ -1600,9 +1622,9 @@ export function init() {
     }
 
     // 供 response_discarded 等外部逻辑按 msgId 清理待发队列
-    function _clearPendingHostMessagesByIds(idsToRemove) {
+    function _clearPendingHostMessagesByIds(idsToRemove: string[]) {
         if (!idsToRemove || idsToRemove.length === 0 || _pendingHostMessages.length === 0) return;
-        var idSet = {};
+        const idSet: Record<string, boolean> = {};
         for (var i = 0; i < idsToRemove.length; i++) { idSet[idsToRemove[i]] = true; }
         _pendingHostMessages = _pendingHostMessages.filter(function (m) {
             return !(m && m.id && idSet[m.id]);
@@ -1612,16 +1634,12 @@ export function init() {
     // 队列里的消息还没进 host，host.updateMessage 够不到它们。turn end 会在
     // host 挂载前就到（结构化 passthrough 的 blocks 一次性写完，后端紧接着
     // 发 turn end），此时若不就地改写，flush 出来的就是一个永远转圈的气泡。
-    function _patchPendingHostMessage(messageId, patch) {
+    function _patchPendingHostMessage(messageId: string, patch: Partial<ChatMessage>) {
         if (!messageId || _pendingHostMessages.length === 0) return false;
         for (var i = 0; i < _pendingHostMessages.length; i++) {
             var pending = _pendingHostMessages[i];
             if (!pending || pending.id !== messageId) continue;
-            for (var key in patch) {
-                if (Object.prototype.hasOwnProperty.call(patch, key)) {
-                    pending[key] = patch[key];
-                }
-            }
+            Object.assign(pending, patch);
             return true;
         }
         return false;
@@ -1636,7 +1654,7 @@ export function init() {
         _suspendedSwitchSnapshot = priorSnapshot;
     }
 
-    function pipelineReset(reason) {
+    function pipelineReset(reason?: string) {
         var resolvedReason = reason ? String(reason) : 'manual';
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
@@ -1695,7 +1713,7 @@ export function init() {
         markAssistantVisibleResponse();
     }
 
-    function appendHostMessageSafely(host, message, context) {
+    function appendHostMessageSafely(host: MaybeHost, message: ChatMessage | null, context: string) {
         if (!message || !host || typeof host.appendMessage !== 'function') return false;
         try {
             host.appendMessage(message);
@@ -1706,7 +1724,7 @@ export function init() {
         }
     }
 
-    function createGeminiBubble(sentence, options) {
+    function createGeminiBubble(sentence: string, options?: BubbleOptions) {
         options = options || {};
         var host = getHost();
         var cleanSentence = (sentence || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
@@ -1717,7 +1735,7 @@ export function init() {
         var msgId = nextReactMessageId('assistant');
         var timeStr = getCurrentTimeString();
         var bubbleStatus = (options && options.status)
-            ? String(options.status)
+            ? options.status
             : (_state.endSealed ? 'sent' : 'streaming');
         var previousTurnId = _state.turnId;
         var msg = null;
@@ -1797,7 +1815,7 @@ export function init() {
         return 'realistic-queue-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     }
 
-    async function processRealisticQueue(queueVersion) {
+    async function processRealisticQueue(queueVersion?: number) {
         queueVersion = queueVersion || (_state.version || 0);
         if (_state.processingOwner) return;
         var processingOwner = createRealisticQueueOwnerToken();
@@ -1866,8 +1884,8 @@ export function init() {
 
     // ======================== renderStructuredGeminiMessage（React 版） ========================
 
-    function renderStructuredGeminiMessage(fullText) {
-        var host = getHost();
+    function renderStructuredGeminiMessage(fullText: string) {
+        const host = getHost();
         if (!host) return 'failed';
 
         var cleanFullText = normalizeGeminiText(fullText).replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
@@ -1884,7 +1902,7 @@ export function init() {
             ? (existingBubbles.length > 1 ? existingBubbles.slice(0, -1) : [])
             : existingBubbles;
         var survivingBubble = canUpgradeExisting ? existingBubbles[existingBubbles.length - 1] : null;
-        var oldIds = [];
+        const oldIds: string[] = [];
         for (var oi = 0; oi < bubblesToRemove.length; oi++) {
             var ob = bubblesToRemove[oi];
             if (ob && ob.dataset && ob.dataset.reactChatMessageId) {
@@ -1894,7 +1912,7 @@ export function init() {
         var collapsedOutcomeBlocks = _collectTaskOutcomeBlocksFromMessageIds(oldIds);
 
         function removeCollapsedBubbles() {
-            if (typeof host.removeMessage !== 'function') return;
+            if (!host || typeof host.removeMessage !== 'function') return;
             for (var bi = 0; bi < bubblesToRemove.length; bi++) {
                 var oldBubble = bubblesToRemove[bi];
                 if (oldBubble && oldBubble.dataset && oldBubble.dataset.reactChatMessageId) {
@@ -1934,6 +1952,7 @@ export function init() {
         }
 
         // 升级现有气泡（若 activeBubble 指向待折叠旧气泡则对齐到保留气泡）
+        if (!_state.activeBubble) return 'failed';
         var existing = (bubblesToRemove.indexOf(_state.activeBubble) !== -1 && survivingBubble)
             ? survivingBubble
             : _state.activeBubble;
@@ -1942,7 +1961,7 @@ export function init() {
         var updatedMsg = buildMessage(msgIdExisting, 'assistant', getCurrentAssistantName(), stableTime, cleanFullText, 'streaming');
         if (updatedMsg) {
             var mergedStructured = _prepareMergedTaskOutcomeBlocks(msgIdExisting, updatedMsg.turnId, updatedMsg.blocks, collapsedOutcomeBlocks);
-            var updatePatch = {
+            const updatePatch: Partial<ChatMessage> = {
                 author: updatedMsg.author,
                 time: updatedMsg.time,
                 avatarUrl: updatedMsg.avatarUrl,
@@ -1977,7 +1996,7 @@ export function init() {
         return count;
     }
 
-    function _flushPendingRealisticQueue(options) {
+    function _flushPendingRealisticQueue(options?: { suppressTurnStart?: boolean }) {
         var suppressTurnStart = Boolean(options && options.suppressTurnStart);
         var flushResetEpoch = _state.resetEpoch || 0;
         var hadActiveAsyncWorker = Boolean(_state.isProcessingQueue || _state.processingOwner);
@@ -2003,8 +2022,8 @@ export function init() {
         if (!Array.isArray(_state.syncFlushTokens)) _state.syncFlushTokens = [];
         _state.syncFlushTokens.push(flushToken);
         var allRetained = true;
-        var queuedBatchMessages = [];
-        var deliveredBatchMessages = [];
+        const queuedBatchMessages: QueuedMessage[] = [];
+        const deliveredBatchMessages: QueuedMessage[] = [];
         _activeSyncFlushDeliveredLists.push(deliveredBatchMessages);
         try {
             try {
@@ -2076,7 +2095,7 @@ export function init() {
 
     // ======================== appendMessage（覆盖核心） ========================
 
-    function appendMessage(text, sender, isNewMessage, options) {
+    function appendMessage(text: string, sender: string, isNewMessage?: boolean, options?: AppendOptions) {
         if (typeof isNewMessage === 'undefined') isNewMessage = true;
         options = options || {};
         if (options.expectedVersion !== undefined && options.expectedVersion !== _state.version) {
@@ -2093,12 +2112,16 @@ export function init() {
 
         var host = getHost();
         if (host) _bindPowerDetailBridgeToHost(host);
+        let resolvedTurnId = '';
+        let startNewSegment = false;
+        let streamingText = '';
+        let cleanText = '';
         var visibleBubblesBefore = _countVisibleTurnBubbles();
         var createdVisibleBubble = false;
 
         // 维护"本段 AI 回复"的完整文本（emotion analysis / subtitle 需要）
         if (sender === 'gemini') {
-            var resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
+            resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
 
             // 超长回复切换至小模型摘要后的纯口播片（ui_enabled === false && tts_enabled === true）：
             // 只累积到 spokenStreamText 并推进字幕/胶囊口播流，绝不重复拼入主气泡正文。
@@ -2192,7 +2215,7 @@ export function init() {
             // window._geminiTurnEndSealed = true。本段第一个 chunk 看到
             // sealed && !isNewMessage 即为 Path B 的虚拟"段起点"，与
             // Path A 的 isNewMessage=true 统一走同一套 per-segment reset。
-            var startNewSegment = isNewMessage || !!_state.endSealed;
+            startNewSegment = isNewMessage || !!_state.endSealed;
             var reuseFreshTurnVersion = _state.turnVersionFresh === true
                 && isNewMessage
                 && !_state.endSealed
@@ -2252,7 +2275,7 @@ export function init() {
             // 结构化命中时改走 [markdown] 占位，turn_end 跳过翻译。
             // 若 tts_enabled === false（超长回复切点后的纯界面正文），只入主气泡，
             // 不进入字幕与胶囊口播流。
-            var streamingText = _state.fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '');
+            streamingText = _state.fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '');
             if (ttsEnabled === false) {
                 _state.spokenSplit = true;
             } else {
@@ -2286,7 +2309,7 @@ export function init() {
         if (sender === 'gemini' && structuredResponseBlocks.length > 0) {
             var structuredMessageId = nextReactMessageId('assistant');
             var structuredAuthor = getCurrentAssistantName();
-            var structuredMessage = {
+            const structuredMessage: QueuedMessage = {
                 id: structuredMessageId,
                 role: 'assistant',
                 author: structuredAuthor,
@@ -2329,7 +2352,7 @@ export function init() {
         }
 
         if (sender === 'gemini') {
-            var cleanText = cleanMusicFromChunk(text);
+            cleanText = cleanMusicFromChunk(text);
             if (!options.skipMutedLipSync) {
                 window.appMutedLipSync?.appendText(cleanText, resolvedTurnId, startNewSegment);
             }
@@ -2447,7 +2470,7 @@ export function init() {
                 var updatedMsg = buildMessage(existingId, 'assistant', getCurrentAssistantName(), stableTime, streamingText, 'streaming');
                 if (updatedMsg) {
                     var preservedMerged = _prepareMergedTaskOutcomeBlocks(existingId, updatedMsg.turnId, updatedMsg.blocks);
-                    var mergePatch = {
+                    const mergePatch: Partial<ChatMessage> = {
                         author: updatedMsg.author,
                         time: updatedMsg.time,
                         avatarUrl: updatedMsg.avatarUrl,
@@ -2464,7 +2487,7 @@ export function init() {
         // ---------- user 消息 / 其他 ----------
         } else {
             if (!options.skipReactSync && host) {
-                var role = sender === 'user' ? 'user' : 'assistant';
+                const role = sender === 'user' ? 'user' : 'assistant';
                 var author = sender === 'user' ? getCurrentUserName() : getCurrentAssistantName();
                 var userId = nextReactMessageId(role);
                 var cleanedText = (text || '').replace(/\[play_music:[^\]]*(\]|$)/g, '');
@@ -2489,7 +2512,7 @@ export function init() {
 
     // ======================== AssistantTurnPipeline 受控写入口 ========================
 
-    function beginTurn(opts) {
+    function beginTurn(opts?: BeginOptions) {
         opts = opts || {};
         if (opts.discardPending === true) {
             _state.isProcessingQueue = false;
@@ -2542,7 +2565,7 @@ export function init() {
         return nextTurnId;
     }
 
-    function _resolveAndValidateExplicitTurnId(candidates) {
+    function _resolveAndValidateExplicitTurnId(candidates: Array<string | undefined>) {
         var explicitTurnId = '';
         for (var i = 0; i < candidates.length; i++) {
             var raw = candidates[i];
@@ -2560,7 +2583,7 @@ export function init() {
         return { valid: true, turnId: explicitTurnId };
     }
 
-    function ingestTextChunk(text, opts) {
+    function ingestTextChunk(text: string, opts?: IngestOptions) {
         opts = opts || {};
         if (opts.version !== undefined && opts.version !== _state.version) {
             return false;
@@ -2586,7 +2609,7 @@ export function init() {
         return appendMessage(text, sender, isNewMessage, mergedOptions);
     }
 
-    function ingestSpokenStreamText(text, turnId, opts) {
+    function ingestSpokenStreamText(text: string, turnId?: string, opts?: IngestOptions) {
         opts = opts || {};
         if (opts.version !== undefined && opts.version !== _state.version) {
             return false;
@@ -2612,7 +2635,7 @@ export function init() {
         return applied;
     }
 
-    function sealTurnEnd(turnId, opts) {
+    function sealTurnEnd(turnId?: string | TurnOptions, opts?: TurnOptions) {
         var explicitTurnIdRaw = turnId;
         var options = opts;
         if (turnId && typeof turnId === 'object') {
@@ -2708,7 +2731,7 @@ export function init() {
         );
     }
 
-    function setTurnId(turnId) {
+    function setTurnId(turnId: string | null) {
         var prev = _state.turnId;
         var next = (turnId !== undefined && turnId !== null && String(turnId).trim())
             ? String(turnId).trim()
@@ -2736,7 +2759,7 @@ export function init() {
         _notifySubscribers({ type: 'clear-active-bubble' });
     }
 
-    function setTurnBubbles(bubbles) {
+    function setTurnBubbles(bubbles: TrackedBubble[]) {
         _state.turnBubbles = Array.isArray(bubbles) ? bubbles.slice() : [];
         _notifySubscribers({ type: 'set-turn-bubbles' });
     }
@@ -2751,7 +2774,7 @@ export function init() {
         }
     }
 
-    function flushAndSealTurnEnd(explicitTurnId) {
+    function flushAndSealTurnEnd(explicitTurnId?: string) {
         var resolvedTurnId = (explicitTurnId !== undefined && explicitTurnId !== null && String(explicitTurnId).trim())
             ? String(explicitTurnId).trim()
             : getCurrentAssistantTurnId();
@@ -2790,7 +2813,7 @@ export function init() {
         return true;
     }
 
-    function flushAndSettleOnDisconnect(source) {
+    function flushAndSettleOnDisconnect(source?: string) {
         // Non-destructive settlement for transport disconnects (socket_close):
         // flush every already-received sentence and trailing buffer to chat
         // history with status 'sent' before stopping any sleeping realistic
@@ -2876,7 +2899,7 @@ export function init() {
         });
     }
 
-    function stopOutputOnSessionEnd(source) {
+    function stopOutputOnSessionEnd(source?: string) {
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
         _state.turnVersionFresh = false;
@@ -2899,7 +2922,7 @@ export function init() {
         if (currentBubbles.length === 0 && _state.activeBubble) {
             currentBubbles = [_state.activeBubble];
         }
-        var currentBubbleIds = [];
+        const currentBubbleIds: string[] = [];
         currentBubbles.forEach(function (bubble) {
             if (!bubble) return;
             try {
@@ -2937,14 +2960,14 @@ export function init() {
 
         var hadTrackedBubbles = Array.isArray(_state.turnBubbles) && _state.turnBubbles.length > 0;
         if (hadTrackedBubbles) {
-            var reactMessageIds = [];
+            const reactMessageIds: string[] = [];
             _state.turnBubbles.forEach(function (bubble) {
                 var id = bubble && bubble.dataset && bubble.dataset.reactChatMessageId;
                 if (id) reactMessageIds.push(id);
             });
             if (reactMessageIds.length > 0) {
                 _clearPendingHostMessagesByIds(reactMessageIds);
-                var host = getHost();
+                const host = getHost();
                 if (host && typeof host.removeMessages === 'function') {
                     host.removeMessages(reactMessageIds);
                 } else if (host && typeof host.removeMessage === 'function') {
@@ -3016,7 +3039,7 @@ export function init() {
         });
     }
 
-    function captureSwitchSnapshot() {
+    function captureSwitchSnapshot(): SwitchSnapshot {
         var currentTurnId = _state.turnId ? String(_state.turnId) : null;
         var appState = window.appState;
         var capturedCaption = null;
@@ -3096,7 +3119,7 @@ export function init() {
         };
     }
 
-    function _isSnapshotCaptionRevokedByGameClose(snapshot) {
+    function _isSnapshotCaptionRevokedByGameClose(snapshot: SwitchSnapshot) {
         if (snapshot && snapshot.captionRevokedByGameClose === true) return true;
         var snapshotTurnId = (snapshot && snapshot.turnId)
             ? String(snapshot.turnId).trim()
@@ -3123,13 +3146,13 @@ export function init() {
     }
 
     function _publishRestoredCompactCaption(
-        snapshot,
-        targetTurnId,
-        fallbackText,
-        fallbackEnded,
-        fallbackSegmentId,
-        updateLocalSegments,
-        forceCompletedEndFlags
+        snapshot: SwitchSnapshot,
+        targetTurnId: string | null,
+        fallbackText: string,
+        fallbackEnded: boolean,
+        fallbackSegmentId: string,
+        updateLocalSegments: boolean,
+        forceCompletedEndFlags?: boolean,
     ) {
         if (!targetTurnId || _isSnapshotCaptionRevokedByGameClose(snapshot)) {
             return false;
@@ -3152,7 +3175,7 @@ export function init() {
                 : [{ segmentId: restoredSlice.segmentId || fallbackSegmentId || '', text: restoredSlice.text }];
             for (var segIdx = 0; segIdx < replaySegments.length; segIdx += 1) {
                 var isLastReplaySeg = segIdx === replaySegments.length - 1;
-                var replayDetail = {
+                const replayDetail: CaptionEvent = {
                     turnId: restoredSlice.turnId,
                     segmentId: replaySegments[segIdx].segmentId || '',
                     text: replaySegments[segIdx].text,
@@ -3206,7 +3229,7 @@ export function init() {
         return true;
     }
 
-    function restoreSwitchSnapshot(snapshot, options) {
+    function restoreSwitchSnapshot(snapshot: SwitchSnapshot, options?: { captionOnly?: boolean }) {
         if (!snapshot || typeof snapshot !== 'object') return false;
         if (hasActiveTurnState()) return false;
         var opts = options && typeof options === 'object' ? options : null;
@@ -3313,7 +3336,7 @@ export function init() {
         );
         _publishRestoredCompactCaption(
             snapshot,
-            _state.turnId || (hasDetachedCompletedCaption ? String(snapshot.compactCaption.turnId).trim() : ''),
+            _state.turnId || (hasDetachedCompletedCaption && snapshot.compactCaption ? String(snapshot.compactCaption.turnId).trim() : ''),
             hasDetachedCompletedCaption ? '' : restoredCaptionText,
             hasDetachedCompletedCaption ? true : _state.endSealed,
             _state.captionSegmentId || '',
@@ -3333,7 +3356,7 @@ export function init() {
 
     // ======================== setReactMessageStatus（覆盖） ========================
 
-    function _resolveBubbleMessageStatus(element) {
+    function _resolveBubbleMessageStatus(element: TrackedBubble) {
         if (!element || !element.dataset) return '';
         if (typeof element.dataset.reactChatMessageStatus === 'string' && element.dataset.reactChatMessageStatus) {
             return element.dataset.reactChatMessageStatus;
@@ -3349,7 +3372,7 @@ export function init() {
         return '';
     }
 
-    function _finalizeStreamingBubble(element) {
+    function _finalizeStreamingBubble(element: TrackedBubble | null) {
         if (!element) return;
         var currentStatus = _resolveBubbleMessageStatus(element);
         if (currentStatus && currentStatus !== 'streaming') {
@@ -3358,7 +3381,7 @@ export function init() {
         setReactMessageStatus(element, 'assistant', 'sent');
     }
 
-    function setReactMessageStatus(element, role, status) {
+    function setReactMessageStatus(element: TrackedBubble, _role: Role, status: MessageStatus) {
         var host = getHost();
         var messageId = element && element.dataset && element.dataset.reactChatMessageId;
         if (!messageId) return;
@@ -3384,7 +3407,7 @@ export function init() {
 
     // ======================== appendReactUserMessage（覆盖） ========================
 
-    function appendReactUserMessage(payload) {
+    function appendReactUserMessage(payload?: UserMessage) {
         var host = getHost();
         if (!host || typeof host.appendMessage !== 'function') return null;
 
@@ -3394,7 +3417,7 @@ export function init() {
         if (!text && imageUrls.length === 0) return null;
 
         var author = getCurrentUserName();
-        var blocks = [];
+        const blocks: MessageBlock[] = [];
 
         if (text) {
             blocks.push({ type: 'text', text: text });
@@ -3417,11 +3440,11 @@ export function init() {
             createdAt: Date.now(),
             avatarLabel: String(author).trim().slice(0, 1).toUpperCase(),
             blocks: blocks,
-            status: payload.status ? String(payload.status) : 'sent'
+            status: payload.status || 'sent'
         });
     }
 
-    function appendReactHtmlCard(block) {
+    function appendReactHtmlCard(block: HtmlCard) {
         if (!block.cardId || !block.pluginId || !block.targetLanlan) return false;
         var host = getHost();
         var id = 'plugin-card-' + encodeURIComponent(block.pluginId) + ':' + encodeURIComponent(block.cardId);
@@ -3434,12 +3457,13 @@ export function init() {
         var previous = existing && existing.blocks[0];
         var card = Object.assign({ html: '', css: '', summary: '', actions: {} }, previous || {}, block);
         delete card.operation;
-        var message = Object.assign({}, existing || {}, {
+        const message: ChatMessage = {
+            ...existing,
             id: id, role: 'system', author: block.pluginId,
             time: existing ? existing.time : getCurrentTimeString(),
             createdAt: existing ? existing.createdAt : Date.now(),
             blocks: [card], status: 'sent'
-        });
+        };
         if (pending) {
             Object.assign(pending, message);
             _tryFlushPendingHostMessages();
@@ -3455,7 +3479,7 @@ export function init() {
         return true;
     }
 
-    function appendReactChatBlocks(payload, tailPlacement) {
+    function appendReactChatBlocks(payload: ChatBlocksPayload, tailPlacement?: TailPlacement) {
         // In Electron multi-window mode the Pet window ('/') owns the raw
         // WebSocket and forwards frames to /chat and /chat_full mirrors while
         // never opening its own React chat overlay. Skip appending here on the
@@ -3515,7 +3539,7 @@ export function init() {
                 : 'plugin-blocks';
             messageId = nextReactMessageId(messageIdPrefix);
         }
-        var message = {
+        const message: ChatMessage = {
             id: messageId,
             role: 'system',
             // The schema requires a NON-EMPTY author, so neither undefined nor
@@ -3555,7 +3579,7 @@ export function init() {
     // Backend sends a `topic_hint` WS frame that never touches the sync queue /
     // chat memory, so this bubble is display-only and never re-enters LLM
     // context. Rendered by react-neko-chat's dedicated TopicHintBubble.
-    function topicHintMessageId(turnId) {
+    function topicHintMessageId(turnId: string) {
         // Deterministic id keyed on the turn so a later cancel_topic_hint frame
         // can remove exactly this teaser. Falls back to an auto id when no turn
         // is supplied (then it just can't be cancelled, which is fine).
@@ -3563,7 +3587,7 @@ export function init() {
         return tid ? 'topic-hint-' + tid : nextReactMessageId('topic-hint');
     }
 
-    function appendReactTopicHint(author, turnId) {
+    function appendReactTopicHint(author: string, turnId: string) {
         var host = getHost();
         if (!host || typeof host.appendMessage !== 'function') return null;
 
@@ -3585,7 +3609,7 @@ export function init() {
 
     // Retract a previously shown teaser when its opener failed before producing
     // any output (backend send_cancel_topic_hint). No-op if it was never shown.
-    function removeReactTopicHint(turnId) {
+    function removeReactTopicHint(turnId: string) {
         var host = getHost();
         if (!host || typeof host.removeMessage !== 'function') return;
         var tid = String(turnId || '').trim();
@@ -3597,23 +3621,23 @@ export function init() {
 
     var _STAGED_TASK_OUTCOME_MAX = 64;
     var _COMMITTED_DELIVERY_MAX = 200;
-    var _stagedTaskOutcomes = {};
-    var _stagedTaskOutcomeOrder = [];
-    var _pendingAttachByTurnId = {};
-    var _committedDeliveryIds = {};
-    var _committedDeliveryOrder = [];
-    var _standaloneRetryCounts = {};
-    var _standaloneRetryTimers = {};
+    let _stagedTaskOutcomes: Record<string, PendingOutcome & { stagedAt: number }> = {};
+    let _stagedTaskOutcomeOrder: string[] = [];
+    let _pendingAttachByTurnId: Record<string, PendingOutcome[]> = {};
+    let _committedDeliveryIds: Record<string, boolean> = {};
+    let _committedDeliveryOrder: string[] = [];
+    let _standaloneRetryCounts: Record<string, number> = {};
+    let _standaloneRetryTimers: Record<string, ReturnType<typeof setTimeout>> = {};
     var _STANDALONE_RETRY_MAX = 3;
     var _STANDALONE_RETRY_DELAY_MS = 250;
-    var _powerDetailBridgeBoundHost = null;
+    let _powerDetailBridgeBoundHost: MaybeHost = null;
 
     function _isPetWindowInMultiWindowMode() {
         return window.__NEKO_MULTI_WINDOW__ === true
             && !/^\/chat(?:_full)?(?:\/|$)/.test((window.location && window.location.pathname) || '');
     }
 
-    function _clearStandaloneRetry(deliveryId) {
+    function _clearStandaloneRetry(deliveryId: string) {
         if (!deliveryId) return;
         if (_standaloneRetryTimers[deliveryId]) {
             clearTimeout(_standaloneRetryTimers[deliveryId]);
@@ -3635,7 +3659,7 @@ export function init() {
         _standaloneRetryTimers = {};
     }
 
-    function _rememberCommittedDelivery(deliveryId) {
+    function _rememberCommittedDelivery(deliveryId: string) {
         if (!deliveryId || _committedDeliveryIds[deliveryId]) return;
         _clearStandaloneRetry(deliveryId);
         _committedDeliveryIds[deliveryId] = true;
@@ -3646,14 +3670,14 @@ export function init() {
         }
     }
 
-    function _forgetCommittedDelivery(deliveryId) {
+    function _forgetCommittedDelivery(deliveryId: string) {
         if (!deliveryId) return;
         delete _committedDeliveryIds[deliveryId];
         var idx = _committedDeliveryOrder.indexOf(deliveryId);
         if (idx >= 0) _committedDeliveryOrder.splice(idx, 1);
     }
 
-    function _recordPendingMessageOutcomes(message, entries) {
+    function _recordPendingMessageOutcomes(message: QueuedMessage, entries: OutcomeReceipt[] | null | undefined) {
         if (!message || typeof message !== 'object' || !Array.isArray(entries) || entries.length === 0) return;
         var existing = Array.isArray(message._nekoCommittedOutcomes)
             ? message._nekoCommittedOutcomes.slice()
@@ -3685,7 +3709,7 @@ export function init() {
         }
     }
 
-    function _restoreDroppedPendingMessageOutcomes(droppedMsg) {
+    function _restoreDroppedPendingMessageOutcomes(droppedMsg: QueuedMessage) {
         if (!droppedMsg || typeof droppedMsg !== 'object') return;
         var outcomes = Array.isArray(droppedMsg._nekoCommittedOutcomes)
             ? droppedMsg._nekoCommittedOutcomes
@@ -3721,7 +3745,7 @@ export function init() {
         droppedMsg._nekoCommittedOutcomes = null;
     }
 
-    function _removeStagedDelivery(deliveryId) {
+    function _removeStagedDelivery(deliveryId: string) {
         if (!deliveryId) return;
         _clearStandaloneRetry(deliveryId);
         delete _stagedTaskOutcomes[deliveryId];
@@ -3729,7 +3753,7 @@ export function init() {
         if (idx >= 0) _stagedTaskOutcomeOrder.splice(idx, 1);
     }
 
-    function _withdrawPendingHostMessageOutcome(deliveryId) {
+    function _withdrawPendingHostMessageOutcome(deliveryId: string) {
         if (!deliveryId || _pendingHostMessages.length === 0) return;
         var standaloneId = 'task-outcome-' + deliveryId;
         for (var i = _pendingHostMessages.length - 1; i >= 0; i--) {
@@ -3739,8 +3763,8 @@ export function init() {
             var outcomes = Array.isArray(pendingMsg._nekoCommittedOutcomes)
                 ? pendingMsg._nekoCommittedOutcomes
                 : null;
-            var removedBlocks = [];
-            var keptOutcomes = [];
+            const removedBlocks: TaskOutcome[] = [];
+            const keptOutcomes: OutcomeReceipt[] = [];
             var hadOutcomeEntry = false;
             if (outcomes) {
                 for (var oi = 0; oi < outcomes.length; oi++) {
@@ -3786,7 +3810,7 @@ export function init() {
         }
     }
 
-    function _removePendingAttachDelivery(deliveryId) {
+    function _removePendingAttachDelivery(deliveryId: string) {
         if (!deliveryId) return;
         Object.keys(_pendingAttachByTurnId).forEach(function (turnKey) {
             var list = _pendingAttachByTurnId[turnKey];
@@ -3800,7 +3824,7 @@ export function init() {
         });
     }
 
-    function _findMessageById(messageId) {
+    function _findMessageById(messageId: string | null): MessageTarget | null {
         if (!messageId) return null;
         var host = getHost();
         if (host && typeof host.getState === 'function') {
@@ -3818,13 +3842,13 @@ export function init() {
         return null;
     }
 
-    function _extractMessageSeq(message) {
+    function _extractMessageSeq(message: ChatMessage) {
         var id = message && typeof message.id === 'string' ? message.id : '';
         var match = id.match(/-(\d+)$/);
         return match ? Number(match[1]) : -1;
     }
 
-    function _isPendingCandidateNewer(pendingMsg, hostMsg) {
+    function _isPendingCandidateNewer(pendingMsg: QueuedMessage, hostMsg: ChatMessage) {
         if (!pendingMsg) return false;
         if (!hostMsg) return true;
         if (pendingMsg.id && hostMsg.id && pendingMsg.id === hostMsg.id) return false;
@@ -3843,9 +3867,9 @@ export function init() {
         return true;
     }
 
-    function _findLatestAssistantMessageByTurnId(turnId) {
+    function _findLatestAssistantMessageByTurnId(turnId: string): MessageTarget | null {
         if (!turnId) return null;
-        var hostCandidate = null;
+        let hostCandidate: MessageTarget | null = null;
         var host = getHost();
         if (host && typeof host.getState === 'function') {
             var snapshot = host.getState();
@@ -3858,7 +3882,7 @@ export function init() {
                 }
             }
         }
-        var pendingCandidate = null;
+        let pendingCandidate: MessageTarget | null = null;
         for (var j = _pendingHostMessages.length - 1; j >= 0; j--) {
             var pm = _pendingHostMessages[j];
             if (pm && pm.role === 'assistant' && String(pm.turnId || '') === turnId) {
@@ -3874,7 +3898,7 @@ export function init() {
         return pendingCandidate || hostCandidate;
     }
 
-    function _blocksContainOutcome(blocks, block) {
+    function _blocksContainOutcome(blocks: MessageBlock[], block: TaskOutcome) {
         if (!Array.isArray(blocks) || !block) return false;
         return blocks.some(function (existing) {
             return existing && existing.type === 'task_outcome'
@@ -3883,7 +3907,7 @@ export function init() {
         });
     }
 
-    function _updateHostMessageSafely(host, messageId, patch, options) {
+    function _updateHostMessageSafely(host: MaybeHost, messageId: string, patch: Partial<ChatMessage>, options?: MessageUpdateOptions) {
         if (!host || typeof host.updateMessage !== 'function') return false;
         try {
             var res = arguments.length >= 4
@@ -3896,7 +3920,7 @@ export function init() {
         }
     }
 
-    function _appendOutcomeBlockToTarget(target, block, deliveryId) {
+    function _appendOutcomeBlockToTarget(target: MessageTarget, block: TaskOutcome, deliveryId: string) {
         var existingBlocks = Array.isArray(target.message.blocks) ? target.message.blocks.slice() : [];
         if (!_blocksContainOutcome(existingBlocks, block)) {
             existingBlocks.push(block);
@@ -3920,14 +3944,14 @@ export function init() {
         return true;
     }
 
-    function _preparePendingTaskOutcomes(message) {
+    function _preparePendingTaskOutcomes(message: QueuedMessage): PreparedOutcomes | null {
         if (!message || message.role !== 'assistant' || !message.turnId) return null;
         var turnKey = String(message.turnId);
         var pending = _pendingAttachByTurnId[turnKey];
         if (!Array.isArray(pending) || pending.length === 0) return null;
         if (!Array.isArray(message.blocks)) message.blocks = [];
-        var deliveryIds = [];
-        var entries = [];
+        const deliveryIds: string[] = [];
+        const entries: OutcomeReceipt[] = [];
         for (var i = 0; i < pending.length; i++) {
             var entry = pending[i];
             if (!entry || !entry.block) continue;
@@ -3948,11 +3972,11 @@ export function init() {
         return deliveryIds.length > 0 ? { turnKey: turnKey, deliveryIds: deliveryIds, entries: entries } : null;
     }
 
-    function _commitPreparedTaskOutcomes(prepared) {
+    function _commitPreparedTaskOutcomes(prepared: PreparedOutcomes | null) {
         if (!prepared || !prepared.turnKey || !Array.isArray(prepared.deliveryIds) || prepared.deliveryIds.length === 0) {
             return;
         }
-        var consumed = {};
+        const consumed: Record<string, boolean> = {};
         for (var i = 0; i < prepared.deliveryIds.length; i++) {
             var id = prepared.deliveryIds[i];
             if (!id) continue;
@@ -3970,8 +3994,8 @@ export function init() {
         }
     }
 
-    function _collectTaskOutcomeBlocksFromMessageIds(messageIds) {
-        var collected = [];
+    function _collectTaskOutcomeBlocksFromMessageIds(messageIds: string[]): TaskOutcome[] {
+        const collected: TaskOutcome[] = [];
         if (!Array.isArray(messageIds) || messageIds.length === 0) return collected;
         for (var i = 0; i < messageIds.length; i++) {
             var id = messageIds[i];
@@ -3988,7 +4012,7 @@ export function init() {
         return collected;
     }
 
-    function _prepareMergedTaskOutcomeBlocks(messageId, turnId, nextBlocks, extraOutcomes) {
+    function _prepareMergedTaskOutcomeBlocks(messageId: string | null, turnId: string | undefined, nextBlocks: MessageBlock[], extraOutcomes?: TaskOutcome[]) {
         var merged = Array.isArray(nextBlocks) ? nextBlocks.slice() : [];
         if (Array.isArray(extraOutcomes)) {
             for (var e = 0; e < extraOutcomes.length; e++) {
@@ -4011,7 +4035,7 @@ export function init() {
         if (turnId && Array.isArray(_pendingAttachByTurnId[String(turnId)])) {
             var turnKey = String(turnId);
             var pending = _pendingAttachByTurnId[turnKey];
-            var deliveryIds = [];
+            const deliveryIds: string[] = [];
             for (var j = 0; j < pending.length; j++) {
                 var entry = pending[j];
                 if (entry && entry.block) {
@@ -4028,7 +4052,7 @@ export function init() {
         return { blocks: merged, prepared: prepared };
     }
 
-    function _queueStagedDeliveriesForTurn(deliveryIds, turnId) {
+    function _queueStagedDeliveriesForTurn(deliveryIds: string[] | null, turnId: string) {
         if (!Array.isArray(deliveryIds) || !turnId) return;
         for (var i = 0; i < deliveryIds.length; i++) {
             var deliveryId = String(deliveryIds[i] || '').trim();
@@ -4053,18 +4077,18 @@ export function init() {
         return raw.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
     }
 
-    function _applySpokenStreamTextToMessageObject(messageOrPatch) {
+    function _applySpokenStreamTextToMessageObject(messageOrPatch: Partial<ChatMessage>) {
         if (!messageOrPatch || !_state.spokenSplit) return;
         messageOrPatch.spokenStreamText = getGeminiTurnSpokenText();
     }
 
     // 同一口播分流段内若产生了多个气泡（realistic 模式），只有最新气泡承载该段累计口播文本，
     // 同段早期气泡置 spokenStreamText='' 静音（不漏出原始界面正文，也不与跨段同前缀文本混淆）。
-    function _collectEarlierSegmentBubbleIds(activeMessageId) {
+    function _collectEarlierSegmentBubbleIds(activeMessageId: string) {
         if (!_state.spokenSplit) return [];
         var bubbles = _state.turnBubbles;
         if (!Array.isArray(bubbles) || bubbles.length === 0) return [];
-        var ids = [];
+        const ids: string[] = [];
         for (var i = 0; i < bubbles.length; i++) {
             var b = bubbles[i];
             var bid = b && b.dataset && b.dataset.reactChatMessageId ? b.dataset.reactChatMessageId : '';
@@ -4074,7 +4098,7 @@ export function init() {
         return ids;
     }
 
-    function _muteBubbleIdsSpokenText(bubbleIds) {
+    function _muteBubbleIdsSpokenText(bubbleIds: string[]) {
         if (!Array.isArray(bubbleIds) || bubbleIds.length === 0) return;
         var host = getHost();
         for (var i = 0; i < bubbleIds.length; i++) {
@@ -4090,7 +4114,7 @@ export function init() {
         }
     }
 
-    function _attachDeferredMuteBubbleIds(message, activeMessageId) {
+    function _attachDeferredMuteBubbleIds(message: QueuedMessage, activeMessageId: string) {
         if (!message || typeof message !== 'object') return;
         var ids = _collectEarlierSegmentBubbleIds(activeMessageId);
         if (ids.length === 0) return;
@@ -4112,11 +4136,11 @@ export function init() {
         }
     }
 
-    function _muteEarlierSegmentBubblesSpokenText(activeMessageId) {
+    function _muteEarlierSegmentBubblesSpokenText(activeMessageId: string) {
         _muteBubbleIdsSpokenText(_collectEarlierSegmentBubbleIds(activeMessageId));
     }
 
-    function _syncSpokenStreamTextToActiveBubble(spokenText, turnId) {
+    function _syncSpokenStreamTextToActiveBubble(spokenText: string, turnId: string) {
         if (!spokenText) return;
         var targetId = _state.activeBubble
             && _state.activeBubble.dataset
@@ -4152,7 +4176,7 @@ export function init() {
         }
     }
 
-    function _storeStagedOutcome(deliveryId, block) {
+    function _storeStagedOutcome(deliveryId: string, block: TaskOutcome) {
         if (!_stagedTaskOutcomes[deliveryId]) {
             _stagedTaskOutcomeOrder.push(deliveryId);
             while (_stagedTaskOutcomeOrder.length > _STAGED_TASK_OUTCOME_MAX) {
@@ -4170,7 +4194,7 @@ export function init() {
         };
     }
 
-    function _scheduleStandaloneOutcomeRetry(deliveryId) {
+    function _scheduleStandaloneOutcomeRetry(deliveryId: string) {
         var count = _standaloneRetryCounts[deliveryId] || 0;
         if (count >= _STANDALONE_RETRY_MAX || _standaloneRetryTimers[deliveryId]) return;
         _standaloneRetryCounts[deliveryId] = count + 1;
@@ -4181,7 +4205,7 @@ export function init() {
         }, _STANDALONE_RETRY_DELAY_MS);
     }
 
-    function stageReactTaskOutcome(frame) {
+    function stageReactTaskOutcome(frame: OutcomeFrame) {
         if (_isPetWindowInMultiWindowMode()) return false;
         if (!frame || typeof frame !== 'object') return false;
         var deliveryId = String(frame.delivery_id || frame.deliveryId || '').trim();
@@ -4191,7 +4215,7 @@ export function init() {
         return true;
     }
 
-    function commitReactTaskOutcome(frame) {
+    function commitReactTaskOutcome(frame: OutcomeFrame) {
         if (_isPetWindowInMultiWindowMode()) return false;
         if (!frame || typeof frame !== 'object') return false;
         var deliveryId = String(frame.delivery_id || frame.deliveryId || '').trim();
@@ -4241,7 +4265,7 @@ export function init() {
         // standalone（以及缺少 turn_id 的兜底）：直接独立上屏，写宿主成功后再清暂存并记账，失败保留暂存并有界重试
         var fallbackAuthor = (block.familiar && block.familiar.title)
             || (window.t ? window.t('agent.taskOutcome.familiarFallback', 'Familiar') : 'Familiar');
-        var standaloneMessage = {
+        const standaloneMessage: QueuedMessage = {
             id: 'task-outcome-' + deliveryId,
             role: 'system',
             author: String(fallbackAuthor || 'Familiar').trim() || 'Familiar',
@@ -4290,7 +4314,7 @@ export function init() {
 
     // 严禁走 openExternalUrl 甩进系统浏览器：所有使魔详文深链统一经由 AgentHUD.openPowerWindow(ref)
     // 返回 undefined 以满足 React Chat Zod hostCallback 的 z.void() 校验。
-    function openReactPowerDetail(ref) {
+    function openReactPowerDetail(ref: PowerDetailRef) {
         var normalized = normalizePowerDetailRef(ref);
         if (!normalized) return undefined;
         if (window.AgentHUD && typeof window.AgentHUD.openPowerWindow === 'function') {
@@ -4303,7 +4327,7 @@ export function init() {
         return undefined;
     }
 
-    function _bindPowerDetailBridgeToHost(host) {
+    function _bindPowerDetailBridgeToHost(host: MaybeHost) {
         if (!host || typeof host.setViewProps !== 'function') return;
         if (_powerDetailBridgeBoundHost === host) return;
         _powerDetailBridgeBoundHost = host;
@@ -4319,7 +4343,7 @@ export function init() {
 
     // 说话人 → 角色：对端（访客猫娘 / 对方亲人）一律 'tool'（OD-19，样式在 index.css）；
     // 本侧猫娘是她自己（assistant），本侧亲人是用户自己（user）
-    function visitLineRole(speaker) {
+    function visitLineRole(speaker?: VisitLine['speaker']): Role {
         if (!speaker || speaker.self !== true) return 'tool';
         return speaker.kind === 'human' ? 'user' : 'assistant';
     }
@@ -4330,11 +4354,11 @@ export function init() {
      * 台词块一律纯文本（§3.6.6）：不走 SmartTextBlock / ReactMarkdown，对端塞的
      * Markdown 图片 / 链接原样显示、不加载、不可点。
      */
-    function upsertReactUserStickerMessage(payload) {
+    function upsertReactUserStickerMessage(payload: StickerMessage) {
         var host = getHost();
         if (!host || !payload || !payload.messageId) return null;
         var rawItems = Array.isArray(payload.items) ? payload.items : [];
-        var blocks = [];
+        const blocks: MessageBlock[] = [];
         for (var i = 0; i < rawItems.length; i += 1) {
             var item = rawItems[i];
             if (!item || typeof item.id !== 'string' || !item.id.trim()
@@ -4371,20 +4395,20 @@ export function init() {
         });
     }
 
-    function renderVisitLine(spec) {
+    function renderVisitLine(spec: VisitLine) {
         var host = getHost();
         if (!spec || !spec.messageId) return false;
         var role = visitLineRole(spec.speaker);
         var author = sanitizeDisplayName(spec.author) || (role === 'user' ? getCurrentUserName() : getCurrentAssistantName());
         var customBlocks = Array.isArray(spec.blocks) ? structuredBlocksFrom(spec.blocks) : [];
-        var blocks = customBlocks.length > 0
+        const blocks: MessageBlock[] = customBlocks.length > 0
             ? customBlocks
             : [{ type: 'text', text: String(spec.text || ''), plain_text: true }];
         if (spec.notice) {
             blocks.push({ type: 'status', tone: 'info', text: String(spec.notice) });
         }
         var avatarUrl = role === 'assistant' ? getAssistantAvatarUrl() : (spec.avatarUrl || '');
-        var patch = {
+        const patch: Omit<ChatMessage, 'id' | 'time' | 'createdAt'> = {
             role: role,
             author: author,
             avatarLabel: Array.from(author)[0] ? Array.from(author)[0].toUpperCase() : undefined,
@@ -4422,7 +4446,7 @@ export function init() {
     // ======================== refreshReactAssistantAvatars ========================
 
     function refreshReactAssistantAvatars() {
-        var host = getHost();
+        const host = getHost();
         if (!host || typeof host.getState !== 'function' || typeof host.updateMessage !== 'function') return;
         var avatarUrl = getAssistantAvatarUrl();
         var snapshot = host.getState();
@@ -4439,7 +4463,7 @@ export function init() {
 
     // ======================== 导出 AssistantTurnPipeline 与全局兼容函数 ========================
 
-    var pipeline = {
+    const pipeline: AssistantTurnPipeline = {
         getSnapshot: getSnapshot,
         isInFlight: isInFlight,
         subscribe: subscribe,
@@ -4536,7 +4560,7 @@ export function init() {
         getGeminiTurnSpokenText: getGeminiTurnSpokenText,
         setReactMessageStatus: setReactMessageStatus,
         renderVisitLine: renderVisitLine
-    });
+    } satisfies AppChat);
 
     // 头像更新事件
     window.addEventListener('chat-avatar-display-updated', refreshReactAssistantAvatars);
@@ -4547,7 +4571,7 @@ export function init() {
         _suspendedSwitchSnapshot = null;
     });
     window.addEventListener('neko-assistant-turn-start', function (event) {
-        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const detail = (event as CustomEvent<TurnStartDetail>).detail;
         var nextTurnId = detail && detail.turnId ? String(detail.turnId).trim() : '';
         var meta = detail && detail.meta && typeof detail.meta === 'object' ? detail.meta : null;
         var mirror = meta && meta.mirror && typeof meta.mirror === 'object' ? meta.mirror : null;
@@ -4587,7 +4611,7 @@ export function init() {
         _activeTurnGameSessionTurnId = (mirroredSessionId && !isClosedMirroredSession) ? nextTurnId : '';
         _activeTurnGameSessionId = (mirroredSessionId && !isClosedMirroredSession) ? mirroredSessionId : '';
     });
-    function markClosedGameSession(sessionId) {
+    function markClosedGameSession(sessionId: string) {
         var sid = sessionId ? String(sessionId).trim() : '';
         if (!sid) return;
         _closedGameSessionIds[sid] = true;
@@ -4608,7 +4632,7 @@ export function init() {
     }
 
     window.addEventListener('neko-game-window-state-change', function (event) {
-        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const detail = (event as CustomEvent<GameWindowDetail>).detail;
         var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
         var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
         if (detail && detail.action === 'opened') {

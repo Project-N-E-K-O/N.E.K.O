@@ -1637,9 +1637,9 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
 });
 
 test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
-    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js');
-    const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
-    const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
+    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js', { preserveSource: true });
+    const startIdx = ADAPTER_SOURCE.indexOf('var TASK_OUTCOME_STATUSES');
+    const endIdx = ADAPTER_SOURCE.indexOf('function structuredBlocksFrom(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');
     const helperSource = ADAPTER_SOURCE.slice(startIdx, endIdx);
 

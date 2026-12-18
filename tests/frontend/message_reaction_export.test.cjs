@@ -68,7 +68,7 @@ function fixture(messages = [message()]) {
     clearTimeout,
   });
   // Expose private state only in the test VM; run the production exporter unchanged otherwise.
-  vm.runInContext(source.replace('    window.appChatExport = {',
+  vm.runInContext(source.replace(/^[ \t]*window\.appChatExport = \{/m,
     '    window.testExport = { state, buildExportEntry, getSelectedEntries, getOrBuildPreviewPayload, '
       + 'setPreviewFunctions(open, modal) { openExportPreviewWindow = open; openPreviewModal = modal; } };\n'
       + '    window.appChatExport = {'), context);

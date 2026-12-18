@@ -20,7 +20,7 @@ def test_structured_passthrough_blocks_reach_the_react_chat_host() -> None:
     assert "blocks: structuredResponseBlocks" in adapter
     assert "chat_blocks(response)" in websocket
     assert "window.appendReactChatBlocks(response)" in websocket
-    assert "function appendReactChatBlocks(payload, tailPlacement)" in adapter
+    assert "function appendReactChatBlocks(payload: ChatBlocksPayload, tailPlacement?: TailPlacement)" in adapter
     chat_blocks_branch = websocket_handlers()["chat_blocks"]
     # Deliberately NOT suppressed: that latch belongs to the assistant stream.
     # A plugin post claims no assistant identity and blind pushes render with no

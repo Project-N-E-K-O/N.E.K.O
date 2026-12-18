@@ -14,10 +14,10 @@ CHAT_EXPORT_JS = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "a
 def test_export_preview_waits_for_shell_before_rewriting_document():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    assert "function waitForExportPreviewShell(previewWindow, targetUrl, timeoutMs)" in script
-    assert "function waitForExportPreviewRewriteGate(previewWindow, targetUrl)" in script
-    assert "function hasExportPreviewWindowControlApi(previewWindow)" in script
-    assert "function isExportPreviewShellReady(previewWindow, targetUrl)" in script
+    assert "function waitForExportPreviewShell(previewWindow: PreviewWindow, targetUrl: string, timeoutMs: number)" in script
+    assert "function waitForExportPreviewRewriteGate(previewWindow: PreviewWindow, targetUrl: string)" in script
+    assert "function hasExportPreviewWindowControlApi(previewWindow: PreviewWindow)" in script
+    assert "function isExportPreviewShellReady(previewWindow: PreviewWindow, targetUrl: string)" in script
     assert "href === 'about:blank'" in script
     assert "previewWindow.addEventListener('load', checkReady)" in script
     assert "waitForExportPreviewShell(previewWindow, targetUrl, 6500)" in script
@@ -50,7 +50,7 @@ def test_export_preview_window_brings_its_own_title_bar_style():
 def test_neko_export_group_time_uses_single_send_time():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    function_start = script.index("function getGroupTime(group)")
+    function_start = script.index("function getGroupTime(group: SpeakerGroup)")
     function_end = script.index("function fitMetaText", function_start)
     get_group_time = script[function_start:function_end]
 
@@ -61,8 +61,8 @@ def test_neko_export_group_time_uses_single_send_time():
 def test_export_preview_reuses_only_shell_window_handles():
     script = CHAT_EXPORT_JS.read_text(encoding="utf-8")
 
-    assert "function isReusableExportPreviewWindow(win)" in script
-    assert "function isExportPreviewDocumentWindow(win)" in script
+    assert "function isReusableExportPreviewWindow(win: PreviewWindow | null)" in script
+    assert "function isExportPreviewDocumentWindow(win: PreviewWindow | null)" in script
     assert "win.__nekoChatExportPreviewWindow === true" in script
     assert "classList.contains('chat-export-window')" in script
     assert "isExportPreviewShellUrl(getWindowHref(win)) || isExportPreviewDocumentWindow(win)" in script
@@ -73,7 +73,7 @@ def test_export_preview_reuses_only_shell_window_handles():
 
     assert "var existingPreviewWindow = isReusableExportPreviewWindow(state.previewWindow)" in open_export
     assert "state.previewWindow = null;" in open_export
-    assert "function isCurrentChatWindowHandle(win)" in script
+    assert "function isCurrentChatWindowHandle(win: PreviewWindow | null)" in script
     assert "win.document === document" in script
     assert "window.open('', getExportPreviewWindowName('main'), buildExportWindowFeatures())" in open_export
     assert "if (isCurrentChatWindowHandle(previewWindow))" in open_export
@@ -88,9 +88,18 @@ def test_markdown_preview_replaces_hidden_frame_and_waits_for_latest_document_lo
     if not node:
         pytest.skip("node is required for the export preview lifecycle harness")
 
-    source = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    frame_start = source.index("function createPreviewFrame(doc)")
-    frame_end = source.index("function createPreviewModal(targetDocument)", frame_start)
+    # Exercise the compiled preview lifecycle, including type-only imports and
+    # DOM annotations that cannot be inserted directly into the JS fixture.
+    source = run_node_script(
+        node,
+        "process.stdout.write(require(process.cwd() + '/tests/helpers/flat-domain-source.cjs')"
+        ".flatDomainScript('static/app/app-chat-export.js'));",
+        check=True,
+        capture_output=True,
+        cwd=PROJECT_ROOT,
+    ).stdout
+    frame_start = source.index("function createPreviewFrame(")
+    frame_end = source.index("function createPreviewModal(", frame_start)
     frame_functions = source[frame_start:frame_end]
     render_start = source.index("function schedulePreviewRender()")
     render_end = source.index("function buildExportWindowFeatures()", render_start)
@@ -271,8 +280,8 @@ function getOrBuildPreviewPayload(_entries, formatId) {
 
 def test_export_preview_locale_change_updates_the_current_replaced_frame():
     source = CHAT_EXPORT_JS.read_text(encoding="utf-8")
-    modal_start = source.index("function createPreviewModal(targetDocument)")
-    modal_end = source.index("function getPreviewModalDocument(modal)", modal_start)
+    modal_start = source.index("function createPreviewModal(targetDocument: Document)")
+    modal_end = source.index("function getPreviewModalDocument(modal: PreviewModal | null)", modal_start)
     locale_handler = source[modal_start:modal_end].split(
         "var localeHandler = function () {", 1
     )[1].split("window.addEventListener('localechange', localeHandler);", 1)[0]

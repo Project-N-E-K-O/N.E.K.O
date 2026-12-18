@@ -54,7 +54,7 @@ function loadChatExport(messages, documentOverrides = {}) {
   windowObj.document = documentObj;
   vm.runInContext(
     source.replace(
-      '    window.appChatExport = {',
+      /^[ \t]*window\.appChatExport = \{/m,
       '    window.__testExport = { buildExportEntry, getVersionedExportAssetUrl };\n    window.appChatExport = {',
     ),
     context,
