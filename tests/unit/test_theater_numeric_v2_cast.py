@@ -586,3 +586,104 @@ def test_forget_refuses_when_the_current_character_switched_while_waiting(tmp_pa
     # Nothing reached the memory service: by-name deletion was not sent without the lock.
     assert posted == []
 
+
+
+def test_memory_stories_drops_a_read_the_character_was_renamed_during(tmp_path, monkeypatch):
+    """A by-name read may not hand the page summaries a successor stored under the old name."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+
+    async def get(url, **kwargs):
+        # The rename and the name takeover land between resolving the name and the read.
+        manager.cast_name = "改后的猫娘"
+        return SimpleNamespace(
+            is_success=True,
+            content=b"{}",
+            json=lambda: {
+                "ok": True,
+                "stories": [
+                    {
+                        "story_id": _STORY_ID,
+                        "title": "继任者的旧剧本",
+                        "memory_summaries": ["继任者的记忆"],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client",
+        lambda: SimpleNamespace(get=get),
+    )
+    with client:
+        _enable_casting(client, True)
+        response = client.get(f"{_BASE}/memory/stories", params={"character_id": _CAST_ID})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["reason"] == "catgirl_changed_requires_new_session"
+    # The summaries belong to whoever holds the name now, so none of them reach the page.
+    assert "继任者的记忆" not in response.text
+
+
+def test_archiving_retracts_carried_attempts_again_under_the_renamed_cast_character(
+    tmp_path, monkeypatch
+):
+    """A rename during the carried retraction must not overwrite a summary it could not take back."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+    writes: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            if len(retractions) == 1:
+                # The rename lands while the carried attempt is retracted under the old name.
+                manager.cast_name = "改后的猫娘"
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        writes.append(unquote(url))
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_carried").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        # A replaced receipt hands the earlier attempt's retraction over to this one.
+        receipt_path = (
+            tmp_path / "theater" / "numeric_v2" / "end_receipts" / f"{ended['end_receipt_id']}.json"
+        )
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt["pending_retractions"] = [
+            {
+                "archive_request_id": "theater_archive_earlier",
+                "archive_attempt": 1,
+                "archive_through_revision": 1,
+            }
+        ]
+        receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 200, archived.text
+    # The carried attempt is retracted again under the name the character answers to now.
+    assert len(retractions) == 2, retractions
+    assert "/internal/memory/新猫娘/theater/retract" in retractions[0]
+    assert "/internal/memory/改后的猫娘/theater/retract" in retractions[1]
+    # The new summary follows the same rename instead of landing in the old namespace.
+    assert writes and "/cache/改后的猫娘" in writes[0], writes

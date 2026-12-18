@@ -1017,6 +1017,19 @@ async def list_numeric_memory_stories(character_id: str = ""):
         # even while the memory service is unavailable.
         available = False
         stories = {}
+    # The memory service is addressed by name and this read runs outside the lock, so the
+    # character can be renamed meanwhile and a successor can take the old name before the
+    # read lands. The answer then carries another character's summaries under this id, and
+    # the page only checks the id, so drop it instead of handing them over.
+    try:
+        async with character_config_mutation_lock:
+            after = _current_catgirl_binding(config_manager, binding["character_id"])
+    except MaintenanceModeError:
+        raise
+    except ValueError as exc:
+        return _cast_binding_error(exc)
+    if after["catgirl_name"] != binding["catgirl_name"]:
+        return _error("catgirl_changed_requires_new_session", 409)
     for story_id in pending_ids:
         stories.setdefault(story_id, {"story_id": story_id, "title": story_id, "memory_summaries": []})
         stories[story_id]["forget_pending"] = True
@@ -2292,20 +2305,45 @@ async def archive_numeric_session(request: Request):
                         session=stored.session,
                         ending=(public["scene"] or {}).get("ending"),
                     )
-                    memory_url = (
-                        f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/"
-                        f"{quote(current_binding['catgirl_name'], safe='')}"
-                    )
                 # The durable "writing" receipt and staged archive make this request
                 # retryable, so the memory round trip runs without the global
                 # character lock (it may wait behind /settle compression).
-                await _drain_queued_retractions(config_manager, store, current_binding)
                 # A replaced receipt's timed-out write covers a prefix of this range;
-                # take it back first so the wider summary is not stored twice.
-                if not await _retract_carried_episodes(current_binding, receipt):
+                # take it back first so the wider summary is not stored twice. This
+                # retraction runs without the character lock, so a rename can land while it
+                # is in flight: retract again under the name the character has now rather
+                # than treat a zero-delete against the old name as already handled. Queued
+                # retractions are addressed by name too and drain under the same name.
+                retraction_binding = current_binding
+                for _ in range(3):
+                    await _drain_queued_retractions(
+                        config_manager, store, retraction_binding
+                    )
+                    if not await _retract_carried_episodes(retraction_binding, receipt):
+                        await _reset_writing_archive_receipt(config_manager, store, receipt)
+                        receipt = None
+                        return _error("numeric_archive_memory_failed", 502)
+                    renamed = _resolved_retraction_binding(
+                        config_manager,
+                        receipt,
+                        fallback=retraction_binding,
+                    )
+                    if renamed["catgirl_name"] == retraction_binding["catgirl_name"]:
+                        break
+                    retraction_binding = renamed
+                else:
+                    # The name kept changing under the retraction; resetting the receipt makes
+                    # the retry start over instead of overwriting a summary it could not take back.
                     await _reset_writing_archive_receipt(config_manager, store, receipt)
                     receipt = None
                     return _error("numeric_archive_memory_failed", 502)
+                # Write under the name the character answers to now: a rename detected while the
+                # carried attempts were retracted would otherwise store the summary in the old
+                # namespace, which a successor may already have taken over.
+                memory_url = (
+                    f"http://127.0.0.1:{MEMORY_SERVER_PORT}/cache/"
+                    f"{quote(retraction_binding['catgirl_name'], safe='')}"
+                )
                 response = await get_internal_http_client().post(
                     memory_url,
                     # Memory services share the same stable key for unknown responses/cross-process retries; theater-only deduplication is insufficient.
