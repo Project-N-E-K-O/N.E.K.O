@@ -396,6 +396,9 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             assert shared_expression in page.evaluate("window.live2dManager.emotionMapping.expressions['常驻']")
             preview = page.evaluate_handle('window.live2dManager.currentModel')
             assert shared_expression in page.evaluate('window.live2dManager.persistentExpressionNames')
+            # The persistent expression list starts in a closed disclosure after reload.
+            if page.locator('#persistent-disclosure:not([open])').count():
+                page.locator('#persistent-disclosure > summary').click()
             row = page.locator('#persistent-list .persistent-item').filter(has_text='workshop-smile')
             with page.expect_response(mapping_write) as removed:
                 row.locator('button').click()
@@ -545,6 +548,8 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
         browser = pw.chromium.launch(channel='chromium')
         try:
             page = browser.new_page()
+            # This test edits the mapping, so don't let first-run tips cover the save button.
+            page.add_init_script("localStorage.setItem('neko_tutorial_emotion_manager', 'true')")
             page.goto(url + '/live2d_emotion_manager')
             page.locator('#model-singleselect .singleselect-header').click()
             page.locator('.singleselect-item[data-info*="Selected%2520.model3.json"]').first.click()
