@@ -4514,30 +4514,43 @@
         document.head.appendChild(link);
     }
 
-    function loadScriptOnce(src, configureScript) {
+    // Concurrent maintenance notifications share both script loads. A failed
+    // request must remain retryable, including failure of the second script.
+    let standaloneStorageLoad = null;
+    function loadStorageScript(src, configureScript) {
         return new Promise(function (resolve, reject) {
-            const existing = document.querySelector('script[src="' + src + '"]');
-            if (existing) {
-                resolve();
-                return;
-            }
             const script = document.createElement('script');
             script.src = src;
-            if (typeof configureScript === 'function') {
-                configureScript(script);
-            }
+            if (configureScript) configureScript(script);
             script.onload = function () { resolve(); };
-            script.onerror = function () { reject(new Error('failed to load ' + src)); };
+            script.onerror = function () {
+                script.remove();
+                reject(new Error('failed to load ' + src));
+            };
             document.body.appendChild(script);
         });
+    }
+
+    async function ensureStandaloneStorage() {
+        if (window.appStorageLocation) return;
+        if (standaloneStorageLoad) return standaloneStorageLoad;
+        standaloneStorageLoad = (async function () {
+            if (!window.__NEKO_APP_SHELL__?.hasDomain('app-storage-location')) {
+                await loadStorageScript('/static/dist/app-shell/neko-storage-location.iife.js');
+            }
+            await loadStorageScript('/static/dist/app-shell/init.js', function (script) {
+                script.setAttribute('data-init-domain', 'app-storage-location');
+                script.setAttribute('data-storage-location-auto-start', 'false');
+            });
+        })();
+        try { await standaloneStorageLoad; }
+        finally { standaloneStorageLoad = null; }
     }
 
     async function showStandaloneStorageMaintenanceOverlay(payload) {
         try {
             ensureStylesheet('/static/css/storage-location.css');
-            await loadScriptOnce('/static/app/app-storage-location.js', function (script) {
-                script.setAttribute('data-storage-location-auto-start', 'false');
-            });
+            await ensureStandaloneStorage();
             if (
                 window.appStorageLocation
                 && typeof window.appStorageLocation.enterExternalMaintenanceMode === 'function'

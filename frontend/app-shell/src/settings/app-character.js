@@ -6,7 +6,7 @@
  *
  * Depends on: app-state.js (window.appState / window.appConst)
  */
-(function () {
+export function init() {
     'use strict';
 
     const mod = {};
@@ -3432,4 +3432,4 @@
 
         console.info('[cloudsave] 角色 ' + character_name + ' 数据已从云端重新加载，聊天 UI 已刷新');
     });
-})();
+}

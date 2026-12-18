@@ -67,6 +67,83 @@
       ],
       "initScript": "static/dist/app-shell/init.js",
       "requiresGlobals": []
+    },
+    "app-settings-store": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-settings-window.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-desktop-keys": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-settings-window.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-shell-provider": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-settings-window": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-character-profile-sync": {
+      "bundle": "static/dist/app-shell/neko-character-profile-sync.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-character-profile-sync.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "app-character": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState"
+      ]
+    },
+    "app-settings": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [
+        "appState",
+        "appConst",
+        "appUtils"
+      ]
+    },
+    "app-storage-location": {
+      "bundle": "static/dist/app-shell/neko-storage-location.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-storage-location.iife.js",
+        "static/dist/app-shell/neko-pet-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
+    },
+    "settings-window-theme": {
+      "bundle": "static/dist/app-shell/neko-settings-window.iife.js",
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -217,6 +294,14 @@
     "static/app/app-react-chat-window/minimized-yarn-ball.js": "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
     "static/app/app-react-chat-window/minimized-message-preview.js": "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
     "static/app/app-react-chat-window/same-window-host.js": "frontend/app-shell/src/chat-host/same-window-host.ts",
-    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+    "static/app/app-react-chat-window/legacy-desktop-shim.js": "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.js",
+    "static/app/app-settings-desktop-keys.js": "frontend/app-shell/src/settings/app-settings-desktop-keys.ts",
+    "static/app/app-settings-shell-provider.js": "frontend/app-shell/src/settings/app-settings-shell-provider.ts",
+    "static/app/app-settings-window.js": "frontend/app-shell/src/settings/app-settings-window.ts",
+    "static/app/app-character-profile-sync.js": "frontend/app-shell/src/settings/app-character-profile-sync.ts",
+    "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.js",
+    "static/app/app-settings.js": "frontend/app-shell/src/settings/app-settings.js",
+    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.js"
   }
 }

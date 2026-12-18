@@ -100,6 +100,9 @@ _APP_SHELL_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/neko-minimized-preview.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-settings-window.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-character-profile-sync.iife.js",
+    _PROJECT_ROOT / "static/dist/app-shell/neko-storage-location.iife.js",
     _PROJECT_ROOT / "static/dist/app-shell/init.js",
 )
 _TEMPLATE_STATIC_ASSET_VERSION_PATHS = _template_static_asset_version_paths()
@@ -157,7 +160,6 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/common-ui-hud.js",
     _PROJECT_ROOT / "static/app/cross-window-bus.js",
     _PROJECT_ROOT / "static/app/cross-window-chat-mirror.js",
-    _PROJECT_ROOT / "static/app/app-settings-store.js",
     _PROJECT_ROOT / "static/jukebox/music_ui.js",
     _PROJECT_ROOT / "static/css/music_ui.css",
     _PROJECT_ROOT / "static/assets/music/music-cover-placeholder.png",
