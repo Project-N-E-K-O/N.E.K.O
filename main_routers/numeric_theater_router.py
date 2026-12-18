@@ -2367,7 +2367,10 @@ async def archive_numeric_session(request: Request):
                     # is re-authorized before every round trip: the switch may go off mid-wait.
                     _require_casting_still_on(config_manager, cast_admitted)
                     drained = await _drain_queued_retractions(
-                        config_manager, store, retraction_binding
+                        config_manager,
+                        store,
+                        retraction_binding,
+                        guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                     )
                     if drained is None:
                         await _reset_writing_archive_receipt(config_manager, store, receipt)
@@ -2442,10 +2445,11 @@ async def archive_numeric_session(request: Request):
                     if not memory_written:
                         receipt = await store.aupdate(current, status="pending")
                         return _error("numeric_archive_memory_failed", 502)
-                    # The write may have completed while casting was switched off: do not report
-                    # it as an authorized cast archive. The receipt goes back to pending, so a
-                    # later skip can still retract what the memory service accepted.
-                    _require_casting_still_on(config_manager, cast_admitted)
+                    # The switch was checked right before this request was sent, and switching it
+                    # off only stops *further* requests: a write the memory service has already
+                    # confirmed is settled here. Reporting it as a refusal would leave the summary
+                    # in memory while the receipt goes back to pending, and with the switch off a
+                    # cast character's skip cannot retract it.
                     await store.acommit_staged_public_archive(current)
                     receipt = await store.aupdate(
                         current,
@@ -2565,7 +2569,12 @@ async def skip_numeric_session_archive(request: Request):
                     )
                 if not (retract or carried):
                     _require_casting_still_on(config_manager, cast_admitted)
-                    if await _drain_queued_retractions(config_manager, store, binding) is None:
+                    if await _drain_queued_retractions(
+                        config_manager,
+                        store,
+                        binding,
+                        guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
+                    ) is None:
                         return _error("numeric_end_receipt_character_mismatch", 409)
                 else:
                     await _assert_numeric_writable(config_manager, "memory")
@@ -2584,7 +2593,10 @@ async def skip_numeric_session_archive(request: Request):
                         # Session's admission, and the final conflict cannot undo a sent retraction.
                         _require_casting_still_on(config_manager, cast_admitted)
                         drained = await _drain_queued_retractions(
-                            config_manager, store, retraction_binding
+                            config_manager,
+                            store,
+                            retraction_binding,
+                            guard=lambda: _require_casting_still_on(config_manager, cast_admitted),
                         )
                         if drained is None:
                             # The character answers to no name now: neither the queue nor the
@@ -2714,6 +2726,8 @@ async def _drain_queued_retractions(
     config_manager: Any,
     store: NumericV2ArchiveStore,
     binding: Mapping[str, str],
+    *,
+    guard: Callable[[], None] | None = None,
 ) -> dict[str, str] | None:
     """Retract memory writes of end receipts that were deleted without a successor.
 
@@ -2727,6 +2741,9 @@ async def _drain_queued_retractions(
     retraction follows a rename this drain discovered, or ``None`` once the
     character no longer resolves: its old name may belong to someone else, so
     neither the rest of the queue nor the caller may keep addressing it.
+    ``guard`` re-authorizes a cast Session before every queued request,
+    including the retry after a rename, so an intent whose authorization was
+    revoked mid-wait is left queued instead of being sent.
     """
 
     try:
@@ -2744,6 +2761,8 @@ async def _drain_queued_retractions(
     settled = dict(binding)
     for intent in intents:
         for _ in range(3):
+            if guard is not None:
+                guard()
             if not await _retract_archived_episode(settled, intent):
                 logger.warning(
                     "Numeric v2 queued memory retraction failed; kept for retry: %s",

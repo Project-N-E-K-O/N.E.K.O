@@ -1434,3 +1434,179 @@ def test_forget_rechecks_identity_before_retracting_in_flight_attempts(tmp_path,
     assert blocked.json()["reason"] == "catgirl_changed_requires_refresh"
     # Neither the retraction nor the forget may be addressed under the name already left.
     assert posted == []
+
+
+def test_archiving_a_cast_session_settles_a_write_the_memory_service_already_confirmed(
+    tmp_path, monkeypatch
+):
+    """Switching casting off while /cache is in flight must not refuse a write memory accepted."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    writes: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        writes.append(unquote(url))
+        # The switch goes off after this request was sent; the memory service still accepts it.
+        numeric_v2_identity.numeric_v2_cast_options_path(manager).write_text(
+            json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+        )
+        return SimpleNamespace(
+            is_success=True, content=b"{}", json=lambda: {"status": "cached", "count": 1}
+        )
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_settled").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["status"] == "written"
+    assert writes and "/cache/新猫娘" in writes[0], writes
+    assert _receipt_of(tmp_path, ended)["status"] == "written"
+
+
+def test_archiving_a_cast_session_stops_between_queued_retractions_when_casting_is_switched_off(
+    tmp_path, monkeypatch
+):
+    """The drain's guard stops the next queued retraction once the switch is off mid-queue."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        retractions.append(unquote(url))
+        numeric_v2_identity.numeric_v2_cast_options_path(manager).write_text(
+            json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+        )
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 1}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        assert _submit_turn(client, "cast_turn_queue_guard").status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 1,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "character_id": _CAST_ID,
+            "catgirl_name": "新猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_a",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+                {
+                    "archive_request_id": "theater_archive_queued_b",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 2,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 2
+        archived = client.post(f"{_BASE}/session/archive", json=body)
+
+    assert archived.status_code == 409, archived.text
+    assert archived.json()["reason"] == "catgirl_changed_requires_new_session"
+    # Only the intent already in flight went out; the second stays queued and nothing was written.
+    assert len(retractions) == 1, retractions
+    assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 1
+    assert _receipt_of(tmp_path, ended)["status"] == "pending"
+
+
+def test_skipping_a_cast_session_stops_between_queued_retractions_when_casting_is_switched_off(
+    tmp_path, monkeypatch
+):
+    """Same guard on the skip path: a revoked admission may not send the rest of the queue."""
+
+    manager, client = _cast_client(tmp_path, monkeypatch)
+    retractions: list[str] = []
+
+    async def post(url, **kwargs):
+        if url.endswith("/theater/retract"):
+            retractions.append(unquote(url))
+            numeric_v2_identity.numeric_v2_cast_options_path(manager).write_text(
+                json.dumps({"cast_enabled": False, "cast_character_id": ""}), encoding="utf-8"
+            )
+            return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"ok": True})
+        return SimpleNamespace(is_success=True, content=b"{}", json=lambda: {"status": "cached"})
+
+    monkeypatch.setattr(
+        "utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post)
+    )
+    body = {"story_id": _STORY_ID, "session_id": "cast_session", "revision": 0}
+    with client:
+        _enable_casting(client, True)
+        assert _start_cast_session(client).status_code == 200
+        ended = client.post(
+            f"{_BASE}/session/end",
+            json={
+                "story_id": _STORY_ID,
+                "session_id": "cast_session",
+                "base_revision": 0,
+                "base_lifecycle_revision": 0,
+            },
+        ).json()
+        body["end_receipt_id"] = ended["end_receipt_id"]
+        body["archive_request_id"] = ended["archive_request_id"]
+        store = numeric_theater_router._archive_store(manager)
+        queued_receipt = {
+            "receipt_id": ended["end_receipt_id"],
+            "story_id": _STORY_ID,
+            "session_id": "cast_session",
+            "character_id": _CAST_ID,
+            "catgirl_name": "新猫娘",
+            "pending_retractions": [
+                {
+                    "archive_request_id": "theater_archive_queued_a",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 1,
+                },
+                {
+                    "archive_request_id": "theater_archive_queued_b",
+                    "archive_attempt": 1,
+                    "archive_through_revision": 2,
+                },
+            ],
+        }
+        assert store.queue_retractions(queued_receipt) == 2
+        skipped = client.post(f"{_BASE}/session/archive/skip", json=body)
+
+    assert skipped.status_code == 409, skipped.text
+    assert skipped.json()["reason"] == "numeric_end_receipt_character_mismatch"
+    assert len(retractions) == 1, retractions
+    assert len(store.pending_retract_intents(character_id=_CAST_ID)) == 1
