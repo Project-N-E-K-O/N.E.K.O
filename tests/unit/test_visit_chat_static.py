@@ -208,7 +208,7 @@ def test_chat_window_relays_visit_lifecycle_to_the_pet_window():
     assert "phase: 'commit'" in snapshot_relay
 
     index = _read(ROOT / "templates" / "index.html")
-    chat_template = _read(ROOT / "templates" / "chat.html")
+    chat_template = expand_init_domains(_read(ROOT / "templates" / "chat.html"))
     assert index.index("/static/visit/parent-bridge.js") < index.index("/static/visit/display-relay.js")
     assert chat_template.index("/static/visit/display-relay.js") < chat_template.index(
         'data-init-domain="chat-host-features"'
