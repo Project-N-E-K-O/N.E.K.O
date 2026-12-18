@@ -49,6 +49,7 @@ from main_logic.session_state import (
     mark_manager_tts_done_pending,
     mark_manager_tts_done_queued,
     set_manager_tts_done_flags,
+    reset_manager_tts_done,  # noqa: F401 - late-bound by tts_pipeline
 )
 from main_logic.tts_client import (
     dummy_tts_worker,
@@ -69,7 +70,19 @@ from utils.api_config_loader import get_livestream_config
 import threading
 from threading import Thread
 from queue import Empty, Queue
-from ._shared import logger
+# Admission and retry policy are read here by tts_pipeline.
+from ._shared import (  # noqa: F401
+    logger,
+    IMMEDIATE_REPORT_TTS_CODES,
+    NO_RETRY_TTS_CODES,
+    TTS_RATE_LIMIT_DEADLINE_SLACK_SECONDS,
+    TTS_RATE_LIMIT_MAX_RESPAWN_DELAY_SECONDS,
+    TTS_RESPAWN_DELAY_SECONDS,
+)
+from main_logic.omni_offline_client import (  # noqa: F401
+    _extract_safety_violation_error_code,
+    _is_safety_violation_signal,
+)
 from .notices import enqueue_voice_migration_notice
 from .tts_pipeline import TtsPipelineCoordinator
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE, GameSpeechCaptureOwner
@@ -81,6 +94,8 @@ from .tts_records import (
     TTS_SOCKET_CLOSE_TIMEOUT_SECONDS,
     TtsRuntimeRecord,
     tts_output_runtime,
+    MAX_LIVE_TTS_RUNTIMES,  # noqa: F401 - late-bound by tts_pipeline
+    TtsCapacityError,  # noqa: F401 - late-bound by tts_pipeline
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via

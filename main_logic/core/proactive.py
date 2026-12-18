@@ -33,8 +33,12 @@ from main_logic.session_state import (
     ProactivePhase,
     SessionEvent,
     rotate_manager_speech_id,
+    session_reply_in_progress,  # noqa: F401 - late-bound by proactive_stream
 )
-from main_logic.agent_event_bus import conversation_reply_origin
+from main_logic.agent_event_bus import (
+    conversation_reply_origin,
+    conversation_reply_observation,  # noqa: F401 - late-bound by proactive_stream
+)
 from main_logic.proactive_delivery import (
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
     PASSIVE_MEDIA_MAX_RETRIES,
@@ -49,6 +53,11 @@ from main_logic.proactive_delivery import (
     resolve_callback_delivery_ack,
     split_callbacks_by_image_budget,
 )
+# Capture checks and delivery hooks are read through this module.
+from config import ANTI_REPEAT_EXEMPT_SOURCE_TAGS  # noqa: F401
+from services.chat_sync.source import mark_turn_origin  # noqa: F401
+from utils.llm_client import AIMessage  # noqa: F401
+from utils.loopback import is_direct_loopback_peer  # noqa: F401
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.desktop_capture import capture_desktop_screenshot  # noqa: F401 - late-bound from proactive_context
 from uuid import uuid4
@@ -60,6 +69,8 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     FreshScreenshot,
+    _PendingScreenshot,  # noqa: F401 - late-bound by proactive_context
+    _screenshot_requests,  # noqa: F401 - late-bound by proactive_context
 )
 from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,

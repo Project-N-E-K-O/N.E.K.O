@@ -19,18 +19,9 @@ older hosts keep updating their own fields as well.
 """
 
 import asyncio
-from datetime import datetime
-from uuid import uuid4
-
-from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.session_state import (
-    set_manager_assistant_turn_speech_id,
-    set_manager_hot_swap_imminent,
-    set_manager_voice_turn_wrap_up_hold,
-)
 
 from ._collaborator import SessionCollaborator
-from ._shared import _ReplyTurn, _taken_over_reply_turn, logger
+from ._shared import _ReplyTurn, logger
 
 
 class ReplyTurnCoordinator(SessionCollaborator):
@@ -145,8 +136,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
         records and settles its own wrap-up (``_settle_owed_turn_wrap_up``)
         rather than running it inside the taker's hold.
         """
+        from . import turn as bridge
+
         host = self._host
-        owner = _taken_over_reply_turn(kind)
+        owner = bridge._taken_over_reply_turn(kind)
         if owner is not None:
             owner.taken_over = True
             if owner.reply_tail is not None and not owner.reply_tail.completed:
@@ -204,6 +197,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
         it once that drains. Nothing is paid without a live session: a
         torn-down one has its debt reset (``_init_renew_status``).
         """
+        from . import turn as bridge
+
         host = self._host
         if not getattr(host, "_turn_wrap_up_owed", False):
             return
@@ -214,7 +209,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         if host._voice_turn_holds_owed_wrap_up():
             return
         session = host.session
-        if isinstance(session, OmniOfflineClient) and not session.is_idle():
+        if isinstance(session, bridge.OmniOfflineClient) and not session.is_idle():
             return
         await host._finalize_turn_after_emit()
 
@@ -293,13 +288,15 @@ class ReplyTurnCoordinator(SessionCollaborator):
         record) no longer counts and is dropped here, so a missed release
         cannot keep the debt unpaid.
         """
+        from . import turn as bridge
+
         host = self._host
         turn_id = getattr(host, "_voice_turn_wrap_up_hold", None)
         if turn_id is None:
             return False
         if turn_id in (getattr(host, "_core_multimodal_turns", None) or {}):
             return True
-        set_manager_voice_turn_wrap_up_hold(host, None)
+        bridge.set_manager_voice_turn_wrap_up_hold(host, None)
         return False
 
     def _on_offline_session_idle(self) -> None:
@@ -350,8 +347,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
         end cross_server's turn (``_discarded_turn_open``), so that still
         counts as said. Returns the turn end it queued, or None.
         """
+        from . import turn as bridge
+
         host = self._host
-        owner = _taken_over_reply_turn(kind)
+        owner = bridge._taken_over_reply_turn(kind)
         host._close_reply_observation(owner, "interrupted")
         if owner is None:
             host._close_external_reply_observation(getattr(host, "_current_ai_turn_observation", None), "interrupted")
@@ -419,8 +418,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
         caller attaches ``session`` right before the hand-over and passes the
         snapshot to ``_end_reply_turn`` once the reply has returned.
         """
+        from . import turn as bridge
+
         host = self._host
-        reply_turn = _ReplyTurn(speech_id=speech_id, request_id=request_id, meta=meta)
+        reply_turn = bridge._ReplyTurn(speech_id=speech_id, request_id=request_id, meta=meta)
         host._open_reply_turn = reply_turn
         return reply_turn
 
@@ -443,6 +444,8 @@ class ReplyTurnCoordinator(SessionCollaborator):
         truncation recovery re-speaks the same reply under a fresh id, and its
         remaining steps must keep treating that reply as the owner.
         """
+        from . import turn as bridge
+
         host = self._host
         reply_turn = getattr(host, "_open_reply_turn", None)
         moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
@@ -451,7 +454,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
         # A turn she started herself stays hers under the new id.
         hers = bool(previous_speech_id) and getattr(host, "_assistant_turn_speech_id", None) == previous_speech_id
         if hers:
-            set_manager_assistant_turn_speech_id(host, host.current_speech_id)
+            bridge.set_manager_assistant_turn_speech_id(host, host.current_speech_id)
         # The same turn for the toolkit too: a play still looking up its song
         # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
         remember = getattr(host, "_remember_bounded", None)
@@ -629,7 +632,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
                     # Multimodal m.content is list[dict] with image_url base64;
                     # str() would count base64, prematurely exhausting budgets.
                     # Count visible text only.
-                    if isinstance(host.session, OmniOfflineClient):
+                    if isinstance(host.session, bridge.OmniOfflineClient):
                         from utils.tokenize import count_tokens as _ct
 
                         def _budget_text(message) -> str:
@@ -661,14 +664,14 @@ class ReplyTurnCoordinator(SessionCollaborator):
                             host._session_turn_count,
                             bridge.SESSION_TURN_THRESHOLD,
                             _turn_threshold_met,
-                            _ctx_total if isinstance(host.session, OmniOfflineClient) else 0,
+                            _ctx_total if isinstance(host.session, bridge.OmniOfflineClient) else 0,
                             bridge.SESSION_ARCHIVE_TRIGGER_TOKENS,
                             _ctx_threshold_met,
                         )
                         host.is_preparing_new_session = True
-                        host.summary_triggered_time = datetime.now()
+                        host.summary_triggered_time = bridge.datetime.now()
                         host.message_cache_for_new_session = []
-                        host._memory_summary_boundary_id = uuid4().hex
+                        host._memory_summary_boundary_id = bridge.uuid4().hex
                         host.initial_cache_snapshot_len = 0
                         host._primed_context_snapshot = None
                         host.initial_next_session_context_snapshot_len = 0
@@ -686,7 +689,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
                 #    immediate paths start internally via _trigger_immediate_preparation_for_extra.
                 if host.is_preparing_new_session and \
                         host.summary_triggered_time and \
-                        (datetime.now() - host.summary_triggered_time).total_seconds() >= 10 and \
+                        (bridge.datetime.now() - host.summary_triggered_time).total_seconds() >= 10 and \
                         (not host.background_preparation_task or host.background_preparation_task.done()) and \
                         not (host.pending_session_warmed_up_event and host.pending_session_warmed_up_event.is_set()):
                     logger.info(f"[{host.lanlan_name}] Main Listener: Conditions met to start BACKGROUND PREPARATION of pending session.")
@@ -700,7 +703,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
                         (not host.final_swap_task or host.final_swap_task.done()):
                     logger.info(
                         "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
-                    set_manager_hot_swap_imminent(host, True)
+                    bridge.set_manager_hot_swap_imminent(host, True)
                     host.pending_session_final_prime_complete_event = asyncio.Event()
                     host.final_swap_task = asyncio.create_task(
                         host._perform_final_swap_sequence()

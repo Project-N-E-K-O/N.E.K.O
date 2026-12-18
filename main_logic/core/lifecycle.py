@@ -78,6 +78,14 @@ from .multimodal_turn import (
     multimodal_turn_after_revocation,
     multimodal_turn_attachment_kwargs,
 )
+# The live client and error callbacks keep the original module bindings.
+from fastapi import WebSocketDisconnect  # noqa: F401
+from main_logic.provider_failure_signals import (  # noqa: F401
+    CODES_REQUIRING_MSG_DETAIL,
+    classify_provider_failure_text,
+    extract_safety_violation_error_code,
+)
+from utils.game_route_state import get_active_game_route_generation_identity  # noqa: F401
 from .session_renewal import ManagerSessionRenewalHost, SessionRenewalCoordinator
 from .session_start_guard import ManagerSessionStartGuardHost, SessionStartGuardCoordinator
 from .session_shutdown import SessionShutdownCoordinator

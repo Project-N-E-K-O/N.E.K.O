@@ -157,8 +157,12 @@ async def test_renewal_reads_current_turn_and_context_limits(monkeypatch, limit)
     host.sync_message_queue.put.assert_not_called()
 
     monkeypatch.setattr(turn, limit, 0)
+    boundary = Mock(return_value=SimpleNamespace(hex="renewal-id"))
+    monkeypatch.setattr(turn, "uuid4", boundary)
     await coordinator._finalize_turn_after_emit()
     assert host.is_preparing_new_session
+    boundary.assert_called_once_with()
+    assert host._memory_summary_boundary_id == "renewal-id"
     host.sync_message_queue.put.assert_called_once_with({
         "type": "system", "data": "renew session", "boundary_id": host._memory_summary_boundary_id,
     })
@@ -178,3 +182,40 @@ async def test_bound_dispatch_still_checks_mixin_tool_ownership(monkeypatch):
         await dispatcher._on_tool_call(SimpleNamespace())
     owner.assert_called_once()
     assert owner.call_args.args[0] is registry
+
+
+@pytest.mark.asyncio
+async def test_wrap_up_waits_for_the_current_offline_client_type(monkeypatch):
+    from main_logic.core import turn
+
+    class BusyClient:
+        is_idle = Mock(side_effect=[False, True])
+
+    manager = _host()
+    manager.session = BusyClient()
+    manager.is_active = True
+    manager._finalize_turn_after_emit = AsyncMock()
+    manager._voice_turn_holds_owed_wrap_up = Mock(return_value=False)
+    manager.reply_turn_coordinator.defer_wrap_up()
+    monkeypatch.setattr(turn, "OmniOfflineClient", BusyClient)
+
+    await manager._settle_owed_turn_wrap_up()
+    manager._finalize_turn_after_emit.assert_not_awaited()
+    assert manager._turn_wrap_up_owed
+    await manager._settle_owed_turn_wrap_up()
+    manager._finalize_turn_after_emit.assert_awaited_once_with()
+    assert manager.session.is_idle.call_count == 2
+
+
+def test_realtime_inject_uses_the_dispatch_facade_client_type(monkeypatch):
+    from main_logic.core import tool_calling
+
+    class InjectingClient:
+        _proactive_inject_awaiting_outcome = True
+
+    manager = _host()
+    manager.session = InjectingClient()
+    dispatch = manager.tool_dispatch_coordinator
+    assert dispatch._toolkit_turn_owner("first") == "user"
+    monkeypatch.setattr(tool_calling, "OmniRealtimeClient", InjectingClient)
+    assert dispatch._toolkit_turn_owner("first") == "her"

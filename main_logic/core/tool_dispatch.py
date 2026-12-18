@@ -19,29 +19,10 @@ turn, including while awaiting permission checks, toolkit results and images.
 
 import asyncio
 
-from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME, QUERY_TOOL_NAME
-from config.prompts.prompts_toolkit import TOOLKIT_TOOL_NAME
-from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.tool_calling import ToolCall, ToolResult
-from main_logic.toolkit.turn_check import (
-    INTERRUPTED,
-    NOT_COUNTED,
-    PENDING,
-    ToolkitCall,
-    user_turn_serial_of,
-)
 
 from ._collaborator import SessionCollaborator
-from ._shared import (
-    _recall_memory_ids_sink,
-    _reply_observation_owner,
-    _tool_call_fallback_turn_id,
-    _toolkit_call_arrival_owner,
-    _toolkit_call_outcome_entry,
-    _toolkit_include_offline_only,
-    logger,
-)
+from ._shared import logger
 
 
 class ToolDispatchCoordinator(SessionCollaborator):
@@ -83,10 +64,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # tool registered under the name take the ordinary path.
         current_session = getattr(host, "session", None)
         turn_session = invoking_session if invoking_session is not None else current_session
-        include_offline_only = not isinstance(turn_session, OmniRealtimeClient)
+        include_offline_only = not isinstance(turn_session, bridge.OmniRealtimeClient)
         screen_toolkit_call = host._is_screen_toolkit_call(call) and include_offline_only
         builtin_screen_reader = screen_toolkit_call and bridge.ToolCallingMixin._held_by_builtin(
-            host.tool_registry, TOOLKIT_TOOL_NAME
+            host.tool_registry, bridge.TOOLKIT_TOOL_NAME
         )
         if builtin_screen_reader:
             from main_logic.screen_inspection import failure
@@ -96,7 +77,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
             ):
                 rejected = failure(host, "superseded")
-                return ToolResult(call_id=call.call_id, name=call.name,
+                return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
             # Only a reply to the user's own input may look. Agent-callback,
@@ -111,7 +92,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 isinstance(turn_meta, dict) and turn_meta.get("kind") == "avatar_interaction"
             ):
                 rejected = failure(host, "not_user_turn")
-                return ToolResult(call_id=call.call_id, name=call.name,
+                return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
@@ -126,7 +107,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             # belongs to whoever made this call.
             arrival_owner = host._toolkit_turn_owner(fallback_turn_id)
             host._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
-        elif call.name == TOOLKIT_TOOL_NAME:
+        elif call.name == bridge.TOOLKIT_TOOL_NAME:
             # A call with a reply owner keeps the ownership of its turn as it
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
@@ -138,7 +119,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         invoke_query = None
         if use_runtime:
             initial_tool = host.tool_registry.get(call.name)
-            if call.name == QUERY_TOOL_NAME and host._held_by_builtin(host.tool_registry, call.name):
+            if call.name == bridge.QUERY_TOOL_NAME and host._held_by_builtin(host.tool_registry, call.name):
                 from main_logic.role_runtime.execution import capture_query
 
                 invoke_query = capture_query(host, turn_session, call)
@@ -149,7 +130,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # A captured plugin only acts on admission. Other tools still count
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
-        self_marking_names = (host._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
+        self_marking_names = (host._self_settings_tool_name(), bridge.TOOLKIT_TOOL_NAME)
         provisional_entry = None
         if invoke_plugin is None and not host._only_looks_up(call.name) and not host._defers_acted_mark(call.name):
             if use_runtime or call.name in self_marking_names:
@@ -175,16 +156,16 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # runs, and the post-turn check must still see that she called it.
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
-        if call.name == TOOLKIT_TOOL_NAME and host._toolkit_is_builtin() and not builtin_screen_reader:
+        if call.name == bridge.TOOLKIT_TOOL_NAME and host._toolkit_is_builtin() and not builtin_screen_reader:
             # Under the user turn the reply answers, read now: a newer turn
             # may start (and an older reply close) while it runs.
             if call.reply_owner is not None:
                 arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             else:
                 arrival_turn = fallback_turn_id
-            toolkit_entry = ToolkitCall(
-                TOOLKIT_TOOL_NAME, PENDING,
-                user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user"),
+            toolkit_entry = bridge.ToolkitCall(
+                bridge.TOOLKIT_TOOL_NAME, bridge.PENDING,
+                bridge.user_turn_serial_of(host, arrival_turn, pin=arrival_owner == "user"),
             )
             outcomes = getattr(host, "_turn_toolkit_outcomes", None)
             if not isinstance(outcomes, list):
@@ -203,9 +184,9 @@ class ToolDispatchCoordinator(SessionCollaborator):
             try:
                 await light_bubble(True)
             except asyncio.CancelledError:
-                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
                     # Called, but it never ran: nor did it act.
-                    toolkit_entry[1] = INTERRUPTED
+                    toolkit_entry[1] = bridge.INTERRUPTED
                 # Nor did a call some other source would have run.
                 provisional = getattr(host, "_turn_provisional_acts", None)
                 if provisional_entry is not None and isinstance(provisional, set):
@@ -224,8 +205,8 @@ class ToolDispatchCoordinator(SessionCollaborator):
 
                 if provisional_entry is not None:
                     provisional.discard(provisional_entry)
-                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
-                    toolkit_entry[1] = NOT_COUNTED
+                if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
+                    toolkit_entry[1] = bridge.NOT_COUNTED
                 return unavailable(call)
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry
@@ -239,7 +220,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
         # Recheck immediately before capture, with no intervening await.
         capture_owner = None
         if screen_toolkit_call and bridge.ToolCallingMixin._held_by_builtin(
-            host.tool_registry, TOOLKIT_TOOL_NAME
+            host.tool_registry, bridge.TOOLKIT_TOOL_NAME
         ) != builtin_screen_reader:
             # Another registration took ``toolkit`` meanwhile: the screen gates
             # applied (or skipped) above were for the other holder, so this call is void.
@@ -248,10 +229,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
             provisional = getattr(host, "_turn_provisional_acts", None)
             if provisional_entry is not None and isinstance(provisional, set):
                 provisional.discard(provisional_entry)
-            if toolkit_entry is not None and toolkit_entry[1] == PENDING:
-                toolkit_entry[1] = NOT_COUNTED
+            if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
+                toolkit_entry[1] = bridge.NOT_COUNTED
             rejected = failure(host, "superseded")
-            return ToolResult(call_id=call.call_id, name=call.name,
+            return bridge.ToolResult(call_id=call.call_id, name=call.name,
                               output=rejected["output"], is_error=True,
                               screen_evidence=builtin_screen_reader,
                               not_screen_evidence=not builtin_screen_reader)
@@ -263,14 +244,14 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 call.reply_owner is not None
                 and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
             ):
-                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
-                    toolkit_entry[1] = NOT_COUNTED
+                if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
+                    toolkit_entry[1] = bridge.NOT_COUNTED
                 rejected = failure(host, "superseded")
-                return ToolResult(call_id=call.call_id, name=call.name,
+                return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
             capture_owner = _owner(host)
-            if isinstance(invoking_session, OmniOfflineClient):
+            if isinstance(invoking_session, bridge.OmniOfflineClient):
                 async def screen_capture_still_valid(owner):
                     from main_logic.screen_inspection import _check_permission, InspectionError
 
@@ -335,16 +316,16 @@ class ToolDispatchCoordinator(SessionCollaborator):
             provisional.discard(provisional_entry)
             if turn_open():
                 host._turn_acted_through_tools = True
-        if call.name in (DISPATCH_TOOL_NAME, host._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
+        if call.name in (bridge.DISPATCH_TOOL_NAME, host._self_settings_tool_name(), bridge.TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
-            owner_token = _reply_observation_owner.set(call.reply_owner)
-            turn_token = _tool_call_fallback_turn_id.set(fallback_turn_id)
+            owner_token = bridge._reply_observation_owner.set(call.reply_owner)
+            turn_token = bridge._tool_call_fallback_turn_id.set(fallback_turn_id)
             # A plugin may hold the name "toolkit"; only the built-in one's
             # results expire. Read with no await before execute(), which looks
             # the definition up before its own first await: the one read here
             # is the one that runs.
-            builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and host._toolkit_is_builtin()
+            builtin_toolkit = call.name == bridge.TOOLKIT_TOOL_NAME and host._toolkit_is_builtin()
             # Still this call's turn, also when a hot swap or truncation
             # recovery carried the reply to a new id (_carry_reply_turn).
             same_turn = fallback_turn_id in host._toolkit_turn_lineage(
@@ -363,37 +344,37 @@ class ToolDispatchCoordinator(SessionCollaborator):
                     host._turn_acted_through_tools = True
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.
-            owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
-            entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
-            offline_only_token = _toolkit_include_offline_only.set(include_offline_only)
+            owner_at_arrival_token = bridge._toolkit_call_arrival_owner.set(arrival_owner)
+            entry_token = bridge._toolkit_call_outcome_entry.set(toolkit_entry)
+            offline_only_token = bridge._toolkit_include_offline_only.set(include_offline_only)
             try:
                 result = await host.tool_registry.execute(call)
             finally:
-                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                if toolkit_entry is not None and toolkit_entry[1] == bridge.PENDING:
                     if not builtin_toolkit:
                         # Another source ran the call after all: not a toolkit call of the turn.
-                        toolkit_entry[1] = NOT_COUNTED
+                        toolkit_entry[1] = bridge.NOT_COUNTED
                     else:
                         # Cancelled (or failed) before the handler filled it in:
                         # called, but it did not act.
-                        toolkit_entry[1] = INTERRUPTED
-                _toolkit_include_offline_only.reset(offline_only_token)
-                _toolkit_call_outcome_entry.reset(entry_token)
-                _toolkit_call_arrival_owner.reset(owner_at_arrival_token)
-                _tool_call_fallback_turn_id.reset(turn_token)
-                _reply_observation_owner.reset(owner_token)
+                        toolkit_entry[1] = bridge.INTERRUPTED
+                bridge._toolkit_include_offline_only.reset(offline_only_token)
+                bridge._toolkit_call_outcome_entry.reset(entry_token)
+                bridge._toolkit_call_arrival_owner.reset(owner_at_arrival_token)
+                bridge._tool_call_fallback_turn_id.reset(turn_token)
+                bridge._reply_observation_owner.reset(owner_token)
         elif call.name == "recall_memory":
             recalled_ids: list[str] = []
-            recall_token = _recall_memory_ids_sink.set(recalled_ids)
+            recall_token = bridge._recall_memory_ids_sink.set(recalled_ids)
             try:
                 result = await host.tool_registry.execute(call)
             finally:
-                _recall_memory_ids_sink.reset(recall_token)
+                bridge._recall_memory_ids_sink.reset(recall_token)
             if recalled_ids:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await host.tool_registry.execute(call)
-        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and host._toolkit_result_expires(call, include_offline_only=include_offline_only):
+        if call.name == bridge.TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and host._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():
             # Keep the capture's original revocation epoch, even if consent
@@ -440,7 +421,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                 reason = None
             if reason:
                 rejected = failure(host, reason)
-                return ToolResult(call_id=call.call_id, name=call.name,
+                return bridge.ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True,
                                   screen_evidence=True)
             # Only a result that carries capture evidence (frames, snapshot
@@ -475,11 +456,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
         in ``_image_warnings``. Dropping them silently would be worse than
         either: she would answer as though she had looked.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         session = invoking_session if invoking_session is not None else getattr(host, "session", None)
-        if isinstance(session, OmniRealtimeClient):
+        if isinstance(session, bridge.OmniRealtimeClient):
             reason = "a realtime session can only hand a tool result back as text"
-        elif not isinstance(session, OmniOfflineClient):
+        elif not isinstance(session, bridge.OmniOfflineClient):
             reason = f"session type {type(session).__name__} has no image channel"
         elif await (
             session.prepare_for_tool_images(abandon_if=abandon_if)
@@ -504,16 +487,20 @@ class ToolDispatchCoordinator(SessionCollaborator):
 
     def _toolkit_call_turn_id(self) -> str:
         """The host turn a running toolkit call belongs to ("" when unknown)."""
-        owner = _reply_observation_owner.get()
+        from . import tool_calling as bridge
+
+        owner = bridge._reply_observation_owner.get()
         owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
         if owner_speech_id:
             return owner_speech_id
-        return _tool_call_fallback_turn_id.get() or ""
+        return bridge._tool_call_fallback_turn_id.get() or ""
 
     def _toolkit_is_builtin(self) -> bool:
+        from . import tool_calling as bridge
+
         host = self._host
 
-        definition = host.tool_registry.get(TOOLKIT_TOOL_NAME)
+        definition = host.tool_registry.get(bridge.TOOLKIT_TOOL_NAME)
         return bool(definition is not None and (definition.metadata or {}).get("source") == "builtin")
 
     def _toolkit_call_is_user_turn(self, origin_turn_id: str, *, owner: str = "") -> bool:
@@ -525,13 +512,15 @@ class ToolDispatchCoordinator(SessionCollaborator):
         "her"); when given it stands, as an inject window opened or closed
         while the call waited does not change whose call it is.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         if not origin_turn_id:
             return False
         if (owner or host._toolkit_turn_owner(origin_turn_id)) == "user":
             return True
         session = getattr(host, "session", None)
-        realtime_inject = isinstance(session, OmniRealtimeClient) and (
+        realtime_inject = isinstance(session, bridge.OmniRealtimeClient) and (
             getattr(session, "_proactive_inject_awaiting_outcome", False)
             or str(getattr(session, "_proactive_inject_turn_id", "") or "") in host._toolkit_turn_lineage(origin_turn_id)
         )
@@ -552,11 +541,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
         the user's, and the inject's is hers even if its reply ran under
         another id than the one read when it was queued.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         if not origin_turn_id:
             return "her"
         session = getattr(host, "session", None)
-        realtime = isinstance(session, OmniRealtimeClient)
+        realtime = isinstance(session, bridge.OmniRealtimeClient)
         if realtime and getattr(session, "_proactive_inject_awaiting_outcome", False):
             # An inject awaiting its outcome speaks now, even under an id a
             # user's call is being continued under (a nudge without server
@@ -597,11 +588,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
         return origin_turn_id not in host._toolkit_turn_lineage(current)
 
     def _toolkit_result_expires(self, call, *, include_offline_only: bool | None = None) -> bool:
+        from . import tool_calling as bridge
+
         host = self._host
         from main_logic.toolkit import registry as toolkit_registry
 
         if include_offline_only is None:
-            include_offline_only = not isinstance(getattr(host, "session", None), OmniRealtimeClient)
+            include_offline_only = not isinstance(getattr(host, "session", None), bridge.OmniRealtimeClient)
         _component, action, _params = toolkit_registry.resolve_call(
             toolkit_registry.clean_arguments(call.arguments),
             host,
@@ -611,15 +604,17 @@ class ToolDispatchCoordinator(SessionCollaborator):
 
     async def _run_toolkit_action(self, action, params, origin_turn_id, is_stale, record, choice):
         """Check that the call may run, run it, and mark its turn. None when refused."""
+        from . import tool_calling as bridge
+
         host = self._host
         from main_logic.toolkit import registry as toolkit_registry
 
-        allowed = host._toolkit_call_is_user_turn(origin_turn_id, owner=_toolkit_call_arrival_owner.get())
+        allowed = host._toolkit_call_is_user_turn(origin_turn_id, owner=bridge._toolkit_call_arrival_owner.get())
         if not allowed or is_stale():
             logger.info("[%s] toolkit %s refused: not the user's current turn", host.lanlan_name, choice)
             # A call from a turn she started without a grant is no call of
             # the user's turn; one the user's newer words overtook is.
-            record(choice, "stale" if allowed else NOT_COUNTED)
+            record(choice, "stale" if allowed else bridge.NOT_COUNTED)
             return None
         try:
             outcome = await action.handler(host, params, is_stale)
@@ -656,6 +651,8 @@ class ToolDispatchCoordinator(SessionCollaborator):
         post-turn follow-up grants it. Lookups and non-definitive outcomes never mark the turn,
         so the post-turn check still audits what she said.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         from config.prompts.prompts_toolkit import toolkit_result_note
         from main_logic.toolkit import registry as toolkit_registry
@@ -663,14 +660,14 @@ class ToolDispatchCoordinator(SessionCollaborator):
         language = host.user_language
         # The entry this call put in its turn's record on arrival; filled in
         # on every way out, so a refused or invalid call still counts as called.
-        entry = _toolkit_call_outcome_entry.get()
+        entry = bridge._toolkit_call_outcome_entry.get()
 
         args = toolkit_registry.clean_arguments(arguments)
-        ctx_offline_only = _toolkit_include_offline_only.get()
+        ctx_offline_only = bridge._toolkit_include_offline_only.get()
         include_offline_only = (
             ctx_offline_only
             if ctx_offline_only is not None
-            else not isinstance(getattr(host, "session", None), OmniRealtimeClient)
+            else not isinstance(getattr(host, "session", None), bridge.OmniRealtimeClient)
         )
         component, action, params = toolkit_registry.resolve_call(
             args, host, include_offline_only=include_offline_only,
@@ -685,21 +682,21 @@ class ToolDispatchCoordinator(SessionCollaborator):
         def _record(choice: str, status: str) -> None:
             if not counts_component:
                 if entry is not None:
-                    entry[:] = [choice, NOT_COUNTED]
+                    entry[:] = [choice, bridge.NOT_COUNTED]
                 return
             if entry is not None:
                 entry[:] = [choice, status]
             elif not _is_stale():
                 outcomes = getattr(host, "_turn_toolkit_outcomes", None)
                 if isinstance(outcomes, list):
-                    outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(host, origin_turn_id)))
+                    outcomes.append(bridge.ToolkitCall(choice, status, bridge.user_turn_serial_of(host, origin_turn_id)))
 
-        owner = _toolkit_call_arrival_owner.get()
+        owner = bridge._toolkit_call_arrival_owner.get()
         if action is None:
             # Malformed, but a call of the user's turn only if its turn could
             # use the toolkit at all (as a refused call, _run_toolkit_action).
             counts = host._toolkit_call_is_user_turn(origin_turn_id, owner=owner)
-            _record(TOOLKIT_TOOL_NAME, "invalid_request" if counts else NOT_COUNTED)
+            _record(bridge.TOOLKIT_TOOL_NAME, "invalid_request" if counts else bridge.NOT_COUNTED)
             if component is not None and component.name == "screen":
                 from main_logic.screen_inspection import failure
 
@@ -770,6 +767,8 @@ class ToolDispatchCoordinator(SessionCollaborator):
         arrive out of order, and the last snapshot might not match the registry's
         final state.
         """
+        from . import tool_calling as bridge
+
         host = self._host
         async with host._tool_sync_lock:
             # Read registry only inside the lock to ensure the snapshot is the actual value while the lock is held
@@ -792,7 +791,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
                         sess.set_tool_call_handler(
                             host._make_tool_call_handler(sess)
                         )
-                    if isinstance(sess, OmniRealtimeClient) and sess.ws is not None:
+                    if isinstance(sess, bridge.OmniRealtimeClient) and sess.ws is not None:
                         await sess.apply_tools_to_session()
                 except Exception as e:
                     err_text = f"{role}: {type(e).__name__}: {e}"

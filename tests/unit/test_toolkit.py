@@ -1093,10 +1093,16 @@ def test_every_turn_she_starts_records_its_speech_id():
                 call
                 for call in ast.walk(fn_node)
                 if isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Name)
-                and call.func.id == "rotate_manager_speech_id"
+                and (
+                    isinstance(call.func, ast.Name) and call.func.id == "rotate_manager_speech_id"
+                    or isinstance(call.func, ast.Attribute) and call.func.attr == "rotate_manager_speech_id"
+                )
             ]
             assert rotate_calls, (module, function)
+            # The coordinator must use the current proactive hook. Check every
+            # rotation, including an accidentally added direct call.
+            expected = "bridge.rotate_manager_speech_id" if module == "proactive_stream.py" else "rotate_manager_speech_id"
+            assert all(ast.unparse(call.func) == expected for call in rotate_calls), (module, function)
             assert all(
                 any(
                     kw.arg == "assistant_initiated"

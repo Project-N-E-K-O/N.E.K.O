@@ -19,19 +19,6 @@ so browser playback, session ownership and retry checks use the same state.
 
 import asyncio
 from typing import Any, Callable
-from uuid import uuid4
-
-from config import ANTI_REPEAT_EXEMPT_SOURCE_TAGS
-from main_logic.agent_event_bus import conversation_reply_observation
-from main_logic.omni_realtime_client import OmniRealtimeClient
-from main_logic.session_state import (
-    ProactivePhase,
-    SessionEvent,
-    rotate_manager_speech_id,
-    session_reply_in_progress,
-)
-from services.chat_sync.source import mark_turn_origin
-from utils.llm_client import AIMessage
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
@@ -106,7 +93,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         if _user_active_recently():
             logger.info("[%s] prepare_proactive_delivery: user active recently", host.lanlan_name)
             return False
-        if host.is_active and isinstance(host.session, OmniRealtimeClient):
+        if host.is_active and isinstance(host.session, bridge.OmniRealtimeClient):
             logger.info("[%s] prepare_proactive_delivery: voice session active", host.lanlan_name)
             return False
         if not host.websocket:
@@ -169,14 +156,14 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                 )
                 return False
             # A turn she starts herself: the toolkit refuses calls from it.
-            claim_sid = rotate_manager_speech_id(
-                host, str(uuid4()), assistant_initiated=True
+            claim_sid = bridge.rotate_manager_speech_id(
+                host, str(bridge.uuid4()), assistant_initiated=True
             )
             claim_user_engagement_time = host.last_user_engagement_time
         # State machine formally claims turn. Subscribers (diagnostics/frontend sync) now
         # observe proactive_sid matching current_speech_id.
         round_payload = {"round_id": round_id} if round_id is not None else {}
-        await host.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=claim_sid, **round_payload)
+        await host.state.fire(bridge.SessionEvent.PROACTIVE_CLAIM, sid=claim_sid, **round_payload)
         if not _round_owned():
             return False
         # ``fire`` may wait for the state-machine write lock. UI-only
@@ -192,7 +179,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                 "[%s] prepare_proactive_delivery: user engaged while claiming",
                 host.lanlan_name,
             )
-            await host.state.fire(SessionEvent.PROACTIVE_DONE, **round_payload)
+            await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE, **round_payload)
             return False
         return True
 
@@ -381,7 +368,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             # getattr: managers built without ``__init__`` (bare test managers).
             engagement_at_commit = getattr(host, "last_user_engagement_time", None)
             # Pin ordinary proactive output to its own origin.
-            mark_turn_origin(host, commit_sid, 'proactive')
+            bridge.mark_turn_origin(host, commit_sid, 'proactive')
             # Enter COMMITTING. send_lanlan_response rechecks after its own final await and
             # before synchronous queue writing, preventing stale bubbles even if UI
             # engagement occurs during state.fire or Focus-bubble cleanup.
@@ -389,10 +376,10 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             round_payload = (
                 {"round_id": expected_round_id} if expected_round_id is not None else {}
             )
-            await host.state.fire(SessionEvent.PROACTIVE_COMMITTING, **round_payload)
+            await host.state.fire(bridge.SessionEvent.PROACTIVE_COMMITTING, **round_payload)
             publication_times: list[float] = []
             observation = {
-                "reply_id": uuid4().hex,
+                "reply_id": bridge.uuid4().hex,
                 "origin": {"kind": "unknown", "is_proactive": True, "plugin_id": None, "task_id": None},
                 "audio_expected": bool(host.use_tts),
                 "started": False,
@@ -409,7 +396,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                     return text_still_allowed()
                 return True
 
-            token = conversation_reply_observation.set(observation)
+            token = bridge.conversation_reply_observation.set(observation)
             try:
                 published = await host.send_lanlan_response(
                     full_text,
@@ -435,7 +422,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                         logger.warning("Failed to close proactive reply observation", exc_info=True)
                 raise
             finally:
-                conversation_reply_observation.reset(token)
+                bridge.conversation_reply_observation.reset(token)
             if published is None:
                 logger.info(
                     "[%s] finish_proactive_delivery skip: final publish guard rejected",
@@ -472,7 +459,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
                         )
                 response_id = str(commit_sid)
                 host.session._conversation_history.append(
-                    AIMessage(
+                    bridge.AIMessage(
                         content=history_text,
                         additional_kwargs=additional_kwargs,
                     )
@@ -506,7 +493,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             # repetition baselines. Exempt ANTI_REPEAT_EXEMPT_SOURCE_TAGS, symmetric
             # with outbound BM25 exemptions.
             staged_anti_repeat = None
-            if source_tag not in ANTI_REPEAT_EXEMPT_SOURCE_TAGS:
+            if source_tag not in bridge.ANTI_REPEAT_EXEMPT_SOURCE_TAGS:
                 try:
                     from memory.anti_repeat import get_anti_repeat_corpus
                     staged_anti_repeat = get_anti_repeat_corpus().stage_output(
@@ -669,6 +656,8 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         playback gate can't see, plus an offline/text reply that is live,
         guard-paused or awaiting its completion — exactly where
         try_start_proactive would deny the claim)."""
+        from . import proactive as bridge
+
         host = self._host
         # Keep plugin respond cues under bounded/coalescing queue ownership for
         # the whole game session, including automatic watch-together transitions.
@@ -683,7 +672,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         if host._is_voice_playing():
             return False
         try:
-            if host.state.phase is not ProactivePhase.IDLE:
+            if host.state.phase is not bridge.ProactivePhase.IDLE:
                 return False
         except Exception:
             # State unavailable → treat as IDLE and fall through to the rest of
@@ -699,7 +688,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         # is_active_response gate; text: try_start_proactive) and park the cue
         # in pending_agent_callbacks outside the manager (Codex P2).
         try:
-            if session_reply_in_progress(sess):
+            if bridge.session_reply_in_progress(sess):
                 return False
         except Exception:
             # Read hiccup → treat as not-responding rather than wedging the queue.

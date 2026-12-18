@@ -14,6 +14,7 @@
 """Fences shared by the normal-start, pending and shutdown collaborators."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -63,7 +64,7 @@ async def test_callbacks_keep_original_session_but_use_current_host_handlers(mon
         )
 
 
-def test_realtime_factory_shares_admission_lock_and_pins_per_session_settings():
+def test_realtime_factory_shares_admission_lock_and_pins_per_session_settings(monkeypatch):
     host = core.LLMSessionManager.__new__(core.LLMSessionManager)
     host.lanlan_name = "Yui"
     host.core_api_type = "configured"
@@ -84,6 +85,12 @@ def test_realtime_factory_shares_admission_lock_and_pins_per_session_settings():
     assert client.options["noise_reduction_enabled"] is False
     assert client.options["tool_definitions"] is tools
     assert client.options["voice"] == "voice-1"
+
+    # A game route can change after the realtime client was constructed.
+    route = Mock(return_value=object())
+    monkeypatch.setattr(lifecycle, "get_active_game_route_generation_identity", route)
+    assert client.options["get_input_route_identity"]() is route.return_value
+    route.assert_called_once_with(host.lanlan_name)
 
 
 @pytest.mark.asyncio
@@ -129,3 +136,19 @@ async def test_error_from_pending_client_tears_down_only_that_preparation():
     host._reset_preparation_state.assert_awaited_once_with(clear_main_cache=True)
     host.end_session.assert_not_awaited()
     assert host.session is live
+
+
+@pytest.mark.asyncio
+async def test_connection_failure_classification_follows_the_lifecycle_hook(monkeypatch):
+    host = SimpleNamespace(lock=asyncio.Lock(), send_status=AsyncMock(side_effect=LookupError("stop after status")))
+    owner = core.SessionShutdownCoordinator.for_manager(host)
+    classify = Mock(return_value="API_POLICY_VIOLATION")
+    monkeypatch.setattr(lifecycle, "classify_provider_failure_text", classify)
+    monkeypatch.setattr(lifecycle, "extract_safety_violation_error_code", lambda _: "fixture")
+    with pytest.raises(LookupError, match="stop after status"):
+        await owner.handle_connection_error("upstream diagnostic")
+    classify.assert_called_once_with("upstream diagnostic")
+    host.send_status.assert_awaited_once()
+    assert json.loads(host.send_status.await_args.args[0]) == {
+        "code": "API_POLICY_VIOLATION", "details": {"finish_reason": "fixture"},
+    }

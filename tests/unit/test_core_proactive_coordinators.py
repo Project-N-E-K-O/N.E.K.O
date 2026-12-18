@@ -136,6 +136,11 @@ async def test_bound_context_uses_the_current_mixin_capture_hook(monkeypatch):
     capture.assert_awaited_once_with(
         host, 0.1, allow_backend_fallback=False, request_id="pending", scoped=True, records=[],
     )
+    monkeypatch.setattr(proactive, "uuid4", lambda: SimpleNamespace(hex="fresh"))
+    await context.request_fresh_screenshot(0.1, allow_backend_fallback=False)
+    capture.assert_awaited_with(
+        host, 0.1, allow_backend_fallback=False, request_id="fresh", scoped=False, records=[],
+    )
 
 
 @pytest.mark.asyncio
@@ -150,3 +155,18 @@ async def test_bound_capture_keeps_the_mixin_consent_check(monkeypatch):
     assert result.declined
     declined.assert_awaited_once_with(host)
     settings.assert_not_awaited()
+
+
+def test_release_gate_uses_the_current_session_reply_check(monkeypatch):
+    host = SimpleNamespace(
+        is_goodbye_silent=lambda: False,
+        _is_voice_playing=lambda: False,
+        state=SimpleNamespace(phase=proactive.ProactivePhase.IDLE),
+        session=object(),
+    )
+    coordinator = core.ProactiveDeliveryCoordinator.for_manager(host)
+    busy = Mock(side_effect=[True, False])
+    monkeypatch.setattr(proactive, "session_reply_in_progress", busy)
+    assert coordinator._can_release_proactive() is False
+    assert coordinator._can_release_proactive() is True
+    busy.assert_called_with(host.session)

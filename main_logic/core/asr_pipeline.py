@@ -26,9 +26,7 @@ import json
 from typing import TYPE_CHECKING, Callable, Literal
 
 from main_logic import core as _core_facade
-from main_logic.asr_client import AsrConfigRead
 from main_logic.voice_turn.contracts import AsrStatusEvent
-from utils.conversation_settings_constants import normalize_independent_asr_provider_preference_handshake
 
 from ._collaborator import SessionCollaborator
 from ._shared import logger
@@ -167,7 +165,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
         try:
             asr_config = await asyncio.to_thread(host._read_asr_config)
         except Exception:
-            asr_config = AsrConfigRead(config=None)
+            asr_config = bridge.AsrConfigRead(config=None)
         # Unknown is not "unset": while the config cannot be read a configured
         # slot may exist, so treat it as active and never pick the native
         # route. The same read goes to the provider resolver, which owns what
@@ -220,7 +218,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
                     # Same landing as the ordinary `not enabled` path below.
                     host._set_microphone_route("native")
                     await host._send_core_asr_status(
-                        AsrStatusEvent(
+                        bridge.AsrStatusEvent(
                             code="ASR_INDEPENDENT_DISABLED",
                             provider=core_type or "unknown",
                             session_epoch=session_epoch,
@@ -238,7 +236,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
                     "asr_settings_unreadable",
                     operation_generation=operation_generation,
                     still_current=core_start_is_current,
-                    status=AsrStatusEvent(
+                    status=bridge.AsrStatusEvent(
                         code="ASR_INDEPENDENT_FAILED",
                         provider=core_type or "unknown",
                         session_epoch=session_epoch,
@@ -334,14 +332,14 @@ class AsrPipelineCoordinator(SessionCollaborator):
                 )
         else:
             provider_preference_handshake = (
-                normalize_independent_asr_provider_preference_handshake(
+                bridge.normalize_independent_asr_provider_preference_handshake(
                     provider_preference_override
                 )
             )
         provider_preference = (
             provider_preference_handshake
             if provider_preference_handshake is not None
-            else normalize_independent_asr_provider_preference_handshake(
+            else bridge.normalize_independent_asr_provider_preference_handshake(
                 settings.get("independentAsrProviderPreference", "auto")
             )
         )
@@ -355,7 +353,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
         if not enabled:
             host._set_microphone_route("native")
             await host._send_core_asr_status(
-                AsrStatusEvent(
+                bridge.AsrStatusEvent(
                     code="ASR_INDEPENDENT_DISABLED",
                     provider=core_type or "unknown",
                     session_epoch=session_epoch,
