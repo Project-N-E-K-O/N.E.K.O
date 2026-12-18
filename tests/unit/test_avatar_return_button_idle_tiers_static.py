@@ -3,6 +3,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import re
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
+def _normalize_contract_ts(source: str) -> str:
+    return _TS_ANY_PARAM_RE.sub(r"\1", source)
+
+
 import pytest
 from PIL import Image
 
@@ -810,7 +816,7 @@ def test_cat1_playground_click_exit_is_not_armed_as_drag_on_pointerdown():
 def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
     source = _read_avatar_ui_buttons_source()
     interpage_source = read_js_parts(APP_INTERPAGE_PATH)
-    app_source = read_js_parts(APP_REACT_CHAT_WINDOW_PATH)
+    app_source = _normalize_contract_ts(read_js_parts(APP_REACT_CHAT_WINDOW_PATH))
 
     assert "function _requestNekoIdleCat1PlaygroundYarnTarget(detail?: any)" in source
     assert "function _startNekoIdleCat1PlaygroundDropAfterYarnTargetReady(button?: any, detail?: any)" in source
@@ -4153,7 +4159,7 @@ def test_cat1_walk_to_minimized_chat_contract_is_present():
     assert "_isAnyNekoIdleCat1PlaygroundDropLifecycleActive()" in minimized_state_block
     assert "_isNekoIdleCat1PlaygroundPairMoveFeedback(detail)" in minimized_state_block
     assert "const pairMoveFeedback = _isNekoIdleCat1PlaygroundPairMoveFeedback(detail);" in minimized_state_block
-    react_chat_source = read_js_parts(PROJECT_ROOT / "static" / "app" / "app-react-chat-window")
+    react_chat_source = _normalize_contract_ts(read_js_parts(PROJECT_ROOT / "static" / "app" / "app-react-chat-window"))
     assert "async function applyElectronCat1PairMoveBounds(bounds, options)" in react_chat_source
     assert "function scheduleElectronCat1PairMoveBounds(bounds, options)" in react_chat_source
     assert "if (isElectronLinuxRuntime() && !force) return;" in react_chat_source
