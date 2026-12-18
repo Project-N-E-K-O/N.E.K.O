@@ -3,6 +3,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 from .test_avatar_ui_buttons_split import playground_lifecycle_page
 from .test_cat_playground_basic_interactions import (
     _bubble_point,
@@ -62,7 +64,7 @@ def _assert_visual_cleared(page: Page):
 def _enter_with_mind(page: Page, mode):
     _enter(page, mode)
     page.clock.pause_at(page.evaluate("Date.now() + 1"))
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-cat-mind.js"))
+    add_migrated_domain_bundle(page, "app-cat-mind")
     page.evaluate("""() => {
         window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
             detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
@@ -611,7 +613,7 @@ def test_sleep_back_finishes_through_real_tier_controller_without_leaving_gravit
         manager._goodbyeClicked = true;
         container.setAttribute('data-neko-return-visible', 'true');
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
+    add_migrated_domain_bundle(page, "app-auto-goodbye")
     page.wait_for_function("nekoAutoGoodbye.getState().started", polling=10)
     page.evaluate("""tier => {
         nekoAutoGoodbye.clearTimers('back-action-browser-test');

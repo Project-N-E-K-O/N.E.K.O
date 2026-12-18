@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,7 +15,7 @@ const {
 const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
 const MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
 const THEATER_TRANSPORT_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/js/theater_transport.js'), 'utf8');
-const THEATER_RUNTIME_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+const THEATER_RUNTIME_SRC = flatDomainScript('static/app/app-theater-runtime.js');
 const CURTAIN_MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/theater/curtain/mirror.js'), 'utf8');
 
 function mountInterpageCore(peer, { runRelay = true } = {}) {
@@ -2068,7 +2069,7 @@ test('1B-B1c subtitle-shared.js syncs across isolated /chat_full partition via C
 });
 
 test('1B-B1c app-proactive reads NekoSettingsStore + sharedSwitchRevokedElsewhere instead of stale isolated localStorage', () => {
-    const PROACTIVE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-proactive.js'), 'utf8');
+    const PROACTIVE_SRC = flatDomainScript('static/app/app-proactive.js');
 
     const box = createWindowSandbox({ pathname: '/chat_full' });
     box.win.localStorage.setItem('project_neko_settings', JSON.stringify({

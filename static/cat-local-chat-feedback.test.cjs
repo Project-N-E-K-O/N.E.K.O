@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -94,7 +95,7 @@ function createRuntime(options = {}) {
     Set,
   });
 
-  loadScript('app/app-cat-mind.js', context);
+  vm.runInContext(flatDomainScript('static/app/app-cat-mind.js'), context, { filename: 'app-cat-mind.js' });
 
   window.addEventListener('neko:cat-mind:action-request', event => {
     const request = event.detail;

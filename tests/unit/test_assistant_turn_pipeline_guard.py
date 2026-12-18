@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests.static_app_parts import resolve_migrated_part_path
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STATIC_APP_DIR = REPO_ROOT / "static" / "app"
 ADAPTER_PATH = STATIC_APP_DIR / "app-chat-adapter.js"
@@ -554,8 +556,8 @@ def _find_forbidden_set_interval_polls(source: str) -> list[str]:
 def test_app_chat_js_is_split_and_physically_removed() -> None:
     """Verify static/app/app-chat.js is deleted and replaced by app-music-dispatch.js."""
     assert not (STATIC_APP_DIR / "app-chat.js").exists(), "static/app/app-chat.js must be deleted"
-    music_dispatch = STATIC_APP_DIR / "app-music-dispatch.js"
-    assert music_dispatch.exists(), "static/app/app-music-dispatch.js must exist"
+    music_dispatch = resolve_migrated_part_path(STATIC_APP_DIR / "app-music-dispatch.js")
+    assert music_dispatch.is_file(), "missing app-music-dispatch implementation"
     music_source = music_dispatch.read_text(encoding="utf-8")
     assert "window.dispatchMusicPlayDetailed" in music_source
     assert "window.cancelQueuedMusicDispatch" in music_source
@@ -564,7 +566,7 @@ def test_app_chat_js_is_split_and_physically_removed() -> None:
     for tpl_name in ("index.html", "chat.html"):
         tpl_source = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
         assert "/static/app/app-chat.js" not in tpl_source, f"{tpl_name} must not load app-chat.js"
-        assert "/static/app/app-music-dispatch.js" in tpl_source, (
+        assert 'data-init-domain="app-music-dispatch"' in tpl_source, (
             f"{tpl_name} must load app-music-dispatch.js"
         )
 
@@ -572,7 +574,12 @@ def test_app_chat_js_is_split_and_physically_removed() -> None:
 def test_no_bare_streaming_global_writes_outside_adapter() -> None:
     """Disallow bare writes to the 16 streaming globals across static/app/ except app-chat-adapter.js."""
     violations: list[str] = []
-    for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
+    feature_root = REPO_ROOT / "frontend/app-shell/src/features"
+    feature_sources = [
+        path for path in feature_root.glob("app-*")
+        if path.suffix in {".js", ".ts"} and not path.name.endswith((".d.ts", ".test.ts"))
+    ]
+    for js_file in sorted([*STATIC_APP_DIR.rglob("*.js"), *feature_sources]):
         if js_file.resolve() == ADAPTER_PATH.resolve():
             continue
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
@@ -591,7 +598,7 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
     """Ensure all migrated peripheral modules use AssistantTurnPipeline instead of bare globals."""
     violations: list[str] = []
     for filename in MIGRATED_PERIPHERAL_FILES:
-        js_file = STATIC_APP_DIR / filename
+        js_file = resolve_migrated_part_path(STATIC_APP_DIR / filename)
         assert js_file.exists(), f"Expected peripheral file missing: {filename}"
         code = _strip_js_comments_and_mask_literals(js_file.read_text(encoding="utf-8"))
         for match in _WINDOW_REF_RE.finditer(code):
@@ -607,7 +614,12 @@ def test_migrated_peripheral_files_have_zero_bare_streaming_global_references() 
 def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     """Ensure static/app/ has zero setInterval loops polling queue or text-response inflight state."""
     violations: list[str] = []
-    for js_file in sorted(STATIC_APP_DIR.rglob("*.js")):
+    feature_root = REPO_ROOT / "frontend/app-shell/src/features"
+    feature_sources = [
+        path for path in feature_root.glob("app-*")
+        if path.suffix in {".js", ".ts"} and not path.name.endswith((".d.ts", ".test.ts"))
+    ]
+    for js_file in sorted([*STATIC_APP_DIR.rglob("*.js"), *feature_sources]):
         source = js_file.read_text(encoding="utf-8")
         rel = js_file.relative_to(REPO_ROOT).as_posix()
         for finding in _find_forbidden_set_interval_polls(source):

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.static_app_parts import add_js_parts
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES
 
 
@@ -255,6 +255,14 @@ def _bootstrap_page(
         .replace("__FETCH_JS__", fetch_js.strip())
     )
     for script_name in _expand_script_dependencies(script_names):
+        if script_name in {
+            "app/app-autostart-provider.js",
+            "app/app-prompt-shared.js",
+            "app/app-autostart-prompt.js",
+            "app/app-context-prompt.js",
+        }:
+            add_migrated_domain_bundle(mock_page, Path(script_name).stem)
+            continue
         if script_name == "app/app-interpage":
             mock_page.evaluate(
                 """() => {

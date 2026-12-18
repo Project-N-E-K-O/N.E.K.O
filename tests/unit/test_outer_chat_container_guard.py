@@ -18,7 +18,7 @@ WEB_PR_2B_FILES = (
     "static/avatar/avatar-drop-intake.js",
     "static/tutorial/yui-guide/director/chat-performance.js",
     "static/tutorial/yui-guide/director/director-core.js",
-    "static/app/app-proactive.js",
+    "frontend/app-shell/src/features/app-proactive.js",
 )
 
 # templates/chat.html retains its deferred WEB-PR-4 standalone inline script

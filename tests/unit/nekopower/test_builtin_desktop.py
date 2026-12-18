@@ -66,6 +66,7 @@ from nekopower.builtin.desktop import (
     parse_keys,
 )
 from tests.fake_clock import patch_module_clock
+from tests.static_app_parts import read_path_or_parts
 
 ROOT = Path(__file__).resolve().parents[3]
 REACHED = "a unit test reached the real pyautogui"
@@ -2205,7 +2206,7 @@ def test_agent_toggle_waits_for_capture_permission_before_enabling() -> None:
     assert modern.index("await capturePreparation") < modern.index("await sendCommand('set_flag'")
     # agent_ui_v2 is the only toggle controller: app-agent.js hands over to it
     # and writes no flags itself, so no toggle can skip the wait above.
-    app_agent = _source("static/app/app-agent.js")
+    app_agent = read_path_or_parts(ROOT / "static/app/app-agent.js")
     assert "window.initAgentUiV2();" in app_agent
     assert "/api/agent/flags" not in app_agent
     assert "/api/agent/command" not in app_agent

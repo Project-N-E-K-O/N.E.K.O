@@ -1241,15 +1241,18 @@ def _install_playground_manual_listener_capture(page: Page):
         const add = window.addEventListener.bind(window);
         window.gestureManualListeners = [];
         window.addEventListener = function(type, listener, options) {
-            if (type === 'neko:return-ball-manual-move') gestureManualListeners.push({listener, options});
+            if (type === 'neko:return-ball-manual-move') {
+                gestureManualListeners.push({listener, options, controller: window.capturingGestureController});
+            }
             return add(type, listener, options);
         };
         window.rebindGestureManualListeners = controllerFirst => {
             // Reorder the actual closures, including the event recorder and
             // desktop bridge. The consumer implementations remain unchanged.
             const bindings = gestureManualListeners.slice();
-            const controller = bindings.find(binding => binding.listener.toString().includes('handleReturnBallDragEnd'));
-            if (!controller) throw Error('Missing real stage consumer');
+            const controllers = bindings.filter(binding => binding.controller);
+            if (controllers.length !== 1) throw Error('Expected exactly one stage consumer');
+            const [controller] = controllers;
             bindings.forEach(binding => window.removeEventListener('neko:return-ball-manual-move', binding.listener, binding.options));
             const remaining = bindings.filter(binding => binding !== controller);
             const ordered = controllerFirst ? [controller, ...remaining] : [...remaining, controller];
@@ -1282,10 +1285,13 @@ def playground_gesture_page(playground_lifecycle_page: Page):
         window.appInterpage = {nekoBroadcastChannel: {postMessage: fact => desktopChannelFacts.push(fact)}};
         window.appState = window.appState || { dom: {} };
         container.setAttribute('data-neko-return-visible', 'true');
+        // Capture by installation phase. The production build minifies private callback names.
+        if (window.gestureManualListeners) window.capturingGestureController = true;
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
+    add_migrated_domain_bundle(page, "app-auto-goodbye")
     page.wait_for_function("window.nekoAutoGoodbye.getState().started")
     page.evaluate("""() => {
+        delete window.capturingGestureController;
         nekoAutoGoodbye.clearTimers('gesture-test-controlled-clock');
         window.changeGestureTier = tier => {
             window.testTier = tier;
@@ -1633,7 +1639,7 @@ def test_animated_webp_appearance_assets_decode_and_advance_in_chromium(page: Pa
 
 
 def _install_cat_mind_for_harassment(page: Page, audio: bool):
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-cat-mind.js"))
+    add_migrated_domain_bundle(page, "app-cat-mind")
     page.evaluate("""audio => {
         window.audioPlays = [];
         window.Audio = class extends EventTarget {

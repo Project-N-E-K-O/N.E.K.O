@@ -13,7 +13,8 @@
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
-    <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/neko-prompt-shared.iife.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-prompt-shared"></script>
     <!-- 共享传输协议必须先于选择页业务脚本加载。 -->
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}" defer></script>

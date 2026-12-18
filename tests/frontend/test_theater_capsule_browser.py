@@ -2187,8 +2187,24 @@ def test_launch_is_invalidated_while_stopping_ordinary_voice(mock_page: Page, ru
 def test_bridge_hides_theater_options_without_a_registered_callback(mock_page: Page, running_server: str):
     # This exercises the React bridge without an inactive runtime overwriting
     # the deliberately injected presentation on a late localechange event.
-    mock_page.route('**/static/app/app-theater-runtime.js*', lambda route: route.fulfill(
-        status=200, content_type='application/javascript', body=''))
+    def omit_theater(route):
+        response = route.fetch()
+
+        def without_theater(match):
+            domains = match.group(1).split(",")
+            return 'data-init-domain="' + ",".join(
+                domain for domain in domains if domain.strip() != "app-theater-runtime"
+            ) + '"'
+
+        html, count = re.subn(
+            r'data-init-domain="([^"]*\bapp-theater-runtime\b[^"]*)"',
+            without_theater,
+            response.text(),
+        )
+        assert count == 1
+        route.fulfill(response=response, body=html)
+
+    mock_page.route("**/chat", omit_theater)
     mock_page.goto(f'{running_server}/chat', wait_until='domcontentloaded')
     mock_page.wait_for_function('() => window.reactChatWindowHost')
     mock_page.evaluate('''() => {

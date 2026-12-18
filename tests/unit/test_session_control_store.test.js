@@ -1,4 +1,5 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -475,7 +476,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     S.gameRouteActive = false;
     S.isSwitchingMode = false;
     S.videoSenderInterval = null;
-    const autoGoodbyeSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-auto-goodbye.js'), 'utf8');
+    const autoGoodbyeSrc = flatDomainScript('static/app/app-auto-goodbye.js');
     emptyDoc.readyState = 'complete';
     emptyDoc.visibilityState = 'visible';
     emptyDoc.hasFocus = () => true;

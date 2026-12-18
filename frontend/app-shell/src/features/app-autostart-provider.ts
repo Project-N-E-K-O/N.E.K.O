@@ -1,4 +1,31 @@
-(function () {
+export interface AutostartStatus {
+    ok: boolean;
+    supported: boolean;
+    enabled: boolean;
+    authoritative: boolean;
+    provider: string;
+    platform: string;
+    mechanism: string;
+    reason?: string;
+    requires_approval?: boolean;
+    error?: string;
+    error_code?: string;
+}
+
+export interface AutostartProvider {
+    getStatus(): Promise<AutostartStatus>;
+    enable(): Promise<AutostartStatus>;
+    disable?(): Promise<AutostartStatus>;
+    getCachedStatus?(): AutostartStatus | null;
+}
+
+declare const navigator: Navigator & { userAgentData?: { platform?: string } };
+declare const window: Window & {
+    nekoAutostart?: AutostartProvider;
+    nekoAutostartProvider?: AutostartProvider;
+};
+
+export function init(): void {
     'use strict';
 
     const DESKTOP_PROVIDER_NAME = 'neko-pc';
@@ -6,7 +33,7 @@
     const UNSUPPORTED_MECHANISM = 'desktop-bridge-unavailable';
     const AUTOSTART_NOT_SUPPORTED_ERROR = 'autostart_not_supported';
     const LAUNCH_COMMAND_UNAVAILABLE_ERROR = 'launch_command_unavailable';
-    let cachedStatus = null;
+    let cachedStatus: AutostartStatus | null = null;
 
     function getNavigatorPlatform() {
         if (navigator.userAgentData && navigator.userAgentData.platform) {
@@ -30,7 +57,7 @@
         return bridge;
     }
 
-    function normalizeResult(result, defaults) {
+    function normalizeResult(result: unknown, defaults: AutostartStatus) {
         const normalized = Object.assign({}, defaults);
         if (result && typeof result === 'object') {
             Object.assign(normalized, result);
@@ -63,7 +90,7 @@
         };
     }
 
-    function buildUnsupportedDesktopResult(overrides) {
+    function buildUnsupportedDesktopResult(overrides?: Partial<AutostartStatus>) {
         return normalizeResult(Object.assign({
             ok: true,
             supported: false,
@@ -75,7 +102,7 @@
         }, overrides || {}), getDesktopDefaults());
     }
 
-    function buildBackendRemovedResult(overrides) {
+    function buildBackendRemovedResult(overrides?: Partial<AutostartStatus>) {
         return normalizeResult(Object.assign({
             ok: true,
             supported: false,
@@ -95,12 +122,12 @@
         });
     }
 
-    function rememberStatus(result) {
+    function rememberStatus(result: AutostartStatus) {
         cachedStatus = result ? Object.assign({}, result) : null;
         return result;
     }
 
-    function emitStatusChanged(result) {
+    function emitStatusChanged(result: AutostartStatus) {
         if (!result || typeof window.dispatchEvent !== 'function') {
             return;
         }
@@ -162,7 +189,7 @@
         }
 
         return Promise.resolve().then(function () {
-            return bridge.disable();
+            return bridge.disable!();
         }).then(function (result) {
             const normalized = rememberStatus(normalizeResult(result, getDesktopDefaults()));
             emitStatusChanged(normalized);
@@ -175,7 +202,7 @@
     }
 
     window.addEventListener('neko:autostart-status-changed', function (event) {
-        const detail = event && event.detail;
+        const detail = event && (event as CustomEvent<Partial<AutostartStatus>>).detail;
         if (!detail || typeof detail !== 'object') {
             return;
         }
@@ -198,4 +225,4 @@
         disable: disable,
         getCachedStatus: getCachedStatus,
     };
-})();
+}
