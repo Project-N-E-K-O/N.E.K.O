@@ -2,7 +2,7 @@
 
 Covers:
   - Storage location onboarding intro, selection panel, restart preview, maintenance progress,
-    and completion notice floating card (static/css/storage-location.css + frontend/app-shell/src/settings/app-storage-location.js)
+    and completion notice floating card (static/css/storage-location.css + frontend/app-shell/src/settings/app-storage-location.ts)
   - Qingchuang (light), Xinghui (dark), and Blackgold (dark + data-nk-palette="blackgold") palettes
   - Typography (7-tier font sizes, weight <= 500, library font families) and zero off-theme colors
   - Legacy-host compatibility without neko-ui.css

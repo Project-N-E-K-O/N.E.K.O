@@ -857,13 +857,13 @@
     "static/app/app-activity-signal.js": "frontend/app-shell/src/media/app-activity-signal.ts",
     "static/app/app-game-voice-control.js": "frontend/app-shell/src/media/app-game-voice-control.ts",
     "static/app/app-screen-inspection.js": "frontend/app-shell/src/media/app-screen-inspection.ts",
-    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.js",
+    "static/app/app-settings-store.js": "frontend/app-shell/src/settings/app-settings-store.ts",
     "static/app/app-settings-desktop-keys.js": "frontend/app-shell/src/settings/app-settings-desktop-keys.ts",
     "static/app/app-settings-shell-provider.js": "frontend/app-shell/src/settings/app-settings-shell-provider.ts",
     "static/app/app-settings-window.js": "frontend/app-shell/src/settings/app-settings-window.ts",
     "static/app/app-character-profile-sync.js": "frontend/app-shell/src/settings/app-character-profile-sync.ts",
     "static/app/app-character.js": "frontend/app-shell/src/settings/app-character.ts",
     "static/app/app-settings.js": "frontend/app-shell/src/settings/app-settings.js",
-    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.js"
+    "static/app/app-storage-location.js": "frontend/app-shell/src/settings/app-storage-location.ts"
   }
 }

@@ -1,11 +1,11 @@
 import type { AppShellRegistry } from '@neko/shared-contracts';
-import { init as initSettingsStore } from './app-settings-store.js';
+import { init as initSettingsStore } from './app-settings-store';
 import { init as initDesktopKeys } from './app-settings-desktop-keys';
 import { init as initShellProvider } from './app-settings-shell-provider';
 import { init as initSettingsWindow } from './app-settings-window';
 import { init as initCharacter } from './app-character';
 import { init as initSettings } from './app-settings.js';
-import { init as initStorageLocation } from './app-storage-location.js';
+import { init as initStorageLocation } from './app-storage-location';
 
 export function registerSettingsStoreDomain(registry: AppShellRegistry): void {
   registry.registerDomain('app-settings-store', { init: initSettingsStore });
