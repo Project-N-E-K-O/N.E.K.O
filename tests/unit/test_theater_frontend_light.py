@@ -8,11 +8,14 @@ from jinja2 import Environment
 import pytest
 
 
+from tests.static_app_parts import read_path_or_parts
+
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _source(path: str) -> str:
-    return (ROOT / path).read_text(encoding="utf-8")
+    return read_path_or_parts(ROOT / path)
 
 
 def test_theater_page_is_numeric_story_selector_only():

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
-from tests.static_app_parts import domain_source_paths, js_part_paths, load_domain_sources_manifest
+from tests.static_app_parts import domain_source_paths, js_part_paths, load_domain_sources_manifest, read_path_or_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_REACT_CHAT_WINDOW_DIR = PROJECT_ROOT / "static" / "app" / "app-react-chat-window"
@@ -173,10 +173,10 @@ assert.throws(() => jsPartPaths(__MISSING_DIR__), /manifest part missing on disk
 
 
 def test_migrated_host_parts_preserve_single_state_source_and_host_drag_probes():
-    dock_source = (APP_REACT_CHAT_WINDOW_DIR / "minimize-and-idle-dock.js").read_text(encoding="utf-8")
-    resize_source = (APP_REACT_CHAT_WINDOW_DIR / "resize-drag-and-api.js").read_text(encoding="utf-8")
-    geometry_source = (APP_REACT_CHAT_WINDOW_DIR / "geometry-and-messages.js").read_text(encoding="utf-8")
-    actions_source = (APP_REACT_CHAT_WINDOW_DIR / "message-bundle-actions-and-prompts.js").read_text(encoding="utf-8")
+    dock_source = read_path_or_parts(APP_REACT_CHAT_WINDOW_DIR / "minimize-and-idle-dock.js")
+    resize_source = read_path_or_parts(APP_REACT_CHAT_WINDOW_DIR / "resize-drag-and-api.js")
+    geometry_source = read_path_or_parts(APP_REACT_CHAT_WINDOW_DIR / "geometry-and-messages.js")
+    actions_source = read_path_or_parts(APP_REACT_CHAT_WINDOW_DIR / "message-bundle-actions-and-prompts.js")
 
     assert "sameWindowInitialMinimizedConsumed" not in dock_source
     assert "I.minimized =" not in geometry_source

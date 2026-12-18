@@ -200,10 +200,7 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
   assertChatTemplateHasNoLegacyInlineController();
   runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js', vmContext, { repoRoot: ROOT }).initBootstrapSurfaceProtocol();
   runMigratedPartInContext('static/app/app-react-chat-window/standalone-window-adapter.js', vmContext, { repoRoot: ROOT }).initStandaloneWindowAdapter();
-  vm.runInContext(readModule('static/app/app-react-chat-window/legacy-desktop-shim.js'), vmContext, {
-    filename: 'static/app/app-react-chat-window/legacy-desktop-shim.js',
-    timeout: 5000,
-  });
+  runMigratedPartInContext('static/app/app-react-chat-window/legacy-desktop-shim.js', vmContext, { repoRoot: ROOT }).initLegacyDesktopShim();
   runMigratedPartInContext('static/app/app-react-chat-window/game-lease-bridge.js', vmContext, { repoRoot: ROOT }).initGameLeaseBridge();
   windowObj.__appReactChatWindowParts.standaloneWindowAdapter.init();
   windowObj.__appReactChatWindowParts.legacyDesktopShim.init();

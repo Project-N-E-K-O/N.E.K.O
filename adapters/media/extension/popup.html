@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>N.E.K.O.</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.mjs"></script>
+</head>
+<body>
+  <header><span aria-hidden="true">◉</span><h1 data-label="name"></h1></header>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="pairing" hidden autocomplete="off">
+    <label for="pairCode" data-label="pairCode"></label>
+    <input id="pairCode" type="password" dir="ltr" autocomplete="off" spellcheck="false"
+           required pattern="[A-Za-z0-9_\-]{43}">
+    <button type="submit" id="pair" data-label="pair"></button>
+  </form>
+  <form id="choices" hidden>
+    <label><input type="checkbox" id="captions" required><span data-label="captions"></span></label>
+    <label><input type="checkbox" id="analysis" required><span data-label="analysis"></span></label>
+    <button type="submit" id="start" disabled></button>
+  </form>
+  <button id="stop" hidden data-label="stop"></button>
+  <footer>
+    <span data-label="setup"></span>
+    <code id="extensionId" dir="ltr"></code>
+    <button type="button" id="forget" hidden data-label="forget"></button>
+  </footer>
+</body>
+</html>

@@ -17,8 +17,9 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _key(brief: Brief) -> str:
-    return _digest(json.dumps(asdict(brief), sort_keys=True).encode())
+def _key(brief: Brief, source: str | None = None) -> str:
+    topic = _digest(json.dumps(asdict(brief), sort_keys=True).encode())
+    return f"{topic}:{source}" if source else topic
 
 
 class ResearchStore:
@@ -55,7 +56,8 @@ class ResearchStore:
             yield db
 
     def save(
-        self, name: str, role_id: str, brief: Brief, finding: Finding, *, current: Callable[[], bool]
+        self, name: str, role_id: str, brief: Brief, finding: Finding, *,
+        current: Callable[[], bool], source: str | None = None,
     ) -> bool:
         body = json.dumps(asdict(finding), ensure_ascii=False, sort_keys=True).encode()
         if len(body) > min(self.max_record_bytes, self.max_bytes) or not current():
@@ -66,7 +68,7 @@ class ResearchStore:
                 return False
             inserted = db.execute(
                 "INSERT OR IGNORE INTO findings VALUES (?, ?, ?, ?, ?, ?)",
-                (name, role_id, _key(brief), _digest(body), self.clock(), body),
+                (name, role_id, _key(brief, source), _digest(body), self.clock(), body),
             ).rowcount
             db.execute("""
                 DELETE FROM findings WHERE rowid IN (
@@ -79,13 +81,19 @@ class ResearchStore:
             """, (self.max_records, self.max_bytes))
             return bool(inserted)
 
-    def read(self, name: str, role_id: str, brief: Brief) -> Finding | None:
+    def read(
+        self, name: str, role_id: str, brief: Brief, *, source: str | None = None,
+    ) -> Finding | None:
         if not self.path.is_file():
             return None
+        # A cache-only host has no selected source. It can read the newest
+        # report, including legacy rows. A selected catalog must match exactly.
+        key = _key(brief, source)
         with self._transaction() as db:
             row = db.execute(
-                "SELECT body, content_hash FROM findings WHERE name = ? AND role_id = ? AND topic = ? "
-                "ORDER BY created DESC, rowid DESC LIMIT 1", (name, role_id, _key(brief)),
+                "SELECT body, content_hash FROM findings WHERE name = ? AND role_id = ? "
+                "AND (topic = ? OR topic GLOB ?) ORDER BY created DESC, rowid DESC LIMIT 1",
+                (name, role_id, key, None if source else f"{key}:*"),
             ).fetchone()
         if row is None or _digest(row[0]) != row[1]:
             return None

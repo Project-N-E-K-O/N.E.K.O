@@ -75,11 +75,13 @@ WEB_HTML = """<!doctype html>
 <body class="nk-dialogs">
 <div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div>
 <div id="ball"></div>
+<script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-core,chat-host-surface"></script>
 <script>
   const shell = document.getElementById('react-chat-window-shell');
   const overlay = document.getElementById('react-chat-window-overlay');
   const ball = document.getElementById('ball');
-  window.__appReactChatWindowParts = {
+  Object.assign(window.__appReactChatWindowParts, {
     minimized: true,
     getShell: () => shell,
     getOverlay: () => overlay,
@@ -89,11 +91,10 @@ WEB_HTML = """<!doctype html>
     getI18nText: (key, fallback) => fallback,
     dispatchHostEvent: () => {},
     getBallTasksPreview: () => [],
-  };
+  });
   window.__parts = window.__appReactChatWindowParts;
 </script>
 <script src="/static/app/app-react-chat-window/minimized-message-view.js"></script>
-<script src="/static/app/app-react-chat-window/minimized-message-preview.js"></script>
 </body>
 </html>
 """

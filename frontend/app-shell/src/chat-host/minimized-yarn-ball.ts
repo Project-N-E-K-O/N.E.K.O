@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/minimized-yarn-ball.js
+ * frontend/app-shell/src/chat-host/minimized-yarn-ball.ts
  * The web minimized yarn ball: the same ball the compact bar folds into.
  *  - body: img.react-chat-minimized-icon (body-only drawing), turned / squeezed / leaned by script;
  *  - tail: a vector curve (window.NekoYarnBall), swings when the ball is dragged, is tugged twice
@@ -10,10 +10,24 @@
  * window): there this ball is the only one, and it plays the appear motion below when it lands.
  * Classic global script, loaded after minimize-and-idle-dock.js and before resize-drag-and-api.js.
  */
-(function () {
-    'use strict';
 
-    var I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initMinimizedYarnBall(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
+    var I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     var Y = window.NekoYarnBall;
     if (!Y) return;
 
@@ -39,9 +53,9 @@
             return false;
         }
     }
-    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-    function spring(k, c, x) { return { x: x || 0, v: 0, t: x || 0, k: k, c: c }; }
-    function stepSpring(s, dt) {
+    function clamp(v: any, lo: any, hi: any) { return Math.max(lo, Math.min(hi, v)); }
+    function spring(k: any, c: any, x: any) { return { x: x || 0, v: 0, t: x || 0, k: k, c: c }; }
+    function stepSpring(s: any, dt: any) {
         var n = Math.max(1, Math.ceil(dt / (1 / 240)));
         var h = dt / n;
         for (var i = 0; i < n; i++) {
@@ -50,10 +64,10 @@
             s.x += s.v * h;
         }
     }
-    function snapSpring(s) { s.x = s.t; s.v = 0; }
-    function springAtRest(s) { return Math.abs(s.x - s.t) < 0.002 && Math.abs(s.v) < 0.01; }
+    function snapSpring(s: any) { s.x = s.t; s.v = 0; }
+    function springAtRest(s: any) { return Math.abs(s.x - s.t) < 0.002 && Math.abs(s.v) < 0.01; }
 
-    var st = {
+    var st: any = {
         ang: spring(150, 8, HANG.angle),
         curl: spring(130, 10, HANG.curl),
         tuck: spring(220, 30, 0),
@@ -82,14 +96,14 @@
         return !!(shell && I.minimized && shell.classList.contains('is-minimized'));
     }
 
-    function skinOf(shell) {
+    function skinOf(shell: any) {
         return shell ? shell.getAttribute('data-neko-yarn-skin') || '' : '';
     }
 
     // Where the hover bubble aims: the visible body. The web ball's body sits up-left in the 51px box
     // (the bottom-right is left to the tail), so the box center would put the bubble's tail beside it.
     // Other skins (the playground ball, the legacy breathing ball) fill the box and keep the box.
-    I.getMinimizedBallAnchorRect = function getMinimizedBallAnchorRect(handle) {
+    I.getMinimizedBallAnchorRect = function getMinimizedBallAnchorRect(handle: any) {
         var r = handle.getBoundingClientRect();
         var shell = I.getShell && I.getShell();
         if (!webBallActive() || skinOf(shell) !== 'yarn' || !(r.width > 0)) return r;
@@ -101,7 +115,7 @@
     };
 
     /* ---------- parts ---------- */
-    function makeSvg(className) {
+    function makeSvg(className: any) {
         var svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('class', className);
         svg.setAttribute('aria-hidden', 'true');
@@ -124,7 +138,7 @@
     }
 
     // Called by ensureMinimizedBallIcon(): the tail, star and ping sit next to the icon.
-    I.ensureMinimizedYarnParts = function ensureMinimizedYarnParts(icon) {
+    I.ensureMinimizedYarnParts = function ensureMinimizedYarnParts(icon: any) {
         var shell = I.getShell && I.getShell();
         if (!shell || !icon || !icon.parentNode) return null;
         var host = icon.parentNode;
@@ -159,7 +173,7 @@
     };
 
     /* ---------- drawing ---------- */
-    function tugEnv(now) {
+    function tugEnv(now: any) {
         if (st.tugT < 0) return 0;
         var p = (now - st.tugT) / TUG_MS;
         if (p >= 1) {
@@ -169,18 +183,18 @@
         return Math.max(0, Math.sin(p * Math.PI * 4)) * (1 - 0.35 * p);
     }
 
-    function tailPoints(len, ang, curl, sx, sy, leanDeg, ox, oy) {
+    function tailPoints(len: any, ang: any, curl: any, sx: any, sy: any, leanDeg: any, ox: any, oy: any) {
         var pts = Y.buildTail(len, ang, curl);
         var tl = Math.tan(-leanDeg * Math.PI / 180);
         var dy0 = (1 - sy) * BODY_BOX / 2;
-        return pts.map(function (p) {
+        return pts.map(function (p: any) {
             var dx = p[0] - HALF;
             var dy = p[1] - HALF;
             return [CX + ox + K * sx * (dx + tl * dy), CY + oy + dy0 + K * sy * dy];
         });
     }
 
-    function render(now) {
+    function render(now: any) {
         var parts = st.parts;
         if (!parts || !parts.icon.isConnected) return;
         var tug = tugEnv(now);
@@ -195,7 +209,7 @@
             var r = st.roll;
             var p = r.ms > 0 ? Math.min(1, (now - r.t0) / r.ms) : 1;
             var e = p * p * (3 - 2 * p);
-            var at = function (i) { return r.from[i] + (r.to[i] - r.from[i]) * e; };
+            var at = function (i: any) { return r.from[i] + (r.to[i] - r.from[i]) * e; };
             spin = r.spin * e;
             if (handle) {
                 handle.style.transform = 'translate(' + at(0).toFixed(2) + 'px, ' + at(1).toFixed(2) + 'px) scale(' + at(2).toFixed(4) + ')';
@@ -241,12 +255,12 @@
         }
     }
 
-    function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
-    function easeInOut(t) { return t * t * (3 - 2 * t); }
-    function clamp01(v) { return clamp(v, 0, 1); }
+    function easeOut(t: any) { return 1 - Math.pow(1 - t, 3); }
+    function easeInOut(t: any) { return t * t * (3 - 2 * t); }
+    function clamp01(v: any) { return clamp(v, 0, 1); }
 
     // null once the motion is over (the springs already rest at the hanging pose).
-    function appearPose(now) {
+    function appearPose(now: any) {
         var a = st.appear;
         if (!a) return null;
         var t = a.ms > 0 ? (now - a.t0) / a.ms : 1;
@@ -283,7 +297,7 @@
             && springAtRest(st.lean) && springAtRest(st.sq);
     }
 
-    function frame(now) {
+    function frame(now: any) {
         st.raf = 0;
         if (!webBallActive() || !st.parts) return;
         var dt = Math.min(0.05, Math.max(0, (now - (st.lastFrame || now)) / 1000));
@@ -341,13 +355,13 @@
         }
         return null;
     }
-    function cssMs(name, fallback) {
+    function cssMs(name: any, fallback: any) {
         var raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
         var n = parseFloat(raw);
         if (!isFinite(n)) return fallback;
         return /ms$/.test(raw) ? n : /s$/.test(raw) ? n * 1000 : n;
     }
-    function rollWithCat(shell, into) {
+    function rollWithCat(shell: any, into: any) {
         primeRollDelay(shell);
         if (!st.parts || reduced()) return;
         var cat = catCenter();
@@ -368,11 +382,11 @@
     function rollMs() { return cssMs('--nk-t-slow', 560) * 1.3; }
     // The hide rule reads this when the attribute lands, which can be before the observer below runs:
     // keep it set ahead of time (0 under reduced motion, so the ball goes at once).
-    function primeRollDelay(shell) {
+    function primeRollDelay(shell: any) {
         if (shell) shell.style.setProperty('--neko-yarn-roll-in', reduced() ? '0ms' : Math.round(rollMs()) + 'ms');
     }
 
-    function watchShell(shell) {
+    function watchShell(shell: any) {
         if (!shell || shell.__nekoYarnWatched || typeof MutationObserver !== 'function') return;
         shell.__nekoYarnWatched = true;
         var wasUnread = shell.hasAttribute('data-minimized-message-unread');
@@ -402,7 +416,7 @@
     }
 
     /* ---------- drag: the ball leans the way it is dragged and its tail trails behind ---------- */
-    window.addEventListener('neko:chat-yarn-user-drag', function (event) {
+    window.addEventListener('neko:chat-yarn-user-drag', function (event: any) {
         var detail = event && event.detail;
         if (!detail || !detail.screenRect || !webBallActive()) return;
         var r = detail.screenRect;
@@ -440,7 +454,7 @@
             st.pressed = false;
             wake();
         };
-        header.addEventListener('pointerdown', function (e) {
+        header.addEventListener('pointerdown', function (e: any) {
             if (!webBallActive() || (e.pointerType === 'mouse' && e.button !== 0)) return;
             if (typeof I.isHostDragActive === 'function' && I.isHostDragActive()) return;
             st.pressed = true;
@@ -454,7 +468,7 @@
        On restore the host switches the shell back to the bar in one go, but React paints the bar a
        moment later. A copy of the ball is pinned where it was until the bar reports that it has
        drawn the same ball in the same place (or a short timeout passes). */
-    var ghost = null;
+    var ghost: any = null;
     var ghostTimer = 0;
     I.pinMinimizedYarnGhost = function pinMinimizedYarnGhost() {
         I.releaseMinimizedYarnGhost();
@@ -499,17 +513,17 @@
         enterNeedsMove = true;
         heldEnter = false;
     }
-    function bindEnterGuard(shell) {
+    function bindEnterGuard(shell: any) {
         if (!shell || shell.__nekoYarnEnterGuard) return;
         shell.__nekoYarnEnterGuard = true;
-        shell.addEventListener('pointerenter', function (e) {
+        shell.addEventListener('pointerenter', function (e: any) {
             if (e.__nekoYarnReplay || !enterNeedsMove || e.pointerType !== 'mouse') return;
             var handle = I.getHeader && I.getHeader();
             if (e.target !== handle) return;
             heldEnter = true;
             e.stopImmediatePropagation();
         }, true);
-        window.addEventListener('pointermove', function (e) {
+        window.addEventListener('pointermove', function (e: any) {
             if (!enterNeedsMove || e.pointerType !== 'mouse') return;
             if (!e.movementX && !e.movementY) return;
             enterNeedsMove = false;
@@ -517,7 +531,7 @@
             if (!heldEnter || !handle || !webBallActive()) return;
             heldEnter = false;
             if (!handle.matches(':hover')) return;
-            var replay;
+            var replay: any;
             try {
                 replay = new PointerEvent('pointerenter', { pointerType: 'mouse', clientX: e.clientX, clientY: e.clientY });
             } catch (_) {
@@ -542,4 +556,4 @@
         }
         wake();
     };
-})();
+}

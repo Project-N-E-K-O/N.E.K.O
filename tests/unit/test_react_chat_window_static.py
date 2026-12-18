@@ -8,12 +8,19 @@ from tests.node_harness import run_node_script
 from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
 
 
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
+
+
+def _normalize_contract_ts(source: str) -> str:
+    return _TS_ANY_PARAM_RE.sub(r"\1", source)
+
+
 class JavaScriptParts:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
     def read_text(self, *, encoding: str) -> str:
-        return read_js_parts(self.directory, encoding=encoding)
+        return _normalize_contract_ts(read_js_parts(self.directory, encoding=encoding))
 
 
 APP_REACT_CHAT_WINDOW_PATH = JavaScriptParts(
@@ -332,7 +339,7 @@ def test_avatar_tool_result_names_track_the_current_participants():
         / "app-react-chat-window"
         / "geometry-and-messages.js"
     )
-    source = geometry_path.read_text(encoding="utf-8")
+    source = _normalize_contract_ts(read_path_or_parts(geometry_path))
 
     name_block = source.split("function getConfiguredAssistantName()", 1)[1].split(
         "function getCurrentAssistantName()",
@@ -1717,10 +1724,12 @@ def test_galgame_history_excludes_new_user_icebreaker_messages():
 
 def test_completed_icebreaker_handoff_seeds_galgame_once():
     react_host = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_host_runtime = read_js_parts(
-        APP_REACT_CHAT_WINDOW_PATH.directory,
-        encoding="utf-8",
-        contract_view=False,
+    react_host_runtime = _normalize_contract_ts(
+        read_js_parts(
+            APP_REACT_CHAT_WINDOW_PATH.directory,
+            encoding="utf-8",
+            contract_view=False,
+        )
     )
 
     history_source = "function isNewUserIcebreakerChatMessage(message)" + react_host_runtime.split(
@@ -1758,16 +1767,40 @@ def test_completed_icebreaker_handoff_seeds_galgame_once():
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("node is required to verify the completed icebreaker handoff history")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    utils_path = json.dumps(str(repo_root / "static" / "app-part-test-utils.cjs"))
+    probe = run_node_script(
+        node_path,
+        (
+            f"const {{ resolveEsbuild }} = require({utils_path});\n"
+            "let hasEsbuild = false;\n"
+            "try { hasEsbuild = Boolean(resolveEsbuild()); } catch (_) {}\n"
+            "const hasStrip = typeof require('node:module').stripTypeScriptTypes === 'function';\n"
+            "process.exit(hasEsbuild || hasStrip ? 0 : 2);\n"
+        ),
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 2:
+        pytest.skip(
+            "TypeScript transpilation requires either esbuild or Node.js >=22.13.0 (module.stripTypeScriptTypes)"
+        )
+    assert probe.returncode == 0, probe.stderr or probe.stdout
+
     script = f"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
+const {{ transpileTsSource }} = require({utils_path});
 const context = {{}};
 vm.createContext(context);
-vm.runInContext(`
+vm.runInContext(transpileTsSource(`
 var I = {{ GALGAME_HISTORY_LIMIT: 6, state: {{ messages: [] }} }};
 function isYuiGuideChatMessage() {{ return false; }}
 ${{{json.dumps(history_source)}}}
-`, context);
+`, 'message-bundle-actions-and-prompts.ts'), context);
 
 const handoff = {{
     id: 'icebreaker-assistant-final',
@@ -3481,7 +3514,11 @@ def test_yarn_ball_new_reply_light_is_its_own_not_the_old_cyan_glow():
 
 def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
     # 网页小球的球身偏左上（右下留给线头）：气泡摆放和尾巴按球身算，不按 51px 外框的中心
-    preview = (STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js").read_text(encoding="utf-8")
+    preview = _normalize_contract_ts(
+        read_path_or_parts(
+            STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js"
+        )
+    )
     place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
     assert "I.getMinimizedBallAnchorRect(handle)" in place
     assert "ballCenter" in place

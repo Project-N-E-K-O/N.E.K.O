@@ -19,14 +19,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const GEOMETRY_PATH = path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js');
-const ACTIONS_PATH = path.join(ROOT, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+const { readMigratedPartSource, runMigratedPartInContext, transpileTsSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const GEOMETRY_PATH = 'static/app/app-react-chat-window/geometry-and-messages.js';
+const ACTIONS_PATH = 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js';
 const RESIZE_PATH = path.join(ROOT, 'static/app/app-react-chat-window/resize-drag-and-api.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
 
-const GEOMETRY_SRC = fs.readFileSync(GEOMETRY_PATH, 'utf8');
-const ACTIONS_SRC = fs.readFileSync(ACTIONS_PATH, 'utf8');
+const ACTIONS_SRC = readMigratedPartSource(ACTIONS_PATH, { repoRoot: ROOT });
 const RESIZE_SRC = fs.readFileSync(RESIZE_PATH, 'utf8');
 const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
@@ -655,8 +655,8 @@ function createHostHarness(options = {}) {
   });
   ctx.globalThis = ctx;
 
-  vm.runInContext(GEOMETRY_SRC, ctx, { filename: 'geometry-and-messages.js', timeout: 5000 });
-  vm.runInContext(ACTIONS_SRC, ctx, { filename: 'message-bundle-actions-and-prompts.js', timeout: 5000 });
+  runMigratedPartInContext(GEOMETRY_PATH, ctx, { repoRoot: ROOT }).initGeometryAndMessages();
+  runMigratedPartInContext(ACTIONS_PATH, ctx, { repoRoot: ROOT }).initMessageBundleActionsAndPrompts();
 
   // Bind public host methods the same way resize-drag-and-api.js does so tests can call either I.* or host.*.
   Object.assign(windowObj.reactChatWindowHost, {
@@ -2509,9 +2509,9 @@ test('R4 Arch Finding & pc=4958882766: host restoreSwitchSnapshot blocks GalGame
 });
 
 test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifecycle so refetchGalgameOptionsAfterOpen unblocks while will_retry preserves in-flight state', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
   const WEBSOCKET_SRC = fs.readFileSync(
     path.join(ROOT, 'static/app/app-websocket.js'),
@@ -2555,7 +2555,7 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
     galgameFetches += 1;
   };
   vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
@@ -2756,9 +2756,9 @@ test('Codex P2 pc=4959672615: terminal response_discarded settles host turnLifec
 });
 
 test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settles orphaned streaming bubbles and socket_close settles live streaming bubbles', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
   const WEBSOCKET_SRC = fs.readFileSync(
     path.join(ROOT, 'static/app/app-websocket.js'),
@@ -2793,7 +2793,7 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
     galgameFetches += 1;
   };
   vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
@@ -2945,9 +2945,9 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
 });
 
 test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences and trailing buffer without losing text or duplicating on worker wakeup', async () => {
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
   const WEBSOCKET_SRC = fs.readFileSync(
     path.join(ROOT, 'static/app/app-websocket.js'),
@@ -2982,7 +2982,7 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
     galgameFetches += 1;
   };
   vm.runInNewContext(
-    `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+    transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
     { I: h.I, window: h.window },
   );
 
@@ -3271,9 +3271,9 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
     path.join(ROOT, 'static/app/app-character.js'),
     'utf8',
   );
-  const MINIMIZE_SRC = fs.readFileSync(
-    path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'),
-    'utf8',
+  const MINIMIZE_SRC = readMigratedPartSource(
+    'static/app/app-react-chat-window/minimize-and-idle-dock.js',
+    { repoRoot: ROOT },
   );
   const WEBSOCKET_SRC = fs.readFileSync(
     path.join(ROOT, 'static/app/app-websocket.js'),
@@ -3343,7 +3343,7 @@ test('adv-frontend-2 R7 P2: Phase 1 terminal flag resets at snapshot boundary so
       galgameFetches += 1;
     };
     vm.runInNewContext(
-      `(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`,
+      transpileTsSource(`(function () { ${MINIMIZE_SRC.slice(refetchStart, refetchEnd + refetchEndAnchor.length)} })()`, 'minimize-and-idle-dock.ts', { repoRoot: ROOT }),
       { I: h.I, window: h.window },
     );
 

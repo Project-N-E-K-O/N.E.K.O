@@ -99,6 +99,8 @@ class _CoreMultimodalTurnRecord:
         repr=False,
     )
     invalidated: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    # Exact user rotation, kept only for this utterance and never serialized.
+    speech_rotation: tuple[str | None, str] | None = field(default=None, repr=False)
 
     def observe(self, frame: _IndependentVisualFrame) -> None:
         """Fold one newly staged frame into the first/middle/last sample."""

@@ -24,6 +24,7 @@ CHAT_TEMPLATE = TEMPLATES_DIR / "chat.html"
 MINIMIZED_PREVIEW_HTML = REPO_ROOT / "static" / "minimized-chat-message-preview.html"
 
 CHAT_HOST_CORE_DOMAIN = "chat-host-core"
+CHAT_HOST_SURFACE_DOMAIN = "chat-host-surface"
 
 MIGRATED_FILES_ORDERED = (
     ("yarn-ball.js", "frontend/app-shell/src/chat-host/yarn-ball.ts"),
@@ -53,15 +54,38 @@ MIGRATED_FILES_ORDERED = (
     ),
 )
 
+SURFACE_MIGRATED_FILES_ORDERED = (
+    ("geometry-and-messages.js", "frontend/app-shell/src/chat-host/geometry-and-messages.ts"),
+    (
+        "message-bundle-actions-and-prompts.js",
+        "frontend/app-shell/src/chat-host/message-bundle-actions-and-prompts.ts",
+    ),
+    (
+        "minimize-and-idle-dock.js",
+        "frontend/app-shell/src/chat-host/minimize-and-idle-dock.ts",
+    ),
+    (
+        "minimized-yarn-ball.js",
+        "frontend/app-shell/src/chat-host/minimized-yarn-ball.ts",
+    ),
+    (
+        "minimized-message-preview.js",
+        "frontend/app-shell/src/chat-host/minimized-message-preview.ts",
+    ),
+    (
+        "same-window-host.js",
+        "frontend/app-shell/src/chat-host/same-window-host.ts",
+    ),
+    (
+        "legacy-desktop-shim.js",
+        "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts",
+    ),
+)
+
+ALL_MIGRATED_FILES_ORDERED = (*MIGRATED_FILES_ORDERED, *SURFACE_MIGRATED_FILES_ORDERED)
+
 RETAINED_LEGACY_JS_PARTS = (
-    "geometry-and-messages.js",
-    "message-bundle-actions-and-prompts.js",
-    "minimize-and-idle-dock.js",
-    "minimized-yarn-ball.js",
     "minimized-message-view.js",
-    "minimized-message-preview.js",
-    "same-window-host.js",
-    "legacy-desktop-shim.js",
     "cat-local-chat-lexicon.js",
     "cat-local-chat.js",
     "visit-chat.js",
@@ -74,12 +98,32 @@ def _strip_ts_comments(source: str) -> str:
     return re.sub(r"(^|[^:\\])//[^\n]*", r"\1", no_block)
 
 
+def _strip_named_function_block(source: str, fn_name: str) -> str:
+    marker = f"function {fn_name}()"
+    idx = source.find(marker)
+    if idx < 0:
+        return source
+    brace_start = source.find("{", idx)
+    if brace_start < 0:
+        return source
+    depth = 0
+    for pos in range(brace_start, len(source)):
+        ch = source[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[:idx] + source[pos + 1 :]
+    return source
+
+
 def test_seven_legacy_slices_removed_and_twelve_retained_in_manifest():
-    """Verify the 7 migrated JS files are deleted while the 12 unmigrated parts match parts-manifest.json."""
-    for legacy_name, _ in MIGRATED_FILES_ORDERED:
+    """Verify the 14 migrated JS files are deleted while the 5 unmigrated parts match parts-manifest.json."""
+    for legacy_name, _ in ALL_MIGRATED_FILES_ORDERED:
         legacy_path = LEGACY_CHAT_HOST_DIR / legacy_name
         assert not legacy_path.exists(), (
-            f"Legacy chat-host script must be deleted after 1B-C3a migration: {legacy_path}"
+            f"Legacy chat-host script must be deleted after migration: {legacy_path}"
         )
 
     disk_js = sorted(path.name for path in LEGACY_CHAT_HOST_DIR.glob("*.js"))
@@ -91,11 +135,12 @@ def test_seven_legacy_slices_removed_and_twelve_retained_in_manifest():
 
 
 def test_new_chat_host_ts_modules_are_strictly_erasable_and_uphold_host_invariants():
-    """Verify all new TS files stay strictly erasable and obey V3-6 / Appendix #8 invariants."""
+    """Verify all chat-host TS files stay strictly erasable and obey V3-6 / Appendix #8 invariants."""
     expected_chat_host_ts = sorted(
         [
-            *(ts_rel for _, ts_rel in MIGRATED_FILES_ORDERED),
+            *(ts_rel for _, ts_rel in ALL_MIGRATED_FILES_ORDERED),
             "frontend/app-shell/src/chat-host/index.ts",
+            "frontend/app-shell/src/chat-host/surface.ts",
         ]
     )
     actual_chat_host_ts = sorted(
@@ -130,7 +175,12 @@ def test_new_chat_host_ts_modules_are_strictly_erasable_and_uphold_host_invarian
         assert not re.search(r"^\s*(?:export\s+)?namespace\s+", cleaned, re.MULTILINE), (
             f"Non-erasable TS namespace forbidden for Tier-4 compatibility in {rel_path}"
         )
-        assert not forbidden_geom_re.search(cleaned), (
+        geom_scan = (
+            _strip_named_function_block(cleaned, "readLegacyStandaloneWindowBounds")
+            if rel_path == "frontend/app-shell/src/chat-host/legacy-desktop-shim.ts"
+            else cleaned
+        )
+        assert not forbidden_geom_re.search(geom_scan), (
             f"Forbidden raw window geometry read in {rel_path}"
         )
         assert not forbidden_pet_re.search(cleaned), (
@@ -143,17 +193,19 @@ def test_domain_sources_and_shell_entries_register_chat_host_core_cleanly():
     manifest = json.loads(DOMAIN_SOURCES_PATH.read_text(encoding="utf-8"))
     assert manifest["version"] == 1
 
-    domain_entry = manifest["domains"][CHAT_HOST_CORE_DOMAIN]
-    assert domain_entry["bundle"] == "static/dist/app-shell/neko-pet-shell.iife.js"
-    assert domain_entry["bundles"] == [
-        "static/dist/app-shell/neko-pet-shell.iife.js",
-        "static/dist/app-shell/neko-chat-shell.iife.js",
-    ]
-    assert domain_entry["initScript"] == "static/dist/app-shell/init.js"
-    assert domain_entry["requiresGlobals"] == []
+    for domain_name in (CHAT_HOST_CORE_DOMAIN, CHAT_HOST_SURFACE_DOMAIN):
+        domain_entry = manifest["domains"][domain_name]
+        assert domain_entry["bundle"] == "static/dist/app-shell/neko-pet-shell.iife.js"
+        assert domain_entry["bundles"] == [
+            "static/dist/app-shell/neko-pet-shell.iife.js",
+            "static/dist/app-shell/neko-chat-shell.iife.js",
+        ]
+        assert domain_entry["initScript"] == "static/dist/app-shell/init.js"
+        assert domain_entry["requiresGlobals"] == []
 
     dir_entry = manifest["directories"]["static/app/app-react-chat-window"]
     assert dir_entry["domain"] == CHAT_HOST_CORE_DOMAIN
+    assert dir_entry["domains"] == [CHAT_HOST_CORE_DOMAIN, CHAT_HOST_SURFACE_DOMAIN]
     assert dir_entry["bundle"] == "static/dist/app-shell/neko-pet-shell.iife.js"
     assert dir_entry["bundles"] == [
         "static/dist/app-shell/neko-pet-shell.iife.js",
@@ -161,25 +213,34 @@ def test_domain_sources_and_shell_entries_register_chat_host_core_cleanly():
     ]
     assert dir_entry["initScript"] == "static/dist/app-shell/init.js"
     assert dir_entry["requiresGlobals"] == []
-    assert dir_entry["sources"] == [ts_rel for _, ts_rel in MIGRATED_FILES_ORDERED]
+    assert dir_entry["sources"] == [ts_rel for _, ts_rel in ALL_MIGRATED_FILES_ORDERED]
 
-    for legacy_name, ts_rel in MIGRATED_FILES_ORDERED:
+    for legacy_name, ts_rel in ALL_MIGRATED_FILES_ORDERED:
         legacy_key = f"static/app/app-react-chat-window/{legacy_name}"
         assert manifest["files"][legacy_key] == ts_rel
         assert (REPO_ROOT / ts_rel).is_file()
 
-    assert "registerChatHostCoreDomain(registry)" in PET_SHELL_ENTRY.read_text(encoding="utf-8")
-    assert "registerChatHostCoreDomain(registry)" in CHAT_SHELL_ENTRY.read_text(encoding="utf-8")
+    pet_entry_text = PET_SHELL_ENTRY.read_text(encoding="utf-8")
+    chat_entry_text = CHAT_SHELL_ENTRY.read_text(encoding="utf-8")
+    assert "registerChatHostCoreDomain(registry)" in pet_entry_text
+    assert "registerChatHostSurfaceDomain(registry)" in pet_entry_text
+    assert "registerChatHostCoreDomain(registry)" in chat_entry_text
+    assert "registerChatHostSurfaceDomain(registry)" in chat_entry_text
     base_entry_text = AVATAR_BASE_ENTRY.read_text(encoding="utf-8")
     assert "chat-host" not in base_entry_text
     assert "registerChatHostCoreDomain" not in base_entry_text
+    assert "registerChatHostSurfaceDomain" not in base_entry_text
 
 
 def test_templates_activate_chat_host_core_without_inline_init_and_keep_order():
-    """Verify index.html and chat.html load chat-host-core via zero-inline init.js in exact order."""
+    """Verify index.html and chat.html load chat-host-core and chat-host-surface via zero-inline init.js in exact order."""
     init_tag = (
         '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
         f'data-init-domain="{CHAT_HOST_CORE_DOMAIN}"></script>'
+    )
+    surface_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{CHAT_HOST_SURFACE_DOMAIN}"></script>'
     )
     react_bundle_token = "/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"
 
@@ -190,16 +251,18 @@ def test_templates_activate_chat_host_core_without_inline_init_and_keep_order():
         html = template_path.read_text(encoding="utf-8")
         assert "__NEKO_APP_SHELL__" not in html
         assert "initDomain(" not in html
-        for legacy_name, _ in MIGRATED_FILES_ORDERED:
+        for legacy_name, _ in ALL_MIGRATED_FILES_ORDERED:
             assert f"/static/app/app-react-chat-window/{legacy_name}" not in html, (
                 f"Deleted legacy script still referenced in {template_path.name}: {legacy_name}"
             )
         assert html.count(init_tag) == 1, f"Expected single chat-host-core init tag in {template_path.name}"
+        assert html.count(surface_init_tag) == 1, f"Expected single chat-host-surface init tag in {template_path.name}"
         shell_idx = html.index(shell_bundle)
         init_idx = html.index(init_tag)
         react_idx = html.index(react_bundle_token)
+        surface_idx = html.index(surface_init_tag)
         first_retained_idx = html.index(f"/static/app/app-react-chat-window/{RETAINED_LEGACY_JS_PARTS[0]}")
-        assert shell_idx < init_idx < react_idx < first_retained_idx
+        assert shell_idx < init_idx < react_idx < surface_idx < first_retained_idx
 
         prev_idx = first_retained_idx - 1
         for retained_name in RETAINED_LEGACY_JS_PARTS:
@@ -207,13 +270,16 @@ def test_templates_activate_chat_host_core_without_inline_init_and_keep_order():
             assert cur_idx > prev_idx, f"Retained part out of order in {template_path.name}: {retained_name}"
             prev_idx = cur_idx
 
-    # Subpage templates must not activate chat-host-core.
+    # Subpage templates must not activate chat-host-core or chat-host-surface.
     for template_path in sorted(TEMPLATES_DIR.glob("*.html")):
         if template_path.name in {"index.html", "chat.html"}:
             continue
         html = template_path.read_text(encoding="utf-8")
         assert CHAT_HOST_CORE_DOMAIN not in html, (
             f"Unexpected chat-host-core reference in {template_path.name}"
+        )
+        assert CHAT_HOST_SURFACE_DOMAIN not in html, (
+            f"Unexpected chat-host-surface reference in {template_path.name}"
         )
 
     # Preview page for 1B-C3c remains untouched.
@@ -228,8 +294,12 @@ def test_built_app_shell_bundles_validate_cleanly_with_chat_host_core():
     if not pet_bundle.is_file() or not chat_bundle.is_file():
         return
 
-    assert CHAT_HOST_CORE_DOMAIN in pet_bundle.read_text(encoding="utf-8")
-    assert CHAT_HOST_CORE_DOMAIN in chat_bundle.read_text(encoding="utf-8")
+    pet_text = pet_bundle.read_text(encoding="utf-8")
+    chat_text = chat_bundle.read_text(encoding="utf-8")
+    assert CHAT_HOST_CORE_DOMAIN in pet_text
+    assert CHAT_HOST_CORE_DOMAIN in chat_text
+    assert CHAT_HOST_SURFACE_DOMAIN in pet_text
+    assert CHAT_HOST_SURFACE_DOMAIN in chat_text
 
     report = validate_frontend_bundles(
         REPO_ROOT,

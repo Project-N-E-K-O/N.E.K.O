@@ -546,8 +546,10 @@ function createHost() {
     'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
     context,
   ).initBootstrapStateAndGeometry();
-  vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
-    context, { filename: 'message-bundle-actions-and-prompts.js' });
+  runMigratedPartInContext(
+    'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js',
+    context,
+  ).initMessageBundleActionsAndPrompts();
   const I = window.__appReactChatWindowParts;
   context.I = I;
   I.state = { chatSurfaceMode: 'full', compactChatState: 'default', viewProps: {}, messages: [],

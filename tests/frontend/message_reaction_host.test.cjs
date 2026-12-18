@@ -5,8 +5,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const base = path.join(__dirname, '../../static/app/app-react-chat-window');
-const sources = ['geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']
-  .map(file => fs.readFileSync(path.join(base, file), 'utf8'));
+const { runMigratedPartInContext } = require(path.join(__dirname, '../../static/app-part-test-utils.cjs'));
 const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
   .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -54,7 +53,8 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
       });
     },
   });
-  for (const source of sources) vm.runInContext(source, ctx);
+  runMigratedPartInContext('static/app/app-react-chat-window/geometry-and-messages.js', ctx).initGeometryAndMessages();
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', ctx).initMessageBundleActionsAndPrompts();
   I.renderWindow = () => {};
   I.invalidatePendingGalgameRequest = () => false;
   if (withAdapter) {
@@ -104,7 +104,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
       window.previewView = view;
       return view;
     };
-    vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
+    runMigratedPartInContext('static/app/app-react-chat-window/minimized-message-preview.js', ctx).initMinimizedMessagePreview();
   }
   return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
 }

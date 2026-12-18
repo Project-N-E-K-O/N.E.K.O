@@ -740,6 +740,10 @@
     {% if model_workshop_enabled | default(false) %}
     <script src="/static/js/model_manager/model-workshop.js?v={{ static_asset_version | default('0') }}"></script>
     {% endif %}
+    <script src="/static/js/model_manager/delete-modal-focus.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/mmd-delete-modals.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/vrm-expression-controls.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/lighting-mmd-controls.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/page-controller.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/background-model-drag.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>

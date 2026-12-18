@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_path_or_parts
 
@@ -7,10 +8,14 @@ APP_REACT_CHAT_WINDOW_PATH = PROJECT_ROOT / "static" / "app" / "app-react-chat-w
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 AVATAR_UI_BUTTONS_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
 
 
 def _read(path: Path) -> str:
-    return read_path_or_parts(path)
+    text = read_path_or_parts(path)
+    if path == APP_REACT_CHAT_WINDOW_PATH or APP_REACT_CHAT_WINDOW_PATH in path.parents:
+        return _TS_ANY_PARAM_RE.sub(r"\1", text)
+    return text
 
 
 def _between(source: str, start: str, end: str) -> str:

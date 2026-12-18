@@ -162,6 +162,12 @@ export function createGameLeaseBridge(config?: GameLeaseBridgeConfig): GameLease
         return !!(overlay && !overlay.hidden);
     }
 
+    // A hosted desktop chat page keeps `document.hidden === true` from load until the desktop first
+    // shows it. Hiding it later leaves `document.hidden` false, so this is never a user's choice.
+    function isWaitingForFirstShow(): boolean {
+        return isLegacyDesktopMode() && !!(targetDocument && targetDocument.hidden);
+    }
+
     function isHostChatCollapsing(host: any): boolean {
         if (!host) return false;
         const mode = typeof host.getChatSurfaceMode === 'function' ? host.getChatSurfaceMode() : '';
@@ -315,6 +321,10 @@ export function createGameLeaseBridge(config?: GameLeaseBridgeConfig): GameLease
         if (!gameWindowActive) return;
         if (isChatShown()) {
             minimizeHostChatForGame();
+        } else if (isWaitingForFirstShow()) {
+            // Not hidden by the user: the desktop has not shown this page yet. Fold it once it
+            // appears (frames start only then) instead of leaving the bar on top of the game.
+            minimizeHostChatAfterPaint();
         } else {
             // If chat is hidden/closed when the round opens, mark round handled so
             // reopening during this round is treated as user intent.

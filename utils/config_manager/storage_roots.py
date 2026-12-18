@@ -34,7 +34,12 @@ from utils.root_state_lock import root_state_transaction
 
 from ._shared import LocalStateDirectoryError, logger
 from .json_update import aupdate_json_config, update_json_config
-from .mutation_service import ConfigMutationService, get_mutation_service
+from .mutation_service import (
+    ConfigMutationService,
+    create_fork_safe_lock,
+    create_fork_safe_rlock,
+    get_mutation_service,
+)
 
 
 _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
@@ -236,8 +241,8 @@ class StorageRootsMixin:
         # Write-back backoff of a dirty cache; see CharactersMixin.load_characters.
         self._characters_dirty_retry_at: float | None = None
         self._characters_dirty_retry_delay: float = 0.0
-        self._characters_cache_lock = threading.Lock()
-        self._characters_reload_lock = threading.RLock()
+        self._characters_cache_lock = create_fork_safe_lock()
+        self._characters_reload_lock = create_fork_safe_rlock()
 
         self.project_config_dir = self._get_project_config_directory()
         self.project_memory_dir = self._get_project_memory_directory()
@@ -1090,7 +1095,17 @@ class StorageRootsMixin:
 
     def _save_json_file(self, path, data):
         """Atomically save an arbitrary JSON file."""
-        atomic_write_json(path, data, ensure_ascii=False, indent=2)
+        get_mutation_service(self).write_json_atomic(
+            path,
+            data,
+            target=None,
+            indent=2,
+            ensure_ascii=False,
+            bypass_write_fence=True,
+            ensure_dir=False,
+            invalidate_cache=True,
+            writer=atomic_write_json,
+        )
 
     def load_root_state(self, default_value=None):
         """Load root_state; returns the default state when missing."""

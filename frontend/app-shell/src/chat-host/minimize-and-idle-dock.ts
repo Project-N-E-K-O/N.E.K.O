@@ -1,5 +1,5 @@
 /**
- * app-react-chat-window/minimize-and-idle-dock.js
+ * frontend/app-shell/src/chat-host/minimize-and-idle-dock.ts
  * Host-side controller for the exported React chat window.
  *
  * Contract copied from the original entrypoint:
@@ -9,17 +9,33 @@
  * - Exposes a stable bridge for host code / IPC adapters
  * Load all parts in filename order; this is a classic global script (no import/export).
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+declare const _isAnyNekoIdleCat1PlaygroundDropActive: (() => boolean) | undefined;
+
+function getDefaultWindow(): any {
+    if (typeof window !== 'undefined') return window;
+    return globalThis as any;
+}
+
+function getDefaultDocument(targetWindow: any): any {
+    if (targetWindow && targetWindow.document) return targetWindow.document;
+    if (typeof document !== 'undefined') return document;
+    return null;
+}
+
+export function initMinimizeAndIdleDock(targetWindow?: any, targetDocument?: any): void {
+    const window: any = targetWindow || getDefaultWindow();
+    const document: any = targetDocument || getDefaultDocument(window);
     window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+    const I: any = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     // 网页/手机：毛线球直径 51；同窗的桌面聊天页和条里那颗一样大（58，不再按屏幕缩放）。
     I.MINIMIZED_SIZE = (typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()) ? 58 : 51;
     var ELECTRON_CHAT_MINIMIZED_FALLBACK_WINDOW_SIZE = 83; // chat.html BALL fallback: 51px visible ball + transparent carrier
     I.MINIMIZED_DOWN_OFFSET = 24;     // 放大后整体下移，更贴近猫 GIF
     I.isMinimizeTransitioning = false;
-    var activeAnimationCleanup = null; // 当前进行中动画的清理函数
+    var activeAnimationCleanup: any = null; // 当前进行中动画的清理函数
     // 同窗的桌面聊天页（bootstrap-state-and-geometry.js）；没有这两个判断的老宿主按原来的桌面判断走。
     function isSameWindowHost() {
         return typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
@@ -29,7 +45,7 @@
         return !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow());
     }
     I.pendingChatSurfaceMode = null;
-    var pendingMinimizedSurfaceCommit = null;
+    var pendingMinimizedSurfaceCommit: any = null;
     var shellMinimizedApplied = false;
 
     function isSurfaceMinimized() {
@@ -45,7 +61,7 @@
         return !!I.minimized;
     }
 
-    function commitSurfaceMode(mode, options) {
+    function commitSurfaceMode(mode: any, options: any) {
         if (I.shellStateMachine && typeof I.shellStateMachine.commitLocalSurfaceMode === 'function') {
             return I.shellStateMachine.commitLocalSurfaceMode(mode, options);
         }
@@ -58,7 +74,7 @@
     // 从小球回到条：等条画出第一帧（onCompactUnfoldPainted）再放开形态锁；没等到就按这个时长兜底。
     var COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS = 400;
     var compactUnfoldSeq = 0;
-    var finishCompactUnfoldTakeover = null;
+    var finishCompactUnfoldTakeover: any = null;
     I.compactUnfoldFrom = null;
     I.handleCompactUnfoldPainted = function handleCompactUnfoldPainted() {
         if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
@@ -192,7 +208,7 @@
     }
     I.isAudioMessageActive = isAudioMessageActive;
 
-    function finishIdleDockMinimize(shell) {
+    function finishIdleDockMinimize(shell: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return;
@@ -205,7 +221,7 @@
         applyIdleDockPosition();
     }
 
-    function scheduleIdleDockMinimizeFallback(shell) {
+    function scheduleIdleDockMinimizeFallback(shell: any) {
         if (!shell) return;
         var observer = I.idleDockMinimizeObserver;
         window.setTimeout(function () {
@@ -269,7 +285,7 @@
         return bridge;
     }
 
-    function normalizeElectronRect(rect) {
+    function normalizeElectronRect(rect: any) {
         if (!rect || typeof rect !== 'object') return null;
         var left = Number(rect.left);
         var top = Number(rect.top);
@@ -283,7 +299,7 @@
         return { left: left, top: top, width: width, height: height };
     }
 
-    function normalizeElectronWindowBoundsRect(bounds) {
+    function normalizeElectronWindowBoundsRect(bounds: any) {
         if (!bounds || typeof bounds !== 'object') return null;
         var left = Number.isFinite(Number(bounds.left)) ? Number(bounds.left) : Number(bounds.x);
         var top = Number.isFinite(Number(bounds.top)) ? Number(bounds.top) : Number(bounds.y);
@@ -308,7 +324,7 @@
         };
     }
 
-    function rememberElectronIdleDockBounds(bounds) {
+    function rememberElectronIdleDockBounds(bounds: any) {
         var rect = normalizeElectronWindowBoundsRect(bounds);
         if (!rect) return null;
         I.electronIdleDockCurrentBounds = {
@@ -320,7 +336,7 @@
         return I.electronIdleDockCurrentBounds;
     }
 
-    function isElectronChatWindowCollapsed(bridge) {
+    function isElectronChatWindowCollapsed(bridge: any) {
         if (!bridge || typeof bridge.isCollapsed !== 'function') return false;
         try {
             return !!bridge.isCollapsed();
@@ -339,7 +355,7 @@
         'full-selected'
     ];
 
-    function isElectronChatIdleTargetAvailable(bridge) {
+    function isElectronChatIdleTargetAvailable(bridge: any) {
         var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
         if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
             var snap = typeof proto.getLatestSnapshot === 'function' ? proto.getLatestSnapshot() : null;
@@ -390,7 +406,7 @@
         return typeof I.isHostDragActive === 'function' && I.isHostDragActive();
     }
 
-    function noteElectronChatIdleTargetAvailability(available, forceNewEpoch) {
+    function noteElectronChatIdleTargetAvailability(available: any, forceNewEpoch: any) {
         var nextAvailable = available === true;
         if (forceNewEpoch || I.electronChatIdleTargetAvailable !== nextAvailable) {
             I.electronChatIdleTargetAvailabilityEpoch =
@@ -400,7 +416,7 @@
         return nextAvailable;
     }
 
-    function getElectronChatIdleTargetAvailabilityEpoch(bridge) {
+    function getElectronChatIdleTargetAvailabilityEpoch(bridge: any) {
         var bridgeEpoch = 0;
         if (bridge && typeof bridge.getIdleTargetAvailabilityEpoch === 'function') {
             try {
@@ -416,7 +432,7 @@
         ].join(':');
     }
 
-    function getElectronChatMinimizedStateSignature(minimizedState, rect) {
+    function getElectronChatMinimizedStateSignature(minimizedState: any, rect: any) {
         if (!minimizedState || !rect) return '0';
         return [
             '1',
@@ -437,7 +453,7 @@
         return sequence;
     }
 
-    function dispatchElectronChatIdleTargetUnavailable(reason) {
+    function dispatchElectronChatIdleTargetUnavailable(reason: any) {
         if (I.electronChatMinimizedStateSignature === 'unavailable') return;
         var now = Date.now();
         I.electronChatMinimizedStateSignature = 'unavailable';
@@ -456,7 +472,7 @@
         }));
     }
 
-    function getElectronChatMinimizedScreenRect(windowRect) {
+    function getElectronChatMinimizedScreenRect(windowRect: any) {
         // GNOME Wayland 的 Chat 是工作区大小的透明载体；真实毛球位置由 preload 发布。
         var renderedBallRect = normalizeElectronWindowBoundsRect(
             window.__nekoMinimizedChatBallScreenRect
@@ -476,7 +492,7 @@
         };
     }
 
-    function dispatchElectronChatMinimizedState(reason) {
+    function dispatchElectronChatMinimizedState(reason: any) {
         if (!I.isElectronChatWindow()) return;
         var bridge = window.nekoChatWindow;
         if (!bridge || typeof bridge.getBounds !== 'function') return;
@@ -579,7 +595,7 @@
         }
 
         var requestAvailabilityEpoch = getElectronChatIdleTargetAvailabilityEpoch(bridge);
-        bridge.getBounds().then(function (bounds) {
+        bridge.getBounds().then(function (bounds: any) {
             // getBounds 是异步 IPC。托盘关闭或展开可能发生在请求与回调之间；
             // 回调必须复核实时状态，否则这条迟到消息会用更新的 timestamp 复活旧毛线球。
             if (!noteElectronChatIdleTargetAvailability(isElectronChatIdleTargetAvailable(bridge), false)) {
@@ -623,7 +639,7 @@
         }).catch(function () {});
     }
 
-    function scheduleElectronChatMinimizedState(reason) {
+    function scheduleElectronChatMinimizedState(reason: any) {
         if (!I.isElectronChatWindow()) return;
         // 非 poll 触发（pointer/resize/init/sync）说明状态可能真的在变：
         // 接下来 ~3s 保持 500ms 满频轮询，覆盖拖拽后主进程 snap 动画收尾。
@@ -679,7 +695,7 @@
         });
     }
 
-    function clampElectronDockBounds(bounds, workArea) {
+    function clampElectronDockBounds(bounds: any, workArea: any) {
         if (!bounds) return null;
         var area = workArea && Number.isFinite(Number(workArea.x)) && Number.isFinite(Number(workArea.y))
             ? workArea
@@ -694,7 +710,7 @@
         };
     }
 
-    function electronVisibleYarnRectToWindowBounds(rect, carrierRect) {
+    function electronVisibleYarnRectToWindowBounds(rect: any, carrierRect: any) {
         if (!rect || typeof rect !== 'object') return null;
         var normalized = normalizeElectronRect({
             left: Number.isFinite(Number(rect.left)) ? rect.left : rect.x,
@@ -720,7 +736,7 @@
         };
     }
 
-    async function applyElectronCat1PairMoveBounds(bounds, options) {
+    async function applyElectronCat1PairMoveBounds(bounds: any, options: any) {
         var force = !!(options && options.force);
         var reason = options && typeof options.reason === 'string' && options.reason
             ? options.reason
@@ -754,7 +770,7 @@
         }
     }
 
-    I.scheduleElectronCat1PairMoveBounds = function scheduleElectronCat1PairMoveBounds(bounds, options) {
+    I.scheduleElectronCat1PairMoveBounds = function scheduleElectronCat1PairMoveBounds(bounds: any, options: any) {
         var force = !!(options && options.force);
         var reason = options && typeof options.reason === 'string' && options.reason
             ? options.reason
@@ -785,7 +801,7 @@
         });
     }
 
-    function isElectronIdleDockCurrent(generation) {
+    function isElectronIdleDockCurrent(generation: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return false;
@@ -809,7 +825,7 @@
         I.electronIdleDockPositionSeq += 1;
     }
 
-    function isElectronIdleDockPositionCurrent(positionSeq) {
+    function isElectronIdleDockPositionCurrent(positionSeq: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return false;
@@ -817,7 +833,7 @@
         return positionSeq === I.electronIdleDockPositionSeq && I.electronIdleDockActive && I.electronIdleDockDesired;
     }
 
-    function isElectronIdleDockExitCurrent(generation) {
+    function isElectronIdleDockExitCurrent(generation: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return false;
@@ -832,7 +848,7 @@
         }
     }
 
-    function setElectronIdleDockTargetRect(targetRect) {
+    function setElectronIdleDockTargetRect(targetRect: any) {
         I.electronIdleDockLastScreenRect = targetRect;
         I.electronIdleDockPositionSeq += 1;
     }
@@ -879,7 +895,7 @@
 
         var width = Math.max(1, Math.round(Number(bounds.width)));
         var height = Math.max(1, Math.round(Number(bounds.height)));
-        var nextBounds = {
+        var nextBounds: any = {
             x: Math.round(targetRect.left - width - I.HOME_IDLE_DOCK_GAP),
             y: Math.round(targetRect.top + (targetRect.height - height) / 2),
             width: width,
@@ -939,7 +955,7 @@
         }
     }
 
-    function scheduleElectronIdleDockRetry(generation) {
+    function scheduleElectronIdleDockRetry(generation: any) {
         if (I.electronIdleDockRetryTimer || !I.electronIdleDockLastScreenRect || !isElectronIdleDockCurrent(generation)) return;
         I.electronIdleDockRetryTimer = window.setTimeout(function () {
             I.electronIdleDockRetryTimer = 0;
@@ -953,24 +969,24 @@
         return I.electronIdleDockActive || I.electronIdleDockEntering || I.electronIdleDockDesired || I.electronIdleDockRetryTimer;
     }
 
-    function shouldIgnoreElectronIdleDockInactiveViewportResize(detail, activeTier) {
+    function shouldIgnoreElectronIdleDockInactiveViewportResize(detail: any, activeTier: any) {
         return !!(detail && detail.reason === 'viewport-resize' && !activeTier);
     }
 
-    function shouldIgnoreElectronIdleDockTransientDragHide(detail) {
+    function shouldIgnoreElectronIdleDockTransientDragHide(detail: any) {
         if (!detail || detail.visible) return false;
         return detail.reason === 'return-ball-drag-start'
             || detail.reason === 'return-ball-drag-active'
             || detail.reason === 'return-ball-dragging';
     }
 
-    function waitElectronIdleDockCommitRetry(delayMs) {
+    function waitElectronIdleDockCommitRetry(delayMs: any) {
         return new Promise(function (resolve) {
             setTimeout(resolve, Math.max(0, delayMs || 0));
         });
     }
 
-    async function commitElectronIdleDockCollapsedBounds(bridge, bounds, generation) {
+    async function commitElectronIdleDockCollapsedBounds(bridge: any, bounds: any, generation: any) {
         if (!bridge || !bounds || !isElectronIdleDockExitCurrent(generation)) return false;
         if (typeof bridge.idleDockCommitCollapsedBounds === 'function') {
             for (var attempt = 0; attempt < 4; attempt += 1) {
@@ -998,7 +1014,7 @@
         return false;
     }
 
-    async function enterElectronIdleDock(screenRect) {
+    async function enterElectronIdleDock(screenRect: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return;
@@ -1122,7 +1138,7 @@
         scheduleElectronChatMinimizedState('idle-dock-enter');
     }
 
-    I.exitElectronIdleDock = async function exitElectronIdleDock(options) {
+    I.exitElectronIdleDock = async function exitElectronIdleDock(options: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return;
@@ -1203,7 +1219,7 @@
         await restoreElectronIdleDockSavedBounds(bridge, savedBounds, triggeredCollapse, exitGeneration);
     }
 
-    async function restoreElectronIdleDockSavedBounds(bridge, savedBounds, triggeredCollapse, exitGeneration) {
+    async function restoreElectronIdleDockSavedBounds(bridge: any, savedBounds: any, triggeredCollapse: any, exitGeneration: any) {
         if (!isElectronIdleDockExitCurrent(exitGeneration)) return;
         if (triggeredCollapse && typeof bridge.idleDockExpand === 'function') {
             try {
@@ -1218,7 +1234,7 @@
         scheduleElectronChatMinimizedState('idle-dock-exit');
     }
 
-    I.handleElectronIdleReturnBallState = function handleElectronIdleReturnBallState(detail) {
+    I.handleElectronIdleReturnBallState = function handleElectronIdleReturnBallState(detail: any) {
         if (!I.isElectronChatWindow()) return;
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
@@ -1330,7 +1346,7 @@
     }
 
     // Exit idle-dock: restore position and un-minimize if idle-dock triggered it.
-    I.exitIdleDock = function exitIdleDock(options) {
+    I.exitIdleDock = function exitIdleDock(options: any) {
         if (I.isIdleDockPlaygroundBlocked()) {
             I.suspendIdleDockForPlayground();
             return;
@@ -1440,7 +1456,7 @@
         return targetRect;
     }
 
-    function getMinimizedTargetFromCompactAnchor(anchorRect) {
+    function getMinimizedTargetFromCompactAnchor(anchorRect: any) {
         anchorRect = I.normalizeCompactDomRect(anchorRect);
         if (!anchorRect) return null;
         return {
@@ -1467,7 +1483,7 @@
     // compact 折叠时，优先锚定到 React frame 内的毛线球按钮中心；React 在切到 minimized
     // 后会卸载 compact surface，所以点击入口要先记录 target rect。拿不到 target rect 时才退回
     // shell 左下角 fallback。
-    function getMinimizedTarget(rect) {
+    function getMinimizedTarget(rect: any) {
         // 同窗页面重载后按状态直接画球：落点由 openWindow 指定（视图正中）。
         var sameWindowTarget = I.sameWindowMinimizedTargetOverride;
         I.sameWindowMinimizedTargetOverride = null;
@@ -1558,7 +1574,7 @@
         return I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode) === 'full';
     }
 
-    I.applyMinimizedBallSkin = function applyMinimizedBallSkin(ballIcon) {
+    I.applyMinimizedBallSkin = function applyMinimizedBallSkin(ballIcon: any) {
         var legacyFull = isLegacyFullMinimizedBall();
         if (ballIcon) {
             if (I.idleCatPlaygroundYarnSkinActive) {
@@ -1620,15 +1636,15 @@
     var NEKOPOWER_ASK_BADGE_CLASS = 'react-chat-minimized-ask-badge';
     var BALL_RECENT_DONE_TTL_MS = 30000;
     var BALL_PREVIEW_MAX_ITEMS = 3;
-    var ballTrackedTasks = [];
+    var ballTrackedTasks: any = [];
     var ballReadFailedKeys = Object.create(null);
     var ballClearedDoneKeys = Object.create(null);
     var ballRecentDoneTimes = Object.create(null);
-    var ballRecentDoneTimer = null;
+    var ballRecentDoneTimer: any = null;
     var lastDispatchedBallBadgeSignature = '';
     var lastNotifiedPreviewSignature = '';
 
-    function interpolateBadgeText(template, vars) {
+    function interpolateBadgeText(template: any, vars: any) {
         var result = String(template || '');
         Object.keys(vars || {}).forEach(function (name) {
             result = result
@@ -1642,14 +1658,14 @@
         return I.getI18nText('chat.nekoPowerAskWaitingBadge', '喵能力在等你回话');
     }
 
-    function truncateBadgeLine(raw, maxLen) {
+    function truncateBadgeLine(raw: any, maxLen: any) {
         if (typeof raw !== 'string') return '';
         var clean = raw.replace(/\s+/g, ' ').trim();
         if (!clean) return '';
         return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
     }
 
-    function resolvePreviewDetailRef(task, subItem) {
+    function resolvePreviewDetailRef(task: any, subItem: any) {
         var target = subItem || task;
         if (!target || typeof target !== 'object') return null;
         if (target.commission_ref && typeof target.commission_ref === 'object' && target.commission_ref.page) {
@@ -1669,7 +1685,7 @@
         if (rawType !== 'task_agent' && !task.familiar && !task.has_plan && !task.has_artifacts) {
             return null;
         }
-        var ref = {
+        var ref: Record<string, any> = {
             page: 'commission',
             commission: id,
             tab: (task.has_plan === true || (task.question && task.question.plan_approval === true)) ? 'plan' : 'overview'
@@ -1680,7 +1696,7 @@
         return ref;
     }
 
-    function resolvePreviewFamiliarTitle(task, subItem) {
+    function resolvePreviewFamiliarTitle(task: any, subItem: any) {
         if (subItem) {
             var subName = typeof subItem.name === 'string' ? subItem.name.trim() : '';
             if (subName) return truncateBadgeLine(subName, 24);
@@ -1702,7 +1718,7 @@
         return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
     }
 
-    function resolveTaskOutcomeBrief(task) {
+    function resolveTaskOutcomeBrief(task: any) {
         if (!task || typeof task !== 'object') return '';
         if (window.AgentHUD && typeof window.AgentHUD._resolveTaskOutcomeText === 'function') {
             var resolved = window.AgentHUD._resolveTaskOutcomeText(task);
@@ -1735,7 +1751,7 @@
         return rawBrief;
     }
 
-    function extractQuestionPreviewLine(question) {
+    function extractQuestionPreviewLine(question: any) {
         if (!question || typeof question !== 'object') return '';
         if (window.NekoPowerAsk && typeof window.NekoPowerAsk.view === 'function') {
             try {
@@ -1753,15 +1769,15 @@
             : '';
     }
 
-    function failKeyOf(task) {
+    function failKeyOf(task: any) {
         return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || task.status || '');
     }
 
-    function doneKeyOf(task) {
+    function doneKeyOf(task: any) {
         return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || 'completed');
     }
 
-    function terminalSeenKeyOf(task) {
+    function terminalSeenKeyOf(task: any) {
         if (!task || typeof task !== 'object' || !task.id) return '';
         if (task.status === 'failed' || task.status === 'blocked') {
             return 'fail:' + failKeyOf(task);
@@ -1772,7 +1788,7 @@
         return '';
     }
 
-    function attachTerminalSeenKey(item, seenKey) {
+    function attachTerminalSeenKey(item: any, seenKey: any) {
         if (!item || !seenKey) return item;
         try {
             Object.defineProperty(item, '_terminalSeenKey', {
@@ -1786,7 +1802,7 @@
         return item;
     }
 
-    function scheduleRecentDoneExpiry(earliestRemainingMs) {
+    function scheduleRecentDoneExpiry(earliestRemainingMs: any) {
         if (ballRecentDoneTimer) {
             window.clearTimeout(ballRecentDoneTimer);
             ballRecentDoneTimer = null;
@@ -1799,7 +1815,7 @@
         }
     }
 
-    function computeBallBadgeState(nowMs) {
+    function computeBallBadgeState(nowMs?: any) {
         var now = typeof nowMs === 'number' ? nowMs : Date.now();
         var curLanlan = readActiveLanlanFilter();
         var tasks = Array.isArray(ballTrackedTasks) ? ballTrackedTasks : [];
@@ -1808,7 +1824,7 @@
         var runningCount = 0;
         var recentDoneCount = 0;
         var earliestDoneRemaining = Infinity;
-        var previewCandidates = [];
+        var previewCandidates: any = [];
 
         tasks.forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
@@ -1890,7 +1906,7 @@
             }
 
             if (underWay && Array.isArray(task.sub_questions)) {
-                task.sub_questions.forEach(function (sub) {
+                task.sub_questions.forEach(function (sub: any) {
                     if (!sub || typeof sub !== 'object' || !sub.id || !sub.question || typeof sub.question !== 'object') return;
                     waitingCount += 1;
                     var subFam = resolvePreviewFamiliarTitle(task, sub);
@@ -1933,8 +1949,8 @@
             badgeText = '✓';
         }
 
-        previewCandidates.sort(function (a, b) { return a.priority - b.priority; });
-        var tasksPreview = previewCandidates.slice(0, BALL_PREVIEW_MAX_ITEMS).map(function (entry) { return entry.item; });
+        previewCandidates.sort(function (a: any, b: any) { return a.priority - b.priority; });
+        var tasksPreview = previewCandidates.slice(0, BALL_PREVIEW_MAX_ITEMS).map(function (entry: any) { return entry.item; });
 
         var label = '';
         if (mode !== 'none') {
@@ -1986,7 +2002,7 @@
         };
     }
 
-    function ensureNekoPowerAskBadge(shell) {
+    function ensureNekoPowerAskBadge(shell: any) {
         var badge = shell.querySelector('.' + NEKOPOWER_ASK_BADGE_CLASS);
         if (badge) return badge;
         badge = document.createElement('span');
@@ -2001,13 +2017,13 @@
     // static/css/agent-task-hud.css 的 .nkh-mark）。等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，
     // 办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号（悬浮窗里也不挂）。几件事、什么事写在预览气泡最上面，
     // 记号本身不再弹悬停提示（以前那条提示会压在气泡上）。桌面壳的小球照旧收 badge_text。
-    var BALL_MARK_OF_MODE = { waiting: 'ask', failed: 'failed', done: 'done' };
-    var BALL_MARK_SVG = {
+    var BALL_MARK_OF_MODE: Record<string, string> = { waiting: 'ask', failed: 'failed', done: 'done' };
+    var BALL_MARK_SVG: Record<string, string> = {
         ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
         failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>'
     };
 
-    function applyBallBadgeDom(state) {
+    function applyBallBadgeDom(state: any) {
         var shell = I.getShell();
         if (!shell) return;
         var kind = BALL_MARK_OF_MODE[state.mode] || '';
@@ -2033,10 +2049,10 @@
         }
     }
 
-    function markBallBadgeSeenInternal(seenTerminalKeys) {
+    function markBallBadgeSeenInternal(seenTerminalKeys?: any) {
         var mutated = false;
         var curLanlan = readActiveLanlanFilter();
-        var allowedKeys = null;
+        var allowedKeys: any = null;
         if (Array.isArray(seenTerminalKeys)) {
             allowedKeys = Object.create(null);
             seenTerminalKeys.forEach(function (key) {
@@ -2067,7 +2083,7 @@
         return mutated;
     }
 
-    function refreshBallBadgeAndNotify(forceEmit) {
+    function refreshBallBadgeAndNotify(forceEmit: any) {
         var state = computeBallBadgeState();
         I.ballBadgeState = state;
         applyBallBadgeDom(state);
@@ -2112,13 +2128,13 @@
         return list;
     };
 
-    I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys) {
+    I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys: any) {
         if (markBallBadgeSeenInternal(seenTerminalKeys)) {
             refreshBallBadgeAndNotify(false);
         }
     };
 
-    I.syncAgentTaskBadge = function syncAgentTaskBadge(tasks) {
+    I.syncAgentTaskBadge = function syncAgentTaskBadge(tasks: any) {
         if (Array.isArray(tasks)) {
             ballTrackedTasks = tasks.slice();
         } else if (window._agentTaskMap && typeof window._agentTaskMap.values === 'function') {
@@ -2144,7 +2160,7 @@
     };
 
     // 作为 React 的宿主回调（z.function 校验返回值为 void），不能有返回值。
-    I.handleNekoPowerAskWaitingChange = function handleNekoPowerAskWaitingChange(waiting) {
+    I.handleNekoPowerAskWaitingChange = function handleNekoPowerAskWaitingChange(waiting: any) {
         var next = waiting === true;
         var changed = next !== I.nekoPowerAskWaiting;
         I.nekoPowerAskWaiting = next;
@@ -2160,7 +2176,7 @@
         }
     };
 
-    window.addEventListener('neko:agent-tasks-updated', function (event) {
+    window.addEventListener('neko:agent-tasks-updated', function (event: any) {
         var detail = event && event.detail ? event.detail : null;
         I.syncAgentTaskBadge(detail && Array.isArray(detail.tasks) ? detail.tasks : null);
     });
@@ -2171,7 +2187,7 @@
         refreshBallBadgeAndNotify(true);
     });
 
-    I.setCompactChatState = function setCompactChatState(nextCompactChatState) {
+    I.setCompactChatState = function setCompactChatState(nextCompactChatState: any) {
         var normalized = I.normalizeCompactChatState(nextCompactChatState);
         if (normalized === 'input' && (I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked())) {
             return I.getCurrentCompactChatState();
@@ -2188,7 +2204,7 @@
         return normalized;
     }
 
-    function nextTutorialChatRequestId(prefix) {
+    function nextTutorialChatRequestId(prefix: any) {
         I.tutorialChatRequestSeq += 1;
         return prefix + '-' + Date.now() + '-' + I.tutorialChatRequestSeq;
     }
@@ -2203,7 +2219,7 @@
         }
     };
 
-    I.restoreHomeTutorialCompactChatState = function restoreHomeTutorialCompactChatState(releaseSnapshot) {
+    I.restoreHomeTutorialCompactChatState = function restoreHomeTutorialCompactChatState(releaseSnapshot: any) {
         if (I.homeTutorialCompactChatStateSnapshot === null) {
             return false;
         }
@@ -2214,7 +2230,7 @@
         return true;
     };
 
-    function restoreHomeTutorialCompactStateAfterToolClose(closingTool) {
+    function restoreHomeTutorialCompactStateAfterToolClose(closingTool: any) {
         if (!isHomeTutorialCompactOverrideActive()) {
             return false;
         }
@@ -2231,7 +2247,7 @@
         return I.restoreHomeTutorialCompactChatState(false);
     }
 
-    I.setAvatarToolMenuOpen = function setAvatarToolMenuOpen(open, reason) {
+    I.setAvatarToolMenuOpen = function setAvatarToolMenuOpen(open: any, reason: any) {
         if (open === true && I.getCurrentChatSurfaceMode() === 'compact') {
             if (isHomeTutorialCompactOverrideActive()) {
                 I.captureHomeTutorialCompactChatState();
@@ -2250,7 +2266,7 @@
         return true;
     }
 
-    I.setCompactToolFanOpen = function setCompactToolFanOpen(open, reason) {
+    I.setCompactToolFanOpen = function setCompactToolFanOpen(open: any, reason: any) {
         if (open === true && I.getCurrentChatSurfaceMode() === 'compact') {
             if (isHomeTutorialCompactOverrideActive()) {
                 I.captureHomeTutorialCompactChatState();
@@ -2291,7 +2307,7 @@
         return true;
     }
 
-    I.setChatSurfaceMode = function setChatSurfaceMode(nextMode) {
+    I.setChatSurfaceMode = function setChatSurfaceMode(nextMode: any) {
         var options = arguments.length > 1 ? arguments[1] : null;
         var transitionOptions = options && typeof options === 'object' ? options : {};
         var normalized = I.coerceChatSurfaceModeForHost(nextMode);
@@ -2450,7 +2466,7 @@
         return normalized;
     }
 
-    I._handleIdleCat1PlaygroundYarnRequest = function _handleIdleCat1PlaygroundYarnRequest(event) {
+    I._handleIdleCat1PlaygroundYarnRequest = function _handleIdleCat1PlaygroundYarnRequest(event: any) {
         // The desktop Pet already sends this request through main to the compact
         // preload, which waits for the native transition to unlock.
         var detail = event && event.detail;
@@ -2470,7 +2486,7 @@
         }
     }
 
-    I._handleIdleCat1PlaygroundYarnActivate = function _handleIdleCat1PlaygroundYarnActivate(event) {
+    I._handleIdleCat1PlaygroundYarnActivate = function _handleIdleCat1PlaygroundYarnActivate(event: any) {
         var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
         // Desktop owns this activation through the trusted Pet → main → chat
         // IPC path. The BroadcastChannel copy is still needed by Web, but if
@@ -2478,7 +2494,7 @@
         // RESTORE_COMPLETE/ACK never closes the native handoff.
         if (window.__NEKO_DESKTOP_RUNTIME__ && detail.via === 'broadcast-channel') return false;
         var activationId = typeof detail.activationId === 'string' ? detail.activationId : '';
-        var acknowledge = function (confirmed) {
+        var acknowledge = function (confirmed: any) {
             if (!activationId || window.__NEKO_DESKTOP_RUNTIME__) return;
             setTimeout(function () {
                 window.dispatchEvent(new CustomEvent('neko:idle-cat1-playground-yarn-activation-ack', {
@@ -2503,7 +2519,7 @@
         return true;
     }
 
-    I._handleIdleCat1PlaygroundState = function _handleIdleCat1PlaygroundState(event) {
+    I._handleIdleCat1PlaygroundState = function _handleIdleCat1PlaygroundState(event: any) {
         var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
         var wasYarnSkinActive = I.idleCatPlaygroundYarnSkinActive;
         I.idleCatPlaygroundActive = detail.active === true;
@@ -2552,7 +2568,8 @@
         I.setChatSurfaceMode(targetMode, pendingSurfaceMode.transitionOptions);
     }
 
-    function setMinimized(nextMinimized) {
+    function setMinimized(nextMinimized: any, ...args: any[]): void;
+    function setMinimized(nextMinimized: any) {
         var options = arguments.length > 1 ? arguments[1] : null;
         var transitionOptions = options && typeof options === 'object' ? options : {};
         var shell = I.getShell();
@@ -2606,7 +2623,7 @@
             }
 
             var compactExpandHandled = false;
-            var compactExpandTimer = null;
+            var compactExpandTimer: any = null;
             var finishCompactExpand = function () {
                 if (compactExpandHandled) return;
                 compactExpandHandled = true;
@@ -2704,7 +2721,7 @@
             void shell.offsetHeight; // 强制 reflow
 
             var handled = false;
-            var collapseTimer = null;
+            var collapseTimer: any = null;
             var collapseScaleFrame = 0;
             var collapseScaleInnerFrame = 0;
             function cancelCollapseScaleFrames() {
@@ -2760,7 +2777,7 @@
                 I.isMinimizeTransitioning = false;
                 flushPendingChatSurfaceModeIfNeeded();
             };
-            var onEnd = function (e) {
+            var onEnd = function (e: any) {
                 if (e.target !== shell || e.propertyName !== 'transform') return;
                 finishCollapse();
             };
@@ -2905,7 +2922,7 @@
 
             // 动画结束后清理
             var expandHandled = false;
-            var expandTimer = null;
+            var expandTimer: any = null;
             var finishExpand = function () {
                 if (expandHandled) return;
                 expandHandled = true;
@@ -2948,7 +2965,7 @@
                     I.syncCompactSurfaceAnchor();
                 });
             };
-            var onExpandEnd = function (e) {
+            var onExpandEnd = function (e: any) {
                 if (e.target !== shell || e.propertyName !== 'transform') return;
                 finishExpand();
             };
@@ -2999,7 +3016,7 @@
         );
     };
 
-    I.applyMinimizedShellState = function applyMinimizedShellState(nextMinimized, options) {
+    I.applyMinimizedShellState = function applyMinimizedShellState(nextMinimized: any, options: any) {
         var opts = options && typeof options === 'object' ? options : null;
         if (opts && opts.forceReconcile === true) {
             cancelActiveAnimation();
@@ -3140,7 +3157,7 @@
     function refetchGalgameOptionsAfterOpen() {
         if (!I.state.galgameModeEnabled) return;
         var seqAtOpen = I.state._galgameRequestSeq;
-        I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+        I.waitForAssistantBubblesFlushed(2000).then(function (drainResult: any) {
             if (drainResult && drainResult.cancelled === true) {
                 if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
                     I.handleCancelledGalgameBubbleWait(seqAtOpen);
@@ -3159,7 +3176,7 @@
 
     // 全部 6+ 路并发打开统一经 ChatWindowLaunchCoordinator (bootstrap-03-launch-coordinator.js)
     // 裁决合并与首帧闭包，不再在本地维护孤立的首启折叠消费标记。
-    I.openWindow = function openWindow(options) {
+    I.openWindow = function openWindow(options: any) {
         if (I.launchCoordinator && typeof I.launchCoordinator.openWindow === 'function') {
             return I.launchCoordinator.openWindow(options);
         }
@@ -3252,7 +3269,7 @@
         });
     }
 
-    window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', function (event) {
+    window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', function (event: any) {
         var hidden = !!(event && event.detail && event.detail.hidden);
         if (I.launchCoordinator && typeof I.launchCoordinator.handleModelManagerHiddenChange === 'function') {
             I.launchCoordinator.handleModelManagerHiddenChange(hidden);
@@ -3266,7 +3283,7 @@
         return authoritativeCloseTeardownOwed;
     };
 
-    function performAuthoritativeHideTeardown(overlay) {
+    function performAuthoritativeHideTeardown(overlay: any) {
         if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeHideTeardown === 'function') {
             I.launchCoordinator.notifyAuthoritativeHideTeardown();
         } else if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
@@ -3301,7 +3318,7 @@
         }
     }
 
-    function reconcileAuthoritativeSnapshotToDom(change) {
+    function reconcileAuthoritativeSnapshotToDom(change: any) {
         if (!change || change.kind !== 'authoritative-snapshot') return;
         // Keep minimized ball diameter synced to authoritative hostKind (58 for same-window, 51 otherwise).
         I.MINIMIZED_SIZE = isSameWindowHost() ? 58 : 51;
@@ -3444,17 +3461,17 @@
     }
     var idleDockSurfaceProto = I.surfaceProtocol || (typeof window !== 'undefined' && window.nekoChatSurfaceProtocol) || null;
     if (idleDockSurfaceProto && typeof idleDockSurfaceProto.subscribe === 'function') {
-        idleDockSurfaceProto.subscribe(function (snapshot) {
+        idleDockSurfaceProto.subscribe(function (snapshot: any) {
             if (snapshot && snapshot.hostDragActive === false) {
                 I.resumeDeferredElectronIdleDockPosition();
             }
         });
     } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('neko:chat-surface-state-snapshot', function (event) {
+        window.addEventListener('neko:chat-surface-state-snapshot', function (event: any) {
             if (event && event.detail && event.detail.hostDragActive === false) {
                 I.resumeDeferredElectronIdleDockPosition();
             }
         });
     }
 
-})();
+}

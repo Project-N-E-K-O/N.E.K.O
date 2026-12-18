@@ -2,6 +2,7 @@ const test = require('node:test');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { runMigratedPartInContext } = require(path.resolve(__dirname, '../../static/app-part-test-utils.cjs'));
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -17,13 +18,11 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function legacyDesktopShimSource() {
+function assertTemplateStrippedLegacyShim() {
   const templatePath = path.resolve(__dirname, '../../templates/chat.html');
   const templateSource = fs.readFileSync(templatePath, 'utf8');
   assert(!templateSource.includes('_drawingGuessChatHiddenSnap'),
     'legacy _drawingGuessChatHiddenSnap must be stripped from templates/chat.html');
-  const shimPath = path.resolve(__dirname, '../../static/app/app-react-chat-window/legacy-desktop-shim.js');
-  return fs.readFileSync(shimPath, 'utf8');
 }
 
 function createHarness({
@@ -94,10 +93,8 @@ function createHarness({
     clearTimeout,
   };
   context.globalThis = context;
-  vm.runInNewContext(legacyDesktopShimSource(), context, {
-    filename: 'static/app/app-react-chat-window/legacy-desktop-shim.js',
-    timeout: 5000,
-  });
+  assertTemplateStrippedLegacyShim();
+  runMigratedPartInContext('static/app/app-react-chat-window/legacy-desktop-shim.js', context).initLegacyDesktopShim();
 
   let gameWindowActive = false;
   const shim = windowObj.__appReactChatWindowParts.createLegacyDesktopShim({

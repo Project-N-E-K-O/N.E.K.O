@@ -60,9 +60,9 @@ def main():
     window.nekoLocalMutationSecurity={getMutationHeaders:async()=>({'X-CSRF-Token':'invite-smoke-token'})};
     window.__appReactChatWindowParts={state:{choicePrompt:null,_launchedMiniGameSessionIds:{},_galgameRequestSeq:0,galgameOptions:[]}};
     window.__YuiGuideDirector={extendDirector:methods=>window.inviteGuide=methods};
-    </script><script src="/static/app/app-react-chat-window/geometry-and-messages.js"></script>
-    <script src="/static/tutorial/yui-guide/director/avatar-rounds.js"></script>
-    <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js"></script><script>
+    </script><script src="/static/dist/app-shell/neko-chat-shell.iife.js"></script>
+    <script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-surface"></script>
+    <script src="/static/tutorial/yui-guide/director/avatar-rounds.js"></script><script>
     const I=window.__appReactChatWindowParts;
     let mode=new URLSearchParams(location.search).get('mode')||'full';
     I.getEffectiveComposerHidden=()=>false;
