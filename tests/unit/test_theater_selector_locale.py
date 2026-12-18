@@ -239,6 +239,11 @@ _CAST_STALE_READ_SCENARIO = "async function run() {\n" + _RESPOND_SAVE + r"""
   await respondSave(200, { ok: true, enabled: true, character_id: '' });
   assert.equal(toggle.checked, true, '保存成功后开关保持打开');
   assert.doesNotMatch(element('#theater-inline-feedback').textContent, /保存失败/);
+  // 首次读取在保存开始前被作废：保存结束后补读一次，下拉框才有已安装角色可选。
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: '', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.match(element('#theater-cast-select').textContent, /新猫娘/);
   await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [
     { story_id: 'story_a', title: 'Story A', revision: 2, display_intro: {} },
   ] });
@@ -256,7 +261,6 @@ _CAST_FAILED_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPO
   await respondSave(500, { ok: false, reason: 'numeric_cast_options_save_failed' });
   assert.ok(requests.every(r => !(/character_id=cast_c/.test(r.url))), '失败的选择不得留在请求里');
   assert.equal(select.value, 'cast_b', '保存失败后下拉框回到原角色');
-  assert.match(element('#theater-inline-feedback').textContent, /保存失败/);
   assert.equal(toggle.disabled, true, '重载期间开关保持停用');
   assert.ok(requests.some(r => /\/stories\?character_id=cast_b$/.test(r.url)), '应当按原角色重新读取剧本');
   assert.ok(!requests.some(r => /character_id=cast_c/.test(r.url)), '失败的选择不得留在请求里');
@@ -266,6 +270,10 @@ _CAST_FAILED_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPO
   await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
   await respond(/\/memory\/archives\?story_id=story_a&character_id=cast_b$/, { ok: true, archives: [] });
   await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  for (let i = 0; i < 6; i += 1) await tick();
+  // 重载会清空反馈：失败提示必须在重载结束后仍然可见。
+  assert.equal(element('#theater-inline-feedback').hidden, false, '失败提示不得被重载清掉');
+  assert.match(element('#theater-inline-feedback').textContent, /保存失败/);
   assert.equal(toggle.disabled, false, '重载结束后开关恢复可用');
   element('#theater-start-btn').listeners.click();
   await respond(/\/session\/active\?story_id=story_a&character_id=cast_b$/, { ok: true, session: null });
@@ -273,6 +281,51 @@ _CAST_FAILED_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPO
   const start = requests.find(request => request.url.includes('/session/start'));
   assert.ok(start);
   assert.equal(JSON.parse(start.options.body).character_id, 'cast_b', '开始请求跟随回退后的角色');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_EMPTY_LIST_SCENARIO = r"""async function run() {
+  docListeners.DOMContentLoaded();
+  // 没有已安装剧本：列表先返回且为空，开关读取随后带回记住的登台角色。
+  await respond(/\/stories$/, { ok: true, character_id: 'cat_a', stories: [] });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  // 列表虽然为空，但已经按当前角色提交过，必须按登台角色重读，否则页面绑定与下拉框错位。
+  await respond(/\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  await respond(/\/memory\/stories\?character_id=cast_b$/, { ok: true, character_id: 'cast_b', stories: [] });
+  assert.ok(!requests.some(r => /character_id=cat_a/.test(r.url)), '重读不得再用当前角色');
+  assert.equal(element('#theater-inline-feedback').hidden, true, '按登台角色重读不得报错');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+_CAST_READ_DURING_SAVE_SCENARIO = "async function run() {\n" + _CAST_LOADING + _RESPOND_SAVE + r"""
+  // 保存期间切了猫娘：这次读取在 POST 返回前完成，带回的是保存前的绑定，不得写回页面。
+  select.value = 'cast_c';
+  select.listeners.change.call(select);
+  window.dispatchEvent({ type: 'message', origin: window.location.origin, data: { action: 'catgirl_switched' } });
+  await respond(/\/cast\/options$/, { ok: true, enabled: true, character_id: 'cast_b', characters: [
+    { character_id: 'cast_b', name: '新猫娘' },
+  ] });
+  assert.equal(select.value, 'cast_c', '保存期间完成的读取不得改写页面绑定');
+  await respondSave(200, { ok: true, enabled: true, character_id: 'cast_c' });
+  assert.equal(select.value, 'cast_c', '保存成功后页面保持提交值');
+  assert.ok(requests.some(r => /\/stories\?character_id=cast_c$/.test(r.url)), '保存成功后按新角色重读列表');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+_CAST_ACTIVE_SCENARIO = "async function run() {\n" + _CAST_LOADING.replace(
+    "{ ok: true, session: null }",
+    "{ ok: true, session: { session_id: 'session_a', status: 'active', revision: 3 } }",
+) + r"""
+  // 舞台正在演这场戏：此时改选登台角色会让结束回执按新绑定去查而丢失，两个控件保持停用。
+  assert.equal(toggle.disabled, true, '演出进行中开关保持停用');
+  assert.equal(select.disabled, true, '演出进行中下拉框保持停用');
 }
 run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -301,3 +354,15 @@ def test_selector_ignores_a_cast_options_read_that_predates_the_save():
 
 def test_selector_reloads_for_the_previous_character_when_the_save_fails():
     _run_node(_OPTIONS_HARNESS + _CAST_FAILED_SAVE_SCENARIO)
+
+
+def test_selector_reloads_an_empty_list_for_the_remembered_cast_character():
+    _run_node(_OPTIONS_HARNESS + _CAST_EMPTY_LIST_SCENARIO)
+
+
+def test_selector_ignores_a_cast_options_read_that_lands_during_the_save():
+    _run_node(_OPTIONS_HARNESS + _CAST_READ_DURING_SAVE_SCENARIO)
+
+
+def test_selector_keeps_the_cast_controls_locked_while_a_session_runs():
+    _run_node(_OPTIONS_HARNESS + _CAST_ACTIVE_SCENARIO)

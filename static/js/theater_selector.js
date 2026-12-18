@@ -202,6 +202,12 @@
         var toggle = $('theater-cast-toggle');
         var select = $('theater-cast-select');
         if (!toggle || !select) return;
+        // 舞台上正在演一场，或还有结束回执待处理时，改选登台角色会让回执按新绑定去查而丢失，
+        // 因此这两个控件只在空闲时可用。
+        var locked = Boolean(state.busy) || Boolean(state.pendingEnd)
+            || Boolean(state.session && state.session.status !== 'ended');
+        toggle.disabled = locked;
+        select.disabled = locked;
         toggle.checked = Boolean(state.castEnabled);
         select.hidden = !state.castEnabled;
         if (!state.castEnabled) return;
@@ -221,12 +227,18 @@
     // 读取世代：保存开始和结束时递增，此前或期间发出的读取结果一律作废，
     // 避免晚于用户提交返回的旧读取把开关改回旧值。
     var castOptionsEpoch = 0;
+    // 保存进行中发起的读取同样作废：它们可能在写入落盘前完成，带回来的仍是旧值。
+    var castSaveInFlight = false;
+    // 选项是否已落到页面；保存早于首次读取返回时，保存结束后补读一次，否则下拉只剩“跟随当前角色”。
+    var castOptionsLoaded = false;
+    // 列表按哪一版登台角色提交过（null 表示尚未提交）；空列表也算提交过。
+    var storiesPublishedCastId = null;
     // 返回本次读取是否改变了页面绑定的角色；调用方据此重新读取剧本、进度和档案。
     async function loadCastOptions() {
         var requestEpoch = castOptionsEpoch;
         var result;
         try { result = await requestJson(api.castOptions); } catch (_) { result = { ok: false }; }
-        if (requestEpoch !== castOptionsEpoch) return false;
+        if (castSaveInFlight || requestEpoch !== castOptionsEpoch) return false;
         if (!result || !result.ok || typeof result.enabled !== 'boolean' || !Array.isArray(result.characters)) return false;
         // 服务端已把不再可登台的记忆角色归为未选定，这里直接采用。
         var rememberedId = String(result.character_id || '');
@@ -234,6 +246,7 @@
         state.castEnabled = result.enabled;
         state.castCharacters = result.characters;
         state.castCharacterId = rememberedId;
+        castOptionsLoaded = true;
         renderCast();
         return bindingChanged;
     }
@@ -249,6 +262,7 @@
         state.castCharacterId = submittedCharacterId;
         renderCast();
         castOptionsEpoch += 1;
+        castSaveInFlight = true;
         setBusy(true); setFeedback('');
         var failed = false;
         try {
@@ -265,18 +279,30 @@
             state.castEnabled = previousEnabled;
             state.castCharacterId = previousCharacterId;
             renderCast();
-            setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
         }
         // 保存期间发出的读取也可能早于这次写入，同样作废。
         castOptionsEpoch += 1;
+        castSaveInFlight = false;
+        if (!failed) {
+            // 服务端已确认：把提交值写回页面，保存期间被作废的读取不会留下旧值。
+            state.castEnabled = submittedEnabled;
+            state.castCharacterId = submittedCharacterId;
+            renderCast();
+        }
         // 回退后页面仍绑定原角色：乐观值曾改变绑定时，按乐观值发出的列表请求全部作废并按原角色重读。
         var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
-        if ((!failed && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
+        try {
             // 重载期间控件保持停用，避免用尚未更新的页面绑定开始演绎。
-            try { await reloadStoriesForCharacter(); } finally { setBusy(false); }
-            return;
+            if ((!failed && state.castCharacterId !== previousCharacterId) || (failed && bindingRestored)) {
+                await reloadStoriesForCharacter();
+            }
+            // 首次读取若在保存期间作废，这里补读一次，否则下拉框没有已安装角色可选。
+            if (!castOptionsLoaded) await loadCastOptions();
+        } finally {
+            // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
+            if (failed) setFeedback(t('theater.castOptionsSaveFailed', '登台角色设置保存失败，请重试。'), true);
+            setBusy(false);
         }
-        setBusy(false);
     }
     function renderActions() {
         var kind = sessionKind();
@@ -1532,6 +1558,8 @@
         if (state.castCharacterId !== listCastCharacterId) return loadStories(preferredStoryId, expectedCharacterEpoch);
         state.stories = result.stories;
         state.characterId = String(result.character_id || '');
+        // 列表已按 listCastCharacterId 提交过：空列表同样算提交，调用方据此判断是否要按新绑定重读。
+        storiesPublishedCastId = listCastCharacterId;
         var queryStoryId = new URLSearchParams(window.location.search).get('story_id') || '';
         var requestedStoryId = preferredStoryId || queryStoryId;
         state.storyId = requestedStoryId || String((state.stories[0] || {}).story_id || '');
@@ -1722,8 +1750,11 @@
             saveCastOptions(true, this.value);
         });
         // 开关读取与剧本列表并行；若读取带来记忆中的登台角色，按该角色重读一次列表、进度和档案。
+        // 判据不能用 state.stories.length：没有已安装剧本时列表为空，但同样已经按旧绑定提交过。
         loadCastOptions().then(function (bindingChanged) {
-            if (bindingChanged && state.stories.length) return reloadStoriesForCharacter();
+            if (!bindingChanged || storiesPublishedCastId === null) return;
+            if (storiesPublishedCastId === state.castCharacterId) return;
+            return reloadStoriesForCharacter();
         }).catch(function () {});
         loadStories().catch(function () { setStatus('theater.failed', '出错了'); setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true); });
         postMessage({ action: 'theater:selector-ready' });
