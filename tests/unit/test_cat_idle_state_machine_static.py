@@ -3436,7 +3436,7 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const sourceText = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
-        const closeIndex = sourceText.lastIndexOf('    installObservationListeners();');
+        const closeIndex = sourceText.lastIndexOf('installObservationListeners();');
         assert.ok(closeIndex > 0);
         const source = sourceText.slice(0, closeIndex) +
           'window.__testCatMindNeedContribution = getNeedContribution;' +
