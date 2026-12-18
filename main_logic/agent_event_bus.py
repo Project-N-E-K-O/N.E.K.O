@@ -152,6 +152,21 @@ _ack_waiters_lock = threading.Lock()
 # main_server-side bridge.
 # ---------------------------------------------------------------------------
 
+_EventHandler = Callable[[Dict[str, Any]], Awaitable[asyncio.Task | None]]
+
+
+async def _dispatch_direct(handler: _EventHandler, event: Dict[str, Any]) -> None:
+    """Keep direct admission until a delegated turn check also finishes.
+
+    ZMQ dispatchers return immediately after starting a background task. Only
+    direct delivery owns a Uvicorn drain slot, so only it joins that task.
+    Cancellation at the server's grace deadline propagates to the check.
+    """
+    work = await handler(event)
+    if work is not None:
+        await work
+
+
 class MainServerAgentBridge:
     """Binds session PUB and plugin PULL, plus analysis PUSH outside direct mode.
 
@@ -160,7 +175,7 @@ class MainServerAgentBridge:
     request to check a finished turn (``publish_turn_check_reliably``).
     """
 
-    def __init__(self, on_agent_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+    def __init__(self, on_agent_event: _EventHandler) -> None:
         self.on_agent_event = on_agent_event
         self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
@@ -212,7 +227,7 @@ class MainServerAgentBridge:
     # -- Background reception (agent -> main) -------------------------------------------
 
     def _receive_direct(self, event: Dict[str, Any], submit: Submit) -> bool:
-        submit(self.on_agent_event(event))
+        submit(_dispatch_direct(self.on_agent_event, event))
         return True
 
     def _recv_thread_fn(self) -> None:
@@ -302,7 +317,7 @@ _Handoff = concurrent.futures.Future[Any] | asyncio.Future[Any]
 class AgentServerEventBridge:
     """Receives session broadcasts and pairs the request and reply transports."""
 
-    def __init__(self, on_session_event: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+    def __init__(self, on_session_event: _EventHandler) -> None:
         self.on_session_event = on_session_event
         self._direct: InProcessEndpoint | None = None
         self.ctx: Any = None
@@ -448,7 +463,7 @@ class AgentServerEventBridge:
             return asyncio.run_coroutine_threadsafe(coro, loop)
 
         if msg.get("event_type") != PROVIDER_FRAME_OBSERVED_EVENT:
-            schedule(self.on_session_event(msg))
+            schedule(self.on_session_event(msg) if submit is None else _dispatch_direct(self.on_session_event, msg))
             return True
 
         should_log = False

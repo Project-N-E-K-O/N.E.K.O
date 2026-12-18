@@ -346,7 +346,7 @@ async def test_direct_lost_ack_retries_once_without_replaying_work(monkeypatch, 
         bus.notify_turn_check_ack(event["event_id"])
 
     main = bus.MainServerAgentBridge(consume_ack)
-    agent = bus.AgentServerEventBridge(api_runtime._handle_turn_check_request)
+    agent = bus.AgentServerEventBridge(api_runtime._on_session_event)
     monkeypatch.setattr(bus, "_main_bridge_ref", main)
     monkeypatch.setattr(api_runtime, "_turn_checks_seen", OrderedDict())
     monkeypatch.setattr(api_runtime, "_emit_main_event", emit_ack)
@@ -479,6 +479,48 @@ async def test_turn_check_inflight_outlives_recent_ids_without_rejecting_new_wor
 
 
 @pytest.mark.parametrize("kind", ["request", "external_fallback"])
+@pytest.mark.parametrize("cancel_before_dispatch", [False, True])
+async def test_slow_turn_check_settles_after_recent_ids_roll_over(monkeypatch, kind, cancel_before_dispatch):
+    from app.agent_server import api_runtime
+
+    monkeypatch.setattr(api_runtime, "_TURN_CHECKS_REMEMBERED", 2)
+    blocked = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def check(**kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready():
+        if not blocked.is_set():
+            blocked.set()
+            await release.wait()
+        return SimpleNamespace(check_turn=check, complete_external_turn_check=check)
+
+    send, acks, seen, active = _turn_lane(monkeypatch, kind, ready)
+    slow = asyncio.create_task(send("slow"))
+    try:
+        await _until(blocked.is_set)
+        await send("next")
+        await send("last")
+        assert "slow" not in seen and active == {"slow"}
+        if cancel_before_dispatch:
+            slow.cancel()
+    finally:
+        release.set()
+        await asyncio.gather(slow, return_exceptions=True)
+
+    assert not active and len(seen) == 2
+    assert ("slow" in seen) is not cancel_before_dispatch
+    assert calls == (2 if cancel_before_dispatch else 3)
+    await send("slow")
+    await _until(lambda: acks.count("slow") == 2)
+    assert calls == 3 and len(seen) == 2 and not active
+
+
+@pytest.mark.parametrize("kind", ["request", "external_fallback"])
 @pytest.mark.parametrize("before_dispatch", [False, True])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_turn_check_inflight_cleanup_preserves_retry_boundary(monkeypatch, kind, before_dispatch, cancel):
@@ -521,3 +563,93 @@ async def test_turn_check_inflight_cleanup_preserves_retry_boundary(monkeypatch,
     await _until(lambda: len(acks) == 2)
     assert acks == ["same", "same"]
     assert calls == 1 and not active
+
+
+@pytest.mark.parametrize("event_type", [
+    "turn_check_request", "turn_check_external_fallback", "self_settings_turn_check", "builtin_turn_check",
+])
+@pytest.mark.parametrize("mode", ["background", "graceful", "forced"])
+async def test_real_turn_dispatch_keeps_only_direct_admission_until_work_finishes(monkeypatch, event_type, mode):
+    from app.agent_server import api_runtime
+    from app.main_server import character_runtime
+
+    monkeypatch.setenv("NEKO_AGENT_EVENT_TRANSPORT", "inprocess")
+    monkeypatch.setattr(transport, "_MAX_PENDING", 1)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    completions = []
+
+    async def check(*args, **kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            completions.append("cancelled")
+            raise
+        completions.append("finished")
+        return SimpleNamespace(verdict="none", skipped="", action="", model_calls=0)
+
+    async def ready():
+        return SimpleNamespace(check_turn=check, complete_external_turn_check=check)
+
+    event = {
+        "event_type": event_type, "event_id": "first", "lanlan_name": "test",
+        "user_text": "fixture", "reply_text": "fixture", "verdict": "unable",
+    }
+    main = bus.MainServerAgentBridge(character_runtime._handle_agent_event)
+    agent = bus.AgentServerEventBridge(api_runtime._on_session_event)
+    if event_type.startswith("turn_check_"):
+        kind = event_type.removeprefix("turn_check_")
+        _, acks, _, _ = _turn_lane(monkeypatch, kind, ready)
+        destination, publish = "agent", main.publish_analyze_request
+    else:
+        from main_logic.self_settings import turn_check as settings
+        from main_logic.toolkit import turn_check as toolkit
+        monkeypatch.setattr(settings, "handle_self_settings_turn_check_event", check)
+        monkeypatch.setattr(toolkit, "handle_builtin_turn_check_event", check)
+        destination, publish = "main", agent.emit_to_main
+
+    if mode == "background":
+        # ZMQ invokes these same callbacks and ignores the returned task.
+        # Independent callers must also be able to dispatch without waiting.
+        callback = agent.on_session_event if destination == "agent" else main.on_agent_event
+        try:
+            work = await asyncio.wait_for(callback(event), timeout=2)
+            await _until(entered.is_set)
+            assert not work.done()
+        finally:
+            release.set()
+        await work
+        assert completions == ["finished"]
+        return
+
+    with _merged() as runtime:
+        channel = transport.merged_event_bus()
+        main._direct = channel.connect("main", main._receive_direct)
+        agent._direct = channel.connect("agent", agent._submit_to_loop)
+        main.ready = agent.ready = True
+        agent._owner_loop = asyncio.get_running_loop()
+        draining = runtime.services[destination][2].server_state.tasks
+        try:
+            assert await publish(event)
+            await _until(entered.is_set)
+            if destination == "agent":
+                await _until(lambda: bool(acks))
+                assert acks == ["first"]
+            assert len(draining) == 1
+            assert not await publish({**event, "event_id": "second"})
+
+            await asyncio.gather(main.stop(), agent.stop())
+            assert len(draining) == 1 and not completions
+            if mode == "forced":
+                for task in draining:
+                    task.cancel()
+            else:
+                release.set()
+            await asyncio.gather(*draining, return_exceptions=True)
+            assert completions == ["cancelled" if mode == "forced" else "finished"]
+            assert not draining
+        finally:
+            release.set()
+            await asyncio.gather(main.stop(), agent.stop())
+            await asyncio.gather(*draining, return_exceptions=True)
