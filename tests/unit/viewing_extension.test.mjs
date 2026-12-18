@@ -26,6 +26,8 @@ const observer = read("observe.js");
 const invitation = "abcd".repeat(8);
 const preview = { kind: "preview", role: "纪云", invitation, expiresIn: 30000 };
 const consent = { kind: "start", captions: true, analysis: true, invitation };
+const choose = { ...consent, kind: "choose", revision: 1 };
+const click = { ...consent, revision: 1 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test("new directory only, eight complete locales, single reader and restricted host", () => {
@@ -169,8 +171,14 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
                 assert.equal(tab, 5);
                 assert.equal(documentId, "selected-document");
                 const [local, remote] = portPair();
-                if (blockedBegin) local.postMessage = () => {};
-                queueMicrotask(() => playerPort.emit(Object.assign(remote, { name, sender: { id } })));
+                if (blockedBegin) {
+                    const send = local.postMessage;
+                    local.postMessage = message => { if (message.kind !== "begin") send(message); };
+                }
+                queueMicrotask(() => {
+                    if (playerPort.listeners.size) playerPort.emit(Object.assign(remote, { name, sender: { id } }));
+                    else remote.disconnect();
+                });
                 return local;
             },
         },
@@ -211,11 +219,17 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
         return controls;
     }
     let controls = attachPanel();
-    async function start(captions = true, analysis = true) {
+    async function select(captions = true, analysis = true) {
         await flush();
         const ws = sockets.at(-1);
         if (messages.at(-1) === "checking" && ws) ws.receive(preview);
-        controls.postMessage({ kind: "start", captions, analysis, invitation });
+        controls.postMessage({ ...choose, captions, analysis });
+        await flush();
+        return ws;
+    }
+    async function start(captions = true, analysis = true) {
+        const ws = await select(captions, analysis);
+        controls.postMessage({ ...click, captions, analysis });
         await flush();
         return ws;
     }
@@ -225,7 +239,7 @@ function fixture({ incognito = false, count = 1, mode = "showing", paused = fals
         reopen() { controls = attachPanel(); },
         post: message => controls.postMessage(message),
         state: () => states.at(-1),
-        video, track, document, players, dialogs, sockets, paints, messages, badge, start, scripts, tabs: chrome.tabs,
+        video, track, document, players, dialogs, sockets, paints, messages, badge, select, start, scripts, tabs: chrome.tabs, scripting: chrome.scripting,
         async ready() { const ws = await start(); ws.receive({ kind: "ready" }); return ws; },
         openPopover(node) {
             popovers.push(node);
@@ -580,6 +594,17 @@ test("the popup requires both choices for each new sharing session", () => {
     assert.equal(nodes.start.disabled, true);
     nodes.analysis.checked = true;
     form.onchange();
+    assert.equal(nodes.start.disabled, true);
+    const bound = { kind: "bound", invitation, revision: 2 };
+    worker.postMessage(bound);
+    assert.equal(nodes.start.disabled, false);
+    nodes.captions.checked = false;
+    form.onchange();
+    nodes.captions.checked = true;
+    form.onchange();
+    worker.postMessage(bound);
+    assert.equal(nodes.start.disabled, true);
+    worker.postMessage({ ...bound, revision: 4 });
     assert.equal(nodes.start.disabled, false);
     form.onsubmit({ preventDefault() {}, submitter: nodes.start });
     assert.equal(nodes.start.disabled, true);
@@ -592,7 +617,11 @@ test("the popup requires both choices for each new sharing session", () => {
     assert.equal(nodes.start.textContent, "");
     assert.ok(!nodes.captions.checked && !nodes.analysis.checked);
     nodes.forget.onclick();
-    assert.deepEqual(sent, [{ kind: "pair", code: "test-code" }, consent, { kind: "stop" }, { kind: "forget" }]);
+    assert.deepEqual(sent, [
+        { kind: "pair", code: "test-code" }, { ...choose, analysis: false }, { ...choose, revision: 2 },
+        { ...choose, revision: 3, captions: false }, { ...choose, revision: 4 }, { ...click, revision: 4 },
+        { kind: "stop" }, { kind: "forget" },
+    ]);
 });
 
 test("tab switch stops even if the old document stays visible", async () => {
@@ -1008,7 +1037,7 @@ for (const change of ["element", "stream", "source", "track"]) {
         await flush();
         const ws = app.sockets[0];
         ws.receive(preview);
-        app.post(consent);
+        app.post(choose);
         // The page advances while the first asynchronous tab check is still pending.
         if (change === "element") app.players[0] = Object.assign(new Element(), app.video);
         if (change === "stream") app.video.srcObject = {};
@@ -1019,6 +1048,8 @@ for (const change of ["element", "stream", "source", "track"]) {
             app.video.textTracks[0] = next;
         }
         app.change(false);
+        await flush();
+        app.post(click);
         await flush();
         if (ws.readyState === 1) ws.receive({ kind: "ready" });
         app.tick(125);
@@ -1086,5 +1117,110 @@ for (const when of ["before ready", "during playback", "while paused"]) {
         assert.equal(app.state().status, "reselect");
         assert.equal(app.reads, reads);
         assert.equal(getEventListeners(stream, "removetrack").length, 0);
+    });
+}
+
+test("both checks pin the video but only a click and ready can read a caption", async () => {
+    const app = fixture();
+    const ws = await app.select();
+    assert.deepEqual(app.state(), { kind: "bound", invitation, revision: 1 });
+    assert.equal(app.injections, 1);
+    app.change();
+    app.tick(125);
+    app.tick(12000); // The preview outlives the short script connection timeout.
+    assert.equal(app.reads, 0);
+    assert.deepEqual(ws.sent, []);
+    app.post(click);
+    await flush();
+    assert.deepEqual(ws.sent, [consent]);
+    assert.equal(app.injections, 1);
+    assert.equal(app.reads, 0);
+    ws.receive({ kind: "ready" });
+    assert.equal(ws.sent[1].cue.text, "next");
+    app.stop();
+});
+
+for (const when of ["before", "immediately after"]) {
+    test("the next episode " + when + " the click cannot inherit the two checks", async () => {
+        const app = fixture();
+        app.video.srcObject = {};
+        // Reproduce browser scheduling: a script requested on click could
+        // first run after the automatic transition, even on the same page.
+        const inject = app.scripting.executeScript;
+        app.scripting.executeScript = async options => {
+            await Promise.resolve();
+            return inject(options);
+        };
+        const ws = await app.select();
+        if (when === "immediately after") app.post(click);
+        app.video.srcObject = {};
+        app.change(false);
+        if (when === "before") app.post(click);
+        await flush();
+        if (ws.readyState === 1) ws.receive({ kind: "ready" });
+        assert.equal(app.reads, 0);
+        assert.deepEqual(ws.sent, []);
+        assert.equal(ws.readyState, 3);
+        assert.equal(app.state().status, "reselect");
+        assert.equal(app.injections, 1);
+    });
+}
+
+test("unchecking releases the old player and only the latest choice can start", async () => {
+    const app = fixture();
+    const ws = await app.select();
+    app.post({ ...choose, analysis: false, revision: 2 });
+    assert.equal(getEventListeners(app.video, "ended").length, 0);
+    app.video.srcObject = {};
+    app.post({ ...choose, revision: 3 });
+    await flush();
+    assert.equal(app.state().revision, 3);
+    app.post(click);
+    await flush();
+    assert.deepEqual(ws.sent, []);
+    app.post({ ...click, revision: 3 });
+    await flush();
+    assert.deepEqual(ws.sent, [consent]);
+    assert.equal(app.reads, 0);
+    app.stop();
+});
+
+test("a late tab check cannot restore an abandoned selection", async () => {
+    const app = fixture();
+    await flush();
+    const ws = app.sockets[0];
+    ws.receive(preview);
+    const query = app.tabs.query;
+    let complete;
+    app.tabs.query = () => new Promise(resolve => { complete = resolve; });
+    app.post(choose);
+    app.post({ ...choose, captions: false, revision: 2 });
+    app.tabs.query = query;
+    app.post({ ...choose, revision: 3 });
+    await flush();
+    complete(await query());
+    await flush();
+    assert.deepEqual(app.state(), { kind: "bound", invitation, revision: 3 });
+    assert.equal(app.reads, 0);
+    assert.deepEqual(ws.sent, []);
+    app.closePanel();
+    assert.equal(ws.readyState, 3);
+    assert.equal(getEventListeners(app.video, "ended").length, 0);
+});
+
+for (const reason of ["expired", "closed", "replacement", "episode ended"]) {
+    test("a preselection is dropped on " + reason, async () => {
+        const app = fixture();
+        const ws = await app.select();
+        if (reason === "expired") app.tick(preview.expiresIn);
+        if (reason === "replacement") ws.receive({ ...preview, role: "other" });
+        if (reason === "episode ended") app.video.dispatchEvent(new Event("ended"));
+        if (reason === "closed") app.closePanel();
+        else app.post(click);
+        await flush();
+        assert.equal(ws.readyState, 3);
+        assert.deepEqual(ws.sent, []);
+        assert.equal(app.reads, 0);
+        assert.equal(getEventListeners(app.video, "ended").length, 0);
     });
 }

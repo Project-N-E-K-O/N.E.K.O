@@ -1,8 +1,8 @@
 import { openPairedChannel } from "./paired-channel.mjs";
 import { importPairing, loadPairing, savePairing, forgetPairing } from "./pairing-store.mjs";
 
-// Opening the popup can preview one invitation. Only a separate user click
-// on that preview may select the video. No reconnect or replay queue.
+// The two checkboxes pin one player. Only the subsequent click on the
+// named role can start sharing. No reconnect or automatic reselection.
 const HOST = "ws://127.0.0.1:48911/ws/companion/visible";
 const panels = new Set();
 let active, status = "idle", paired = false;
@@ -33,7 +33,7 @@ function stop(run, next = "idle") {
     if (active !== run) return;
     active = null;
     clearTimeout(run.timeout);
-    run.port?.disconnect();
+    run.choice?.port?.disconnect();
     (run.socket || run.transport)?.close();
     announce(next);
 }
@@ -101,15 +101,15 @@ async function receive(run, data) {
                 Date.now() >= run.deadline) return stop(run, "reselect");
         run.ready = true;
         // Leave the startup deadline armed until the player actually observes.
-        run.port.postMessage({ kind: "begin" });
+        run.choice.port.postMessage({ kind: "begin" });
         return;
     }
     if (!Number.isSafeInteger(reply.seq) || reply.seq < 1 || reply.seq > run.seq) return stop(run, "offline");
     if (reply.kind === "cancel" && Object.keys(reply).length === 2) {
-        run.port.postMessage(reply);
+        run.choice.port.postMessage(reply);
     } else if (reply.kind === "line" && Object.keys(reply).length === 3 &&
             typeof reply.line === "string" && reply.line.trim() && reply.line.length <= 256) {
-        run.port.postMessage(reply);
+        run.choice.port.postMessage(reply);
     } else stop(run, "offline");
 }
 
@@ -156,7 +156,7 @@ async function preview(panel, code) {
 function forward(run, frame) {
     if (active !== run) return;
     if (frame.kind === "selected") {
-        if (run.requested || Date.now() >= run.deadline) return stop(run, "reselect");
+        if (status !== "connecting" || run.requested || Date.now() >= run.deadline) return stop(run, "reselect");
         run.requested = true;
         return send(run, { kind: "start", invitation: run.invitation, captions: true, analysis: true });
     }
@@ -184,13 +184,16 @@ function forward(run, frame) {
     send(run, frame);
 }
 
-async function start(run, message) {
-    if (message.invitation !== run.invitation || Date.now() >= run.deadline) return stop(run, "reselect");
-    announce("connecting");
-    deadline(run, Math.min(10000, run.deadline - Date.now()), "reselect");
+async function choose(run, message) {
+    // Withdrawing either choice releases the old player, including an
+    // in-flight connection. Rechecking binds a new one on the same invite.
+    const previous = run.choice;
+    run.choice = null;
+    previous?.port?.disconnect();
+    if (message.captions !== true || message.analysis !== true) return;
+    const choice = run.choice = { revision: message.revision };
+    const current = () => active === run && run.choice === choice;
     try {
-        // Bind the player on this click without waiting for the tab query.
-        // No cue access until both the tab and the invitation are confirmed.
         const [[target], [tab]] = await Promise.all([
             chrome.scripting.executeScript({
                 target: { tabId: run.tabId }, world: "ISOLATED", injectImmediately: true,
@@ -198,19 +201,42 @@ async function start(run, message) {
             }),
             chrome.tabs.query({ active: true, lastFocusedWindow: true }),
         ]);
+        if (target?.frameId !== 0 || !target.documentId || !target.result) {
+            if (current()) stop(run, "unsupported");
+            return;
+        }
+        // Even a late selection should release its local listeners promptly.
+        const port = choice.port = chrome.tabs.connect(run.tabId, {
+            documentId: target.documentId, name: target.result,
+        });
+        if (!current()) return port.disconnect();
+        if (tab?.id !== run.tabId || tab.windowId !== run.windowId) return stop(run, "reselect");
+        port.onDisconnect.addListener(() => { if (current()) stop(run, "reselect"); });
+        port.onMessage.addListener(frame => {
+            if (!current()) return;
+            try {
+                if (frame.kind === "bound") {
+                    if (status !== "preview" || choice.bound || Date.now() >= run.deadline) return stop(run, "reselect");
+                    choice.bound = true;
+                    run.panel.postMessage({ kind: "bound", invitation: run.invitation, revision: choice.revision });
+                } else forward(run, frame);
+            } catch { stop(run, "offline"); }
+        });
+    } catch { if (current()) stop(run, "unsupported"); }
+}
+
+async function start(run, message) {
+    const choice = run.choice;
+    if (!choice?.bound || message.revision !== choice.revision) return;
+    announce("connecting");
+    deadline(run, Math.min(10000, run.deadline - Date.now()), "reselect");
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         if (active !== run) return;
         if (tab?.id !== run.tabId || tab.windowId !== run.windowId) return stop(run, "reselect");
-        if (target?.frameId !== 0 || !target.documentId || !target.result) return stop(run, "unsupported");
-        const [selected] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-        if (active !== run) return;
-        if (selected?.id !== tab.id) return stop(run);
-        const port = run.port = chrome.tabs.connect(tab.id, { documentId: target.documentId, name: target.result });
-        port.onDisconnect.addListener(() => stop(run, "reselect"));
-        port.onMessage.addListener(frame => {
-            try { forward(run, frame); }
-            catch { stop(run, "offline"); }
-        });
-    } catch { stop(run, "unsupported"); }
+        // Recheck the pinned player, never pick another one on this click.
+        choice.port.postMessage({ kind: "confirm" });
+    } catch { stop(run, "reselect"); }
 }
 
 // Some windows keep reporting a visible document when the active tab
@@ -247,8 +273,12 @@ chrome.runtime.onConnect.addListener(panel => {
         if (message.kind === "pair" && !active && !paired && typeof message.code === "string") {
             return void preview(panel, message.code);
         }
-        if (message.kind === "start" && status === "preview" && active.panel === panel &&
-                message.captions === true && message.analysis === true) void start(active, message);
+        if (status !== "preview" || active.panel !== panel) return;
+        if (message.invitation !== active.invitation || Date.now() >= active.deadline) return stop(active, "reselect");
+        if (message.kind === "choose") void choose(active, message);
+        if (message.kind === "start" && message.captions === true && message.analysis === true) {
+            void start(active, message);
+        }
     });
     if (active) update(panel);
     else void preview(panel);

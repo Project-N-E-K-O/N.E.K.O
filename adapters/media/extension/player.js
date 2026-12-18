@@ -1,4 +1,4 @@
-// The toolbar click selects the only visible video and its single native track.
+// Checking both choices pins the only visible video and its single native track.
 // The observer starts after the companion accepts this specific document.
 function visible(node) {
     if (!node.isConnected || document.hidden || !node.checkVisibility({
@@ -261,10 +261,14 @@ function accept(connection) {
     port = connection;
     port.onDisconnect.addListener(close);
     if (!current()) return close();
+    clearTimeout(expire); // The worker now owns the invitation timeout.
+    let confirmed = false;
     port.onMessage.addListener(message => {
         try {
-            if (message.kind === "begin" && !stopObserver && current()) {
-                clearTimeout(expire);
+            if (message.kind === "confirm" && !confirmed && current()) {
+                confirmed = true;
+                port.postMessage({ kind: "selected" });
+            } else if (message.kind === "begin" && confirmed && !stopObserver && current()) {
                 // Piggyback on the existing observer. A stalled page must
                 // not look like a paused player just because the worker runs.
                 let nextPulse = 0;
@@ -283,7 +287,9 @@ function accept(connection) {
             else close();
         } catch { close(); }
     });
-    port.postMessage({ kind: "selected" });
+    // A withdrawn choice can disconnect before this handler is called.
+    try { port.postMessage({ kind: "bound" }); }
+    catch { close(); }
 }
 
 // A source or track replacement while waiting for ready invalidates the choice.

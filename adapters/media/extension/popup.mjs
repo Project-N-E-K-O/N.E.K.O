@@ -10,7 +10,7 @@ const form = get("choices");
 const start = get("start");
 const pairing = get("pairing");
 const code = get("pairCode");
-let invitation;
+let invitation, revision = 0;
 
 function render({ status, paired, role, invitation: id }) {
     invitation = status === "preview" ? id : null;
@@ -24,7 +24,12 @@ function render({ status, paired, role, invitation: id }) {
     get("status").textContent = t(status).replace("{role}", () => role || "");
 }
 
-panel.onMessage.addListener(render);
+panel.onMessage.addListener(message => {
+    if (message.kind !== "bound") return render(message);
+    if (invitation && message.invitation === invitation && message.revision === revision && form.checkValidity()) {
+        start.disabled = false;
+    }
+});
 panel.onDisconnect.addListener(() => {
     render({ status: "offline" });
     pairing.hidden = true;
@@ -36,12 +41,19 @@ pairing.onsubmit = event => {
     panel.postMessage({ kind: "pair", code: code.value });
     code.value = "";
 };
-form.onchange = () => { start.disabled = !invitation || !form.checkValidity(); };
+function selection(kind) {
+    panel.postMessage({ kind, invitation, revision, captions: get("captions").checked, analysis: get("analysis").checked });
+}
+form.onchange = () => {
+    start.disabled = true;
+    revision++;
+    if (invitation) selection("choose");
+};
 form.onsubmit = event => {
     event.preventDefault();
     if (event.submitter !== start || form.hidden || !invitation || start.disabled || !form.checkValidity()) return;
     start.disabled = true;
-    panel.postMessage({ kind: "start", invitation, captions: get("captions").checked, analysis: get("analysis").checked });
+    selection("start");
     invitation = null;
 };
 get("stop").onclick = () => panel.postMessage({ kind: "stop" });
