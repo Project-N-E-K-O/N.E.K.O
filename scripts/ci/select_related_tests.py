@@ -56,8 +56,9 @@ Selection rules (the "trans" strategy validated offline on 150 merged PRs):
   after merge covers the rest, and the layering gate also runs in
   analyze.yml on every PR.
 
-The selected files are split into at most ``MAX_SHARDS`` shards, each holding
-roughly ``SHARD_SHARE`` of the full suite's cost, balanced greedily. A file's
+Partial selections target ``SHARD_SHARE`` of the suite's cost per Windows
+shard. A forced full run uses all ``MAX_SHARDS`` to leave room for runner
+setup and timing variance. Both are balanced greedily by file. A file's
 cost is its measured run time from a JUnit report of an earlier full run
 (``--durations``, xunit1 so every case carries its file); files the report
 does not know are estimated from their test count at the report's average
@@ -112,7 +113,7 @@ GLOBAL_FILES = frozenset(
 # conftest files whose helpers are global; deeper ones scope to their directory.
 ROOT_CONFTESTS = ("tests/conftest.py", "tests/unit/conftest.py")
 SHARD_SHARE = 0.30
-MAX_SHARDS = 4
+MAX_SHARDS = 6
 MIN_LITERAL_LEN = 6
 VENDOR_ROOT = "deps"
 # Directories holding test samples; a file below one may be globbed by directory.
@@ -1173,7 +1174,10 @@ def main(argv: list[str] | None = None) -> int:
         selection = select(index, changed)
     durations = load_durations(Path(args.durations)) if args.durations else {}
     costs, basis = shard_costs(index, durations)
-    shards = plan_shards(selection.files, costs, sum(costs.values()))
+    # Four full-suite shards have reached 28 minutes of measured work each
+    # before setup. Keep the existing partial-selection thresholds.
+    share = 1 / MAX_SHARDS if selection.mode == "full" else SHARD_SHARE
+    shards = plan_shards(selection.files, costs, sum(costs.values()), share=share)
     report = write_outputs(
         index,
         selection,
