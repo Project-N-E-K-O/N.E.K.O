@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+
 import pytest
 
 
@@ -36,7 +38,7 @@ def test_chat_bundle_pages_are_discovered():
 @pytest.mark.unit
 @pytest.mark.parametrize("page", _pages_with_chat_bundle(), ids=lambda path: path.name)
 def test_chat_bundle_page_loads_mutation_security_helper_first(page: Path):
-    source = page.read_text(encoding="utf-8")
+    source = expand_init_domains(page.read_text(encoding="utf-8"))
     assert SECURITY_HELPER in source, f"{page.name} mounts chat cards without {SECURITY_HELPER}"
     assert source.index(SECURITY_HELPER) < source.index(CHAT_BUNDLE), (
         f"{page.name} must load {SECURITY_HELPER} before the chat bundle"

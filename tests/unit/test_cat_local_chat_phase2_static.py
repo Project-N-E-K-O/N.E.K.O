@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
 
 
@@ -15,7 +16,7 @@ def read(path: Path) -> str:
 
 def test_cat_local_chat_scripts_are_loaded_in_both_chat_hosts():
     for template_name in ("index.html", "chat.html"):
-        source = read(ROOT / "templates" / template_name)
+        source = expand_init_domains(read(ROOT / "templates" / template_name))
         bootstrap = 'data-init-domain="chat-host-core"'
         surface = 'data-init-domain="chat-host-surface"'
         features = 'data-init-domain="chat-host-features"'
@@ -72,7 +73,7 @@ def test_cat1_hiss_easter_egg_reuses_the_independent_stretch_presentation():
     )
     core_source = read(ROOT / "static" / "avatar" / "avatar-ui-buttons" / "core.js")
     registry_source = read(ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-resource-registry.js")
-    index_source = read(ROOT / "templates" / "index.html")
+    index_source = expand_init_domains(read(ROOT / "templates" / "index.html"))
 
     assert "CAT1_HISS_STRETCH_EASTER_EGG_RATE = 0.05" in manager_source
     assert "window.NekoCatIdlePresentation" in manager_source

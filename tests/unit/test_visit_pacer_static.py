@@ -32,6 +32,7 @@
 import re
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
 from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -108,7 +109,7 @@ def test_no_visit_script_touches_the_speaker_gain():
 
 
 def test_only_index_loads_pacer_and_mouth_driver():
-    index = _read(INDEX)
+    index = expand_init_domains(_read(INDEX))
     chat = _read(CHAT)
     for name in ("visit-pacer.js", "text-mouth-driver.js"):
         assert f'src="/static/visit/{name}' in index, name

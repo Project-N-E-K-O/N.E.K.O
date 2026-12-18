@@ -30,6 +30,7 @@ from main_routers.pages_router import _static_assets_ctx, _vrm_defaults_ctx
 from services.model_workshop import catalog
 from tests.unit.test_model_workshop_formats import make_native_bundle
 from tests.unit.test_model_workshop_migration import owner as owner
+from tests.support.shell_template import expand_init_domains
 from tests.model_workshop_main_runtime import main_character_runtime
 from utils.config_manager import get_reserved
 
@@ -164,7 +165,7 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
                      '<script src="/static/js/index.js"></script>'
                      '<script>window.showStatusToast=()=>{};window.YuiGuideCommon=window.YuiGuideCommon||{};window.startPageConfigLoad();</script>')
         html = html.replace('<head>', '<head>' + bootstrap, 1)
-        index = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
+        index = expand_init_domains((ROOT / 'templates/index.html').read_text(encoding='utf-8'))
         assert '/static/dist/app-shell/neko-pet-shell.iife.js' in index
         assert 'data-init-domain="interpage"' in index
         scripts = (

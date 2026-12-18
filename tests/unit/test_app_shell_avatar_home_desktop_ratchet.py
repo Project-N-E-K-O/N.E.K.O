@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from tests.support.shell_template import expand_init_domains
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_AVATAR_DIR = REPO_ROOT / "static" / "avatar" / "avatar-ui-buttons"
 TS_AVATAR_DIR = REPO_ROOT / "frontend" / "app-shell" / "src" / "avatar"
@@ -127,7 +129,7 @@ def test_domain_sources_manifest_and_shell_entries_contract():
 
 def test_index_template_slot_order_and_zero_inline_init():
     """Verify templates/index.html replaces all legacy avatar-ui-buttons script tags with exact init slots."""
-    html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    html = expand_init_domains(INDEX_TEMPLATE.read_text(encoding="utf-8"))
 
     assert "/static/avatar/avatar-ui-buttons/" not in html, (
         "No legacy /static/avatar/avatar-ui-buttons/ script tag may remain in index.html"

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import resolve_migrated_part_path
 
 
@@ -253,7 +254,7 @@ def test_avatar_drop_payload_sends_full_prompt_but_records_memory_summary_only()
 
 @pytest.mark.unit
 def test_avatar_drop_scripts_and_backend_routes_are_wired():
-    index_source = _read(INDEX_TEMPLATE_PATH)
+    index_source = expand_init_domains(_read(INDEX_TEMPLATE_PATH))
     main_server_source = _read(MAIN_SERVER_PATH)
 
     assert index_source.index('data-init-domain="app-buttons"') < index_source.index("/static/avatar/avatar-drop-parser.js")

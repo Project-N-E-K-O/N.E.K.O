@@ -6,6 +6,7 @@ from pathlib import Path
 from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.yui_guide_director_parts import read_director_source
+from tests.support.shell_template import expand_init_domains
 from tests.support.websocket_source_harness import read_websocket_source
 
 
@@ -365,7 +366,7 @@ def test_icebreaker_runtime_wires_choice_prompt_and_project_tts():
     runtime = RUNTIME_PATH.read_text(encoding="utf-8")
     seven_day_state = SEVEN_DAY_STATE_PATH.read_text(encoding="utf-8")
     chat_host = read_js_parts(CHAT_HOST_PATH)
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert "new_user_icebreaker" in runtime
     assert "var ICEBREAKER_API_BASE = '/api/icebreaker'" in runtime
@@ -1678,8 +1679,8 @@ def test_icebreaker_period_suppresses_only_active_or_recent_icebreaker():
 
 
 def test_react_chat_assets_use_react_chat_cache_version():
-    index_html = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_html = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_html = expand_init_domains((ROOT / "templates" / "chat.html").read_text(encoding="utf-8"))
     pages_router = (ROOT / "main_routers" / "pages_router.py").read_text(encoding="utf-8")
 
     react_chat_assets = [

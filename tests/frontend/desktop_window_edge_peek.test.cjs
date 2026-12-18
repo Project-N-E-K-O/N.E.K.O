@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -267,7 +268,7 @@ function sensingResult(revision, rect, extra = {}) {
 }
 
 test('edge-peek runner loads after the selector and stays independent from screen-edge state', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
   const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
   const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
   const css = fs.readFileSync(cssPath, 'utf8');

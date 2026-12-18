@@ -16,6 +16,7 @@ from main_routers.game_router import runtime as gr_runtime
 from scripts import check_no_temperature
 from tests.node_harness import run_node_stdin
 from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import resolve_migrated_part_path
 
 
@@ -739,8 +740,8 @@ def test_soccer_player_voice_bubble_subscribes_to_sdk_transcripts_with_bounded_d
 @pytest.mark.unit
 def test_soccer_voice_chat_uses_official_host_microphone_bridge():
     template = SOCCER_TEMPLATE_PATH.read_text(encoding="utf-8")
-    index_template = ROOT.joinpath("templates/index.html").read_text(encoding="utf-8")
-    chat_template = ROOT.joinpath("templates/chat.html").read_text(encoding="utf-8")
+    index_template = expand_init_domains(ROOT.joinpath("templates/index.html").read_text(encoding="utf-8"))
+    chat_template = expand_init_domains(ROOT.joinpath("templates/chat.html").read_text(encoding="utf-8"))
     script = SOCCER_SCRIPT_PATH.read_text(encoding="utf-8")
     sdk = MINIGAME_SDK_PATH.read_text(encoding="utf-8")
     adapter = _soccer_host_and_adapter_source()

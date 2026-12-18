@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -382,8 +383,8 @@ const modelManagerSource = fs.readFileSync(
     path.join(root, 'static/js/model_manager/page-controller.js'),
     'utf8'
 );
-const indexTemplate = fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8');
-const chatTemplate = fs.readFileSync(path.join(root, 'templates/chat.html'), 'utf8');
+const indexTemplate = expandInitDomains(fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8'));
+const chatTemplate = expandInitDomains(fs.readFileSync(path.join(root, 'templates/chat.html'), 'utf8'));
 assert.match(indexTemplate, /static\/vrm\/motion\/bridge\.js/);
 assert.match(chatTemplate, /static\/vrm\/motion\/bridge\.js/);
 assert.ok(

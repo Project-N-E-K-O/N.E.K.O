@@ -9,7 +9,7 @@ from tests.node_harness import run_node_stdin
 from tests.support.websocket_source_harness import read_websocket_source
 from tests.static_app_parts import read_path_or_parts
 
-from tests.static_app_parts import read_path_or_parts
+from tests.support.shell_template import expand_init_domains
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,8 +21,8 @@ def read_text(relative_path: str) -> str:
 
 
 def test_templates_install_desktop_capture_provider_before_consumers() -> None:
-    index_html = read_text("templates/index.html")
-    chat_html = read_text("templates/chat.html")
+    index_html = expand_init_domains(read_text("templates/index.html"))
+    chat_html = expand_init_domains(read_text("templates/chat.html"))
 
     provider_script = 'data-init-domain="desktop-capture-provider"'
     assert index_html.index(provider_script) < index_html.index(

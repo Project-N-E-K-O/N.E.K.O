@@ -7,6 +7,7 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect
 
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
 
 
@@ -126,7 +127,7 @@ def test_legacy_avatar_ui_buttons_directory_is_removed_and_unreferenced():
 
 def test_index_template_loads_pet_shell_and_zero_inline_avatar_init_domains_in_order():
     """Verify index.html loads neko-pet-shell before zero-inline Slot 1 & Slot 2 init.js tags."""
-    template = INDEX_AVATAR_UI_BUTTON_TEMPLATE_PATH.read_text(encoding="utf-8")
+    template = expand_init_domains(INDEX_AVATAR_UI_BUTTON_TEMPLATE_PATH.read_text(encoding="utf-8"))
     for part_name in AVATAR_UI_BUTTON_PART_NAMES:
         assert f"/static/avatar/avatar-ui-buttons/{part_name}" not in template
     assert "/static/dist/app-shell/neko-avatar-buttons-base.iife.js" not in template
@@ -158,7 +159,7 @@ def test_subpage_avatar_buttons_base_bundle_loads_before_domain_init(template_pa
 
 def test_chat_template_uses_chat_shell_bundle_and_zero_inline_init():
     """Verify chat.html loads neko-chat-shell before zero-inline init.js tags without legacy JS."""
-    template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    template = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
     assert "/static/avatar/avatar-ui-buttons/" not in template
     chat_shell_pos = template.index("/static/dist/app-shell/neko-chat-shell.iife.js")
     positions = [

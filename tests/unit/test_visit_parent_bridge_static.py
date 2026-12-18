@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,7 +79,7 @@ def test_one_line_hooks_in_the_renderers():
 
 
 def test_only_index_loads_the_bridge_after_the_websocket_script():
-    index = _read("templates/index.html")
+    index = expand_init_domains(_read("templates/index.html"))
     ws = index.index('data-init-domain="websocket"')
     geo = index.index("/static/visit/crop-geometry.js")
     relay = index.index("/static/visit/voice-relay.js")
@@ -86,7 +87,7 @@ def test_only_index_loads_the_bridge_after_the_websocket_script():
     assert ws < geo < relay < bridge
     # The voice relay lives where TTS plays: the Pet / single window (the chat follower window gets no audio frames).
     assert index.index('data-init-domain="app-audio-playback"') < relay
-    chat = _read("templates/chat.html")
+    chat = expand_init_domains(_read("templates/chat.html"))
     assert "parent-bridge.js" not in chat and "crop-geometry.js" not in chat and "voice-relay.js" not in chat
 
 

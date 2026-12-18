@@ -7,6 +7,7 @@ from tests.static_app_parts import read_js_parts
 
 from main_routers import pages_router
 
+from tests.support.shell_template import expand_init_domains
 from tests.node_harness import run_node_script
 
 
@@ -797,8 +798,8 @@ def test_app_auto_goodbye_phase1_harness():
 
 
 def test_app_auto_goodbye_only_injected_on_homepage():
-    index_source = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
-    chat_source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    index_source = expand_init_domains(INDEX_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    chat_source = expand_init_domains(CHAT_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     assert 'data-init-domain="app-auto-goodbye"' in index_source
     assert 'data-init-domain="app-auto-goodbye"' not in chat_source

@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -189,7 +190,7 @@ function createRuntime(options = {}) {
 }
 
 test('adapter is loaded after Cat Mind and before goodbye can enter CAT1', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
   const catMind = 'data-init-domain="app-cat-mind"';
   const adapter = 'data-init-domain="app-desktop-window-sensing"';
   const autoGoodbye = 'data-init-domain="app-auto-goodbye"';

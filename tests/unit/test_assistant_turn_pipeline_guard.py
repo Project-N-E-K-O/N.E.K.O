@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from tests.support.websocket_source_harness import WEBSOCKET_DIR
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import resolve_migrated_part_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -564,7 +565,7 @@ def test_app_chat_js_is_split_and_physically_removed() -> None:
     assert "window.appMusicDispatch" in music_source
 
     for tpl_name in ("index.html", "chat.html"):
-        tpl_source = (TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8")
+        tpl_source = expand_init_domains((TEMPLATES_DIR / tpl_name).read_text(encoding="utf-8"))
         assert "/static/app/app-chat.js" not in tpl_source, f"{tpl_name} must not load app-chat.js"
         assert 'data-init-domain="app-music-dispatch"' in tpl_source, (
             f"{tpl_name} must load app-music-dispatch.js"

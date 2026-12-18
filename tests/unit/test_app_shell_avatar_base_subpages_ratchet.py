@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+
+from tests.support.shell_template import expand_init_domains
 from urllib.parse import unquote
 
 from launcher_core.frontend_bundles import validate_frontend_bundles
@@ -237,7 +239,7 @@ def test_all_templates_ban_legacy_avatar_ui_buttons_and_use_zero_inline_app_shel
             f"Legacy avatar-ui-buttons script tag leaked in {template_path.name}"
         )
 
-    index_html = INDEX_TEMPLATE.read_text(encoding="utf-8")
+    index_html = expand_init_domains(INDEX_TEMPLATE.read_text(encoding="utf-8"))
     assert "__NEKO_APP_SHELL__" not in index_html
     assert "initDomain(" not in index_html
     pet_bundle_tag = (
@@ -270,7 +272,7 @@ def test_all_templates_ban_legacy_avatar_ui_buttons_and_use_zero_inline_app_shel
         < index_html.index(desktop_init_tag)
     )
 
-    chat_html = CHAT_TEMPLATE.read_text(encoding="utf-8")
+    chat_html = expand_init_domains(CHAT_TEMPLATE.read_text(encoding="utf-8"))
     assert "__NEKO_APP_SHELL__" not in chat_html
     assert "initDomain(" not in chat_html
     assert "/static/dist/app-shell/neko-avatar-buttons-base.iife.js" not in chat_html

@@ -1,3 +1,4 @@
+const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -339,7 +340,7 @@ function sensingResult(revision, rect, extra = {}) {
 const horizontalWindow = Object.freeze({ x: 400, y: 200, width: 300, height: 300 });
 
 test('door walk is desktop-only and stays inside the desktop interaction module', () => {
-  const template = fs.readFileSync(templatePath, 'utf8');
+  const template = expandInitDomains(fs.readFileSync(templatePath, 'utf8'));
   const source = readMigratedPartSource(coordinatorLegacyPath, { repoRoot: projectRoot, transpile: true });
   const css = fs.readFileSync(cssPath, 'utf8');
   const sensingIndex = template.indexOf('data-init-domain="app-desktop-window-sensing"');

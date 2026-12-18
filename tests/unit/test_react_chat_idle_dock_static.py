@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
 
 
@@ -402,7 +403,7 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
 
 
 def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync():
-    source = _read(CHAT_TEMPLATE_PATH)
+    source = expand_init_domains(_read(CHAT_TEMPLATE_PATH))
 
     assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
     assert (

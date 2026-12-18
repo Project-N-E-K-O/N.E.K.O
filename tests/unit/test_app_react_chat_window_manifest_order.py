@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import domain_source_paths, js_part_paths, load_domain_sources_manifest, read_path_or_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ def test_chat_host_manifest_matches_both_templates():
     entry = domain_manifest["directories"]["static/app/app-react-chat-window"]
     assert not APP_REACT_CHAT_WINDOW_DIR.exists()
     for template in (INDEX_TEMPLATE_PATH, CHAT_TEMPLATE_PATH):
-        html = template.read_text(encoding="utf-8")
+        html = expand_init_domains(template.read_text(encoding="utf-8"))
         assert "/static/app/app-react-chat-window/" not in html
         domains = re.findall(r'data-init-domain="(chat-host-[^"]+)"', html)
         assert domains == entry["domains"]

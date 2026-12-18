@@ -1,4 +1,5 @@
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts, read_visit_chat_sources
 
 
@@ -6,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_social_hub_assets_are_loaded_before_primary_click_handler():
-    template = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates" / "index.html").read_text(encoding="utf-8"))
     assert "/static/css/social-hub.css" in template
     assert "/static/social-hub.js" in template
     assert template.index("/static/social-hub.js") < template.index(

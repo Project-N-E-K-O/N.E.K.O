@@ -659,6 +659,29 @@ describe('built IIFE bundles: strict zero-side-effect evaluation & zero-inline i
     },
   );
 
+  it('keeps later initializers synchronous after failure and exposes every error', () => {
+    const code = fs.readFileSync(path.join(tempOutDir, 'init.js'), 'utf8');
+    const calls: string[] = [];
+    const errors: unknown[] = [];
+    const first = new Error('early initializer failed');
+    const second = new Error('later initializer failed');
+    const context = {
+      window: { __NEKO_APP_SHELL__: {
+        initDomain(name: string) {
+          calls.push(name);
+          if (name === 'early') throw first;
+          if (name === 'middle') throw second;
+          return true;
+        },
+      } },
+      document: { currentScript: { dataset: { initDomain: 'early, middle, final' } } },
+      reportError: (error: unknown) => errors.push(error),
+    };
+    expect(() => vm.runInNewContext(code, context)).toThrow(first);
+    expect(calls).toEqual(['early', 'middle', 'final']);
+    expect(errors).toEqual([second]);
+  });
+
   it('init.js is a safe no-op without document or currentScript and activates data-init-domain synchronously', () => {
     const petBundlePath = path.join(tempOutDir, 'neko-pet-shell.iife.js');
     const initBundlePath = path.join(tempOutDir, 'init.js');
