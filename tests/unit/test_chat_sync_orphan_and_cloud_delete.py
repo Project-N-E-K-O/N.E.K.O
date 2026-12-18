@@ -643,3 +643,78 @@ async def test_tombstone_clears_recent_and_long_term_memory_pending_and_purge_fo
             assert conn.execute("SELECT count(*) FROM sync_cloud_deletions WHERE character_uid=?", (UID,)).fetchone()[0] == 0
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_local_delete_preserves_chat_deletions_and_clears_stale_profile_import(tmp_path, config):
+    """Explicit local delete preserves unsent chat_deletions until cloud purge and clears obsolete profile_imports."""
+    service = CloudDeleteService()
+    runtime, _, _ = setup_runtime(tmp_path, service)
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+        directory = runtime.state.path.parent
+
+        # Seed both an unsent user message deletion and a stale unfinished profile_imports marker.
+        with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
+            conn.execute(
+                "INSERT INTO chat_deletions(domain,deletion_id,payload,sha256) VALUES (?,?,?,?)",
+                (DOMAIN.key(), "del-1", b"{}", "0" * 64),
+            )
+        runtime.profiles.store.import_intent(
+            DOMAIN.key(), {"revision": 1, "profileHash": "f" * 64, "profile": {"name": "Synthetic"}}
+        )
+        assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is not None
+
+        # Explicit local delete tombstones the binding, preserves chat_deletions, and clears profile_imports.
+        config.data["猫娘"].pop("Synthetic")
+        assert await runtime.on_character_deleted(UID) is True
+        assert runtime.profiles.store.unfinished_import(DOMAIN.key()) is None
+        with closing(store_connection(directory / "originals.sqlite3")) as conn:
+            assert conn.execute("SELECT count(*) FROM chat_deletions WHERE domain=?", (DOMAIN.key(),)).fetchone()[0] == 1
+
+        # Cloud deletion now succeeds (not stuck on stale profile_imports) and purges chat_deletions.
+        result = await runtime.profiles.delete_cloud_role(UID)
+        assert result == {"characterSyncId": UID, "deleted": True}
+        with closing(store_connection(directory / "originals.sqlite3")) as conn:
+            assert conn.execute("SELECT count(*) FROM chat_deletions WHERE domain=?", (DOMAIN.key(),)).fetchone()[0] == 0
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unexpected_runtime_error_and_non_authoritative_disk_config_fail_closed(tmp_path, config):
+    """Unexpected config RuntimeError does not crash orphan scans, and disk-backed configs must support require_authoritative."""
+    from services.chat_sync.profile_sync import aload_authoritative_characters
+
+    runtime, service, _ = setup_runtime(tmp_path, CloudDeleteService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Synthetic")
+
+        async def runtime_error_load(**_kwargs):
+            raise RuntimeError("unexpected_config_save_failure")
+
+        config.aload_characters = runtime_error_load
+        assert await runtime.migrate_orphan_bindings() == 0
+        await runtime.reconcile_deleted_characters()
+        binding = runtime.state.binding(UID)
+        assert binding["enabled"] == 1
+        assert binding["local_deleted_at"] is None
+        with pytest.raises(ValueError, match="chat_sync_unavailable"):
+            await runtime.profiles.delete_cloud_role("8" * 32)
+        assert service.delete_calls == []
+
+        class LegacyDiskConfig:
+            def load_characters(self):
+                return {"猫娘": {}}
+
+            async def aload_characters(self):
+                return {"猫娘": {}}
+
+        with pytest.raises(ValueError, match="character_config_not_authoritative"):
+            await aload_authoritative_characters(LegacyDiskConfig())
+    finally:
+        await runtime.close()

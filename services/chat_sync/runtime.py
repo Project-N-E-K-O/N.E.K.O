@@ -1082,7 +1082,7 @@ class DesktopChatSyncRuntime:
             return None
         try:
             data = await aload_authoritative_characters(config)
-        except (OSError, ValueError, TypeError):
+        except Exception:
             return None
         from utils.config_manager.reserved_schema import get_character_uid
         return {
@@ -1115,11 +1115,16 @@ class DesktopChatSyncRuntime:
                     return None
                 # Step 2: clear outbound queues BEFORE stamping local_deleted_at so a crash
                 # between steps leaves local_deleted_at NULL and restarts re-run queue cleanup.
+                # Keep chat_deletions intact so unsent user-initiated message deletions survive
+                # local role deletion (re-import still delivers them; full purge clears them on
+                # explicit cloud deletion or 410 retirement).
                 with closing(store_connection(directory / "originals.sqlite3")) as conn, conn:
-                    for table in ("chat_pending", "chat_batches", "chat_deletions"):
+                    for table in ("chat_pending", "chat_batches"):
                         conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
                 with closing(store_connection(directory / "profiles.sqlite3")) as conn, conn:
                     conn.execute("DELETE FROM profile_outbox WHERE domain=?", (domain,))
+                    if not skip_if_unfinished_import:
+                        conn.execute("DELETE FROM profile_imports WHERE domain=?", (domain,))
                     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_state'").fetchone():
                         conn.execute("DELETE FROM model_state WHERE domain=?", (domain,))
                 with closing(store_connection(directory / "sources.sqlite3")) as conn, conn:

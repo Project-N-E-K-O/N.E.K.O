@@ -39,11 +39,22 @@ async def aload_authoritative_characters(config) -> dict:
     try:
         params = list(inspect.signature(aload).parameters.values())
     except (TypeError, ValueError):
-        params = []
-    has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params)
-    param_names = {param.name for param in params}
+        params = None
+    is_disk_backed_config = callable(getattr(config, "load_characters", None)) or callable(
+        getattr(config, "get_runtime_config_path", None)
+    )
+    if params is None:
+        if is_disk_backed_config:
+            raise ValueError("character_config_not_authoritative")
+        has_var_kw = False
+        param_names: set[str] = set()
+    else:
+        has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params)
+        param_names = {param.name for param in params}
     if has_var_kw or "require_authoritative" in param_names:
         kwargs["require_authoritative"] = True
+    elif is_disk_backed_config:
+        raise ValueError("character_config_not_authoritative")
     if has_var_kw or "allow_missing_default" in param_names:
         kwargs["allow_missing_default"] = False
     get_runtime_path = getattr(config, "get_runtime_config_path", None)
@@ -850,8 +861,14 @@ class DesktopProfileSync:
                 return await asyncio.to_thread(apply)
             # prepare_binding provides the existing durable request ID and rejects
             # old-owner reuse before config creation or any cloud write.
-            prepared = await commit(self.runtime.state.prepare_binding, ChatDomain(head["ownerId"], uid))
-            retained = await commit(self.store.import_intent, domain, head)
+            # Run prepare_binding and import_intent under one commit lock acquisition
+            # so a concurrent orphan scan cannot observe the fresh binding before
+            # the unfinished import marker is recorded.
+            def prepare_and_record_intent():
+                binding = self.runtime.state.prepare_binding(ChatDomain(head["ownerId"], uid))
+                return binding, self.store.import_intent(domain, head)
+
+            prepared, retained = await commit(prepare_and_record_intent)
             name = retained["profile"]["name"]
             existing = existing_profile is not None
 
@@ -909,7 +926,7 @@ class DesktopProfileSync:
                 if hasattr(self.adapter, "has_local_character"):
                     try:
                         has_local = await self.adapter.has_local_character(uid)
-                    except (OSError, ValueError, TypeError) as exc:
+                    except (OSError, ValueError, TypeError, RuntimeError) as exc:
                         raise ValueError("chat_sync_unavailable") from exc
                 else:
                     raise ValueError("chat_sync_unavailable")
