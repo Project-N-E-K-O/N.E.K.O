@@ -692,7 +692,7 @@ def test_minimized_restore_uses_previous_real_surface_mode():
 
 def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
-    react_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    react_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
 
     handler_block = script.split("function handleCompactChatStateChange(nextCompactChatState)", 1)[1].split(
         "function handleMiniGameInviteChoice(option)",
@@ -2061,6 +2061,7 @@ def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
 def test_compact_input_geometry_preserves_drag_surface_native_region():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    composer_source = (COMPACT_SOURCE_DIR / "CompactComposerBar.tsx").read_text(encoding="utf-8")
 
     input_collector = script.split("function collectCompactInputSurfaceGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
@@ -2098,8 +2099,8 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
     assert "if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;" in open_drawer_block
     assert "effectiveCompactChatState" not in open_drawer_block
     assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in app_source
-    assert 'data-compact-hit-region-id="input:text"' in app_source
-    assert 'data-compact-hit-region-kind="input-text"' in app_source
+    assert 'data-compact-hit-region-id="input:text"' in composer_source
+    assert 'data-compact-hit-region-kind="input-text"' in composer_source
     assert 'data-compact-hit-region-id="input:minimize"' in app_source
     assert 'data-compact-hit-region-kind="input-minimize"' in app_source
     assert 'data-compact-hit-region-id="input:tool-toggle"' in app_source

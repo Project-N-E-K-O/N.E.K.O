@@ -447,3 +447,5 @@ export function useCompactCaption({
     compactPreviewIsStreaming,
   };
 }
+
+export type CompactCaption = ReturnType<typeof useCompactCaption>;

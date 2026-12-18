@@ -458,3 +458,5 @@ export function useSpeechRevealTicker({
     compactPreviewDisplayContent,
   };
 }
+
+export type SpeechRevealTicker = ReturnType<typeof useSpeechRevealTicker>;

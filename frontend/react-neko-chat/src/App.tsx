@@ -81,13 +81,10 @@ import { NekoIcon, type NekoIconName } from './NekoIcon';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
 import {
   COMPACT_ATTACHMENT_ROW_HEIGHT,
-  COMPACT_SPEECH_MAX_ROWS,
   COMPACT_SURFACE_LINE_HEIGHT,
   chooseCompactGrowDirection,
   getCompactSurfaceGeometry,
-  getNextCompactSpeechPosition,
   type CompactGrowDirection,
-  type CompactSpeechPosition,
 } from './compactSurfaceLayout';
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
@@ -118,11 +115,7 @@ import {
   type AvatarToolItem,
   withAvatarToolAssetVersion,
 } from './avatarTools';
-import {
-  hasSingleInsertedLineBreak,
-  getEffectiveCompactChatState,
-  pinCompactInputToEnd,
-} from './compact/state-helpers';
+import { getEffectiveCompactChatState, pinCompactInputToEnd } from './compact/state-helpers';
 import {
   COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS,
   COMPACT_MANAGER_NO_SLOTS,
@@ -130,7 +123,7 @@ import {
   COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS,
   COMPACT_SURFACE_DEFAULT_WIDTH,
 } from './compact/constants';
-import { getCompactPreviewTurnKey, getCompactMessagePreview } from './compact/message-preview';
+import { getCompactMessagePreview } from './compact/message-preview';
 import { useCompactCaption } from './compact/useCompactCaption';
 import { useSpeechRevealTicker } from './compact/useSpeechRevealTicker';
 import { isDesktopCompactSurfaceLayoutActive } from './compact/desktop-layout';
@@ -142,6 +135,10 @@ import { useCompactSurfaceDrag } from './compact/useCompactSurfaceDrag';
 import { useCompactHistory } from './compact/useCompactHistory';
 import { useCompactYarnFold } from './compact/useCompactYarnFold';
 import { CompactInlineExportHistory } from './compact/CompactInlineExportHistory';
+import { useCompactEnterCycle, CompactComposerBar } from './compact/CompactComposerBar';
+import { useCompactSendFeedback } from './compact/useCompactSendFeedback';
+import { useCompactSpeechPresentation } from './compact/useCompactSpeechPresentation';
+import { CompactMessageStream } from './compact/CompactMessageStream';
 
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;
@@ -190,14 +187,6 @@ const COMPACT_PROP_ICONS: Partial<Record<string, NekoIconName>> = {
   hammer: 'hammer',
   rps: 'rps',
 };
-// 她说完以后，上沿那行小字再留 3 秒
-const COMPACT_SPEECH_TICKER_LINGER_MS = 3000;
-// 鼠标停在她那一行上多久展开全文、移开多久收回
-const COMPACT_SPEECH_EXPAND_DELAY_MS = 250;
-const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
-const COMPACT_SPEECH_LONG_PRESS_MS = 450;
-// 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
-const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
 
 const COMPOSER_OPTION_MARQUEE_MIN_DISTANCE = 6;
 const COMPOSER_OPTION_MARQUEE_MIN_DURATION_MS = 1400;
@@ -851,7 +840,6 @@ function CompactChatApp({
   const compactInputRef = useRef<HTMLTextAreaElement | null>(null);
   const compactSpeechRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(visibleDraft);
-  const compactPreviewTextRef = useRef<HTMLSpanElement | null>(null);
   // 挂在条外面的那一串按钮开着没有
   const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
   const compactToolDrawerOpenRef = useRef(false);
@@ -881,10 +869,6 @@ function CompactChatApp({
   const compactFrameRef = useRef<HTMLDivElement | null>(null);
   const compactPointerGuardRef = useRef<CompactPointerGuard | null>(null);
   const [compactPointerGuarded, setCompactPointerGuarded] = useState(false);
-  // 发送那一下：肉垫抬起来再踩下去，踩完圆钮才退回加号
-  const [compactSendStamping, setCompactSendStamping] = useState(false);
-  const compactSendStampTimerRef = useRef<number | null>(null);
-  const [compactSendStampSeq, setCompactSendStampSeq] = useState(0);
   // Focus 凝神: subtle cognition indicator. Driven by the backend `focus_state`
   // ws message (app-websocket.js → 'neko-focus-state' CustomEvent). Inert by
   // default — the backend only emits it when FOCUS_MODE_ENABLED.
@@ -893,13 +877,7 @@ function CompactChatApp({
   // 'neko-focus-thinking') while a Focus turn thinks-on but hasn't spoken yet.
   const [focusThinking, setFocusThinking] = useState(false);
   const submittingRef = useRef(false);
-  const composerIsComposingRef = useRef(false);
-  const composerImeCommitPendingRef = useRef(false);
-  const composerEnterCycleActiveRef = useRef(false);
-  const composerEnterCycleImeRef = useRef(false);
-  const composerEnterCycleShiftRef = useRef(false);
-  const composerEnterCycleLineBreakRef = useRef(false);
-  const composerEnterCycleDraftRef = useRef('');
+  const enterCycle = useCompactEnterCycle();
   const composerExplicitPointerSubmitRef = useRef(false);
   const lastRollbackKeyRef = useRef('');
   const lastAvatarToolMenuOpenRequestIdRef = useRef('');
@@ -1251,16 +1229,7 @@ function CompactChatApp({
   }, [isCompactSurface]);
 
   const surfaceModeClassName = `chat-surface-mode-${chatSurfaceMode}`;
-  const {
-    compactCaptionState,
-    compactAssistantStreamingGap,
-    compactMessagePreview,
-    compactSuppressAssistantFallback,
-    compactPreservedSpeechActive,
-    compactEmptyStateText,
-    compactPreviewText,
-    compactPreviewIsStreaming,
-  } = useCompactCaption({
+  const caption = useCompactCaption({
     storeCaption,
     storeTurnLifecycle,
     captionManagedByStore,
@@ -1274,31 +1243,51 @@ function CompactChatApp({
     theaterFreeInputHint,
   });
   const {
-    compactSpeechVisibleLength,
-    compactPreviewAllowsScroll,
-    compactPreviewDisplayText,
-    compactPreviewDisplayContent,
-  } = useSpeechRevealTicker({
+    compactCaptionState,
+    compactAssistantStreamingGap,
+    compactMessagePreview,
+    compactSuppressAssistantFallback,
+    compactPreservedSpeechActive,
+    compactEmptyStateText,
+    compactPreviewText,
+    compactPreviewIsStreaming,
+  } = caption;
+  const reveal = useSpeechRevealTicker({
     isCompactSurface,
     compactMessagePreview,
     compactPreservedSpeechActive,
     compactPreviewText,
     compactPreviewIsStreaming,
   });
+  const { compactPreviewDisplayText } = reveal;
   const overflowMenuAriaLabel = i18n('chat.composerOverflowMenu', '更多工具');
 
   useEffect(() => {
     draftRef.current = visibleDraft;
   }, [visibleDraft]);
 
-  // 等她回复：发出去时记下当时条上是哪一轮（baselineTurn）。
-  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
-  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
-  const compactAwaitingReplySeqRef = useRef(0);
-  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
-  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
-    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
+  const guardCompactPointerHard = useCallback((only?: (point: { x: number; y: number }) => boolean) => {
+    compactPointerGuardRef.current?.guardHard(only);
+  }, []);
+  const sendFeedback = useCompactSendFeedback({
+    composerHidden,
+    catLocalTextOnly,
+    theaterActive,
+    compactAssistantStreamingGap,
+    isCompactSurface,
+    compactMessagePreview,
+    compactPreviewDisplayText,
+    guardCompactPointerHard,
+  });
+  const {
+    compactSendStamping,
+    compactSendStampSeq,
+    compactSpeechHidesOldTurn,
+    noteCompactSubmit,
+    compactSendSettled,
+    setCompactSendSettled,
+    compactSendPointerLockUntilRef,
+  } = sendFeedback;
 
   useReplyTailPresentation(
     messages,
@@ -1804,26 +1793,6 @@ function CompactChatApp({
     }
   }
 
-  function completeComposerEnterCycle() {
-    const shouldSubmit = composerEnterCycleActiveRef.current
-      && !composerEnterCycleShiftRef.current
-      && !composerEnterCycleImeRef.current
-      && !composerIsComposingRef.current
-      && !composerImeCommitPendingRef.current;
-    const draftBeforeEnter = composerEnterCycleDraftRef.current;
-    const shouldRestoreDraft = composerEnterCycleLineBreakRef.current
-      && !composerEnterCycleShiftRef.current;
-
-    composerEnterCycleActiveRef.current = false;
-    composerEnterCycleShiftRef.current = false;
-    composerEnterCycleImeRef.current = false;
-    composerEnterCycleLineBreakRef.current = false;
-    composerEnterCycleDraftRef.current = '';
-    composerImeCommitPendingRef.current = false;
-
-    return { draftBeforeEnter, shouldRestoreDraft, shouldSubmit };
-  }
-
   // ── 防误触（见 compactPointerGuard.ts）─────────────────────────────────
   useEffect(() => {
     if (!isCompactSurface) return undefined;
@@ -1858,9 +1827,6 @@ function CompactChatApp({
       setCompactPointerGuarded(false);
     };
   }, [isCompactSurface]);
-  const guardCompactPointerHard = useCallback((only?: (point: { x: number; y: number }) => boolean) => {
-    compactPointerGuardRef.current?.guardHard(only);
-  }, []);
   const guardCompactPointerSoft = useCallback(() => {
     compactPointerGuardRef.current?.guardSoft();
   }, []);
@@ -1946,345 +1912,33 @@ function CompactChatApp({
     return () => observer.disconnect();
   }, [isCompactSurface]);
 
-  // ── 发送：肉垫抬起来再踩下去（样式库的踩爪印变量），踩完圆钮才退回加号 ──
-  const [compactSendSettled, setCompactSendSettled] = useState(false);
-  const compactSendPointerLockUntilRef = useRef(0);
-  const startCompactSendStamp = useCallback(() => {
-    const pawMs = readCompactMotionMs('--nk-t-paw', 480);
-    if (pawMs <= 0) return;
-    if (compactSendStampTimerRef.current !== null) window.clearTimeout(compactSendStampTimerRef.current);
-    setCompactSendSettled(false);
-    setCompactSendStamping(true);
-    setCompactSendStampSeq(seq => seq + 1);
-    const totalMs = Math.max(pawMs * 1.5, (pawMs * 1.2) + readCompactMotionMs('--nk-t-paw-press', 260)) + 40;
-    compactSendPointerLockUntilRef.current = Date.now() + totalMs;
-    compactSendStampTimerRef.current = window.setTimeout(() => {
-      compactSendStampTimerRef.current = null;
-      setCompactSendStamping(false);
-      setCompactSendSettled(true);
-    }, totalMs);
-  }, []);
-  useEffect(() => () => {
-    if (compactSendStampTimerRef.current !== null) window.clearTimeout(compactSendStampTimerRef.current);
-  }, []);
-
-  // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
-  // （等她回复的状态 compactAwaitingReply 在前面、回复尾巴那里就要用）
-  const [compactAfterSend, setCompactAfterSend] = useState(false);
-  const compactAfterSendTimerRef = useRef<number | null>(null);
-  // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
-  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean; hostResult?: unknown }) => {
-    if (!isCompactSurface) return;
-    guardCompactPointerHard();
-    if (options?.stamp) startCompactSendStamp();
-    if (options?.awaitReply === false) return;
-    if (theaterActive || catLocalTextOnly || composerHidden) return;
-    // 宿主说没发出去（图片处理失败、会话没起来等）就不等她回；宿主异步才知道结果的，先亮三个点，结果是没发出去再收掉这一次的
-    const hostResult = options?.hostResult;
-    if (hostResult === false) return;
-    compactAwaitingReplySeqRef.current += 1;
-    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: getCompactPreviewTurnKey(compactMessagePreview), since: Date.now() };
-    setCompactAwaitingReply(awaiting);
-    if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
-      // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动
-      const dropIfStillThisSend = () => setCompactAwaitingReply(current => (current?.id === awaiting.id ? null : current));
-      (hostResult as PromiseLike<unknown>).then(sent => {
-        if (sent === false) dropIfStillThisSend();
-      }, dropIfStillThisSend);
-    }
-    setCompactAfterSend(true);
-    if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
-    compactAfterSendTimerRef.current = window.setTimeout(() => {
-      compactAfterSendTimerRef.current = null;
-      setCompactAfterSend(false);
-    }, Math.round(readCompactMotionMs('--nk-t-base', 360) * 0.75));
-  }, [
-    catLocalTextOnly,
-    compactMessagePreview?.turnStartId,
-    composerHidden,
-    guardCompactPointerHard,
-    isCompactSurface,
-    startCompactSendStamp,
-    theaterActive,
-  ]);
-  useEffect(() => () => {
-    if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
-  }, []);
-  // 她开口了（新的一轮有字了）就不再是三个点；已经停了的等待，换了新的一轮就不用再藏旧话
-  useEffect(() => {
-    if (!compactAwaitingReply || !compactMessagePreview) return;
-    if (getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn) return;
-    if (!compactAwaitingReply.settled) {
-      if (!compactPreviewDisplayText) return;
-      if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
-    }
-    setCompactAwaitingReply(null);
-  }, [
-    compactAwaitingReply,
-    compactMessagePreview,
-    compactPreviewDisplayText,
-  ]);
-  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉，旧话不回来
-  const settleCompactAwaitingReply = (current: typeof compactAwaitingReply) => (
-    current && !current.settled ? { ...current, settled: true } : current
-  );
-  useEffect(() => {
-    if (!compactAssistantStreamingGap?.turnEnded) return;
-    const endedTurn = compactAssistantStreamingGap.turnId;
-    // 结束的是发送前那一轮（她还没说完你就发了）：还在等新的一轮，三个点不收
-    setCompactAwaitingReply(current => (
-      current && current.baselineTurn && current.baselineTurn === endedTurn ? current : settleCompactAwaitingReply(current)
-    ));
-  }, [compactAssistantStreamingGap]);
-  useEffect(() => {
-    if (!compactAwaitingReply || compactAwaitingReply.settled) return undefined;
-    const timer = window.setTimeout(() => setCompactAwaitingReply(settleCompactAwaitingReply), COMPACT_AWAITING_REPLY_MAX_MS);
-    return () => window.clearTimeout(timer);
-  }, [compactAwaitingReply]);
-  useEffect(() => {
-    if (theaterActive || catLocalTextOnly || composerHidden || !isCompactSurface) setCompactAwaitingReply(null);
-  }, [catLocalTextOnly, composerHidden, isCompactSurface, theaterActive]);
-
-  // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
-  const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
-  // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
-  // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
-  // 你打字时上沿那行小字永远不淡出。
-  const compactSpeechRevealPending = compactPreviewIsStreaming
-    && compactSpeechVisibleLength < compactPreviewText.length;
-  const compactSpeechSpeaking = compactSpeechDots || (
-    compactPreviewIsStreaming
-    && !compactAwaitingReply
-    && (!!compactMessagePreview?.isStreaming || compactSpeechRevealPending)
-  );
-  // 说完以后停 3 秒。「刚说完」要在说完的同一次渲染里就算上（渲染时比对上一次），
-  // 放到 effect 里补的话中间会有一帧既不在说也不在停，上沿的小字当场就淡掉了
-  const [compactSpeechLingering, setCompactSpeechLingering] = useState(false);
-  const [compactSpeechWasSpeaking, setCompactSpeechWasSpeaking] = useState(compactSpeechSpeaking);
-  if (compactSpeechWasSpeaking !== compactSpeechSpeaking) {
-    setCompactSpeechWasSpeaking(compactSpeechSpeaking);
-    setCompactSpeechLingering(!compactSpeechSpeaking);
-  }
-  useEffect(() => {
-    if (!compactSpeechLingering) return undefined;
-    const timer = window.setTimeout(() => setCompactSpeechLingering(false), COMPACT_SPEECH_TICKER_LINGER_MS);
-    return () => window.clearTimeout(timer);
-  }, [compactSpeechLingering]);
-  const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
   const compactUserTyping = compactTextInputVisible && visibleDraft.length > 0;
-  const compactSpeechShowsEmptyState = !compactSpeechDots && (compactSpeechHidesOldTurn
-    ? !!compactEmptyStateText
-    : (!!compactPreviewText
-      && compactPreviewText === compactEmptyStateText
-      && !compactMessagePreview?.text));
   const compactSpeechBlocked = composerHidden || audioMessageActive || compactTextEntryLocked;
-  const [compactSpeechExpanded, setCompactSpeechExpanded] = useState(false);
-  const [compactSpeechRows, setCompactSpeechRows] = useState(1);
-  const [compactSpeechOverflowing, setCompactSpeechOverflowing] = useState(false);
-  const [compactSpeechPosition, setCompactSpeechPosition] = useState<CompactSpeechPosition>('inline');
-  const compactSpeechPositionRef = useRef<CompactSpeechPosition>('inline');
-  useLayoutEffect(() => {
-    if (!isCompactSurface) return;
-    const step = getNextCompactSpeechPosition(compactSpeechPositionRef.current, {
-      typing: compactUserTyping,
-      live: compactSpeechLive,
-      speaking: compactSpeechSpeaking,
-      afterSend: compactAfterSend,
-      expanded: compactSpeechExpanded,
-    });
-    if (step.snapFrom) {
-      // 先不带过渡地摆到起点，再连续地移过去（例如上沿的小字已经淡掉时，她的话在条里原地淡入，不从上面飞回来）
-      const node = compactSpeechRef.current;
-      if (node) {
-        node.setAttribute('data-speech-snap', 'true');
-        node.setAttribute('data-speech-position', step.snapFrom);
-        void node.offsetWidth;
-        node.removeAttribute('data-speech-snap');
-      }
-    }
-    if (step.position === compactSpeechPositionRef.current && !step.snapFrom) return;
-    compactSpeechPositionRef.current = step.position;
-    setCompactSpeechPosition(step.position);
-  }, [compactAfterSend, compactSpeechExpanded, compactSpeechLive, compactSpeechSpeaking, compactUserTyping, isCompactSurface]);
-  const compactSpeechTone = compactSpeechShowsEmptyState
-    ? 'empty'
-    : (compactInputFocused && !compactSpeechLive ? 'dim' : 'normal');
-  // 逐字出来的时候（她在说，或者新手引导的台词）单行那一层显示句尾，新出来的字看得见；
-  // 她说完（停的那 3 秒过去）以后回到句首，和体验页一样
-  const compactSpeechView = !compactSpeechDots && (compactSpeechLive || !!compactMessagePreview?.isGuide)
-    ? 'tail'
-    : 'head';
-  const compactSpeechExpandable = isCompactSurface
-    && !compactSpeechBlocked
-    && !compactSpeechDots
-    && !compactSpeechShowsEmptyState
-    // 正在整理按钮：这一行换成了整理的提示
-    && !compactToolbarEditing
-    && compactSpeechOverflowing
-    && (
-      (compactSpeechPosition === 'inline' && !compactUserTyping && !compactAfterSend)
-      || compactSpeechPosition === 'ticker'
-    );
-  const compactSpeechShownRows = compactSpeechExpanded ? Math.min(COMPACT_SPEECH_MAX_ROWS, compactSpeechRows) : 1;
-
-  // 量她的话：一行放不放得下（放不下才能展开看全文）、折行有几行、句尾要往左挪多少
-  useLayoutEffect(() => {
-    const node = compactSpeechRef.current;
-    if (!isCompactSurface || !node) return;
-    const wrap = node.querySelector<HTMLElement>('.compact-chat-speech-wrap');
-    const line = node.querySelector<HTMLElement>('.compact-chat-capsule-text');
-    const view = node.querySelector<HTMLElement>('.compact-chat-speech-view');
-    if (!wrap || !line || !view) return;
-    const wrapHeight = wrap.offsetHeight;
-    const overflowing = wrapHeight > COMPACT_SURFACE_LINE_HEIGHT + 1;
-    setCompactSpeechOverflowing(current => (current === overflowing ? current : overflowing));
-    const rows = Math.max(1, Math.round(wrapHeight / COMPACT_SURFACE_LINE_HEIGHT));
-    setCompactSpeechRows(current => (current === rows ? current : rows));
-    if (compactSpeechExpanded) {
-      view.style.setProperty('--compact-speech-fade-l', '0px');
-      view.style.setProperty('--compact-speech-fade-r', '0px');
-      // 展开着、她还在说：跟着往下长、滚到最新；多出 6 行在里面滚，上下沿渐隐
-      const scroll = node.querySelector<HTMLElement>('.compact-chat-speech-scroll');
-      if (scroll) {
-        if (compactSpeechSpeaking) scroll.scrollTop = scroll.scrollHeight;
-        const over = scroll.scrollHeight - scroll.clientHeight > 1;
-        view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
-        view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
-      }
-      return;
-    }
-    view.style.setProperty('--compact-speech-fade-t', '0px');
-    view.style.setProperty('--compact-speech-fade-b', '0px');
-    const over = line.scrollWidth - view.clientWidth;
-    if (over > 1) {
-      const tail = compactSpeechView === 'tail';
-      line.style.setProperty('--compact-speech-shift', tail ? `${-over}px` : '0px');
-      view.style.setProperty('--compact-speech-fade-l', tail ? '22px' : '0px');
-      view.style.setProperty('--compact-speech-fade-r', tail ? '0px' : '28px');
-    } else {
-      line.style.setProperty('--compact-speech-shift', '0px');
-      view.style.setProperty('--compact-speech-fade-l', '0px');
-      view.style.setProperty('--compact-speech-fade-r', '0px');
-    }
+  const speech = useCompactSpeechPresentation({
+    caption,
+    reveal,
+    sendFeedback,
+    isCompactSurface,
+    compactUserTyping,
+    compactSpeechBlocked,
+    compactInputFocused,
+    compactToolbarEditing,
+    compactSpeechRef,
+    compactContentHiddenRef,
+    compactPointerGuardRef,
+    compactToolOriginDragRef,
+    compactSurfaceResizeStateRef,
+    guardCompactPointerSoft,
   });
-
-  const compactSpeechExpandedRef = useRef(false);
-  const compactSpeechExpandableRef = useRef(false);
-  const compactSpeechKeyboardExpandRef = useRef(false);
-  // 「她还在说」也走 ref：展开回调只在真展开、收回的那一下才读它。放进回调的依赖里的话，她说完的那一刻回调换了身份，
-  // 下面悬停监听的 effect 跟着重挂，会把还没到点的展开、收回计时器清掉（鼠标停着不动就再也不触发）
-  const compactSpeechSpeakingRef = useRef(false);
-  compactSpeechExpandedRef.current = compactSpeechExpanded;
-  compactSpeechExpandableRef.current = compactSpeechExpandable;
-  compactSpeechSpeakingRef.current = compactSpeechSpeaking;
-  const setCompactSpeechExpandedState = useCallback((expanded: boolean, options?: { quiet?: boolean }) => {
-    if (expanded === compactSpeechExpandedRef.current) return;
-    if (expanded && !compactSpeechExpandableRef.current) return;
-    // 收放途中（字藏着的那一段）不展开：点球那一下已经把全文收回了（见毛线球的 onClick），之后鼠标扫过她那一行
-    // 也不再长高。收到头时桌面壳要量条的位置和大小，量到的得是条再放回来时的样子
-    if (expanded && compactContentHiddenRef.current) return;
-    compactSpeechExpandedRef.current = expanded;
-    setCompactSpeechExpanded(expanded);
-    const scroll = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-scroll');
-    if (scroll) {
-      window.requestAnimationFrame(() => {
-        // 她还在说：跟着最新一行；说完了（包括刚说完那 3 秒）：从开头看起
-        scroll.scrollTop = expanded && compactSpeechSpeakingRef.current ? scroll.scrollHeight : 0;
-      });
-    }
-    // 收回时玻璃变矮、上方的选项和历史往下落：鼠标底下可能换成别的东西（只拦换上来的新东西）
-    if (!expanded && !options?.quiet) guardCompactPointerSoft();
-  }, [guardCompactPointerSoft]);
-  useEffect(() => {
-    if (compactSpeechExpanded && !compactSpeechExpandable) setCompactSpeechExpandedState(false, { quiet: true });
-  }, [compactSpeechExpandable, compactSpeechExpanded, setCompactSpeechExpandedState]);
-
-  // 鼠标停在她那一行上约 0.25 秒展开，移开约 0.3 秒收回；停在历史把手上不算
-  const compactSpeechZoneRef = useRef<(x: number, y: number) => boolean>(() => false);
-  useEffect(() => {
-    if (!isCompactSurface) return undefined;
-    let enterTimer = 0;
-    let leaveTimer = 0;
-    let lastPoint: { x: number; y: number } | null = null;
-    const onHandle = (x: number, y: number) => {
-      const handle = document.querySelector('.compact-history-visibility-handle');
-      const rect = handle?.getBoundingClientRect();
-      return !!rect && rect.width > 0 && x >= rect.left - 4 && x <= rect.right + 4 && y >= rect.top - 2 && y <= rect.bottom + 2;
-    };
-    const clearEnter = () => {
-      if (enterTimer) window.clearTimeout(enterTimer);
-      enterTimer = 0;
-    };
-    const clearLeave = () => {
-      if (leaveTimer) window.clearTimeout(leaveTimer);
-      leaveTimer = 0;
-    };
-    const handleMove = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') return;
-      if (event.movementX === 0 && event.movementY === 0) return;
-      if (compactPointerGuardRef.current?.isGuarded()) return;
-      if (compactToolOriginDragRef.current?.moved || compactSurfaceResizeStateRef.current) return;
-      lastPoint = { x: event.clientX, y: event.clientY };
-      const inZone = compactSpeechZoneRef.current(event.clientX, event.clientY);
-      if (inZone && onHandle(event.clientX, event.clientY) && !compactSpeechExpandedRef.current) {
-        clearEnter();
-        return;
-      }
-      if (inZone) {
-        clearLeave();
-        if (!compactSpeechExpandedRef.current && compactSpeechExpandableRef.current && !enterTimer) {
-          enterTimer = window.setTimeout(() => {
-            enterTimer = 0;
-            if (!lastPoint) return;
-            if (compactSpeechZoneRef.current(lastPoint.x, lastPoint.y) && !onHandle(lastPoint.x, lastPoint.y)) {
-              setCompactSpeechExpandedState(true);
-            }
-          }, COMPACT_SPEECH_EXPAND_DELAY_MS);
-        }
-        return;
-      }
-      clearEnter();
-      if (compactSpeechExpandedRef.current && !leaveTimer && !compactSpeechKeyboardExpandRef.current) {
-        leaveTimer = window.setTimeout(() => {
-          leaveTimer = 0;
-          if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
-          setCompactSpeechExpandedState(false);
-        }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
-      }
-    };
-    // 触屏：长按展开，点别处收回
-    let longPressTimer = 0;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (event.pointerType !== 'touch') return;
-      const point = { x: event.clientX, y: event.clientY };
-      if (compactSpeechZoneRef.current(point.x, point.y)) {
-        if (longPressTimer) window.clearTimeout(longPressTimer);
-        longPressTimer = window.setTimeout(() => {
-          longPressTimer = 0;
-          setCompactSpeechExpandedState(true, { quiet: true });
-        }, COMPACT_SPEECH_LONG_PRESS_MS);
-        return;
-      }
-      if (compactSpeechExpandedRef.current) setCompactSpeechExpandedState(false, { quiet: true });
-    };
-    const cancelLongPress = () => {
-      if (longPressTimer) window.clearTimeout(longPressTimer);
-      longPressTimer = 0;
-    };
-    document.addEventListener('pointermove', handleMove, true);
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('pointerup', cancelLongPress, true);
-    document.addEventListener('pointercancel', cancelLongPress, true);
-    return () => {
-      clearEnter();
-      clearLeave();
-      cancelLongPress();
-      document.removeEventListener('pointermove', handleMove, true);
-      document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('pointerup', cancelLongPress, true);
-      document.removeEventListener('pointercancel', cancelLongPress, true);
-    };
-  }, [isCompactSurface, setCompactSpeechExpandedState]);
+  const {
+    compactSpeechExpanded,
+    compactSpeechPosition,
+    compactSpeechPositionRef,
+    compactSpeechShownRows,
+    compactSpeechKeyboardExpandRef,
+    setCompactSpeechExpandedState,
+    compactSpeechZoneRef,
+  } = speech;
 
   // ── 几何：玻璃多高、往哪边长、文字区右缘让开几颗钮 ────────────────────
   const compactAttachmentsInGlass = isCompactSurface
@@ -3339,79 +2993,6 @@ function CompactChatApp({
     />
   ) : null;
 
-  // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
-  // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。
-  const compactSpeechTickerInteractive = compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
-  // 她那一行变成能点 / 展开（带上几何标记），或者不再能点：宿主上报的可点范围要加上或去掉它
-  useEffect(() => {
-    if (!isCompactSurface) return undefined;
-    const frameId = window.requestAnimationFrame(() => {
-      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [compactSpeechExpanded, compactSpeechTickerInteractive, isCompactSurface]);
-  const compactSpeechNode = isCompactSurface ? (
-    <div
-      ref={compactSpeechRef}
-      className="compact-chat-speech nk-voice"
-      data-speech-position={compactSpeechPosition}
-      data-speech-tone={compactSpeechTone}
-      data-speech-content={compactSpeechDots ? 'dots' : 'text'}
-      data-speech-view={compactSpeechView}
-      data-speech-expanded={compactSpeechExpanded ? 'true' : undefined}
-      data-compact-geometry-owner={compactSpeechTickerInteractive || compactSpeechExpanded ? 'surface' : undefined}
-      data-compact-geometry-item={compactSpeechTickerInteractive || compactSpeechExpanded ? 'speech' : undefined}
-      data-compact-no-drag={compactSpeechExpanded ? 'true' : undefined}
-      tabIndex={compactSpeechTickerInteractive ? 0 : -1}
-      onMouseDown={(event) => {
-        // 展开着的时候点一下仍然是「点进去打字」
-        if (compactSpeechPositionRef.current !== 'inline') return;
-        event.preventDefault();
-        if (compactTextEntryLocked || composerHidden) return;
-        if (effectiveCompactChatState === 'input') compactInputRef.current?.focus({ preventScroll: true });
-        else requestCompactChatState('input');
-      }}
-      onFocus={() => {
-        compactSpeechKeyboardExpandRef.current = true;
-        setCompactSpeechExpandedState(true, { quiet: true });
-      }}
-      onBlur={() => {
-        compactSpeechKeyboardExpandRef.current = false;
-        setCompactSpeechExpandedState(false, { quiet: true });
-      }}
-    >
-      <span className="compact-chat-speech-label" aria-hidden="true" />
-      <span className="compact-chat-speech-view">
-        <span className="compact-chat-speech-line">
-          <span
-            ref={compactPreviewTextRef}
-            className="compact-chat-capsule-text"
-            data-reply-tail-caption-turn-id={compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId}
-            data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
-            data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
-          >
-            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayContent}
-          </span>
-        </span>
-        <span
-          className="compact-chat-speech-scroll"
-          onScroll={(event) => {
-            const scroll = event.currentTarget;
-            const view = scroll.parentElement;
-            if (!view) return;
-            const over = scroll.scrollHeight - scroll.clientHeight > 1;
-            view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
-            view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
-          }}
-        >
-          <span className="compact-chat-speech-wrap" aria-hidden="true">
-            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayText}
-          </span>
-        </span>
-      </span>
-      <span className="compact-chat-speech-dots" aria-hidden="true"><i /><i /><i /></span>
-    </div>
-  ) : null;
   const composerAttachmentPreviewNode = !theaterActive && !catLocalTextOnly && composerAttachments.length > 0 ? (
     <div
       className={`composer-attachment-viewport${isCompactSurface ? ' composer-attachment-viewport-compact' : ''}`}
@@ -3816,12 +3397,7 @@ function CompactChatApp({
               // WebKit can dispatch an implicit form submit while Enter is
               // still confirming an IME candidate. Keyboard submission is
               // decided on keyup after the full composition cycle is known.
-              if (!isExplicitPointerSubmit
-                && (composerEnterCycleActiveRef.current
-                  || composerIsComposingRef.current
-                  || composerImeCommitPendingRef.current)) {
-                return;
-              }
+              if (!isExplicitPointerSubmit && enterCycle.isPending()) return;
               submitDraft(undefined, 'button');
             }}>
               {isCompactSurface ? (
@@ -3908,231 +3484,37 @@ function CompactChatApp({
                     {/* 收放时的线、线头末端的小圈、玻璃的描边（在球下面；每帧由 compactYarnFold 画） */}
                     <svg className="compact-chat-yarn-fold" ref={compactYarnUnderRef} aria-hidden="true" focusable="false" width="1" height="1" />
                     <div className="compact-chat-surface-clip">
-                    {composerAttachmentPreviewNode}
-                    {effectiveCompactChatState === 'input' ? (
-                      <>
-                        <textarea
-                          className="composer-input"
-                          ref={compactInputRef}
-                          data-compact-no-drag="true"
-                          data-compact-hit-region="true"
-                          data-compact-hit-region-id="input:text"
-                          data-compact-hit-region-kind="input-text"
-                          placeholder={theaterFreeInputHint || inputPlaceholder}
-                          aria-label={inputPlaceholder}
-                          rows={1}
-                          value={visibleDraft}
-                          readOnly={compactTextEntryLocked}
-                          disabled={composerDisabled}
-                          onScroll={updateCompactInputScrollMask}
-                          onFocus={() => {
-                            setCompactInputFocused(true);
-                            // Tab 走到这一行：她的话放不下时同样展开
-                            if (compactKeyboardModality) {
-                              compactSpeechKeyboardExpandRef.current = true;
-                              setCompactSpeechExpandedState(true, { quiet: true });
-                            }
-                          }}
-                          onChange={(event) => {
-                            if (compactTextEntryLocked) return;
-                            if (theaterActive) {
-                              setTheaterDraft(event.target.value);
-                            } else if (catLocalTextOnly) {
-                              setCatDraft(event.target.value);
-                            } else {
-                              setDraft(event.target.value);
-                            }
-                          }}
-                          onInput={(event) => {
-                            // Some macOS Chinese IMEs commit an ASCII candidate
-                            // without composition events or keyCode 229. Use
-                            // the input mutation to distinguish that commit
-                            // from WebKit inserting a line break for Enter.
-                            if (!composerEnterCycleActiveRef.current) return;
-
-                            const inputEvent = event.nativeEvent as InputEvent;
-                            const inputType = inputEvent.inputType;
-                            const isLineBreak = inputType === 'insertLineBreak'
-                              || inputType === 'insertParagraph';
-
-                            if (isLineBreak) {
-                              if (!composerEnterCycleShiftRef.current) {
-                                composerEnterCycleLineBreakRef.current = true;
-                              }
-                              return;
-                            }
-
-                            if (inputEvent.isComposing
-                              || inputType === 'insertCompositionText'
-                              || inputType === 'insertText'
-                              || inputType === 'insertReplacementText'
-                              || composerImeCommitPendingRef.current) {
-                              composerEnterCycleImeRef.current = true;
-                              return;
-                            }
-
-                            const previousValue = composerEnterCycleDraftRef.current;
-                            const currentValue = event.currentTarget.value;
-                            const insertedOnlyOneLineBreak = hasSingleInsertedLineBreak(
-                              previousValue,
-                              currentValue,
-                            );
-
-                            if (insertedOnlyOneLineBreak && !composerEnterCycleShiftRef.current) {
-                              composerEnterCycleLineBreakRef.current = true;
-                            } else if (currentValue !== previousValue) {
-                              composerEnterCycleImeRef.current = true;
-                            }
-                          }}
-                          onCompositionStart={() => {
-                            composerIsComposingRef.current = true;
-                            composerImeCommitPendingRef.current = false;
-                          }}
-                          onCompositionEnd={() => {
-                            composerIsComposingRef.current = false;
-                            const endedDuringEnterCycle = composerEnterCycleActiveRef.current;
-                            composerImeCommitPendingRef.current = endedDuringEnterCycle;
-                            if (endedDuringEnterCycle) {
-                              composerEnterCycleImeRef.current = true;
-                            }
-                          }}
-                          onBeforeInput={(event) => {
-                            const inputEvent = event.nativeEvent as InputEvent;
-                            if (!composerEnterCycleActiveRef.current) return;
-
-                            if (inputEvent.isComposing
-                              || inputEvent.inputType === 'insertCompositionText'
-                              || composerImeCommitPendingRef.current) {
-                              composerEnterCycleImeRef.current = true;
-                              return;
-                            }
-
-                            if ((inputEvent.inputType === 'insertLineBreak'
-                              || inputEvent.inputType === 'insertParagraph')
-                              && !composerEnterCycleShiftRef.current) {
-                              composerEnterCycleLineBreakRef.current = true;
-                              event.preventDefault();
-                            }
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter' && !event.repeat) {
-                              const nativeEvent = event.nativeEvent;
-                              const isImeEnter = nativeEvent.isComposing
-                                || nativeEvent.keyCode === 229
-                                || composerIsComposingRef.current
-                                || composerImeCommitPendingRef.current;
-
-                              composerEnterCycleActiveRef.current = true;
-                              composerEnterCycleShiftRef.current = event.shiftKey;
-                              composerEnterCycleImeRef.current = isImeEnter;
-                              composerEnterCycleLineBreakRef.current = false;
-                              composerEnterCycleDraftRef.current = event.currentTarget.value;
-
-                              // Plain Enter is submitted on keyup so the complete IME cycle can be
-                              // classified first, but its textarea newline must be canceled now.
-                              if (!event.shiftKey && !isImeEnter) {
-                                event.preventDefault();
-                              }
-                            }
-                          }}
-                          onKeyUp={(event) => {
-                            if (event.key !== 'Enter') {
-                              if (!composerIsComposingRef.current) {
-                                composerImeCommitPendingRef.current = false;
-                              }
-                              return;
-                            }
-
-                            const {
-                              draftBeforeEnter,
-                              shouldRestoreDraft,
-                              shouldSubmit,
-                            } = completeComposerEnterCycle();
-
-                            if (shouldRestoreDraft) {
-                              if (theaterActive) {
-                                setTheaterDraft(draftBeforeEnter);
-                              } else if (catLocalTextOnly) {
-                                setCatDraft(draftBeforeEnter);
-                              } else {
-                                setDraft(draftBeforeEnter);
-                              }
-                            }
-
-                            if (shouldSubmit) {
-                              event.preventDefault();
-                              submitDraft(
-                                shouldRestoreDraft ? draftBeforeEnter : undefined,
-                                'enter',
-                              );
-                            }
-                          }}
-                          onPointerUp={() => {
-                            if (!composerIsComposingRef.current
-                              && !composerEnterCycleActiveRef.current) {
-                              composerImeCommitPendingRef.current = false;
-                            }
-                          }}
-                          onBlur={() => {
-                            setCompactInputFocused(false);
-                            if (compactSpeechKeyboardExpandRef.current) {
-                              compactSpeechKeyboardExpandRef.current = false;
-                              setCompactSpeechExpandedState(false, { quiet: true });
-                            }
-                            const {
-                              draftBeforeEnter,
-                              shouldRestoreDraft,
-                              shouldSubmit,
-                            } = completeComposerEnterCycle();
-                            composerIsComposingRef.current = false;
-                            composerImeCommitPendingRef.current = false;
-
-                            if (shouldRestoreDraft) {
-                              if (theaterActive) {
-                                setTheaterDraft(draftBeforeEnter);
-                              } else if (catLocalTextOnly) {
-                                setCatDraft(draftBeforeEnter);
-                              } else {
-                                setDraft(draftBeforeEnter);
-                              }
-                            }
-
-                            if (shouldSubmit) {
-                              submitDraft(
-                                draftBeforeEnter,
-                                'enter',
-                                { refocusCompactInput: false },
-                              );
-                            }
-                            scheduleCompactInputCollapse();
-                          }}
-                        />
-                      </>
-                    ) : (
-                      <>
-                        {/* 「点进去打字」：盖在她那一行上的透明按钮。她的话本身画在玻璃外面那一层（compactSpeechNode），这样能移到条的上沿外面 */}
-                        <button
-                          className="compact-chat-capsule-button"
-                          type="button"
-                          data-compact-hit-region="true"
-                          data-compact-hit-region-id="capsule:text"
-                          data-compact-hit-region-kind="capsule-text"
-                          aria-label={(compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewText) || inputPlaceholder}
-                          disabled={compactTextEntryLocked}
-                          onClick={() => {
-                            if (composerHidden) return;
-                            if (compactTextEntryLocked) return;
-                            requestCompactChatState('input');
-                          }}
-                        >
-                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText
-                            && !compactSpeechHidesOldTurn ? (
-                            <ScreenObservationExposure messages={messages} turnId={compactMessagePreview.turnId}
-                              onAction={onMessageAction} />
-                          ) : null}
-                        </button>
-                      </>
-                    )}
+                      {composerAttachmentPreviewNode}
+                      <CompactComposerBar
+                        enterCycle={enterCycle}
+                        effectiveCompactChatState={effectiveCompactChatState}
+                        compactInputRef={compactInputRef}
+                        inputPlaceholder={inputPlaceholder}
+                        theaterFreeInputHint={theaterFreeInputHint}
+                        visibleDraft={visibleDraft}
+                        compactTextEntryLocked={compactTextEntryLocked}
+                        composerDisabled={composerDisabled}
+                        composerHidden={composerHidden}
+                        capsuleLabel={compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewText}
+                        onChangeDraft={theaterActive ? setTheaterDraft : catLocalTextOnly ? setCatDraft : setDraft}
+                        onEnterSubmit={(value, refocusCompactInput) => submitDraft(value, 'enter', { refocusCompactInput })}
+                        requestCompactChatState={requestCompactChatState}
+                        updateCompactInputScrollMask={updateCompactInputScrollMask}
+                        onFocusChange={(focused) => {
+                          setCompactInputFocused(focused);
+                          if (focused ? compactKeyboardModality : compactSpeechKeyboardExpandRef.current) {
+                            compactSpeechKeyboardExpandRef.current = focused;
+                            setCompactSpeechExpandedState(focused, { quiet: true });
+                          }
+                        }}
+                        scheduleCompactInputCollapse={scheduleCompactInputCollapse}
+                      >
+                        {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText
+                          && !compactSpeechHidesOldTurn ? (
+                          <ScreenObservationExposure messages={messages} turnId={compactMessagePreview.turnId}
+                            onAction={onMessageAction} />
+                        ) : null}
+                      </CompactComposerBar>
                     </div>
                     {/* 点按毛线球收成小球，按住拖动整条。 */}
                     {compactMinimizeButton}
@@ -4157,7 +3539,18 @@ function CompactChatApp({
                       </div>
                     ) : null}
                   </div>
-                  {compactSpeechNode}
+                  <CompactMessageStream
+                    caption={caption}
+                    reveal={reveal}
+                    sendFeedback={sendFeedback}
+                    speech={speech}
+                    compactSpeechRef={compactSpeechRef}
+                    onActivate={() => {
+                      if (compactTextEntryLocked || composerHidden) return;
+                      if (effectiveCompactChatState === 'input') compactInputRef.current?.focus({ preventScroll: true });
+                      else requestCompactChatState('input');
+                    }}
+                  />
                   {compactToolHangersNode}
                 </div>
               ) : null}
